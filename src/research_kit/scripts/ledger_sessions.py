@@ -19,9 +19,9 @@ from research_kit.scripts import ledger_inputs as inputs
 from research_kit.scripts import ledger_model as model
 from research_kit.scripts import ledger_store as store
 
-# one record per session and teammate, appended by the hooks (hook.py SESSIONS_REL);
-# never in git: its folder holds its own .gitignore (`*`), its paths name the home
-# folder (D-539)
+# one record per session and teammate, appended by the hooks (hook_session.py
+# SESSIONS_REL); never in git: its folder holds its own .gitignore (`*`), its paths name
+# the home folder (D-539)
 SESSIONS_REL: str = "pm/sessions/records.jsonl"
 BIG_TRANSCRIPT: int = 100_000_000  # bytes: the close guide's size check (push limit)
 
@@ -31,8 +31,8 @@ BIG_TRANSCRIPT: int = 100_000_000  # bytes: the close guide's size check (push l
 
 def session_records(repo: Path) -> list[dict[str, object]]:
     """The records of pm/sessions/records.jsonl (the hooks append one per session and
-    teammate at its start, hook.py `_note_session`), in file order; [] for no file. A
-    line that is no JSON object is skipped."""
+    teammate at its start, hook_session.py `_note_session`), in file order; [] for no
+    file. A line that is no JSON object is skipped."""
     try:
         raw: bytes = (repo / SESSIONS_REL).read_bytes()
     except FileNotFoundError:

@@ -5,7 +5,7 @@ lines between `<!-- rk:for <harness>[ <harness>...] -->` and `<!-- /rk:for -->`,
 marker alone on a line at column 0, no nesting; text outside a part prints for every
 harness, a marker line never prints. `{{ASK}}` ... `{{WAIT}}` become the harness's verb
 form (its capability file, caps.py), `{{PATH:<name>}}` the absolute path of a script
-the package ships (hook.shipped, the path the delete refusal names too). The topic
+the package ships (base.shipped, the path the delete refusal names too). The topic
 `harness` has no file: it is the verb table of the capability files.
 """
 
@@ -19,7 +19,8 @@ from collections.abc import Callable, Collection
 from pathlib import Path
 from typing import cast
 
-from research_kit.scripts import caps, ledger
+from research_kit.scripts import caps
+from research_kit.scripts import ledger_rules as rules
 
 GUIDES: Path = Path(__file__).resolve().parents[1] / "guides"
 LIMIT: int = 20_000  # bytes per topic and harness (m9: Claude Code cuts at 30,000)
@@ -41,9 +42,10 @@ def topics() -> list[str]:
 def _slot(name: str, verbs: dict[str, dict[str, str]]) -> str:
     if not name.startswith("PATH:"):
         return verbs[name]["form"]
-    from research_kit.scripts import hook  # here: a large file for one topic
+    # here: a large file for one topic
+    from research_kit.scripts import hook_base as base
 
-    path: str = hook.shipped(name[5:])
+    path: str = base.shipped(name[5:])
     if not Path(path).is_file():
         raise ValueError(f"{{{{{name}}}}}: the package ships no {name[5:]}")
     return shlex.quote(path)  # quoted as the delete refusal quotes it
@@ -87,10 +89,10 @@ def select(
 
 
 def select_setup(text: str, values: dict[str, str]) -> str:
-    """`text` with the `rk:when` parts of a repo with these `ledger.core_values`: a
+    """`text` with the `rk:when` parts of a repo with these `rules.core_values`: a
     part stays when, on each axis it names, the repo's value is among the names; a
     value rk does not know ("") keeps every part of its axis."""
-    axes: dict[str, tuple[str, ...]] = ledger.CORE_AXES
+    axes: dict[str, tuple[str, ...]] = rules.CORE_AXES
 
     def keep(names: list[str]) -> bool:
         return all(

@@ -43,6 +43,7 @@ def load(name: str, file: str) -> ModuleType:
 
 
 story: ModuleType = load("story", "story.py")
+ledger_git: ModuleType = load("ledger_git", "ledger_git.py")
 os.environ.pop("CLAUDE_CODE_SESSION_ID", None)  # hermetic: no claims
 os.environ.pop("RK_SESSION_ID", None)  # read first by the core (arch1-r6 I6)
 os.environ.pop("CODEX_THREAD_ID", None)  # a Codex shell sets it; read by the core
@@ -52,7 +53,7 @@ os.environ.pop("RK_VIBE_PID", None)
 # rk keeps the lines it wrote in its cache folder: never the real ~/.cache
 _CACHE: tempfile.TemporaryDirectory[str] = tempfile.TemporaryDirectory()
 os.environ["XDG_CACHE_HOME"] = _CACHE.name
-for _var in load("ledger", "ledger.py").GIT_LOCAL_ENV:  # run inside a git hook
+for _var in ledger_git.GIT_LOCAL_ENV:  # run inside a git hook
     os.environ.pop(_var, None)
 os.environ["GIT_CONFIG_GLOBAL"] = os.devnull  # no git setting of this computer
 os.environ["GIT_CONFIG_NOSYSTEM"] = "1"
@@ -2849,9 +2850,7 @@ def test_trace_commit() -> None:
 
 def test_story_runs_no_git() -> None:
     """The page and the text load without git; a thread asks it."""
-    ledger: ModuleType = load("ledger", "ledger.py")
-    ledger_git: ModuleType = load("ledger_git", "ledger_git.py")
-    real: Callable[..., Any] = ledger._git_run
+    real: Callable[..., Any] = ledger_git._git_run
     asked: list[object] = []
 
     def spy(*a: Any, **kw: Any) -> Any:
@@ -2862,7 +2861,7 @@ def test_story_runs_no_git() -> None:
         every_part(repo, rk)
         git(repo, "init", "-q", "-b", "main")
         out: io.StringIO = io.StringIO()
-        ledger._git_run = ledger_git._git_run = spy
+        ledger_git._git_run = spy
         try:
             with contextlib.redirect_stdout(out):
                 for form in ("text", "json", "html"):
@@ -2871,7 +2870,7 @@ def test_story_runs_no_git() -> None:
                 assert story.main(["--repo", str(repo), "--stage", "S-1"]) == 0
             assert asked, "control: the thread asks git"
         finally:
-            ledger._git_run = ledger_git._git_run = real
+            ledger_git._git_run = real
 
 
 def test_build_while_another_session_logs() -> None:

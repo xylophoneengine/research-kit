@@ -46,7 +46,7 @@ def _load_rk() -> ModuleType:
 rkmod: ModuleType = _load_rk()
 guide: ModuleType = importlib.import_module("research_kit.scripts.guide")
 caps: ModuleType = importlib.import_module("research_kit.scripts.caps")
-hook: ModuleType = importlib.import_module("research_kit.scripts.hook")
+base: ModuleType = importlib.import_module("research_kit.scripts.hook_base")
 # the W9 denylist scan, one copy (spec W9, N4)
 plain: ModuleType = importlib.import_module("research_kit.scripts.plainshell")
 stand: ModuleType = importlib.import_module("research_kit.scripts.test_stand_in")
@@ -135,7 +135,7 @@ def test_render_selects_parts_and_fills_placeholders() -> None:
         assert f"both {f['WAIT']['form']}\n" in out and out.endswith("tail\n"), out
         assert "rk:for" not in out, out
     path: str = guide.render("x {{PATH:waste.sh}}\n", "none")
-    assert path == f"x {shlex.quote(hook.shipped('waste.sh'))}\n", path
+    assert path == f"x {shlex.quote(base.shipped('waste.sh'))}\n", path
 
 
 def test_render_refuses_a_broken_text() -> None:
@@ -199,21 +199,21 @@ def test_cli_broken_install_is_one_line() -> None:
     def broken(harness: str) -> dict[str, object]:
         raise ValueError(f"adapters/{harness}.json: Expecting property name")
 
-    shipped: Callable[[str], str] = hook.shipped
+    shipped: Callable[[str], str] = base.shipped
     load: Callable[[str], dict[str, object]] = caps.load
     try:
-        hook.shipped = lost
+        base.shipped = lost
         rc, out, err = run(["waste", "--for", "none"])
         assert rc == 1 and not out, (rc, out)
         want: str = "rk guide: {{PATH:waste.sh}}: the package ships no waste.sh\n"
         assert err == want, err
-        hook.shipped = shipped
+        base.shipped = shipped
         caps.load = broken
         rc, out, err = run(["team", "--for", "none"])
         assert rc == 1 and not out, (rc, out)
         assert err == "rk guide: adapters/none.json: Expecting property name\n", err
     finally:
-        hook.shipped = shipped
+        base.shipped = shipped
         caps.load = load
 
 
@@ -596,7 +596,7 @@ def test_team_guides_name_no_model() -> None:
 
 
 def test_deny_text_and_guide_name_one_waste_path() -> None:
-    path: str = hook.shipped("waste.sh")
+    path: str = base.shipped("waste.sh")
     assert Path(path).is_file() and path == str(PKG.joinpath("tools", "waste.sh")), path
     named: str = f"bash {shlex.quote(path)} <who>"
     data: str = json.dumps({"tool_name": "Bash", "tool_input": {"command": "rm x"}})
@@ -608,8 +608,8 @@ def test_deny_text_and_guide_name_one_waste_path() -> None:
         _, text, _ = rk(["guide", "waste", "--for", h])
         assert named in text, (h, text[:400])
         _, text, _ = rk(["guide", "zotero", "--for", h])
-        assert f"python3 -I {shlex.quote(hook.shipped('preflight.py'))}" in text, h
-    assert Path(hook.shipped("preflight.py")).is_file()
+        assert f"python3 -I {shlex.quote(base.shipped('preflight.py'))}" in text, h
+    assert Path(base.shipped("preflight.py")).is_file()
 
 
 def test_shipped_scripts_are_named_package_data() -> None:

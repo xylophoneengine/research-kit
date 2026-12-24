@@ -55,6 +55,11 @@ def _load_opencode() -> ModuleType:
 oc: ModuleType = _load_opencode()
 cx: ModuleType = oc.cx
 hook_mod: ModuleType = cx.hook_mod
+base: ModuleType = importlib.import_module("research_kit.scripts.hook_base")
+delete: ModuleType = importlib.import_module("research_kit.scripts.hook_delete")
+hook_session: ModuleType = importlib.import_module("research_kit.scripts.hook_session")
+team: ModuleType = importlib.import_module("research_kit.scripts.hook_team")
+vibe: ModuleType = importlib.import_module("research_kit.scripts.hook_vibe")
 LAUNCHER: Path = cx.PLUGIN / "hooks" / "rk-hook.sh"
 NO_PARENTS: str = "rk finds Vibe's process with ps, which Windows has not"
 IDS: dict[str, str] = {
@@ -246,7 +251,7 @@ def test_fixture_is_neutral_and_complete() -> None:
             "session_id"].startswith("child-"), name
         if r["event"] == "pre-tool":
             tools.add(s["tool_name"])
-    assert set(hook_mod.VIBE_TOOLS) <= tools, set(hook_mod.VIBE_TOOLS) - tools
+    assert set(vibe.VIBE_TOOLS) <= tools, set(vibe.VIBE_TOOLS) - tools
     assert set(WANT) == {n for n, r in FIXTURES.items() if r["event"] == "pre-tool"}
 
 
@@ -277,7 +282,7 @@ def test_guards_match_claude_code() -> None:  # anti-goal: no second copy of a r
         ("the write_file or edit tool", "the Write tool"),
         ("the fix is by hand, outside the agent, so ask the user.",
          "the fix is by hand outside Claude, so ask the user."),
-        (" " + hook_mod.VIBE_ASK, ""),
+        (" " + base.VIBE_ASK, ""),
     )
     v: Path = cx.ledger_repo()
     c: Path = cx.ledger_repo()
@@ -310,28 +315,28 @@ def test_guards_match_claude_code() -> None:  # anti-goal: no second copy of a r
             assert got == cx.reason(ctl), (tool, inp, got)
     # a commit that names no task passes; Vibe has no place for Claude Code's hint
     commit: dict[str, Any] = {"command": "git commit -m x"}
-    assert hook_mod.COMMIT_HINT in oc.cc(oc.cc_tool(c, "Bash", commit))
+    assert delete.COMMIT_HINT in oc.cc(oc.cc_tool(c, "Bash", commit))
     assert vb("pre-tool", call(v, "file_system.bash", commit)) == {}
 
 
 def test_asks_are_denied_with_the_vibe_line() -> None:
-    assert hook_mod.VIBE_ASK == (
+    assert base.VIBE_ASK == (
         "Vibe hooks cannot ask: the user runs this line in their own terminal.")
     r: Path = cx.ledger_repo()
     for cmd in ("git worktree remove x", "git branch -d x", "git reset --hard",
                 "rk teardown T-1 --run", oc.UNREAD):
         got: str = why(sh(r, cmd))
-        assert got.endswith(" " + hook_mod.VIBE_ASK), (cmd[:60], got[-300:])
+        assert got.endswith(" " + base.VIBE_ASK), (cmd[:60], got[-300:])
         assert "approve it" not in got, got[-300:]
-    waste: str = f'bash {shlex.quote(hook_mod.shipped("waste.sh"))} lead "old" a.txt'
+    waste: str = f'bash {shlex.quote(base.shipped("waste.sh"))} lead "old" a.txt'
     assert why(sh(r, waste)) == ""  # D-460: the lead asked first
-    assert why(sh(r, waste, child=True)).startswith(hook_mod.TO_WASTE)
+    assert why(sh(r, waste, child=True)).startswith(delete.TO_WASTE)
     changed: Path = cx.changed_repo()  # DB-260; K3: process.start's cwd is the folder
     line: dict[str, Any] = {"command": "git checkout a.txt"}  # a path only there
     assert why(call(cx.NOLEDGER, "process.start", line)) == ""
     assert why(call(cx.NOLEDGER, "process.start", {**line, "cwd": f" {changed} "})) == (
         "overwrites the uncommitted changes in a.txt for good; keeps the commits. "
-        + hook_mod.VIBE_ASK)
+        + base.VIBE_ASK)
 
 
 def test_forked_lead_is_the_lead() -> None:  # Review Focus 2
@@ -352,7 +357,7 @@ def test_child_rules() -> None:
     r: Path = cx.ledger_repo()
     cache: Path = new_cache()
     d: dict[str, Any] = sh(r, "touch notes.txt", child=True)
-    assert why(d, XDG_CACHE_HOME=str(cache)) == hook_mod._team_text(
+    assert why(d, XDG_CACHE_HOME=str(cache)) == team._team_text(
         "`touch notes.txt` (a write outside the temp folder)"
     )
     assert recorded(cache) == {"session": d["parent_session_id"]}
@@ -361,7 +366,7 @@ def test_child_rules() -> None:
     out: dict[str, Any] = call(r, "process.start", {"command": "git status",
                                                     "cwd": away}, child=True)
     # the folder of the line counts
-    assert why(out) == hook_mod._team_text("`git status`")
+    assert why(out) == team._team_text("`git status`")
     assert why(sh(cx.NOLEDGER, "touch notes.txt", child=True)) == ""
     assert why(spawn(r, "T-999", child=True)) == ""  # only the lead hands out work
     assert "gets no prompt" in why(sh(r, "git worktree remove x", child=True))
@@ -421,7 +426,7 @@ def test_process_write() -> None:
     r: Path = cx.ledger_repo()
     ctrl: dict[str, Any] = {"processId": "p", "control": ["ctrl_c"]}
     for b64 in (False, True):
-        assert why(typed(r, "y\n", b64, child=True)) == hook_mod.VIBE_TYPED
+        assert why(typed(r, "y\n", b64, child=True)) == vibe.VIBE_TYPED
         for text in ("y\n", "it's done\n", "\x03", "git status\n", "echo é\n",
                      "print('a')\n", "\x1b[A", "\x1bOA"):  # the last two: arrow up
             assert why(typed(r, text, b64)) == "", (text, b64)
@@ -433,26 +438,26 @@ def test_process_write() -> None:
                      "\x1b[200~rm -rf x\x1b[201~", "\x1b[;rm x"):
             for where in (r, cx.NOLEDGER):
                 assert why(typed(where, text, b64)).startswith(
-                    hook_mod.TO_WASTE), (text, b64)
+                    delete.TO_WASTE), (text, b64)
         # an open quote makes the text unreadable: then a delete word alone decides,
         # also in a harmless sentence (the cost); without one it passes
         for text in ("rm -rf x; echo it's\n", "it's done\nrm -rf x\n", "it's clean\n"):
             for where in (r, cx.NOLEDGER):
                 assert why(typed(where, text, b64)).startswith(
-                    hook_mod.TO_WASTE), (text, b64)
+                    delete.TO_WASTE), (text, b64)
         for text in ("it's done", "don't", "y"):
             assert why(typed(r, text, b64)) == "", (text, b64)
         assert "written only by the ledger tool" in why(
             typed(r, "echo x > pm/ledger.jsonl\n", b64))
         assert why(typed(cx.NOLEDGER, "echo x > pm/ledger.jsonl\n", b64)) == ""
-        assert why(typed(r, "git reset --hard\n", b64)).endswith(hook_mod.VIBE_ASK)
+        assert why(typed(r, "git reset --hard\n", b64)).endswith(base.VIBE_ASK)
     for child in (False, True):
         assert why(call(r, "process.write", ctrl, child)) == "", child
     for bad in ("%%%", "cm0", "/w=="):  # no base64, cut off, no UTF-8 (0xff)
         for child in (False, True):
             got: str = why(call(cx.NOLEDGER, "process.write", {
                 "processId": "p", "bytesBase64": bad}, child))
-            assert got == hook_mod.VIBE_BYTES, (bad, got)
+            assert got == vibe.VIBE_BYTES, (bad, got)
 
 
 def test_a_question_waits_for_a_search() -> None:  # D-640
@@ -546,8 +551,8 @@ def test_start_output() -> None:
     assert "the plugin is 0.0.1 but rk is" in context(out), out
     assert out["system_message"].startswith("research-kit 0.0.1: "), out
     out = vb("start", rec("start", r), RK_BIN=str(cx.TMP / "gone"), HOME=str(cx.TMP))
-    assert out["system_message"] == hook_mod.INSTALL, out  # not "loaded"
-    assert hook_mod.INSTALL in context(out), out
+    assert out["system_message"] == base.INSTALL, out  # not "loaded"
+    assert base.INSTALL in context(out), out
 
 
 def test_prompt_after_compaction() -> None:  # W5, D-511
@@ -720,7 +725,7 @@ def test_inherited_env_changes_nothing() -> None:  # Review Focus 1
     assert why(call(r, "file_system.edit", ledger), CLAUDE_PROJECT_DIR=str(bare))
     # an inherited id is not this session: not in the start block, and not for an
     # input that names no session
-    stale: dict[str, str] = dict.fromkeys(hook_mod.SID_CHAIN, "stale-parent")
+    stale: dict[str, str] = dict.fromkeys(base.SID_CHAIN, "stale-parent")
     p: subprocess.CompletedProcess[str] = cx.run_rk(
         ["stage-claim", "S-1"], r, RK_SESSION_ID="stale-parent")
     assert p.returncode == 0, p.stderr
@@ -750,7 +755,7 @@ def test_odd_input_is_silent() -> None:  # Review Focus 4
             p: subprocess.CompletedProcess[str] = run([event, "vibe"], text)
             assert (p.returncode, p.stdout, p.stderr) == (0, "", ""), (event, text, p)
     other: tuple[Any, ...] = ("vibe.todo", "Bash", "Edit", "shell", "", None, 7)
-    for tool in (*hook_mod.VIBE_TOOLS, *other):
+    for tool in (*vibe.VIBE_TOOLS, *other):
         for inp in (None, "rm x", [], {}, {"command": 1, "text": 2, "file_path": 3}):
             d: dict[str, Any] = {**rec("bash", r), "tool_name": tool, "tool_input": inp}
             assert vb("pre-tool", d) == {}, (tool, inp)
@@ -775,14 +780,14 @@ def test_bad_calls_exit_2() -> None:  # K2
 
 def test_texts_name_no_other_tool() -> None:
     with oc.env(RK_HARNESS="vibe", RK_BIN=str(cx.RK_BIN)):
-        for text in (*(hook_mod._guarded_text(k, "rk") for k in (
-                "ledger", "notes", "record")), hook_mod._slow_rk(),
-                hook_mod._team_text("`;` after `rk`"),
-                hook_mod.VIBE_TYPED, hook_mod.VIBE_BYTES):
+        for text in (*(base._guarded_text(k, "rk") for k in (
+                "ledger", "notes", "record")), base._slow_rk(),
+                team._team_text("`;` after `rk`"),
+                vibe.VIBE_TYPED, vibe.VIBE_BYTES):
             sweep(text)
         buf: io.StringIO = io.StringIO()
         with contextlib.redirect_stdout(buf):
-            hook_mod._rk_lines(str(cx.TMP / "nowhere" / "rk"))
+            hook_session._rk_lines(str(cx.TMP / "nowhere" / "rk"))
         sweep(buf.getvalue())
         assert 'start each shell call that uses "rk"' in buf.getvalue()
     sweep(VIBE_VERBS)  # Vibe's own words pass the sweep
@@ -801,7 +806,7 @@ def test_launcher_without_rk_refuses_edits_and_shell_lines() -> None:  # D-537
     read tool pass; the start notice leads with the install line."""
     r: Path = cx.ledger_repo()
     none: dict[str, str] = {"RK_BIN": "", "HOME": str(cx.TMP / "nohome")}
-    head, _, tail = hook_mod.INSTALL.partition(" Until then")
+    head, _, tail = base.INSTALL.partition(" Until then")
     for d in (sh(r, "rm x"), typed(r, "rm x\n"), sh(r, "git worktree remove x"),
               call(r, "file_system.edit", {"file_path": "README.md"})):
         # D-555: the install line, then the way to turn the plugin off, then rk's tail

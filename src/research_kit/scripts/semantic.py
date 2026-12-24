@@ -31,7 +31,8 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any, NamedTuple
 
-from research_kit.scripts import ledger
+from research_kit.scripts import ledger_model as model
+from research_kit.scripts import ledger_rules as rules
 
 COMMANDS: tuple[str, ...] = ("on", "off", "status")
 KEY: str = "semantic"  # the key in pm/config.json
@@ -331,9 +332,9 @@ def _runtime() -> str:
     return ", ".join(f"{p} {_version(p) or 'unknown'}" for p in PACKAGES)
 
 
-def _own_config(repo: Path, led: ModuleType, off: bool) -> dict[str, object]:
+def _own_config(repo: Path, off: bool) -> dict[str, object]:
     """The object of the repo's own pm/config.json, as the file has it ({} when
-    there is none): no default added, no main checkout's file (ledger.read_config
+    there is none): no default added, no main checkout's file (rules.read_config
     does both). A linked worktree without its own file is refused, one line naming
     the main checkout, whose file `rk` reads there; `off` passes when the key is
     not on anyway. SemanticError: the file cannot be used."""
@@ -341,11 +342,11 @@ def _own_config(repo: Path, led: ModuleType, off: bool) -> dict[str, object]:
     try:
         raw: bytes = path.read_bytes()
     except FileNotFoundError:
-        main: Path = led._main_checkout(repo)
+        main: Path = model._main_checkout(repo)
         theirs: Path = main / "pm" / "config.json"
         if main == repo or not theirs.exists():
             return {}
-        if off and KEY not in led.read_config(repo):
+        if off and KEY not in rules.read_config(repo):
             return {}
         raise SemanticError(
             f"pm/config.json: this worktree has none and reads {theirs}: "
@@ -362,11 +363,11 @@ def _own_config(repo: Path, led: ModuleType, off: bool) -> dict[str, object]:
     return obj
 
 
-def _write_key(repo: Path, led: ModuleType, setup: str | None) -> bool:
+def _write_key(repo: Path, setup: str | None) -> bool:
     """The repo's own pm/config.json with `semantic` set (or removed), every other
     key kept and none added; False when there was nothing to change.
     ponytail: no lock, two simultaneous `rk semantic` calls may lose one write."""
-    cfg: dict[str, object] = _own_config(repo, led, setup is None)
+    cfg: dict[str, object] = _own_config(repo, setup is None)
     if setup is None:
         if KEY not in cfg:
             return False
@@ -376,7 +377,7 @@ def _write_key(repo: Path, led: ModuleType, setup: str | None) -> bool:
     else:
         cfg[KEY] = setup
     text: str = json.dumps(cfg, indent=2, ensure_ascii=False) + "\n"
-    led.write_utf8(repo / "pm" / "config.json", text)
+    model.write_utf8(repo / "pm" / "config.json", text)
     return True
 
 
@@ -434,14 +435,14 @@ def _embed_all(repo: Path, folder: Path) -> int:
     return 0
 
 
-def _on(repo: Path, led: ModuleType) -> int:
+def _on(repo: Path) -> int:
     if not all(_have(p) for p in PACKAGES):
         print(NOT_INSTALLED)
         return 1
     try:  # a config that cannot take the key is told before 25 MB are fetched
-        led.read_config(repo)
-        _own_config(repo, led, False)
-    except (led.LedgerError, SemanticError) as e:
+        rules.read_config(repo)
+        _own_config(repo, False)
+    except (model.LedgerError, SemanticError) as e:
         print(e)
         return 1
     folder: Path = model_dir(DEFAULT)
@@ -457,7 +458,7 @@ def _on(repo: Path, led: ModuleType) -> int:
         return 1
     print(f"model: {folder} ok")
     try:
-        _write_key(repo, led, DEFAULT)
+        _write_key(repo, DEFAULT)
     except SemanticError as e:
         print(e)
         return 1
@@ -465,10 +466,10 @@ def _on(repo: Path, led: ModuleType) -> int:
     return _embed_all(repo, folder)
 
 
-def _off(repo: Path, led: ModuleType) -> int:
+def _off(repo: Path) -> int:
     try:
-        changed: bool = _write_key(repo, led, None)
-    except (led.LedgerError, SemanticError) as e:
+        changed: bool = _write_key(repo, None)
+    except (model.LedgerError, SemanticError) as e:
         print(e)
         return 1
     print("semantic: off" + ("" if changed else " (it was not on)"))
@@ -512,12 +513,12 @@ def _load_problem(folder: Path) -> str:
     return ""
 
 
-def _status(repo: Path | None, led: ModuleType) -> int:
+def _status(repo: Path | None) -> int:
     key: object = None
     if repo is not None:
         try:
-            key = led.read_config(repo).get(KEY)
-        except led.LedgerError as e:
+            key = rules.read_config(repo).get(KEY)
+        except model.LedgerError as e:
             print(e)
             return 1
     on: bool = isinstance(key, str)
@@ -559,21 +560,21 @@ def main(argv: list[str]) -> int:
     repo: Path | None
     try:
         repo = (
-            ledger.find_repo(a.repo, explicit=True) if a.repo
-            else ledger.find_repo(Path.cwd())
+            model.find_repo(a.repo, explicit=True) if a.repo
+            else model.find_repo(Path.cwd())
         )
-    except ledger.LedgerError as e:
+    except model.LedgerError as e:
         if a.action != "status":  # status outside a repo: what the machine has
             print(e)
             return 1
         repo = None
     if a.action == "on":
         assert repo is not None
-        return _on(repo, ledger)
+        return _on(repo)
     if a.action == "off":
         assert repo is not None
-        return _off(repo, ledger)
-    return _status(repo, ledger)
+        return _off(repo)
+    return _status(repo)
 
 
 if __name__ == "__main__":

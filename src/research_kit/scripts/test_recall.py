@@ -38,6 +38,9 @@ rk: ModuleType = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(rk)
 ledger: ModuleType = rk.ledger
 ledger_record: ModuleType = importlib.import_module("research_kit.scripts.ledger_record")
+store: ModuleType = importlib.import_module("research_kit.scripts.ledger_store")
+hook_base: ModuleType = importlib.import_module("research_kit.scripts.hook_base")
+hook_session: ModuleType = importlib.import_module("research_kit.scripts.hook_session")
 recall: ModuleType = importlib.import_module("research_kit.scripts.recall")
 rkindex: ModuleType = importlib.import_module("research_kit.scripts.rkindex")
 stand: ModuleType = importlib.import_module("research_kit.scripts.test_stand_in")
@@ -326,7 +329,7 @@ def test_pin_is_a_set_event_with_a_boolean() -> None:  # contract 1
         assert ev["f"] == {"pin": False, "note": "no longer standing"}, ev
         assert ev["who"] == "exp1", ev
         assert all(e["ev"] in ("add", "set") for e in events(repo))
-        assert ledger.load(repo)["D-1"].extra["pin"] is False
+        assert store.load(repo)["D-1"].extra["pin"] is False
 
 
 def test_pin_note_is_appended_like_set_note() -> None:
@@ -334,7 +337,7 @@ def test_pin_note_is_appended_like_set_note() -> None:
         led(repo, "add", "decision", "first rule", "--owner", "user",
             "--note", "the first line", "--desc", "D.")
         ok(repo, "pin", "D-1", "--note", "standing for every session")
-        assert ledger.load(repo)["D-1"].note == (
+        assert store.load(repo)["D-1"].note == (
             "the first line\nstanding for every session"
         )
         code, out = rc(repo, "pin", "D-1", "--note", "  ")
@@ -987,7 +990,7 @@ def test_find_blends_only_when_every_entry_has_a_vector() -> None:  # D-349, F1
     with repo_dir() as repo:
         seeded(repo)
         _many(repo, 70)
-        n: int = len(ledger.load(repo))
+        n: int = len(store.load(repo))
         assert n - 64 > 0, n
         q: tuple[str, ...] = ("numbered", "ruling", "topic", "event")
         said: list[str] = ok(repo, "find", *q, "--explain").splitlines()
@@ -1186,7 +1189,7 @@ def test_a_file_typed_in_a_subfolder_is_found() -> None:
 def test_index_status_rebuild_path() -> None:
     with repo_dir() as repo:
         seeded(repo)
-        n: int = len(ledger.load(repo))
+        n: int = len(store.load(repo))
         m: int = len(events(repo))
         got: str = ok(repo, "index", "rebuild")
         assert re.fullmatch(
@@ -1669,13 +1672,16 @@ def test_the_post_block_stays_under_its_ceiling_after_the_refill() -> None:  # D
 
 
 def test_the_hook_wait_is_capped_well_under_the_hook_timeout() -> None:  # DB-155
-    for hook in (_hook(), _session()):  # the hook waits for rk, rk for recall
+    session: ModuleType = _session()
+    for waits, usual in (  # the hook waits for rk, rk for recall
+        (hook_session, hook_base.RECALL_WAIT), (session, session.RECALL_WAIT),
+    ):
         for given, want in (
             ("1e9", 12.0), ("13", 12.0), ("12", 12.0), ("2.5", 2.5),
-            ("nan", hook.RECALL_WAIT), ("0", hook.RECALL_WAIT), ("", hook.RECALL_WAIT),
+            ("nan", usual), ("0", usual), ("", usual),
         ):
             with env(RK_RECALL_WAIT=given):
-                assert hook._wait() == want, (given, hook._wait())
+                assert waits._wait() == want, (given, waits._wait())
 
 
 def test_session_id_lookup() -> None:  # arch1-r6 R12, I6: one lookup in the core
@@ -1711,17 +1717,6 @@ def test_rk_focus_without_a_session_id_says_so() -> None:  # DB-130
         got: subprocess.CompletedProcess[str] = cli(repo, "focus", "--sid", S2)
         assert "claimed by this session" not in got.stdout, got.stdout
         assert "(claimed by bbbbbbbb)" in got.stdout, got.stdout
-
-
-def _hook() -> ModuleType:
-    """hook.py beside this file (the hooks' implementation), loaded by path; its
-    recall calls go to the `recall` module of this test."""
-    path: Path = Path(__file__).resolve().parent / "hook.py"
-    spec: ModuleSpec | None = importlib.util.spec_from_file_location("rk_hook_t", path)
-    assert spec is not None and spec.loader is not None
-    mod: ModuleType = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
 
 
 def _session() -> ModuleType:
@@ -1990,7 +1985,7 @@ def port(repo: Path) -> dict[str, str]:
     for i in range(26):
         add(f"plain ballast item {i}")
     ok(repo, "pin", *(ids[k] for k in ("crew", "test", "label", "crate")))
-    assert len(ledger.load(repo)) == 60
+    assert len(store.load(repo)) == 60
     return ids
 
 
@@ -2071,7 +2066,7 @@ def test_small_ledger() -> None:  # T-509
             led(repo, "add", "task", task, "--note", "n", "--desc", "T.")
         for i in range(6):
             decide(repo, f"harbour crew writes weekly report {i}", sid="")
-        assert len(ledger.load(repo)) == 10
+        assert len(store.load(repo)) == 10
         got: str = recall.pointers(repo, S1, "harbour lanterns in red")
         assert ids_of(got.splitlines()) == ["D-1"], got
         for text in ("the harbour crew writes", "what does the crew report weekly"):
@@ -2150,7 +2145,7 @@ def test_a_kit_skill_is_a_command_in_every_tool() -> None:  # incident I-1
 
 def test_the_kit_commands_are_the_plugins_skills() -> None:
     """The pattern is a copy in two files, and knows each skill the plugin ships."""
-    assert recall.KIT_CALL.pattern == _hook().KIT_CALL.pattern
+    assert recall.KIT_CALL.pattern == hook_session.KIT_CALL.pattern
     plugin: Path = Path(__file__).resolve().parents[3] / "adapters" / "plugin"
     names: set[str] = {p.parent.name for p in plugin.glob("skills/*/SKILL.md")}
     names |= {p.stem for p in plugin.glob("commands/*.md")}

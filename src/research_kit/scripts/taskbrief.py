@@ -19,10 +19,13 @@ import sys
 import time
 from collections.abc import Callable
 from pathlib import Path
-from types import ModuleType
 from typing import Any, TextIO
 
-from research_kit.scripts import caps, guide, ledger
+from research_kit.scripts import caps, guide, ledger, ledger_model
+from research_kit.scripts import ledger_rules as rules
+from research_kit.scripts import ledger_sessions as sessions
+from research_kit.scripts import ledger_stages as stages
+from research_kit.scripts import ledger_store as store
 
 COMMANDS: tuple[str, ...] = ("task-brief",)  # rk.py dispatches it
 TEMPLATE: Path = Path(__file__).resolve().parents[1] / "template" / "task-brief.md"
@@ -109,13 +112,13 @@ def role_of(name: str) -> str:
     return ROLES[m.group(1)]
 
 
-def reports_dir(ledger: ModuleType, repo: Path, state: dict[str, Any], e: Any) -> Path:
+def reports_dir(repo: Path, state: dict[str, Any], e: Any) -> Path:
     """The report folder of task `e`: its stage's notes/team/, else
     pm/logs/team/<date>-<token>/ (`rk guide brief`, Report folders)."""
     stage: Any = state.get(e.stage) if e.stage else None
     if stage is not None:
-        return repo / ledger._stage_dir(stage).rstrip("/") / "notes" / "team"
-    tok: str = ledger.token(state, ledger.session_id())
+        return repo / ledger_model._stage_dir(stage).rstrip("/") / "notes" / "team"
+    tok: str = sessions.token(state, ledger_model.session_id())
     return repo / "pm" / "logs" / "team" / (
         time.strftime("%Y-%m-%d") + (f"-{tok}" if tok else "")
     )
@@ -144,7 +147,7 @@ def pick_round(reports: Path, name: str, given: int | None) -> int:
     return given
 
 
-def _show(ledger: ModuleType, repo: Path, tid: str) -> str:
+def _show(repo: Path, tid: str) -> str:
     """`rk show <tid>`: the task entry and one line per linked decision."""
     out: io.StringIO = io.StringIO()
     with contextlib.redirect_stdout(out):
@@ -157,7 +160,7 @@ def _show(ledger: ModuleType, repo: Path, tid: str) -> str:
 def render(
     template: str, harness: str, setup: dict[str, str], values: dict[str, str]
 ) -> str:
-    """`template` for the repo's `setup` (ledger.core_values, for its rk:when parts,
+    """`template` for the repo's `setup` (rules.core_values, for its rk:when parts,
     and `sandbox`, on or off, for its rk:sandbox parts, D-692) and for `harness`
     (guide.py: its parts, the verb forms), then each [[key]] filled from `values` in
     one pass, so a value is never read as a token. A missing or
@@ -206,8 +209,8 @@ def main(argv: list[str], tier: Tier) -> int:
     p.add_argument("--who", default="lead")
     a: argparse.Namespace = p.parse_args(argv)
     try:
-        return _run(ledger, a, tier)
-    except (Refused, ledger.LedgerError) as e:
+        return _run(a, tier)
+    except (Refused, ledger_model.LedgerError) as e:
         print(f"refused: {e}")
         return 2
     except (ValueError, OSError) as e:  # a broken capability file or template
@@ -215,17 +218,17 @@ def main(argv: list[str], tier: Tier) -> int:
         return 1
 
 
-def _run(ledger: ModuleType, a: argparse.Namespace, tier: Tier) -> int:
+def _run(a: argparse.Namespace, tier: Tier) -> int:
     if a.round is not None and a.round < 1:
         raise Refused("--round starts at 1")
     role: str = role_of(a.to)
-    who: str = ledger._name(a.who, "--who")
+    who: str = ledger_model._name(a.who, "--who")
     repo: Path = (
-        ledger.find_repo(a.repo, explicit=True) if a.repo
-        else ledger.find_repo(Path.cwd())
+        ledger_model.find_repo(a.repo, explicit=True) if a.repo
+        else ledger_model.find_repo(Path.cwd())
     )
-    state: dict[str, Any] = ledger.load(repo)
-    e: Any = state[ledger.resolve(state, a.task)]
+    state: dict[str, Any] = store.load(repo)
+    e: Any = state[ledger_model.resolve(state, a.task)]
     if e.type != "task":
         raise Refused(f"{e.id} is a {e.type}: a brief is for a task")
     if e.status not in WORKING:
@@ -233,17 +236,17 @@ def _run(ledger: ModuleType, a: argparse.Namespace, tier: Tier) -> int:
             f"{e.id} is {e.status}: only an open, staged or running task gets a "
             "brief (rk reopen it first)"
         )
-    ledger._check_stage_startable(state, e)  # a planned or shelved stage: refused
+    stages._check_stage_startable(state, e)  # a planned or shelved stage: refused
     deliverable, scope, check = parse_note(e.note, e.id, e.title)
     extra: str = read_append(a.append) if a.append is not None else ""
-    reports: Path = reports_dir(ledger, repo, state, e)
+    reports: Path = reports_dir(repo, state, e)
     rnd: int = pick_round(reports, a.to, a.round)
     harness: str = caps.detect()
-    setup: dict[str, str] = ledger.core_values(repo)
-    setup["sandbox"] = "off" if ledger.sandbox_off(repo) else "on"
+    setup: dict[str, str] = rules.core_values(repo)
+    setup["sandbox"] = "off" if rules.sandbox_off(repo) else "on"
     text: str = render(TEMPLATE.read_text(encoding="utf-8"), harness, setup, {
         "name": a.to, "role": role, "deliverable": deliverable, "task": e.id,
-        "show": _show(ledger, repo, e.id), "scope": scope, "check": check,
+        "show": _show(repo, e.id), "scope": scope, "check": check,
         "reports": reports.as_posix(), "round": str(rnd),
     })
     if extra:  # T-422: the lead's lines (Team, scratch folder, appends) at the end
@@ -263,7 +266,7 @@ def _run(ledger: ModuleType, a: argparse.Namespace, tier: Tier) -> int:
         if cur.status == "running":
             return []
         started.append(f"started {cur.id}: {cur.title}")
-        return [ledger.make_event(who, "set", cur.id, {"status": "running"})]
+        return [ledger_model.make_event(who, "set", cur.id, {"status": "running"})]
 
     # the file first, the start last: a failed render or write leaves the task as
     # it was (the brief's `rk show` lines show it before the start; brief-check
@@ -275,7 +278,7 @@ def _run(ledger: ModuleType, a: argparse.Namespace, tier: Tier) -> int:
     except BaseException:
         unwrite()
         raise
-    ledger.append(repo, build, undo=unwrite)  # undo: only before the start is in
+    store.append(repo, build, undo=unwrite)  # undo: only before the start is in
     cli, model, effort = tier(repo, role, harness)
     for line in started:
         print(line)

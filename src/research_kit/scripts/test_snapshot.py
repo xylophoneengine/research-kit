@@ -196,11 +196,15 @@ def test_a_spent_budget_is_named_not_the_timeout() -> None:  # DB-229
     assert spec is not None and spec.loader is not None
     hook: ModuleType = importlib.util.module_from_spec(spec)
     sys.modules["hook_t"] = hook
-    spec.loader.exec_module(hook)
+    spec.loader.exec_module(hook)  # it makes the package research_kit known
+    base: ModuleType = importlib.import_module("research_kit.scripts.hook_base")
+    hook_session: ModuleType = importlib.import_module(
+        "research_kit.scripts.hook_session"
+    )
     r: Path = repo("spent")
     slow: Path = wrapper("slow-spent", "exec sleep 30\n")
     note: str = (
-        f"(this hook run's {hook.HOOK_BUDGET:g} s budget ran out before rk answered: "
+        f"(this hook run's {base.HOOK_BUDGET:g} s budget ran out before rk answered: "
         "nothing from rk here)\n"
     )
     old: str | None = os.environ.get("RK_BIN")
@@ -214,21 +218,21 @@ def test_a_spent_budget_is_named_not_the_timeout() -> None:  # DB-229
         os.environ["RK_BIN"] = str(slow)
         # skipped: nothing is left; cut: 9 s are left, under the 10 s per call
         for left, started in ((-1, 0), (9, 1)):
-            hook._START[:] = [time.monotonic() - hook.HOOK_BUDGET + left]
-            hook._HUNG[0] = hook._SPENT[0] = False
+            base._START[:] = [time.monotonic() - base.HOOK_BUDGET + left]
+            base._HUNG[0] = base._SPENT[0] = False
             limits.clear()
             with mock.patch.object(subprocess, "run", hung):
-                got: str = hook._rk_part(["list"], str(r))
+                got: str = hook_session._rk_part(["list"], str(r))
             assert got == note, (left, got)
             assert len(limits) == started and all(x <= left for x in limits), limits
-        hook._START[:] = []  # no budget: the per-call timeout ran out
-        hook._HUNG[0] = hook._SPENT[0] = False
+        base._START[:] = []  # no budget: the per-call timeout ran out
+        base._HUNG[0] = base._SPENT[0] = False
         os.environ["RK_HOOK_TIMEOUT"] = "1"
-        got = hook._rk_part(["list"], str(r))
+        got = hook_session._rk_part(["list"], str(r))
         assert got == "(rk did not answer in 1 s: nothing from rk here)\n", got
     finally:
-        hook._START[:] = []
-        hook._HUNG[0] = hook._SPENT[0] = False
+        base._START[:] = []
+        base._HUNG[0] = base._SPENT[0] = False
         os.environ.pop("RK_HOOK_TIMEOUT", None)
         if old is None:
             os.environ.pop("RK_BIN", None)

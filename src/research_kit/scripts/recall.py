@@ -33,7 +33,10 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from research_kit.scripts import ledger as led
+from research_kit.scripts import ledger_inputs as inputs
+from research_kit.scripts import ledger_model as model
+from research_kit.scripts import ledger_rules as rules
+from research_kit.scripts import ledger_store as store
 from research_kit.scripts import rkindex as ix
 
 COMMANDS: tuple[str, ...] = (
@@ -207,14 +210,15 @@ class Line:
 
 def _repo(a: argparse.Namespace) -> Path:
     found: Path = (
-        led.find_repo(a.repo, explicit=True) if a.repo else led.find_repo(Path.cwd())
+        model.find_repo(a.repo, explicit=True) if a.repo
+        else model.find_repo(Path.cwd())
     )
     return found
 
 
 def _sid(a: argparse.Namespace) -> str:
     given: str | None = getattr(a, "sid", None)
-    return given.strip() if given is not None else led.session_id()
+    return given.strip() if given is not None else model.session_id()
 
 
 def clip(text: str, width: int) -> str:
@@ -483,7 +487,7 @@ def from_here(repo: Path, path: str) -> str:
             or not os.path.exists(here / path)):  # no error for a long name
         return path
     base: Path = next(
-        d for d in (here, *here.parents) if d == top or led._main_checkout(d) == top)
+        d for d in (here, *here.parents) if d == top or model._main_checkout(d) == top)
     rel: str = posixpath.normpath((here.relative_to(base) / path).as_posix())
     return path if rel == ".." or rel.startswith("../") else rel
 
@@ -652,7 +656,7 @@ def focus(
     now: datetime = datetime.now().astimezone()
     stage: str = ix.claimed_stage(con, sid)
     note: str = f"ledger records; {FOCUS_COMPACT}" if compact else "ledger records"
-    tok: str = led.sid_token(sid)  # D-497
+    tok: str = model.sid_token(sid)  # D-497
     head: list[str] = [f"[rk focus] session {tok} ({note})"]
     if stage:
         row: sqlite3.Row | None = con.execute(
@@ -1194,8 +1198,8 @@ def _semantic(
     loaded). rk find and the viewer's search use it (D-668), the hooks never
     do (D-303)."""
     try:
-        setup: object = led.read_config(repo).get("semantic")
-    except led.LedgerError:
+        setup: object = rules.read_config(repo).get("semantic")
+    except model.LedgerError:
         return None, ""
     if not isinstance(setup, str) or not setup:
         return None, ""
@@ -1263,9 +1267,9 @@ def find_data(repo: Path, text: str, limit: int) -> dict[str, object]:
     viewer's /api/find); no type, stage or in-force filter."""
     con: sqlite3.Connection = ix.open_index(repo)
     try:
-        own: bool = bool(led.own_event(repo))
+        own: bool = bool(model.own_event(repo))
         found, backend, _why = _blended(
-            repo, con, text, sid=led.session_id(), events=own, quiet=True
+            repo, con, text, sid=model.session_id(), events=own, quiet=True
         )
         left: int = 0 if own else _events_left_out(con, text)
         return _json_block(found, limit, backend, events=left)
@@ -1318,7 +1322,7 @@ def _cmd_find(a: argparse.Namespace) -> int:
     con: sqlite3.Connection = ix.open_index(repo)
     try:
         text: str = " ".join(a.text)
-        own: bool = bool(led.own_event(repo))
+        own: bool = bool(model.own_event(repo))
         found, backend, why = _blended(
             repo, con, text, (a.type,) if a.type else (), a.in_force,
             a.stage or "", _sid(a), own,
@@ -1414,7 +1418,7 @@ def _cmd_brief(a: argparse.Namespace) -> int:
 
 def _cmd_focus(a: argparse.Namespace) -> int:
     if not _sid(a):  # nobody can be said to claim, run or log anything
-        print(f"rk focus: no session id ({led.SID_NAMES} is not set); "
+        print(f"rk focus: no session id ({model.SID_NAMES} is not set); "
               "give --sid SID", file=sys.stderr)
         return 0
     con: sqlite3.Connection = ix.open_index(_repo(a))
@@ -1477,7 +1481,7 @@ def _cmd_pin(a: argparse.Namespace) -> int:
             f"rk {a.cmd} needs an ID" + (
                 "; rk pin --suggest lists candidates" if a.cmd == "pin" else "")
         )
-    who: str = led._name(a.who, "--who")
+    who: str = model._name(a.who, "--who")
     want: bool = a.cmd == "pin"
     if a.note is not None and not a.note.strip():
         raise RecallError("--note needs text: why it is pinned or unpinned")
@@ -1489,14 +1493,14 @@ def _cmd_pin(a: argparse.Namespace) -> int:
         bad: list[str] = []
         for ref in a.ids:
             try:
-                eid: str = led.resolve(state, ref)
-            except led.LedgerError as e:
+                eid: str = model.resolve(state, ref)
+            except model.LedgerError as e:
                 bad.append(str(e))
                 continue
             if eid not in ids:
                 ids.append(eid)
         if bad:
-            raise led.LedgerError("; ".join(bad) + "; nothing written")
+            raise model.LedgerError("; ".join(bad) + "; nothing written")
         events: list[dict[str, object]] = []
         for eid in ids:
             e: Any = state[eid]
@@ -1505,12 +1509,12 @@ def _cmd_pin(a: argparse.Namespace) -> int:
                 continue
             f: dict[str, object] = {"pin": want}
             if a.note is not None:
-                f["note"] = led._note_plus(e.note, a.note.strip())
-            events.append(led.make_event(who, "set", eid, f))
+                f["note"] = inputs._note_plus(e.note, a.note.strip())
+            events.append(model.make_event(who, "set", eid, f))
             said.append(f"{'pinned' if want else 'unpinned'} {eid}: {e.title}")
         return events
 
-    led.append(repo, build)
+    store.append(repo, build)
     for line in said:
         print(line)
     return 0
@@ -1546,8 +1550,8 @@ def _cmd_index(a: argparse.Namespace) -> int:
             print(INDEX_HELD)
             return 1
         try:
-            setup: object = led.read_config(repo).get("semantic")
-        except led.LedgerError:
+            setup: object = rules.read_config(repo).get("semantic")
+        except model.LedgerError:
             setup = None
         meaning: bool = isinstance(setup, str) and bool(setup)
         if damaged:
@@ -1639,12 +1643,12 @@ def _parser() -> argparse.ArgumentParser:
     b: argparse.ArgumentParser = cmd(
         "brief", "The decisions in force as the session-start hook prints them."
     )
-    b.add_argument("--sid", default=None, help=f"default: {led.SID_NAMES}")
+    b.add_argument("--sid", default=None, help=f"default: {model.SID_NAMES}")
     b.add_argument("--budget", type=int, default=BRIEF_BUDGET, help="characters")
     fo: argparse.ArgumentParser = cmd(
         "focus", "Where a session stands: stage, running, staged, needs you, last."
     )
-    fo.add_argument("--sid", default=None, help=f"default: {led.SID_NAMES}")
+    fo.add_argument("--sid", default=None, help=f"default: {model.SID_NAMES}")
     fo.add_argument("--compact", action="store_true",
                     help="as printed after a compaction")
     for name in ("pin", "unpin"):
@@ -1682,7 +1686,7 @@ def main(argv: list[str]) -> int:
     a: argparse.Namespace = _parser().parse_args(argv)
     try:
         return HANDLERS[a.cmd](a)
-    except (RecallError, led.LedgerError) as e:
+    except (RecallError, model.LedgerError) as e:
         print(f"error: {e}")
         return 1
     except sqlite3.Error as e:  # `rk index` asks the file itself: busy, read-only

@@ -894,7 +894,7 @@ class Gone:  # the entries in name order; a-gone.json vanishes right before it i
 
 
 mod.os.scandir = Gone
-mod._prune_kit_states(Path(sys.argv[2]))
+mod.base._prune_kit_states(Path(sys.argv[2]))
 EOF
 [ -e "$KV/a-gone.json" ] && { echo "FAIL prune-vanish: setup, a-gone.json still there"; fail=1; }
 [ -e "$KV/b-old.json" ] && { echo "FAIL prune-vanish: the scan stopped at the vanished file"; fail=1; }

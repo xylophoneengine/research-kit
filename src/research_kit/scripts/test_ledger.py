@@ -45,10 +45,20 @@ GIT: ModuleType = importlib.import_module("research_kit.scripts.ledger_git")
 CHECKS: ModuleType = importlib.import_module("research_kit.scripts.ledger_checks")
 MEND: ModuleType = importlib.import_module("research_kit.scripts.ledger_mend")
 RECORD: ModuleType = importlib.import_module("research_kit.scripts.ledger_record")
-Entry = L.Entry
+DECISIONS: ModuleType = importlib.import_module("research_kit.scripts.ledger_decisions")
+ENTRIES: ModuleType = importlib.import_module("research_kit.scripts.ledger_entries")
+INPUTS: ModuleType = importlib.import_module("research_kit.scripts.ledger_inputs")
+REFS: ModuleType = importlib.import_module("research_kit.scripts.ledger_refs")
+RULES: ModuleType = importlib.import_module("research_kit.scripts.ledger_rules")
+STAGES: ModuleType = importlib.import_module("research_kit.scripts.ledger_stages")
+STAGE_CLOSE: ModuleType = importlib.import_module(
+    "research_kit.scripts.ledger_stage_close"
+)
+VIEWS: ModuleType = importlib.import_module("research_kit.scripts.ledger_views")
+Entry = MODEL.Entry
 # no session id unless a test sets one (env(...)): claims, the default stage and
 # the session start lines depend on it, and the gate may run inside a session
-os.environ.pop(L.SID_ENV, None)
+os.environ.pop(MODEL.SID_ENV, None)
 os.environ.pop("RK_SESSION_ID", None)
 os.environ.pop("CODEX_THREAD_ID", None)
 os.environ.pop("OPENCODE_SESSION_ID", None)
@@ -67,7 +77,7 @@ def new_repo(root: Path) -> Path:
     """Repo dir with an empty pm/ledger.jsonl and pm/kinds/."""
     repo: Path = root / "repo"
     (repo / "pm" / "kinds").mkdir(parents=True)
-    (repo / L.LEDGER_REL).write_text("")
+    (repo / MODEL.LEDGER_REL).write_text("")
     return repo
 
 
@@ -98,7 +108,7 @@ def lrun(repo: Path, *argv: str) -> tuple[int, str]:
         argv[:1] == ("stage-open",)
         or (argv[:2] == ("add", "stage") and "--open" in argv)
     ):
-        asked: Callable[..., dict[str, object]] = L._opening
+        asked: Callable[..., dict[str, object]] = RECORD._opening
         RECORD._opening = lambda *_: {}
         try:
             return lrun(repo, *argv, "--why", "d")
@@ -126,8 +136,8 @@ def lrun(repo: Path, *argv: str) -> tuple[int, str]:
         if argv[0] == "staged" and len(ids) > 1:  # one --desc cannot go to several
             for i in ids:  # only an entry without one; a bad id: staged refuses it
                 try:
-                    bare: bool = not L.load(repo)[i].desc
-                except (KeyError, L.LedgerError):
+                    bare: bool = not STORE.load(repo)[i].desc
+                except (KeyError, MODEL.LedgerError):
                     bare = False
                 if bare:
                     lrun_raw(repo, "set", i, "--desc", "d")
@@ -145,20 +155,20 @@ def add_bare(
     made: list[str] = []
 
     def build(state: dict[str, Entry]) -> list[dict[str, object]]:
-        eid: str = L.next_id(state, L.BUILTIN_TYPES[typ])
+        eid: str = MODEL.next_id(state, MODEL.BUILTIN_TYPES[typ])
         made.append(eid)
         f: dict[str, object] = {
             "type": typ, "title": title, "status": status, "owner": "lead",
             "stage": stage, "note": note, "links": [], "refs": [],
         }
-        return [L.make_event("lead", "add", eid, f)]
+        return [MODEL.make_event("lead", "add", eid, f)]
 
-    L.append(repo, build)
+    STORE.append(repo, build)
     return made[0]
 
 
 def jl(repo: Path) -> list[dict[str, Any]]:
-    text: str = (repo / L.LEDGER_REL).read_text()
+    text: str = (repo / MODEL.LEDGER_REL).read_text()
     return [json.loads(ln) for ln in text.splitlines() if ln.strip()]
 
 
@@ -176,7 +186,7 @@ def ev_line(
         "type": typ, "title": title, "status": status, "owner": owner,
         "stage": "", "note": "", "links": [], "refs": [],
     }
-    return json.dumps(L.make_event("lead", "add", eid, f)) + "\n"
+    return json.dumps(MODEL.make_event("lead", "add", eid, f)) + "\n"
 
 
 def test_add_and_fold() -> None:
@@ -186,13 +196,13 @@ def test_add_and_fold() -> None:
         assert code == 0 and out == "logged T-1: Write loader (no stage)\n", out
         ev: dict[str, Any] = jl(repo)[0]
         assert list(ev)[:5] == ["ts", "who", "ev", "id", "f"] and ev["ev"] == "add"
-        assert ev["kit"] == L.kit_version() != "unknown", ev
+        assert ev["kit"] == MODEL.kit_version() != "unknown", ev
         assert ev["f"]["status"] == "open" and ev["f"]["owner"] == "lead", ev
         out = lrun(repo, "add", "task", "B", "--note", "n")[1]
         assert out == "logged T-2: B (no stage)\n", out
         out = lrun(repo, "add", "decision", "dE00", "--owner", "user")[1]
         assert out.startswith("logged D-1"), out
-        assert L.load(repo)["D-1"].status == "done"
+        assert STORE.load(repo)["D-1"].status == "done"
         n: int = len(jl(repo))
         code, out = lrun(repo, "add", "decision", "x")
         assert code == 1 and "--owner" in out, out
@@ -219,24 +229,24 @@ def test_unknown_type_fails() -> None:
 def test_duplicate_id_detected() -> None:
     with tempfile.TemporaryDirectory() as d:
         repo: Path = new_repo(Path(d))
-        (repo / L.LEDGER_REL).write_text(
+        (repo / MODEL.LEDGER_REL).write_text(
             ev_line("T-1", "a") + ev_line("T-2", "b") + ev_line("T-1", "c")
         )
-        before: bytes = (repo / L.LEDGER_REL).read_bytes()
+        before: bytes = (repo / MODEL.LEDGER_REL).read_bytes()
         code, out = lrun(repo, "add", "task", "x", "--note", "n")
         assert code == 1 and "duplicate id T-1: lines 1 and 3" in out, out
-        assert (repo / L.LEDGER_REL).read_bytes() == before
+        assert (repo / MODEL.LEDGER_REL).read_bytes() == before
 
 
 def test_bad_line_fails_loudly() -> None:
     for bad in ("{not json", "<<<<<<< HEAD"):
         with tempfile.TemporaryDirectory() as d:
             repo: Path = new_repo(Path(d))
-            (repo / L.LEDGER_REL).write_text(ev_line("T-1", "a") + bad + "\n")
-            before: bytes = (repo / L.LEDGER_REL).read_bytes()
+            (repo / MODEL.LEDGER_REL).write_text(ev_line("T-1", "a") + bad + "\n")
+            before: bytes = (repo / MODEL.LEDGER_REL).read_bytes()
             code, out = lrun(repo, "add", "task", "x", "--note", "n")
             assert code == 1 and "pm/ledger.jsonl:2" in out and "by hand" in out, out
-            assert (repo / L.LEDGER_REL).read_bytes() == before
+            assert (repo / MODEL.LEDGER_REL).read_bytes() == before
 
 
 def test_concurrent_appends() -> None:
@@ -338,9 +348,9 @@ def test_windows_lock_polls_one_byte_past_the_data() -> None:
             code, out = lrun(repo, "add", "task", "on windows", "--note", "n")
         assert code == 0, out
         assert [e["f"]["title"] for e in jl(repo)] == ["on windows"]
-        off: int = L.WIN_LOCK_OFFSET
+        off: int = STORE.WIN_LOCK_OFFSET
         assert calls == [(2, off, 1)] * 3 + [(0, off, 1)], calls
-        assert (repo / L.LEDGER_REL).stat().st_size < off < 2**31
+        assert (repo / MODEL.LEDGER_REL).stat().st_size < off < 2**31
 
 
 def test_windows_lock_error_and_failed_build() -> None:
@@ -356,15 +366,15 @@ def test_windows_lock_error_and_failed_build() -> None:
         assert len(calls) == 1 and jl(repo) == [], calls
 
         def build(_state: dict[str, Any]) -> list[dict[str, object]]:
-            raise L.LedgerError("refused")
+            raise MODEL.LedgerError("refused")
 
         m, calls = fake_msvcrt()
         with as_windows(m):
             try:
-                L.append(repo, build)
-            except L.LedgerError:
+                STORE.append(repo, build)
+            except MODEL.LedgerError:
                 pass
-        off: int = L.WIN_LOCK_OFFSET
+        off: int = STORE.WIN_LOCK_OFFSET
         assert calls == [(2, off, 1), (0, off, 1)], calls
 
 
@@ -412,7 +422,7 @@ def test_windows_replace_retries() -> None:
 
     with tempfile.TemporaryDirectory() as d:
         repo: Path = new_repo(Path(d))
-        status: Path = repo / L.STATUS_REL
+        status: Path = repo / STATUS.STATUS_REL
         tmp: Path = repo / "pm" / "STATUS.md.tmp"
         setattr(os, "replace", held)
         try:
@@ -420,7 +430,7 @@ def test_windows_replace_retries() -> None:
                 assert lrun(repo, "add", "task", "a", "--note", "n")[0] == 0
                 text: str = status.read_text(encoding="utf-8")
                 assert refusals == [0] and "T-1" in text, text
-                refusals[0] = L.WIN_REPLACE_TRIES + 1
+                refusals[0] = MODEL.WIN_REPLACE_TRIES + 1
                 err: io.StringIO = io.StringIO()
                 with contextlib.redirect_stderr(err):
                     code, out = lrun(repo, "add", "task", "b", "--note", "n")
@@ -428,7 +438,7 @@ def test_windows_replace_retries() -> None:
                 assert "STATUS.md is locked" in err.getvalue(), err.getvalue()
                 assert "rk render" in err.getvalue() and not tmp.exists()
                 assert "T-2" not in status.read_text(encoding="utf-8")
-                refusals[0] = L.WIN_REPLACE_TRIES + 1
+                refusals[0] = MODEL.WIN_REPLACE_TRIES + 1
                 assert raises("render")  # nothing written: the error stays
                 assert lrun(repo, "render")[0] == 0  # released: catches up
                 assert "T-2" in status.read_text(encoding="utf-8")
@@ -456,25 +466,25 @@ def test_windows_refs_stored_with_slashes() -> None:
             code, out = lrun(repo, "add", "task", "t", "--note", "n",
                              "--ref", "pm\\notes\\a.md")
             assert code == 0, out
-            assert L.load(repo)["T-1"].refs == ["pm/notes/a.md"]
+            assert STORE.load(repo)["T-1"].refs == ["pm/notes/a.md"]
             code, out = lrun(repo, "reref", "pm\\notes\\a.md", "pm\\b.md")
             assert code == 0, out
-            assert L.load(repo)["T-1"].refs == ["pm/b.md"]
+            assert STORE.load(repo)["T-1"].refs == ["pm/b.md"]
             for bad in ("..\\x.md", "/x.md", "C:x.md", "C:/x.md", "c:\\x.md"):
                 code, out = lrun(repo, "set", "T-1", "--ref", bad)
                 assert code == 1 and "outside the repo" in out, (bad, out)
-            assert L._rel_refs(repo, ["doi:10.1\\x"]) == ["doi:10.1\\x"]
+            assert REFS._rel_refs(repo, ["doi:10.1\\x"]) == ["doi:10.1\\x"]
         if stand.WINDOWS:
             print("left out: a \\ or C: inside a file name (no Windows name holds one)")
         else:
-            assert L._posix_ref("a\\b") == "a\\b" and not L._outside("C:x.md")
-        assert L._outside("../x.md") and not L._outside("pm/../pm/x.md")
+            assert REFS._posix_ref("a\\b") == "a\\b" and not GIT._outside("C:x.md")
+        assert GIT._outside("../x.md") and not GIT._outside("pm/../pm/x.md")
 
 
 def test_no_git_call() -> None:
     """Only doctor, stage-close, close (the unmerged-branch look, --ref files,
     --commit), staged and land (file tracing; DB-78, DB-89) run git, only
-    read-only subcommands, all through ledger._git; every other command never
+    read-only subcommands, all through ledger_git._git; every other command never
     runs git."""
     parts: list[Path] = sorted(RK_PY.parent.glob("ledger*.py"))
     for src in (RK_PY, *parts):
@@ -495,7 +505,7 @@ def test_no_git_call() -> None:
     assert calls and all(doc_start < i < doc_end for i in calls), "git outside doctor"
     run_at: int = text.index("subprocess.run(")
     assert doc_start < run_at < doc_end and text.index("def _git(") < run_at
-    assert L.GIT_READ == {
+    assert GIT.GIT_READ == {
         "status", "diff", "ls-files", "check-ignore", "show", "rev-parse",
         "log", "patch-id",  # T-500: trail.py reads commits
     }  # design D2: rev-parse joins (git_exclude_file)
@@ -561,9 +571,9 @@ def test_no_git_call() -> None:
         # --porcelain -z` only (the fake git has no branch: nothing to remove)
         alllog.write_text("")
         td_calls: list[str] = tool("teardown")
-        assert "worktree" in td_calls and set(td_calls) <= L.GIT_READ | {"worktree"}, (
-            td_calls
-        )
+        assert (
+            "worktree" in td_calls and set(td_calls) <= GIT.GIT_READ | {"worktree"}
+        ), td_calls
         words: list[str] = alllog.read_text().splitlines()
         assert [w for w in words if w.startswith("worktree")] == [
             "worktree list --porcelain -z"
@@ -576,11 +586,11 @@ def test_no_git_call() -> None:
             envlog.write_text("")
             env["GIT_DIR"] = str(Path(d) / "other.git")  # must not reach git
             calls: list[str] = tool(*argv)
-            assert calls and set(calls) <= L.GIT_READ, (argv, calls)
+            assert calls and set(calls) <= GIT.GIT_READ, (argv, calls)
             seen: set[str] = set(envlog.read_text().splitlines())
             assert seen == {"0 nodir"}, seen  # no index write; no inherited GIT_DIR
         try:
-            L._git(repo, ["commit", "-m", "x"])
+            GIT._git(repo, ["commit", "-m", "x"])
         except ValueError:
             pass
         else:
@@ -590,7 +600,7 @@ def test_no_git_call() -> None:
 def test_repo_lookup() -> None:
     with tempfile.TemporaryDirectory() as d:
         repo: Path = new_repo(Path(d))
-        assert L.find_repo(repo / "pm" / "kinds") == repo.resolve()
+        assert MODEL.find_repo(repo / "pm" / "kinds") == repo.resolve()
         bare: Path = Path(d) / "bare"
         bare.mkdir()
         snap: dict[str, bytes | None] = snapshot(bare)
@@ -604,11 +614,11 @@ def test_worktree_main_reads_both_kinds_of_path() -> None:
     for kind, top in ((PurePosixPath, "/r"), (PureWindowsPath, "C:\\r")):
         main: PurePath = kind(top, "repo")
         git_: PurePath = main / ".git"
-        assert L._worktree_main(git_ / "worktrees" / "wt") == main
+        assert MODEL._worktree_main(git_ / "worktrees" / "wt") == main
         for other in (git_, git_ / "worktrees", git_ / "modules" / "sub",
                       git_ / "modules" / "worktrees" / "sub",
                       git_ / "worktrees" / "wt" / "modules" / "sub", kind(top)):
-            assert L._worktree_main(other) is None, other
+            assert MODEL._worktree_main(other) is None, other
 
 
 def test_worktree_uses_main_ledger() -> None:
@@ -618,26 +628,26 @@ def test_worktree_uses_main_ledger() -> None:
         (main / ".git" / "worktrees" / "wt").mkdir(parents=True)
         wt: Path = new_repo(root / "wt")
         (wt / ".git").write_text(f"gitdir: {main}/.git/worktrees/wt\n")
-        assert L.find_repo(wt / "pm" / "kinds") == main
-        assert L.find_repo(wt, explicit=True) == wt  # --repo is taken as given
+        assert MODEL.find_repo(wt / "pm" / "kinds") == main
+        assert MODEL.find_repo(wt, explicit=True) == wt  # --repo is taken as given
         rel: Path = new_repo(root / "rel")  # relative gitdir
         (rel / ".git").write_text("gitdir: ../../repo/.git/worktrees/wt\n")
-        assert L.find_repo(rel) == main
+        assert MODEL.find_repo(rel) == main
         sub: Path = new_repo(root / "sub")  # submodule: .git file, not a worktree
         (sub / ".git").write_text(f"gitdir: {main}/.git/modules/sub\n")
         decoy: Path = main / ".git" / "modules" / "sub" / "pm"  # ledger at the gitdir
         decoy.mkdir(parents=True)
         (decoy / "ledger.jsonl").write_text("")
-        assert L.find_repo(sub) == sub  # pins the /.git/worktrees/ check
+        assert MODEL.find_repo(sub) == sub  # pins the /.git/worktrees/ check
         wsub: Path = new_repo(wt / "wsub")  # submodule inside a worktree
         (main / ".git" / "worktrees" / "wt" / "modules" / "wsub").mkdir(parents=True)
         (wsub / ".git").write_text(f"gitdir: {main}/.git/worktrees/wt/modules/wsub\n")
-        assert L.find_repo(wsub) == wsub
+        assert MODEL.find_repo(wsub) == wsub
         lone: Path = root / "lone"  # main checkout without a ledger
         (lone / ".git" / "worktrees" / "w").mkdir(parents=True)
         w: Path = new_repo(lone / "w")
         (w / ".git").write_text(f"gitdir: {lone}/.git/worktrees/w\n")
-        assert L.find_repo(w) == w
+        assert MODEL.find_repo(w) == w
         r: subprocess.CompletedProcess[str] = subprocess.run(
             [sys.executable, "-I", str(RK_PY), "add", "task", "from wt", "--note", "n",
              "--desc", "d"],
@@ -650,10 +660,10 @@ def test_worktree_uses_main_ledger() -> None:
 def test_unterminated_last_line_kept() -> None:
     with tempfile.TemporaryDirectory() as d:
         repo: Path = new_repo(Path(d))
-        (repo / L.LEDGER_REL).write_text(ev_line("T-1", "a").rstrip("\n"))
+        (repo / MODEL.LEDGER_REL).write_text(ev_line("T-1", "a").rstrip("\n"))
         code, out = lrun(repo, "add", "task", "b", "--note", "n")
         assert code == 0 and out == "logged T-2: b (no stage)\n", out
-        raw: str = (repo / L.LEDGER_REL).read_text()
+        raw: str = (repo / MODEL.LEDGER_REL).read_text()
         assert raw.endswith("\n") and len(raw.splitlines()) == 2, raw
         assert [e["id"] for e in jl(repo)] == ["T-1", "T-2"]
 
@@ -667,7 +677,7 @@ def test_import_fields() -> None:
             "--date", "2025-03-04",
         )
         assert code == 0, out
-        e: Any = L.load(repo)["T-1"]
+        e: Any = STORE.load(repo)["T-1"]
         assert e.status == "done" and e.created == "2025-03-04", e
         assert e.extra == {
             "imported": True, "legacy_id": "07-12",
@@ -690,9 +700,9 @@ def test_title_one_line_and_ascii() -> None:
         assert lrun(repo, "add", "task", "a\nb", "--note", "n")[0] == 1
         assert lrun(repo, "add", "task", "   ", "--note", "n")[0] == 1
         assert lrun(repo, "add", "task", "Δ métrique", "--note", "n")[0] == 0
-        raw: str = (repo / L.LEDGER_REL).read_text()
+        raw: str = (repo / MODEL.LEDGER_REL).read_text()
         assert raw.isascii(), raw
-        assert L.load(repo)["T-1"].title == "Δ métrique"
+        assert STORE.load(repo)["T-1"].title == "Δ métrique"
 
 
 def test_link_and_stage_validation() -> None:
@@ -704,15 +714,15 @@ def test_link_and_stage_validation() -> None:
             "folder pm/stages/01-software-x/ (deliverables/ notes/ code/ chat/)\n"
         )
         lrun(repo, "add", "task", "a", "--note", "n")
-        assert L.load(repo)["T-1"].stage == "S-1"
+        assert STORE.load(repo)["T-1"].stage == "S-1"
         lrun(repo, "add", "stage", "paper-y", "--open")
         lrun(repo, "add", "task", "b", "--note", "n")
-        assert L.load(repo)["T-2"].stage == ""
+        assert STORE.load(repo)["T-2"].stage == ""
         lrun(
             repo, "add", "task", "c", "--note", "n", "--stage", "02-paper-y",
             "--link", "T-1",
         )
-        e: Any = L.load(repo)["T-3"]
+        e: Any = STORE.load(repo)["T-3"]
         assert e.stage == "S-2" and e.links == ["T-1"], e
         assert lrun(repo, "add", "task", "d", "--note", "n", "--stage", "S-9")[0] == 1
         assert lrun(repo, "add", "task", "d", "--note", "n", "--stage", "T-1")[0] == 1
@@ -721,20 +731,21 @@ def test_link_and_stage_validation() -> None:
 def test_title_length_cap() -> None:
     with tempfile.TemporaryDirectory() as d:
         repo: Path = new_repo(Path(d))
-        long: str = "w" * L.TITLE_MAX
+        long: str = "w" * MODEL.TITLE_MAX
         assert lrun(repo, "add", "task", long, "--note", "n")[0] == 0
         code, out = lrun(repo, "add", "task", "ab\n" + long, "--note", "n")
         assert code == 1 and "one non-empty line" in out, out  # D-549: never cut
         code, out = lrun(repo, "set", "T-1", "--title", "a\nb")
         assert code == 1 and "one non-empty line" in out, out
-        lrun(repo, "add", "decision", "d" * L.TITLE_MAX, "--owner", "user")
-        lrun(repo, "add", "stage", "software-" + "s" * (L.TITLE_MAX - 12), "--open")
-        lrun(repo, "add", "task", "u" * L.TITLE_MAX, "--note", "n", "--owner", "user")
+        lrun(repo, "add", "decision", "d" * MODEL.TITLE_MAX, "--owner", "user")
+        lrun(repo, "add", "stage", "software-" + "s" * (MODEL.TITLE_MAX - 12), "--open")
+        lrun(repo, "add", "task", "u" * MODEL.TITLE_MAX, "--note", "n",
+             "--owner", "user")
         lrun(repo, "start", "T-2")
-        st: str = (repo / L.STATUS_REL).read_text()
+        st: str = (repo / STATUS.STATUS_REL).read_text()
         for ln in st.splitlines():
             if ln.startswith("- "):
-                assert len(ln) <= L.LINE_MAX and ln.endswith("..."), ln
+                assert len(ln) <= STATUS.LINE_MAX and ln.endswith("..."), ln
         assert len(jl(repo)) == 5
 
 
@@ -746,53 +757,55 @@ def test_long_title_is_cut_and_kept_in_the_note() -> None:
         repo: Path = new_repo(Path(d))
         words: str = "fix the parser " * 12  # 180 chars, spaces every few
         code, out = lrun(repo, "add", "task", words, "--note", "DELIVERABLE: x")
-        assert code == 0 and L.TITLE_CUT in out, out
-        e: L.Entry = L.load(repo)["T-1"]
-        assert len(e.title) <= L.TITLE_MAX and words.startswith(e.title), e.title
+        assert code == 0 and DECISIONS.TITLE_CUT in out, out
+        e: MODEL.Entry = STORE.load(repo)["T-1"]
+        assert len(e.title) <= MODEL.TITLE_MAX and words.startswith(e.title), e.title
         assert e.title.endswith(" fix the"), e.title  # 160 falls inside "parser"
         assert e.note == words.strip() + "\nDELIVERABLE: x", e.note
         # crit1 B1: a new title takes the old full-title line out of the note
         code, out = lrun(repo, "set", "T-1", "--title", "short")
-        assert code == 0 and L.load(repo)["T-1"].note == "DELIVERABLE: x", out
+        assert code == 0 and STORE.load(repo)["T-1"].note == "DELIVERABLE: x", out
         code, out = lrun(repo, "set", "T-1", "--title", words)
-        assert L.load(repo)["T-1"].note == words.strip() + "\nDELIVERABLE: x", out
+        assert STORE.load(repo)["T-1"].note == words.strip() + "\nDELIVERABLE: x", out
         other: str = "rename it " * 20
         lrun(repo, "set", "T-1", "--title", other, "--note", "more")
-        assert L.load(repo)["T-1"].note == (
+        assert STORE.load(repo)["T-1"].note == (
             other.strip() + "\nDELIVERABLE: x\nmore"
-        ), L.load(repo)["T-1"].note
+        ), STORE.load(repo)["T-1"].note
         lrun(repo, "set", "T-1", "--title", "short", "--note-replace", "keep me")
-        assert L.load(repo)["T-1"].note == "keep me"
+        assert STORE.load(repo)["T-1"].note == "keep me"
         lrun(repo, "set", "T-1", "--title", words, "--note", "n")  # restore for below
         lrun(repo, "set", "T-1", "--note-replace", "DELIVERABLE: x")
         lrun(repo, "set", "T-1", "--title", words)  # the full line again, once
-        assert L.load(repo)["T-1"].note == words.strip() + "\nDELIVERABLE: x"
-        code, out = lrun(repo, "add", "task", "w" * (L.TITLE_MAX + 5), "--note", "n")
-        assert code == 0 and L.load(repo)["T-2"].title == "w" * L.TITLE_MAX, out
+        assert STORE.load(repo)["T-1"].note == words.strip() + "\nDELIVERABLE: x"
+        code, out = lrun(
+            repo, "add", "task", "w" * (MODEL.TITLE_MAX + 5), "--note", "n"
+        )
+        assert code == 0 and STORE.load(repo)["T-2"].title == "w" * MODEL.TITLE_MAX, out
         code, out = lrun(repo, "set", "T-2", "--title", "short " * 30)
-        assert code == 0 and L.TITLE_CUT in out, out
-        e = L.load(repo)["T-2"]
-        assert e.title.endswith("short") and len(e.title) <= L.TITLE_MAX, e.title
+        assert code == 0 and DECISIONS.TITLE_CUT in out, out
+        e = STORE.load(repo)["T-2"]
+        assert e.title.endswith("short") and len(e.title) <= MODEL.TITLE_MAX, e.title
         assert e.note.startswith(("short " * 30).strip() + "\n"), e.note
         lrun(repo, "set", "T-2", "--title", "short " * 30)  # again: kept once
-        assert L.load(repo)["T-2"].note == e.note
+        assert STORE.load(repo)["T-2"].note == e.note
         lrun(repo, "add", "decision", "keep it", "--owner", "user", "--desc", "d")
         code, out = lrun(repo, "supersede", "D-1", "keep " * 40, "--owner", "user")
-        assert code == 0 and L.TITLE_CUT in out, out
-        e = L.load(repo)["D-2"]
-        assert len(e.title) <= L.TITLE_MAX and e.note.startswith("keep keep"), e
+        assert code == 0 and DECISIONS.TITLE_CUT in out, out
+        e = STORE.load(repo)["D-2"]
+        assert len(e.title) <= MODEL.TITLE_MAX and e.note.startswith("keep keep"), e
         code, out = lrun(repo, "add", "task", "plain", "--note", "n")
-        assert code == 0 and L.TITLE_CUT not in out, out
+        assert code == 0 and DECISIONS.TITLE_CUT not in out, out
         # crit1 R2-1 (case H): a long first line no cut wrote stays on a retitle
         plan: str = "Parser rewrite plan: " + "step " * 35
         code, out = lrun(repo, "add", "task", "Parser", "--note",
                          plan + "\nDELIVERABLE: x")
         tid: str = out.split()[1].rstrip(":")  # "logged T-n: Parser ..."
-        kept: str = L.load(repo)[tid].note
-        assert len(kept.splitlines()[0]) > L.TITLE_MAX, kept
+        kept: str = STORE.load(repo)[tid].note
+        assert len(kept.splitlines()[0]) > MODEL.TITLE_MAX, kept
         code, out = lrun(repo, "set", tid, "--title", "Parser v2")
         assert code == 0 and "title, note" not in out, out
-        assert L.load(repo)[tid].note == kept, L.load(repo)[tid].note
+        assert STORE.load(repo)[tid].note == kept, STORE.load(repo)[tid].note
 
 
 def test_title_that_starts_with_an_id_gets_a_hint() -> None:
@@ -838,11 +851,11 @@ def test_title_that_starts_with_an_id_gets_a_hint() -> None:
         "build X",
     ]
     for title, first in cut:
-        assert L.title_lead(title) == first, title
+        assert INPUTS.title_lead(title) == first, title
     for title in whole:
-        assert L.title_lead(title) == "", title
+        assert INPUTS.title_lead(title) == "", title
     for p in ("T", "D", "DF", "F", "DB", "H", "S", "E"):
-        assert L.title_lead(f"{p}-3: x") == f"{p}-3", p
+        assert INPUTS.title_lead(f"{p}-3: x") == f"{p}-3", p
     with tempfile.TemporaryDirectory() as d:
         repo: Path = new_repo(Path(d))
         err: io.StringIO = io.StringIO()
@@ -867,19 +880,19 @@ def test_links_alias_start_reopen_desc_show_field() -> None:
         lrun(repo, "add", "decision", "a", "--owner", "user")  # D-1
         lrun(repo, "add", "decision", "b", "--owner", "user")  # D-2
         code, out = lrun(repo, "add", "task", "t", "--note", "n", "--links", "D-1,D-2")
-        assert code == 0 and L.load(repo)["T-1"].links == ["D-1", "D-2"], out
+        assert code == 0 and STORE.load(repo)["T-1"].links == ["D-1", "D-2"], out
         code, out = lrun(repo, "set", "T-1", "--links", "D-2", "--link", "D-1")
-        assert code == 0 and L.load(repo)["T-1"].links == ["D-1", "D-2"], out
+        assert code == 0 and STORE.load(repo)["T-1"].links == ["D-1", "D-2"], out
         code, out = lrun(repo, "add", "task", "u", "--note", "n", "--links", "D-1,X-9")
         assert code == 1 and "--link X-9" in out, out
         code, out = lrun(repo, "start", "T-1", "--desc", "now with a desc")
-        assert code == 0 and L.load(repo)["T-1"].desc == "now with a desc", out
+        assert code == 0 and STORE.load(repo)["T-1"].desc == "now with a desc", out
         code, out = lrun(repo, "start", "T-1", "--desc", "a newer desc")
         assert code == 0 and "desc recorded" in out, out
-        assert L.load(repo)["T-1"].desc == "a newer desc"
+        assert STORE.load(repo)["T-1"].desc == "a newer desc"
         lrun(repo, "close", "T-1", "--note", "done")
         code, out = lrun(repo, "reopen", "T-1", "--note", "more", "--desc", "again")
-        assert code == 0 and L.load(repo)["T-1"].desc == "again", out
+        assert code == 0 and STORE.load(repo)["T-1"].desc == "again", out
         assert lrun(repo, "show", "T-1", "--field", "desc") == (0, "again\n")
         assert lrun(repo, "show", "T-1", "--field", "links") == (0, "D-1\nD-2\n")
         assert lrun(repo, "show", "T-1", "--field", "status") == (0, "open\n")
@@ -892,7 +905,7 @@ def test_links_alias_start_reopen_desc_show_field() -> None:
         brief: Path = Path(d) / "brief.md"
         brief.write_text("DELIVERABLE: x\nTASK: T-1\n", encoding="utf-8")
         code, out = lrun(repo, "brief-check", str(brief))
-        assert code == 0 and L.load(repo)["T-1"].status == "running", out
+        assert code == 0 and STORE.load(repo)["T-1"].status == "running", out
         code, out = lrun(repo, "brief-check", str(Path(d) / "none.md"))
         assert code == 1 and "brief-check " in out, out
 
@@ -913,20 +926,20 @@ def test_status_cycle() -> None:
             repo, "close", "T-1", "--note", "loader works",
             "--ref", "a.md", "--ref", "b.md",
         )
-        e: Any = L.load(repo)["T-1"]
+        e: Any = STORE.load(repo)["T-1"]
         assert out == "closed T-1: loader works (no stage)\n", out
         assert e.status == "done" and e.refs == ["a.md", "b.md"], e
         assert lrun(repo, "close", "T-1", "--note", "again")[0] == 1
         assert lrun(repo, "start", "T-1")[0] == 1  # use reopen
         lrun(repo, "add", "task", "B", "--note", "n")
         lrun(repo, "drop", "T-2", "--note", "not needed")
-        assert L.load(repo)["T-2"].status == "dropped"
+        assert STORE.load(repo)["T-2"].status == "dropped"
         lrun(repo, "reopen", "T-2", "--note", "needed after all")
-        e = L.load(repo)["T-2"]
+        e = STORE.load(repo)["T-2"]
         assert e.status == "open" and e.note == "n\nnot needed\nneeded after all", e
         assert lrun(repo, "reopen", "T-2", "--note", "x")[0] == 1  # already open
         code, out = lrun(repo, "start", "T-2", "--owner", "sr2")
-        assert code == 0 and L.load(repo)["T-2"].owner == "sr2", out
+        assert code == 0 and STORE.load(repo)["T-2"].owner == "sr2", out
         long: str = "x" * 70 + "\nsecond line"
         out = lrun(repo, "close", "T-2", "--note", long)[1]
         assert out == f"closed T-2: {'x' * 60} (no stage)\n", out
@@ -945,13 +958,13 @@ def test_close_refuses_stage_and_decision() -> None:
         code, out = lrun(repo, "close", "D-1", "--note", "x")
         assert code == 1 and "supersede" in out, out
         assert lrun(repo, "drop", "D-1", "--note", "revoked")[0] == 0
-        assert L.load(repo)["D-1"].status == "dropped"
+        assert STORE.load(repo)["D-1"].status == "dropped"
         code, out = lrun(repo, "reopen", "D-1", "--note", "x")
         assert code == 1 and "supersede or drop" in out, out
         n: int = len(jl(repo))
         code, out = lrun(repo, "start", "S-1")
         assert code == 1 and "stage-close" in out, out
-        assert L.load(repo)["S-1"].status == "open"
+        assert STORE.load(repo)["S-1"].status == "open"
         code, out = lrun(repo, "add", "decision", "q?", "--owner", "user",
                          "--status", "open")
         assert code == 1 and "deferred" in out, out
@@ -1008,7 +1021,7 @@ def test_non_task_open_entry_into_closed_stage() -> None:  # 0.2.2 R1-R5
         for eid in ("DB-1", "DF-1", "F-1", "H-1"):
             code, out = lrun(repo, "set", eid, "--stage", "S-1")
             assert code == 0 and out == f"updated {eid}: stage (stage S-1)\n", out
-            e: Any = L.load(repo)[eid]
+            e: Any = STORE.load(repo)[eid]
             assert e.stage == "S-1" and e.status == "open", e
         code, out = lrun(repo, "add", "debt", "found later", "--stage", "S-1")
         assert code == 0 and out == "logged DB-2: found later (stage S-1)\n", out
@@ -1017,7 +1030,7 @@ def test_non_task_open_entry_into_closed_stage() -> None:  # 0.2.2 R1-R5
             [{"type": "fetch", "title": "old", "source": "B:1", "stage": "S-1"}],
         )
         assert lrun(repo, "import", str(rows))[0] == 0  # the backfill case
-        assert L.load(repo)["F-2"].stage == "S-1"
+        assert STORE.load(repo)["F-2"].stage == "S-1"
         # R2: an open or running task still cannot, same text
         lrun(repo, "add", "task", "t", "--note", "n")  # T-1 in S-2
         want: str = "error: S-1 is closed (done); an open task cannot go into it: "
@@ -1034,7 +1047,7 @@ def test_non_task_open_entry_into_closed_stage() -> None:  # 0.2.2 R1-R5
             "error: S-1 is closed (done); a running task cannot go into it: "
             "pick an open stage\n"
         ), out
-        assert L.load(repo)["T-1"].stage == "S-2"
+        assert STORE.load(repo)["T-1"].stage == "S-2"
         # R3: a done or shelved non-task reopens in the done stage; a task does not
         lrun(repo, "close", "DB-1", "--note", "fixed")
         code, out = lrun(repo, "reopen", "DB-1", "--note", "back")
@@ -1057,7 +1070,9 @@ def test_non_task_open_entry_into_closed_stage() -> None:  # 0.2.2 R1-R5
         for eid in ("DB-1", "DB-2", "DF-1", "F-1", "F-2", "H-1"):
             assert eid in out, out
         assert "DB-1" in lrun(repo, "list", "--stage", "S-1", "--all")[1]
-        assert "DB-1" in sections((repo / L.STATUS_REL).read_text())["## Open debt"]
+        assert "DB-1" in sections(
+            (repo / STATUS.STATUS_REL).read_text()
+        )["## Open debt"]
         assert rec.read_text() == frozen and "DB-1" not in frozen
         assert lrun(repo, "stage-close", "S-1", "--sign-off", "D-1")[0] == 1  # done
 
@@ -1108,7 +1123,7 @@ def test_supersede() -> None:
         lrun(repo, "add", "decision", "metric dE76", "--owner", "user")
         n: int = len(jl(repo))
         code, out = lrun(repo, "supersede", "D-1", "metric dE00", "--owner", "user")
-        s: dict[str, Any] = L.load(repo)
+        s: dict[str, Any] = STORE.load(repo)
         assert out == (
             "logged D-2: metric dE00 (supersedes D-1; no stage)\n  then: nothing: d\n"
         ), out
@@ -1171,13 +1186,13 @@ def test_decision_needs_then_and_because() -> None:
             "--owner", "user", "--note", "n",
         )
         assert (code, out) == (0, "logged D-2: old (no stage)\n"), out
-        assert not {"then", "because"} & set(L.load(repo)["D-2"].extra)
+        assert not {"then", "because"} & set(STORE.load(repo)["D-2"].extra)
         rows: Path = write_rows(Path(d), [
             {"type": "decision", "title": "older", "source": "A:2", "owner": "user",
              "note": "n"},
         ])
         assert lrun_raw(repo, "import", str(rows))[0] == 0
-        assert L.decision_state(L.load(repo), L.load(repo)["D-3"]) == (
+        assert STATUS.decision_state(STORE.load(repo), STORE.load(repo)["D-3"]) == (
             "not recorded then"
         )
         # no other type takes them
@@ -1202,15 +1217,15 @@ def test_then_forms() -> None:
         assert (code, out) == (
             0, "logged D-1: x (stage S-1)\n  then: T-1 open, DB-1 open\n"
         ), out
-        e: Any = L.load(repo)["D-1"]
+        e: Any = STORE.load(repo)["D-1"]
         assert e.extra["then"] == "T-1, DB-1" and e.links == ["T-1", "DB-1"], e
         assert e.extra["because"] == "said so", e
         assert e.extra["rejected"] == "do it by hand", e
-        assert L.then_ids(e) == ["T-1", "DB-1"]
+        assert MODEL.then_ids(e) == ["T-1", "DB-1"]
         # labels and stage codes are stored as ids, repeated ones once, links are kept
         assert dec(repo, "y", "--link", "F-1", "--then", "01/W1", "--then",
                    "DF-1, 01 ,T-1")[0] == 0
-        e = L.load(repo)["D-2"]
+        e = STORE.load(repo)["D-2"]
         assert e.extra["then"] == "T-1, DF-1, S-1", e
         assert e.links == ["F-1", "T-1", "DF-1", "S-1"], e
         for given, stored in (
@@ -1220,10 +1235,10 @@ def test_then_forms() -> None:
             ("Nothing: see https://x.invalid", "nothing: see https://x.invalid"),
         ):
             code, out = dec(repo, "z", "--then", given)
-            e = list(L.load(repo).values())[-1]
+            e = list(STORE.load(repo).values())[-1]
             assert code == 0 and e.extra["then"] == stored, (given, out, e)
             assert out.endswith(f"\n  then: {stored}\n"), out
-            assert L.then_ids(e) == [] and e.links == [], e
+            assert MODEL.then_ids(e) == [] and e.links == [], e
         base: tuple[str, ...] = (
             "add", "decision", "no", "--owner", "user", "--desc", "d", "--because", "b"
         )
@@ -1250,7 +1265,7 @@ def test_then_forms() -> None:
         assert code == 0 and out.endswith(
             "(supersedes D-1; stage S-1)\n  then: DB-1 open\n"
         ), out
-        e = list(L.load(repo).values())[-1]
+        e = list(STORE.load(repo).values())[-1]
         assert e.links == ["D-1", "DB-1"] and e.extra["then"] == "DB-1", e
         assert (e.extra["because"], e.extra["rejected"]) == ("b", "r"), e
 
@@ -1267,7 +1282,7 @@ def test_then_task_makes_the_task() -> None:
         assert (code, out) == (
             0, "logged D-1: two things (stage S-1)\n  then: T-1 open, T-2 open\n"
         ), out
-        s: dict[str, Any] = L.load(repo)
+        s: dict[str, Any] = STORE.load(repo)
         assert [(x["id"], x["ev"], x["who"]) for x in jl(repo)[n:]] == [
             ("D-1", "add", "exp1"), ("T-1", "add", "exp1"), ("T-2", "add", "exp1")
         ]
@@ -1281,9 +1296,9 @@ def test_then_task_makes_the_task() -> None:
         # with an entry that is there: that one first; a long title is cut (D-549)
         long: str = "word " * 40
         assert dec(repo, "more", "--then-task", long, "--then", "T-1")[0] == 0
-        s = L.load(repo)
+        s = STORE.load(repo)
         assert s["D-2"].extra["then"] == "T-1, T-3", s["D-2"]
-        assert len(s["T-3"].title) <= L.TITLE_MAX
+        assert len(s["T-3"].title) <= MODEL.TITLE_MAX
         assert s["T-3"].note == f"{long.strip()}\nfrom D-2", s["T-3"].note
         # all or nothing: a bad title or a bad id leaves neither decision nor task
         base: tuple[str, ...] = (
@@ -1299,7 +1314,7 @@ def test_then_task_makes_the_task() -> None:
             repo, "supersede", "D-2", "less", "--owner", "user", "--desc", "d",
             "--because", "b", "--then-task", "undo it",
         )
-        s = L.load(repo)
+        s = STORE.load(repo)
         assert code == 0 and s["D-2"].status == "superseded", out
         assert s["D-3"].extra["then"] == "T-4" and s["T-4"].links == ["D-3"], s
 
@@ -1313,10 +1328,10 @@ def test_then_task_goes_to_an_open_stage() -> None:
         lrun(repo, "add", "decision", "ok", "--owner", "user", "--link", "S-1")
         assert lrun(repo, "stage-close", "S-1", "--sign-off", "D-2")[0] == 0
         assert lrun_raw(repo, "set", "D-1", "--then-task", "a")[0] == 0
-        assert L.load(repo)["T-1"].stage == ""  # no stage is open
+        assert STORE.load(repo)["T-1"].stage == ""  # no stage is open
         lrun(repo, "add", "stage", "software-y", "--open")
         code, out = lrun_raw(repo, "set", "D-1", "--then-task", "b")
-        assert code == 0 and L.load(repo)["T-2"].stage == "S-2", out
+        assert code == 0 and STORE.load(repo)["T-2"].stage == "S-2", out
 
 
 def test_decision_state() -> None:
@@ -1324,8 +1339,8 @@ def test_decision_state() -> None:
         repo: Path = new_repo(Path(d))
 
         def state_of(eid: str) -> str:
-            s: dict[str, Any] = L.load(repo)
-            return str(L.decision_state(s, s[eid]))
+            s: dict[str, Any] = STORE.load(repo)
+            return str(STATUS.decision_state(s, s[eid]))
 
         for t in ("a", "b", "c"):
             lrun(repo, "add", "task", t, "--note", "n")
@@ -1361,7 +1376,7 @@ def test_decision_state() -> None:
         lrun(repo, "stage-close", "S-1", "--sign-off", "D-7")
         assert state_of("D-6") == "carried out"
         # an entry of an older kit, and a task shown with its shelved stage
-        with (repo / L.LEDGER_REL).open("a") as fh:
+        with (repo / MODEL.LEDGER_REL).open("a") as fh:
             fh.write(ev_line("D-8", "old style", "decision", "done"))
         assert state_of("D-8") == "not recorded then"
         lrun(repo, "add", "stage", "software-y")
@@ -1381,7 +1396,7 @@ def test_later_is_settled_with_set() -> None:
         assert (code, out) == (
             0, "updated D-1: then, links (no stage)\n  then: T-1 open\n"
         ), out
-        e: Any = L.load(repo)["D-1"]
+        e: Any = STORE.load(repo)["D-1"]
         assert e.extra["then"] == "T-1" and e.links == ["T-1"], e
         shown: str = lrun(repo, "show", "D-1")[1]
         assert "then=later: the spec" in shown and "then=T-1" in shown, shown
@@ -1394,7 +1409,7 @@ def test_later_is_settled_with_set() -> None:
             "updated D-1: links, because, rejected, then (no stage)\n"
             "  then: T-2 open\n"
         ), out
-        s: dict[str, Any] = L.load(repo)
+        s: dict[str, Any] = STORE.load(repo)
         e = s["D-1"]
         assert e.extra["then"] == "T-2" and e.links == ["T-1", "T-2"], e
         assert (e.extra["because"], e.extra["rejected"]) == ("new", "r"), e
@@ -1402,7 +1417,7 @@ def test_later_is_settled_with_set() -> None:
         # one option alone changes nothing else and prints no `then:` line
         code, out = lrun_raw(repo, "set", "D-1", "--because", "newer")
         assert (code, out) == (0, "updated D-1: because (no stage)\n"), out
-        assert L.load(repo)["D-1"].extra["then"] == "T-2"
+        assert STORE.load(repo)["D-1"].extra["then"] == "T-2"
         dec(repo, "y", "--then", "later:the spec")
         for argv, want in (
             (("T-1", "--then", "T-2"), "only on a decision"),
@@ -1427,7 +1442,7 @@ def test_then_stage_is_no_sign_off() -> None:
         repo: Path = new_repo(Path(d))
         lrun(repo, "add", "stage", "software-x", "--open")
         assert dec(repo, "build it", "--then", "S-1")[0] == 0
-        assert L.load(repo)["D-1"].links == ["S-1"]
+        assert STORE.load(repo)["D-1"].links == ["S-1"]
         out: str = raw_refused(repo, "stage-close", "S-1", "--sign-off", "D-1")
         assert "D-1 names S-1 in --then" in out, out
         assert "--then" in out and "--because" in out, out  # the shown command works
@@ -1446,7 +1461,7 @@ def test_set_then_takes_the_old_stage_out() -> None:
             lrun(repo, "add", "task", t, "--note", "n")
 
         def links() -> list[str]:
-            return L.load(repo)["D-1"].links
+            return STORE.load(repo)["D-1"].links
 
         assert dec(repo, "build it", "--then", "S-1", "--link", "T-3")[0] == 0
         assert lrun_raw(repo, "set", "D-1", "--then", "T-1")[0] == 0
@@ -1486,15 +1501,15 @@ def test_event_needs_only_a_title() -> None:
         lrun(repo, "add", "stage", "software-x", "--open")
         code, out = lrun_raw(repo, "add", "event", "compact first")
         assert (code, out) == (0, "logged E-1: compact first (event, stage S-1)\n"), out
-        e: Entry = L.load(repo)["E-1"]
+        e: Entry = STORE.load(repo)["E-1"]
         assert (e.type, e.status, e.stage, e.desc) == ("event", "done", "S-1", ""), e
-        assert "checked" not in e.extra and L.proof(e) == "", e
+        assert "checked" not in e.extra and STATUS.proof(e) == "", e
         assert "checked" not in lrun_raw(repo, "show", "E-1")[1]
         # what it may carry: an owner, a link, the pin, a desc
         out = lrun_raw(repo, "add", "event", "we ship on friday", "--owner", "user",
                        "--link", "E-1", "--pin", "--desc", "Said in the call.")[1]
         assert out == "logged E-2: we ship on friday (event, stage S-1)\n", out
-        e = L.load(repo)["E-2"]
+        e = STORE.load(repo)["E-2"]
         assert e.owner == "user" and e.links == ["E-1"] and e.extra["pin"] is True, e
         # it is over when it is logged: no open status, no decision option
         for st in ("open", "running"):
@@ -1509,7 +1524,7 @@ def test_event_needs_only_a_title() -> None:
         assert "E-1 is an event" in out and "rk drop E-1" in out, out
         # logged by mistake: drop, without a desc
         assert lrun_raw(repo, "drop", "E-1", "--note", "never said")[0] == 0
-        assert L.load(repo)["E-1"].status == "dropped"
+        assert STORE.load(repo)["E-1"].status == "dropped"
 
 
 def test_event_records_commits() -> None:
@@ -1524,7 +1539,7 @@ def test_event_records_commits() -> None:
         code, out = lrun_raw(repo, "add", "event", "typos", "--commit", one,
                              "--commit", two[:10])
         assert code == 0, out
-        e: Entry = L.load(repo)["E-1"]
+        e: Entry = STORE.load(repo)["E-1"]
         assert [x["path"] for x in e.files] == ["one.txt", "two.txt"], e.files
         assert len(e.commits) == 2 and one.startswith(e.commits[0]), e.commits
         out = raw_refused(repo, "add", "event", "x", "--commit", "deadbeef")
@@ -1538,25 +1553,25 @@ def test_event_type_declared_by_the_project() -> None:
     with tempfile.TemporaryDirectory() as d:
         repo: Path = new_repo(Path(d))
         kind: Path = repo / "pm/kinds/k.md"
-        assert L.known_types(repo)["event"] == L.BUILTIN_TYPES["event"] == "E"
+        assert MODEL.known_types(repo)["event"] == MODEL.BUILTIN_TYPES["event"] == "E"
         # its own type `event`: an ordinary type of the project, as before
         for prefix in ("EV", "E"):
             kind.write_text(f"<!-- rk:type event {prefix} -->\n")
-            assert L.known_types(repo)["event"] == prefix, prefix
+            assert MODEL.known_types(repo)["event"] == prefix, prefix
             out: str = raw_refused(repo, "add", "event", "fair")
             assert "--desc" in out, out
             assert lrun_raw(repo, "add", "event", "fair", "--desc", "d")[0] == 0
             eid: str = f"{prefix}-1"
-            assert L.load(repo)[eid].status == "open", eid
+            assert STORE.load(repo)[eid].status == "open", eid
             assert lrun_raw(repo, "close", eid, "--note", "n", "--checked", "c")[0] == 0
-            assert L.proof(L.load(repo)[eid]) == "c", eid
+            assert STATUS.proof(STORE.load(repo)[eid]) == "c", eid
             assert lrun_raw(repo, "reopen", eid, "--note", "n")[0] == 0
         lrun(repo, "add", "decision", "use tabs", "--owner", "user")
         out = raw_refused(repo, "set", "D-1", "--type", "event")
         assert "pm/kinds/k.md:1 declares <!-- rk:type event E -->" in out, out
         # its own type with the prefix E: rk's event takes EV
         kind.write_text("<!-- rk:type exam E -->\n")
-        types: dict[str, str] = L.known_types(repo)
+        types: dict[str, str] = MODEL.known_types(repo)
         assert (types["exam"], types["event"]) == ("E", "EV"), types
         out = lrun(repo, "add", "exam", "algebra")[1]
         assert out == "logged E-2: algebra (no stage)\n", out
@@ -1564,7 +1579,7 @@ def test_event_type_declared_by_the_project() -> None:
         assert out == "logged EV-2: said so (event, no stage)\n", out
         # both prefixes taken: a free one, no error; another clash stays refused
         kind.write_text("<!-- rk:type exam E -->\n<!-- rk:type evening EV -->\n")
-        types = L.known_types(repo)
+        types = MODEL.known_types(repo)
         assert len(set(types.values())) == len(types), types
         assert (types["exam"], types["evening"]) == ("E", "EV"), types
         kind.write_text("<!-- rk:type exam E -->\n<!-- rk:type essay E -->\n")
@@ -1592,7 +1607,7 @@ def test_set_type() -> None:
         code, out = lrun_raw(repo, "set", "D-1", "D-2", "--type", "event")
         assert (code, out) == (0, "updated D-1: type (event, stage S-1)\n"
                                "updated D-2: type (event, stage S-1)\n"), out
-        state: dict[str, Entry] = L.load(repo)
+        state: dict[str, Entry] = STORE.load(repo)
         assert state["D-1"].type == state["D-2"].type == "event", state
         listed: str = lrun_raw(repo, "list", "--type", "decision", "--all")[1]
         assert "D-3" in listed and "D-1" not in listed and "D-2" not in listed, listed
@@ -1618,7 +1633,7 @@ def test_set_type() -> None:
             repo, "set", "D-1", "--type", "decision", "--owner", "user", *back)
         assert code == 0 and out.splitlines()[0].endswith(
             "(decision of user, stage S-1)"), out
-        e: Entry = L.load(repo)["D-1"]
+        e: Entry = STORE.load(repo)["D-1"]
         assert (e.type, e.extra["because"]) == ("decision", "b"), e
         # an event has no desc: asked for, unless given now
         lrun_raw(repo, "add", "event", "never push")
@@ -1626,7 +1641,7 @@ def test_set_type() -> None:
         assert "needs --desc" in out, out
         code, out = lrun_raw(repo, "set", "E-1", "--type", "decision", "--owner",
                              "user", "--desc", "Nobody pushes but me.", *back)
-        assert code == 0 and L.load(repo)["E-1"].type == "decision", out
+        assert code == 0 and STORE.load(repo)["E-1"].type == "decision", out
         assert "--then" in raw_refused(repo, "set", "D-2", "--then", "T-1")
         # only between these two
         for i, what in (("T-1", "a task"), ("S-1", "a stage")):
@@ -1635,7 +1650,7 @@ def test_set_type() -> None:
                 assert f"{i} is {what}" in out, (i, to, out)
         # one refused entry refuses the whole call
         raw_refused(repo, "set", "D-3", "T-1", "--type", "event")
-        assert L.load(repo)["D-3"].type == "decision"
+        assert STORE.load(repo)["D-3"].type == "decision"
 
 
 def test_set_type_protects() -> None:
@@ -1674,7 +1689,7 @@ def test_set_type_refuses_a_decision_with_work_to_do() -> None:
         dec(repo, "two parts", "--then", "T-1,T-2")
         dec(repo, "carried out", "--then", "T-1")
         dec(repo, "nothing to do", "--then", "nothing:n")
-        with (repo / L.LEDGER_REL).open("a") as fh:  # of an older kit: no `then`
+        with (repo / MODEL.LEDGER_REL).open("a") as fh:  # of an older kit: no `then`
             fh.write(ev_line("D-5", "old style", "decision", "done"))
         for i, what in (("D-1", "later: spec section 5"), ("D-2", "T-2 open")):
             out: str = raw_refused(repo, "set", i, "--type", "event")
@@ -1742,11 +1757,11 @@ def test_unreadable_kind_file_stops_no_event() -> None:
                 bad.mkdir()
             else:
                 bad.write_bytes(b"\xff\xfe not UTF-8\n")
-            assert L.own_event(repo) == "", n
+            assert MODEL.own_event(repo) == "", n
             try:
-                L.known_types(repo)
+                MODEL.known_types(repo)
                 raise AssertionError("known_types keeps its error")
-            except (OSError, L.LedgerError):
+            except (OSError, MODEL.LedgerError):
                 pass
             said: str = f"E-{2 * n}"
             assert lrun_raw(repo, "drop", said, "--note", "n")[0] == 0
@@ -1767,8 +1782,10 @@ def test_stage_close_lists_candidates() -> None:
         lrun(repo, "add", "task", "tabs", "--note", "n", "--link", "E-3")
         lrun_raw(repo, "drop", "E-5", "--note", "n")
         lrun_raw(repo, "add", "event", "only outside of the stage")
-        L.append(repo, lambda s: [L.make_event("lead", "set", "E-6", {"stage": ""})])
-        found: list[Entry] = L.event_candidates(L.load(repo), "S-1")
+        STORE.append(
+            repo, lambda s: [MODEL.make_event("lead", "set", "E-6", {"stage": ""})]
+        )
+        found: list[Entry] = STAGE_CLOSE.event_candidates(STORE.load(repo), "S-1")
         assert [e.id for e in found] == ["E-1", "E-3"], found
         lrun(repo, "close", "T-1", "--note", "n")
         lrun(repo, "add", "decision", "ok", "--owner", "user", "--link", "S-1")
@@ -1793,7 +1810,7 @@ def test_event_next() -> None:
         code, out = lrun_raw(
             repo, "add", "event", "closing the gaps", "--next", "ask for\nthe sign-off")
         assert (code, out) == (0, "logged E-1: closing the gaps (event, no stage)\n")
-        assert L.load(repo)["E-1"].extra["next"] == "ask for the sign-off"
+        assert STORE.load(repo)["E-1"].extra["next"] == "ask for the sign-off"
         assert "\nnext: ask for the sign-off\n" in lrun_raw(repo, "show", "E-1")[1]
         assert lrun_raw(repo, "show", "E-1", "--field", "next") == (
             0, "ask for the sign-off\n")
@@ -1863,13 +1880,13 @@ def test_stage_open_needs_why() -> None:
         lrun(repo, "supersede", "D-1", "start it now", "--owner", "user")
         code, out = lrun_raw(repo, "stage-open", "S-1", "--why", " Loading\nis slow. ",
                              "--why-by", "agent", "--from", "D-1", "--from", "D-3,D-1")
-        e: Entry = L.load(repo)["S-1"]
+        e: Entry = STORE.load(repo)["S-1"]
         assert code == 0 and e.status == "open", out
         assert (e.extra["why"], e.extra["why_by"], e.extra["why_from"]) == (
             "Loading is slow.", "agent", "D-1, D-3"), e
         assert e.links == ["D-1", "D-3"], e
         code, out = lrun_raw(repo, *add, *WHY)
-        e = L.load(repo)["S-2"]
+        e = STORE.load(repo)["S-2"]
         assert code == 0 and e.extra["why_by"] == "user" and e.links == ["D-1"], out
         shown: str = lrun_raw(repo, "show", "S-2")[1]
         for line in ("why: Loading is slow.", "why_by: user", "why_from: D-1"):
@@ -1888,7 +1905,7 @@ def test_why_is_frozen() -> None:
         why_stage(repo)
 
         def why() -> tuple[object, ...]:
-            x: dict[str, Any] = L.load(repo)["S-1"].extra
+            x: dict[str, Any] = STORE.load(repo)["S-1"].extra
             return x["why"], x["why_by"], x["why_from"]
 
         want: tuple[object, ...] = ("Loading is slow.", "user", "D-1")
@@ -1904,7 +1921,7 @@ def test_why_is_frozen() -> None:
         assert lrun_raw(repo, "set", "S-1", "--correction", "it was\n memory") == (
             0, "updated S-1: corrections\n")
         lrun_raw(repo, "set", "S-1", "--correction", "and the disk")
-        e: Entry = L.load(repo)["S-1"]
+        e: Entry = STORE.load(repo)["S-1"]
         assert e.extra["corrections"] == "it was memory\nand the disk", e
         lrun(repo, "add", "task", "a", "--note", "n")
         for argv, text in (
@@ -1950,12 +1967,12 @@ def test_result_sentences() -> None:
             repo, "The kit is out (T-1, D-1).", "", "  It is fast.  ",
             "Nobody asked (T-99)", "All is written (T-2,T-3, T-98)"))
         assert code == 0, out
-        e: Entry = L.load(repo)["S-1"]
-        assert L.sentences(e) == [
+        e: Entry = STORE.load(repo)["S-1"]
+        assert RECORD.sentences(e) == [
             ("The kit is out.", ["T-1", "D-1"], ""), ("It is fast.", [], ""),
             ("Nobody asked", ["T-99"], ""),
             ("All is written", ["T-2", "T-3", "T-98"], ""),
-        ], L.sentences(e)
+        ], RECORD.sentences(e)
         assert e.extra["result_by"] == "exp1", e
         for want in (
             "1. The kit is out.\n   T-1 done (ran it): build it\n"
@@ -1980,7 +1997,7 @@ def test_result_sentences() -> None:
         # in the middle of a sentence, or with words beside them: no record
         for text in ("The kit (T-1) is out.", "It is out (see T-1).", "Out ()", "(x)"):
             result(repo, "--file", text_file(repo, text))
-            assert L.sentences(L.load(repo)["S-1"]) == [(text, [], "")], text
+            assert RECORD.sentences(STORE.load(repo)["S-1"]) == [(text, [], "")], text
 
 
 def test_turns() -> None:
@@ -1990,7 +2007,7 @@ def test_turns() -> None:
         for k in range(8):
             lrun(repo, "add", "task", f"t{k}", "--note", "n")
         assert result(repo, "--turns", "D-1,T-4", "--turns", "T-4")[0] == 0
-        assert L.load(repo)["S-1"].extra["turns"] == "D-1, T-4"
+        assert STORE.load(repo)["S-1"].extra["turns"] == "D-1, T-4"
         eight: str = ",".join(f"T-{k}" for k in range(1, 9))
         for given, want in ((eight, "at most 7"), ("T-99", "--turns T-99"),
                             (" ", "--turns")):
@@ -2021,13 +2038,13 @@ def test_verdicts_by_another() -> None:
             repo, "supported", "", "too strong: only once"))
         assert code == 0 and "1 of 2 sentences supported" in out, out
         assert "2. b: too strong: only once" in out, out
-        e: Entry = L.load(repo)["S-1"]
+        e: Entry = STORE.load(repo)["S-1"]
         assert e.extra["check_by"] == "crit1", e
-        assert L.sentences(e) == [
+        assert RECORD.sentences(e) == [
             ("a", ["D-1"], "supported"), ("b", ["D-1"], "too strong: only once")], e
         # a new draft starts again, its author included
         result(repo, "--who", "crit1", "--file", text_file(repo, "c (D-1)"))
-        e = L.load(repo)["S-1"]
+        e = STORE.load(repo)["S-1"]
         assert (e.extra["result_check"], e.extra["check_by"]) == ("", ""), e
         assert "crit1" in refused_with("crit1", "supported")
 
@@ -2059,14 +2076,14 @@ def test_close_needs_checked_result() -> None:
         assert "needs --sign-off" in raw_refused(repo, "stage-close", "S-1")
         code, out = lrun_raw(repo, *close)
         assert code == 0 and out.startswith(CLOSED_D1.replace("D-1", "D-2")), out
-        assert "unchecked" not in L.load(repo)["S-1"].extra
+        assert "unchecked" not in STORE.load(repo)["S-1"].extra
         # reopened: what was checked no longer covers the stage
         lrun(repo, "reopen", "S-1", "--note", "n")
         dec(repo, "ok again", "--then", "nothing:n", "--link", "S-1")
         close = ("stage-close", "S-1", "--sign-off", "D-3")
         assert "not checked" in raw_refused(repo, *close)
         assert lrun_raw(repo, *close, "--unchecked", "no\ntime")[0] == 0
-        e: Entry = L.load(repo)["S-1"]
+        e: Entry = STORE.load(repo)["S-1"]
         assert (e.status, e.extra["unchecked"]) == ("done", "no time"), e
         shown: str = lrun_raw(repo, "show", "S-1")[1]
         assert "\nunchecked: no time\n" in shown, shown
@@ -2089,7 +2106,7 @@ def test_invented_sentence_stops_the_close() -> None:  # spec 6, point 4
             repo, "supported", "wrong: T-1 was dropped"))
         out = raw_refused(repo, "stage-close", "S-1", "--sign-off", "D-2")
         assert "wrong: T-1 was dropped" in out, out
-        assert L.load(repo)["S-1"].status == "open"
+        assert STORE.load(repo)["S-1"].status == "open"
 
 
 def test_sentence_without_a_record_is_never_supported() -> None:  # spec 4.4, point 2
@@ -2125,7 +2142,7 @@ def test_origin_is_no_sign_off() -> None:
         lrun(repo, "add", "stage", "software-x")
         dec(repo, "start it", "--then", "nothing:n", "--link", "S-1")
         assert lrun_raw(repo, "stage-open", "S-1", *WHY)[0] == 0
-        assert L.load(repo)["S-1"].links == ["D-1"]
+        assert STORE.load(repo)["S-1"].links == ["D-1"]
         close: tuple[str, ...] = (
             "stage-close", "S-1", "--unchecked", "d", "--sign-off")
         assert "D-1 is what S-1 was opened from" in raw_refused(repo, *close, "D-1")
@@ -2152,7 +2169,7 @@ def test_old_stage() -> None:
         result(repo, "--file", text_file(repo, "a (D-1)"))
         result(repo, "--who", "crit1", "--verdicts", text_file(repo, "supported"))
         code, out = lrun_raw(repo, "stage-close", "S-1", "--sign-off", "D-1")
-        assert code == 0 and "why" not in L.load(repo)["S-1"].extra, out
+        assert code == 0 and "why" not in STORE.load(repo)["S-1"].extra, out
         # its result was checked at the close: that stays, and nothing else is shut
         good = text_file(repo, "supported")
         for opt in (("--file", good), ("--verdicts", good, "--who", "crit2")):
@@ -2161,7 +2178,7 @@ def test_old_stage() -> None:
         dec(repo, "start it", "--then", "nothing:n")
         for opt in (("--turns", "D-1"), ("--from", "D-2"), ("--why", "It was slow.")):
             assert result(repo, "--afterwards", *opt)[0] == 0, opt
-        x: dict[str, Any] = L.load(repo)["S-1"].extra
+        x: dict[str, Any] = STORE.load(repo)["S-1"].extra
         assert (x["why"], x["why_by"], x["why_from"], x["turns"]) == (
             "It was slow.", "afterwards", "D-2", "D-1"), x
         assert (x["result"], x["result_check"]) == ("a (D-1)", "supported"), x
@@ -2205,7 +2222,7 @@ def test_a_missing_why_goes_in_while_the_stage_is_open() -> None:
                 code, out = lrun_raw(
                     repo, "stage-result", sid, "--afterwards", *call)
                 assert code == 0, (sid, call, out)
-            e: Entry = L.load(repo)[sid]
+            e: Entry = STORE.load(repo)[sid]
             assert [e.status, *(e.extra[f] for f in ("why", "why_by", "why_from"))] == [
                 "open", "It was slow.", "afterwards", "D-1"
             ] and "D-1" in e.links, e
@@ -2240,7 +2257,7 @@ def test_afterwards_in_any_order() -> None:
                 code, out = lrun_raw(
                     repo, "stage-result", sid, "--afterwards", *opt, last)
                 assert code == 0, (order, name, out)
-            e: Entry = L.load(repo)[sid]
+            e: Entry = STORE.load(repo)[sid]
             assert [e.extra[f] for f in (
                 "why", "why_by", "why_from", "turns", "result", "result_check"
             )] == ["It was slow.", "afterwards", "D-1", "D-1", "a (D-1)",
@@ -2270,8 +2287,8 @@ def test_result_afterwards() -> None:
         lrun(repo, "add", "stage", "software-x", "--open")  # as an older kit
         dec(repo, "ok", "--then", "nothing:n", "--link", "S-1")
         lrun(repo, "stage-close", "S-1", "--sign-off", "D-1")
-        L.append(repo, lambda s: [  # an older kit closed it without a word on this
-            L.make_event("lead", "set", "S-1", {"unchecked": ""})])
+        STORE.append(repo, lambda s: [  # an older kit closed it without a word on this
+            MODEL.make_event("lead", "set", "S-1", {"unchecked": ""})])
         shown: str = lrun_raw(repo, "show", "S-1")[1]
         assert "\nwhy: not recorded then\n" in shown, shown
         assert "\nresult: not recorded then\n" in shown, shown
@@ -2287,7 +2304,7 @@ def test_result_afterwards() -> None:
         code, out = result(repo, *after, draft, "--why", "It was slow.", "--from",
                            "D-2", "--turns", "D-1")
         assert code == 0 and "stage-result S-1 --afterwards --verdicts" in out, out
-        x: dict[str, Any] = L.load(repo)["S-1"].extra
+        x: dict[str, Any] = STORE.load(repo)["S-1"].extra
         assert (x["why"], x["why_by"], x["why_from"], x["turns"]) == (
             "It was slow.", "afterwards", "D-2", "D-1"), x
         check: tuple[str, ...] = ("--who", "crit1", "--afterwards", "--verdicts")
@@ -2299,8 +2316,8 @@ def test_result_afterwards() -> None:
         assert "--why: S-1 has" in out and "--correction" in out, out
         assert result(repo, *after, better)[0] == 0
         assert result(repo, *check, text_file(repo, "supported"))[0] == 0
-        e: Entry = L.load(repo)["S-1"]
-        assert L.sentences(e) == [("b", ["D-1"], "supported")], e
+        e: Entry = STORE.load(repo)["S-1"]
+        assert RECORD.sentences(e) == [("b", ["D-1"], "supported")], e
         assert e.extra["why"] == "It was slow." and e.status == "done", e
         out = raw_refused(repo, "stage-result", "S-1", *after, draft)
         assert "--correction" in out, out
@@ -2312,7 +2329,7 @@ def test_result_afterwards() -> None:
         lrun(repo, "add", "stage", "old", "--imported", "--source", "a:1", "--status",
              "done")
         assert lrun_raw(repo, "stage-result", "S-2", *after, draft)[0] == 0
-        x = L.load(repo)["S-2"].extra
+        x = STORE.load(repo)["S-2"].extra
         assert "why_by" not in x and "why" not in x, x  # nobody wrote one
         assert "\nwhy: not recorded then\n" in lrun_raw(repo, "show", "S-2")[1]
         assert not (repo / "pm/stages/old").exists()
@@ -2333,7 +2350,7 @@ def test_result_from_before_the_close_stays() -> None:
         assert "before the close" in out and "--correction" in out, out
         assert result(repo, "--who", "crit1", "--afterwards", "--verdicts",
                       text_file(repo, "supported"))[0] == 0
-        x: dict[str, Any] = L.load(repo)["S-1"].extra
+        x: dict[str, Any] = STORE.load(repo)["S-1"].extra
         assert (x["unchecked"], x["why_by"]) == ("", "user"), x
 
 
@@ -2447,10 +2464,12 @@ def test_close_on_a_check_out_of_date() -> None:
         assert "\nunchecked: no time\n" in shown, shown
         assert "\nresult_check: not checked\n" in shown, shown
         # without a check nothing changed since it, whatever became of the record
-        assert L.changed_since_check(L.read_events(repo), L.load(repo)["S-1"]) == []
+        assert RECORD.changed_since_check(
+            STORE.read_events(repo), STORE.load(repo)["S-1"]
+        ) == []
         assert result(repo, "--who", "crit2", "--afterwards", "--verdicts",
                       text_file(repo, "supported"))[0] == 0
-        x: dict[str, Any] = L.load(repo)["S-1"].extra
+        x: dict[str, Any] = STORE.load(repo)["S-1"].extra
         assert (x["unchecked"], x["check_by"]) == ("", "crit2"), x
 
 
@@ -2505,14 +2524,14 @@ def test_origin_of_a_closed_stage() -> None:
                 repo, "stage-result", "S-1", "--afterwards", "--from", ref)
             assert want in out, (ref, out)
         assert result(repo, "--afterwards", "--from", "E-1")[0] == 0
-        e: Entry = L.load(repo)["S-1"]
+        e: Entry = STORE.load(repo)["S-1"]
         assert e.extra["why_from"] == "E-1" and "E-1" in e.links, e
         # nor when it is open again
         lrun(repo, "add", "stage", "software-z", "--open")
         dec(repo, "ok", "--then", "nothing:n", "--link", "S-2")
         lrun(repo, "stage-close", "S-2", "--sign-off", "D-2")
         lrun(repo, "reopen", "S-2", "--note", "more")
-        assert L.load(repo)["S-2"].status == "open"
+        assert STORE.load(repo)["S-2"].status == "open"
         out = raw_refused(repo, "stage-result", "S-2", "--afterwards", "--from", "D-2")
         assert "D-2 signed S-2 off" in out, out
         # a stage that opens now needs a decision; the refusal says how to get one
@@ -2549,7 +2568,7 @@ def test_close_checked() -> None:
             lrun(repo, "add", "task", t, "--note", "n")
 
         def proof(eid: str) -> str:
-            return str(L.proof(L.load(repo)[eid]))
+            return str(STATUS.proof(STORE.load(repo)[eid]))
 
         def shown(eid: str) -> list[str]:
             return lrun(repo, "show", eid)[1].partition("\nhistory:")[0].splitlines()
@@ -2595,7 +2614,7 @@ def test_close_checked() -> None:
         assert code == 0 and "not checked" not in out, out
         assert proof("T-4") == proof("DB-1") == "the user saw it"
         # closed by an older kit, or imported: rk cannot know
-        with (repo / L.LEDGER_REL).open("a") as fh:
+        with (repo / MODEL.LEDGER_REL).open("a") as fh:
             fh.write(ev_line("T-9", "old style", status="done"))
         lrun(repo, "add", "task", "i", "--imported", "--source", "A:1", "--status",
              "done")
@@ -2609,7 +2628,7 @@ def test_close_checked() -> None:
                      "state: carried out"):
             assert lines.count(want) == 1, (want, lines)
         assert not any("checked" in x for x in lines), lines
-        with (repo / L.LEDGER_REL).open("a") as fh:
+        with (repo / MODEL.LEDGER_REL).open("a") as fh:
             fh.write(ev_line("D-2", "old style", "decision", "done"))
         lines = shown("D-2")
         for key in ("then", "because", "state"):
@@ -2660,7 +2679,7 @@ def test_staged_and_land_checked() -> None:
             return out
 
         def proof(eid: str) -> str:
-            return str(L.proof(L.load(repo)[eid]))
+            return str(STATUS.proof(STORE.load(repo)[eid]))
 
         out: str = run("staged", "T-1", "T-2", "T-3", "--checked", " test_x passes ")
         assert "not checked" not in out, out
@@ -2709,13 +2728,13 @@ def test_set_appends_lists() -> None:
         code, out = lrun(
             repo, "set", "T-1", "--ref", "a.md", "--ref", "c.md", "--owner", "sr2"
         )
-        e: Any = L.load(repo)["T-1"]
+        e: Any = STORE.load(repo)["T-1"]
         assert code == 0 and out == "updated T-1: owner, refs (no stage)\n", out
         assert e.refs == ["a.md", "b.md", "c.md"] and e.owner == "sr2", e
         assert e.status == "open"
         lrun(repo, "add", "task", "u", "--note", "n")
         lrun(repo, "set", "T-2", "--link", "T-1", "--link", "T-1", "--title", "v")
-        e = L.load(repo)["T-2"]
+        e = STORE.load(repo)["T-2"]
         assert e.links == ["T-1"] and e.title == "v", e
         n: int = len(jl(repo))
         code, out = lrun(repo, "set", "T-1")
@@ -2740,10 +2759,10 @@ def test_append_only() -> None:
             ("supersede", "D-1", "y", "--owner", "user"),
         ]
         for cmd in steps:
-            old: bytes = (repo / L.LEDGER_REL).read_bytes()
+            old: bytes = (repo / MODEL.LEDGER_REL).read_bytes()
             code, out = lrun(repo, *cmd)
             assert code == 0, (cmd, out)
-            assert (repo / L.LEDGER_REL).read_bytes().startswith(old), cmd
+            assert (repo / MODEL.LEDGER_REL).read_bytes().startswith(old), cmd
 
 
 def seed_views(repo: Path) -> None:
@@ -2779,7 +2798,7 @@ def test_status_md_sections() -> None:
     with tempfile.TemporaryDirectory() as d:
         repo: Path = new_repo(Path(d))
         seed_views(repo)
-        st: str = (repo / L.STATUS_REL).read_text()  # no render call: automatic
+        st: str = (repo / STATUS.STATUS_REL).read_text()  # no render call: automatic
         assert st.startswith("# Status (generated)\n"), st
         assert "Generated from pm/ledger.jsonl by rk.py at" in st.splitlines()[2]
         sec: dict[str, str] = sections(st)
@@ -2792,7 +2811,7 @@ def test_status_md_sections() -> None:
         assert "H-1" in sec["## Open handoffs"] and "DF-1" in sec["## Deferred"]
         assert "tasks: 1 running, 2 open" in sec["## Stages"], sec["## Stages"]
         lrun(repo, "close", "T-1", "--note", "ok")
-        assert "## Running" not in (repo / L.STATUS_REL).read_text()
+        assert "## Running" not in (repo / STATUS.STATUS_REL).read_text()
 
 
 def test_status_declared_type_and_recent_decisions() -> None:
@@ -2801,7 +2820,7 @@ def test_status_declared_type_and_recent_decisions() -> None:
         (repo / "pm/kinds/k.md").write_text("<!-- rk:type sample SM -->\n")
         lrun(repo, "add", "sample", "a sample")
         lrun(repo, "add", "decision", "early", "--owner", "user")  # no stage
-        sec: dict[str, str] = sections((repo / L.STATUS_REL).read_text())
+        sec: dict[str, str] = sections((repo / STATUS.STATUS_REL).read_text())
         assert "SM-1" in sec["## Open sample"]
         assert "D-1" in sec["## Recent decisions"]  # no stage is open: all count
         lrun(repo, "add", "stage", "paper-x", "--open")
@@ -2812,24 +2831,24 @@ def test_status_declared_type_and_recent_decisions() -> None:
             repo, "add", "decision", "last", "--owner", "user", "--stage",
             "02-software-y",
         )
-        sec = sections((repo / L.STATUS_REL).read_text())
+        sec = sections((repo / STATUS.STATUS_REL).read_text())
         rec: str = sec["## Recent decisions"]
         assert len(rec.splitlines()) == 5 and "D-9" in rec and "D-5" in rec, rec
         assert "D-4" not in rec and "D-1 " not in rec
         lrun(repo, "add", "decision", "big call", "--owner", "user")  # two open stages
-        assert L.load(repo)["D-10"].stage == ""
-        rec = sections((repo / L.STATUS_REL).read_text())["## Recent decisions"]
+        assert STORE.load(repo)["D-10"].stage == ""
+        rec = sections((repo / STATUS.STATUS_REL).read_text())["## Recent decisions"]
         assert "D-10" in rec and len(rec.splitlines()) == 5, rec
 
 
 def test_render_command() -> None:
     with tempfile.TemporaryDirectory() as d:
         repo: Path = new_repo(Path(d))
-        (repo / L.LEDGER_REL).write_text(ev_line("T-1", "by hand"))
-        assert not (repo / L.STATUS_REL).exists()
+        (repo / MODEL.LEDGER_REL).write_text(ev_line("T-1", "by hand"))
+        assert not (repo / STATUS.STATUS_REL).exists()
         code, out = lrun(repo, "render")
         assert code == 0 and out == "wrote pm/STATUS.md (1 open)\n", out
-        assert "T-1" in (repo / L.STATUS_REL).read_text()
+        assert "T-1" in (repo / STATUS.STATUS_REL).read_text()
 
 
 def test_list_default_and_filters() -> None:
@@ -2856,14 +2875,14 @@ def test_list_default_and_filters() -> None:
 def test_list_columns_separate() -> None:
     with tempfile.TemporaryDirectory() as d:
         repo: Path = new_repo(Path(d))
-        (repo / L.LEDGER_REL).write_text(ev_line("DF-1000", "wide", "deferred"))
+        (repo / MODEL.LEDGER_REL).write_text(ev_line("DF-1000", "wide", "deferred"))
         lrun(repo, "add", "decision", "a", "--owner", "averyverylongname")
         lrun(repo, "supersede", "D-1", "b", "--owner", "user")
         out: list[str] = lrun(repo, "list", "--all")[1].splitlines()[1:]
         cols: list[list[str]] = [ln.split()[:3] for ln in out]
         assert ["DF-1000", "open", "lead"] in cols, out
         assert ["D-1", "superseded", "averyver"] in cols, out
-        assert all(len(ln) <= L.LINE_MAX for ln in out), out
+        assert all(len(ln) <= STATUS.LINE_MAX for ln in out), out
 
 
 def test_list_size_bound() -> None:
@@ -2880,10 +2899,10 @@ def test_list_size_bound() -> None:
             rows.append(ev_line(f"DB-{i}", title, "debt"))
         for i in range(1, 41):
             rows.append(ev_line(f"D-{i}", title, "decision", "done"))
-        (repo / L.LEDGER_REL).write_text("".join(rows))
+        (repo / MODEL.LEDGER_REL).write_text("".join(rows))
         out: str = lrun(repo, "list")[1]
-        assert len(out.encode()) <= L.LIST_MAX_BYTES, len(out.encode())
-        assert all(len(ln) <= L.LINE_MAX for ln in out.splitlines())
+        assert len(out.encode()) <= VIEWS.LIST_MAX_BYTES, len(out.encode())
+        assert all(len(ln) <= STATUS.LINE_MAX for ln in out.splitlines())
         assert out.splitlines()[-1].startswith("+30 more"), out.splitlines()[-1]
         full: list[str] = lrun(repo, "list", "--limit", "0")[1].splitlines()
         assert len(full) == 61, len(full)
@@ -2895,10 +2914,10 @@ def test_list_size_bound() -> None:
                     "o" * 60)
             for i, typ in enumerate(types * 25, 1)
         ]  # fmt: skip
-        (repo / L.LEDGER_REL).write_text("".join(rows))
+        (repo / MODEL.LEDGER_REL).write_text("".join(rows))
         out = lrun(repo, "list")[1]
-        assert len(out.encode()) <= L.LIST_MAX_BYTES, len(out.encode())
-        assert all(len(ln) <= L.LINE_MAX for ln in out.splitlines()), out
+        assert len(out.encode()) <= VIEWS.LIST_MAX_BYTES, len(out.encode())
+        assert all(len(ln) <= STATUS.LINE_MAX for ln in out.splitlines()), out
         head: str = out.splitlines()[0]
         assert head.startswith("open 200 (running 134): "), head
         shown: list[str] = head.split(": ", 1)[1].removesuffix(", ...").split(", ")
@@ -3026,7 +3045,7 @@ def test_stage_close_refusals() -> None:
         # last first), at S-1's close as in 0.2.3, and the same line in doctor
         assert "SOFT entry without stage" in out and "D-2 (S-2, S-1) lead ok" in out
         assert "D-2 (S-2, S-1) lead ok" in doctor(repo, "--stage", "S-2")[1]
-        s: Any = L.load(repo)["S-1"]
+        s: Any = STORE.load(repo)["S-1"]
         assert s.status == "done" and "D-1" in s.links, s
         assert lrun(repo, "stage-close", "S-1", "--sign-off", "D-1")[0] == 1
         assert lrun(repo, "stage-close", "T-1", "--sign-off", "D-1")[0] == 1
@@ -3037,12 +3056,12 @@ def test_stage_close_sign_off_needs_link() -> None:
         repo: Path = new_repo(Path(d))
         lrun(repo, "add", "stage", "software-a", "--open")
         lrun(repo, "add", "decision", "use dE00", "--owner", "user")  # stage S-1
-        assert L.load(repo)["D-1"].stage == "S-1"
+        assert STORE.load(repo)["D-1"].stage == "S-1"
         n: int = len(jl(repo))
         code, out = lrun(repo, "stage-close", "S-1", "--sign-off", "D-1")
         assert code == 1 and "does not link S-1" in out, out
         assert "ask the user" in out and "--link S-1" in out, out
-        assert len(jl(repo)) == n and L.load(repo)["S-1"].status == "open"
+        assert len(jl(repo)) == n and STORE.load(repo)["S-1"].status == "open"
         lrun(repo, "add", "decision", "01 done", "--owner", "user", "--link", "S-1")
         code, out = lrun(repo, "stage-close", "S-1", "--sign-off", "D-2")
         assert code == 0 and out == (
@@ -3074,7 +3093,7 @@ def test_brief_check() -> None:
         assert len(jl(repo)) == n
         code, out = bcheck(repo, "DELIVERABLE: x\nTASK: T-2\n")
         assert code == 0 and out == "started T-2: work\n", out
-        e: Any = L.load(repo)["T-2"]
+        e: Any = STORE.load(repo)["T-2"]
         assert e.status == "running" and jl(repo)[-1]["who"] == "hook", e
         m: int = len(jl(repo))
         assert bcheck(repo, "DELIVERABLE: x\nTASK: T-2\n")[0] == 0
@@ -3082,10 +3101,10 @@ def test_brief_check() -> None:
         bare: Path = Path(d) / "bare"
         bare.mkdir()
         assert bcheck(bare, "DELIVERABLE: x\n") == (0, "")
-        with (repo / L.LEDGER_REL).open("a") as fh:
+        with (repo / MODEL.LEDGER_REL).open("a") as fh:
             fh.write("{bad\n")
         code, out = bcheck(repo, "DELIVERABLE: x\nTASK: T-2\n")
-        assert code == 2 and f"{L.LEDGER_REL}:{m + 1}" in out, out
+        assert code == 2 and f"{MODEL.LEDGER_REL}:{m + 1}" in out, out
 
 
 def test_brief_check_follow_up() -> None:  # DB-242, I5, D-499
@@ -3102,7 +3121,7 @@ def test_brief_check_follow_up() -> None:  # DB-242, I5, D-499
                                  "links": [], "refs": []},
             }) + "\n"
 
-        (repo / L.LEDGER_REL).write_text(
+        (repo / MODEL.LEDGER_REL).write_text(
             row("S-1", "stage", "01-software-x", "open", "")
             + row("S-2", "stage", "software-y", "planned", "")
             + row("T-1", "task", "staged", "staged", "S-1")
@@ -3112,7 +3131,7 @@ def test_brief_check_follow_up() -> None:  # DB-242, I5, D-499
             + row("T-5", "task", "running", "running", "S-1")
             + row("D-1", "decision", "x", "done", "S-1")
         )
-        before: bytes = (repo / L.LEDGER_REL).read_bytes()
+        before: bytes = (repo / MODEL.LEDGER_REL).read_bytes()
         brief: str = "DELIVERABLE: x\nTASK: {}\n"
         for text in (brief.format("T-1"), brief.format("T-5"), "no brief here"):
             assert bcheck(repo, text, "--follow-up") == (0, ""), text  # not moved
@@ -3122,11 +3141,11 @@ def test_brief_check_follow_up() -> None:  # DB-242, I5, D-499
             code, out = bcheck(repo, brief.format(task) if task else "DELIVERABLE: x\n",
                                "--follow-up")
             assert code == 2 and out.startswith("refused: ") and why in out, out
-        assert (repo / L.LEDGER_REL).read_bytes() == before  # no event
+        assert (repo / MODEL.LEDGER_REL).read_bytes() == before  # no event
         # a new open task named in a follow-up starts as usual; the staged one stays
         assert bcheck(repo, brief.format("T-1, T-2"), "--follow-up") == (
             0, "started T-2: open\n")
-        st: dict[str, Entry] = L.load(repo)
+        st: dict[str, Entry] = STORE.load(repo)
         assert (st["T-1"].status, st["T-2"].status) == ("staged", "running")
         assert bcheck(repo, brief.format("T-1"))[1] == "started T-1: staged\n"  # control
 
@@ -3148,15 +3167,15 @@ def test_running_age_counts_from_start() -> None:
             "type": "task", "title": "Slow", "status": "open", "owner": "sr1",
             "stage": "", "note": "", "links": [], "refs": [],
         }
-        (repo / L.LEDGER_REL).write_text(
+        (repo / MODEL.LEDGER_REL).write_text(
             row("add", "T-1", 10, 0, base)  # created 10d ago
             + row("set", "T-1", 0, 2, {"status": "running"})  # started 2h ago
             + row("add", "T-2", 10, 0, {**base, "title": "Waiting"})
         )
-        st: dict[str, Any] = L.load(repo)
-        assert L.age(st["T-1"].started, now) == "2h", st["T-1"].started
+        st: dict[str, Any] = STORE.load(repo)
+        assert STATUS.age(st["T-1"].started, now) == "2h", st["T-1"].started
         lrun(repo, "render")
-        sec: dict[str, str] = sections((repo / L.STATUS_REL).read_text())
+        sec: dict[str, str] = sections((repo / STATUS.STATUS_REL).read_text())
         assert "(sr1, 2h) Slow" in sec["## Running"], sec["## Running"]
         assert "(sr1, 10d) Waiting" in sec["## Open tasks"]  # open: from created
         row1: str = [ln for ln in lrun(repo, "list")[1].splitlines() if "Slow" in ln][0]
@@ -3165,8 +3184,8 @@ def test_running_age_counts_from_start() -> None:
         lrun(repo, "close", "T-1", "--note", "x")
         lrun(repo, "reopen", "T-1", "--note", "y")
         lrun(repo, "start", "T-1")
-        assert L.age(L.load(repo)["T-1"].started, now) == "0m"
-        sec = sections((repo / L.STATUS_REL).read_text())
+        assert STATUS.age(STORE.load(repo)["T-1"].started, now) == "0m"
+        sec = sections((repo / STATUS.STATUS_REL).read_text())
         assert "(sr1, 0m) Slow" in sec["## Running"], sec["## Running"]
 
 
@@ -3232,10 +3251,10 @@ def test_import_happy_and_equals_add() -> None:
             "decision: 1 (done 1) D-1..D-1",
             "total 4 imported",
         ], out
-        st: dict[str, Any] = L.load(repo)
+        st: dict[str, Any] = STORE.load(repo)
         assert st["T-1"].stage == "S-1" and st["T-2"].stage == "S-1"
         assert st["D-1"].extra["imported"] is True and "S-1" in st["T-1"].links
-        assert (repo / L.STATUS_REL).is_file()
+        assert (repo / STATUS.STATUS_REL).is_file()
         other: Path = new_repo(root / "o")
         for argv in (
             ("stage", "Old stage", "--status", "done", "--source", "P.md:1",
@@ -3322,7 +3341,7 @@ def test_import_refuses_missing_owner_and_ending_without_note() -> None:
              "status": "done", "note": "shipped"},
         ], strict=True)
         assert lrun(repo, "import", str(fixed))[0] == 0
-        assert L.load(repo)["T-1"].owner == "ann"
+        assert STORE.load(repo)["T-1"].owner == "ann"
 
 
 # D-209, blind6 F1: `rk add --imported` passes the same owner and note checks
@@ -3436,20 +3455,23 @@ def test_doctor_imported_missing_sources_one_soft_line() -> None:
         assert lrun(repo, "add", "task", "own", "--note", "n")[0] == 0
         code, out = doctor(repo)
         assert code == 0, out  # never HARD
-        assert len(group(out, L.G_SOURCES)) == 1, out
-        assert group(out, L.G_SOURCES) == [
+        assert len(group(out, CHECKS.G_SOURCES)) == 1, out
+        assert group(out, CHECKS.G_SOURCES) == [
             "4 sources of 6 imported entries point at missing files, e.g. "
             "T-1 gone0.md"
         ], out
-        assert f"SOFT {L.G_SOURCES}" in out and f"HARD {L.G_SOURCES}" not in out
+        assert (
+            f"SOFT {CHECKS.G_SOURCES}" in out
+            and f"HARD {CHECKS.G_SOURCES}" not in out
+        )
         # reref leaves `source` alone (it is where the row came from)
         before: list[str | bool] = [
-            L.load(repo)[f"T-{k}"].extra["source"] for k in range(1, 6)
+            STORE.load(repo)[f"T-{k}"].extra["source"] for k in range(1, 6)
         ]
         assert lrun(repo, "reref", "gone0.md", "there.md")[0] == 0
-        assert L.load(repo)["T-1"].refs == ["there.md"]  # the ref moved
+        assert STORE.load(repo)["T-1"].refs == ["there.md"]  # the ref moved
         after: list[str | bool] = [
-            L.load(repo)[f"T-{k}"].extra["source"] for k in range(1, 6)
+            STORE.load(repo)[f"T-{k}"].extra["source"] for k in range(1, 6)
         ]
         assert after == before, (before, after)  # the source did not
     with tempfile.TemporaryDirectory() as d:  # all sources there: no line
@@ -3460,7 +3482,7 @@ def test_doctor_imported_missing_sources_one_soft_line() -> None:
             {"type": "task", "title": "kept", "source": "there.md:7"},
         ])
         assert lrun(repo, "import", str(rows))[0] == 0
-        assert group(doctor(repo)[1], L.G_SOURCES) == []
+        assert group(doctor(repo)[1], CHECKS.G_SOURCES) == []
 
 
 def test_import_dry_run() -> None:
@@ -3481,12 +3503,12 @@ def test_import_rerun_guard() -> None:
         repo: Path = new_repo(root)
         rows: Path = write_rows(root, IMPORT_ROWS)
         assert lrun(repo, "import", str(rows))[0] == 0
-        before: bytes = (repo / L.LEDGER_REL).read_bytes()
+        before: bytes = (repo / MODEL.LEDGER_REL).read_bytes()
         code, out = lrun(repo, "import", str(rows))
         lines: list[str] = out.splitlines()
         assert code == 1 and len(lines) == 4, out
         assert lines[0].endswith(":1: already imported as S-1"), out
-        assert (repo / L.LEDGER_REL).read_bytes() == before
+        assert (repo / MODEL.LEDGER_REL).read_bytes() == before
         # same source: legacy id decides when given, else the title
         one: Path = write_rows(root, [
             {"type": "task", "title": "o", "source": "P.md:2", "legacy_id": "07-1"},
@@ -3537,11 +3559,11 @@ def test_notes_append() -> None:
         for cmd in (("close", "T-1"), ("reopen", "T-1"), ("drop", "T-1")):
             assert lrun(repo, *cmd, "--note", cmd[0])[0] == 0
         assert lrun(repo, "set", "T-1", "--note", "set")[0] == 0
-        note: str = L.load(repo)["T-1"].note
+        note: str = STORE.load(repo)["T-1"].note
         assert note == "orig\ntext\nclose\nreopen\ndrop\nset", note
         lrun(repo, "add", "debt", "b")  # empty note: just the text
         lrun(repo, "set", "DB-1", "--note", "first")
-        assert L.load(repo)["DB-1"].note == "first"
+        assert STORE.load(repo)["DB-1"].note == "first"
         n: int = len(jl(repo))
         code, out = lrun(repo, "set", "T-1", "--note", "  ")
         assert code == 1 and "--note-replace" in out, out
@@ -3554,9 +3576,9 @@ def test_notes_append() -> None:
         assert len(jl(repo)) == n
         code, out = lrun(repo, "set", "T-1", "--note-replace", "new")
         assert code == 0 and out == "updated T-1: note (no stage)\n", out
-        assert L.load(repo)["T-1"].note == "new"
+        assert STORE.load(repo)["T-1"].note == "new"
         assert lrun(repo, "set", "T-1", "--note-replace", "")[0] == 0
-        assert L.load(repo)["T-1"].note == ""
+        assert STORE.load(repo)["T-1"].note == ""
 
 
 def test_stage_close_keeps_note() -> None:
@@ -3565,9 +3587,9 @@ def test_stage_close_keeps_note() -> None:
         lrun(repo, "add", "stage", "software-a", "--open", "--note", "scope: x")
         lrun(repo, "add", "decision", "ok", "--owner", "user", "--link", "S-1")
         assert lrun(repo, "stage-close", "S-1", "--sign-off", "D-1")[0] == 0
-        note: str = L.load(repo)["S-1"].note
+        note: str = STORE.load(repo)["S-1"].note
         assert note == "scope: x\nclosed", note
-        assert L.load(repo)["S-1"].extra["signed_off"] == "D-1"
+        assert STORE.load(repo)["S-1"].extra["signed_off"] == "D-1"
 
 
 def test_close_drop_link() -> None:
@@ -3580,9 +3602,9 @@ def test_close_drop_link() -> None:
             repo, "close", "T-1", "--note", "ok", "--link", "T-3", "--link", "T-2"
         )
         assert code == 0, out
-        assert L.load(repo)["T-1"].links == ["T-2", "T-3"]
+        assert STORE.load(repo)["T-1"].links == ["T-2", "T-3"]
         assert lrun(repo, "drop", "T-2", "--note", "no", "--link", "T-1")[0] == 0
-        assert L.load(repo)["T-2"].links == ["T-1"]
+        assert STORE.load(repo)["T-2"].links == ["T-1"]
         n: int = len(jl(repo))
         code, out = lrun(repo, "drop", "T-3", "--note", "no", "--link", "X-9")
         assert code == 1 and "X-9" in out, out
@@ -3609,8 +3631,8 @@ def test_import_multi_file() -> None:
         assert jl(repo) == []
         code, out = lrun(repo, "import", str(one), str(two))
         assert code == 0 and out.endswith("total 2 imported\n"), out
-        assert L.load(repo)["T-1"].stage == "S-1"
-        before: bytes = (repo / L.LEDGER_REL).read_bytes()
+        assert STORE.load(repo)["T-1"].stage == "S-1"
+        before: bytes = (repo / MODEL.LEDGER_REL).read_bytes()
         empty: Path = root / "empty.jsonl"
         empty.write_text("\n")
         bad: Path = write_rows(root, [
@@ -3621,7 +3643,7 @@ def test_import_multi_file() -> None:
         assert code == 1 and out.splitlines() == [
             f"{empty}: no rows", f"{bad}:2: missing key 'source'"
         ], out
-        assert (repo / L.LEDGER_REL).read_bytes() == before
+        assert (repo / MODEL.LEDGER_REL).read_bytes() == before
 
 
 def test_import_key_links() -> None:
@@ -3638,11 +3660,11 @@ def test_import_key_links() -> None:
         ])
         code, out = lrun(repo, "import", str(rows))
         assert code == 0, out
-        st: dict[str, Any] = L.load(repo)
+        st: dict[str, Any] = STORE.load(repo)
         assert st["T-2"].links == ["T-3", "T-1", "D-1"], st["T-2"]
         assert st["D-1"].links == ["T-2"], st["D-1"]
         assert all("key" not in e["f"] for e in jl(repo)), jl(repo)
-        before: bytes = (repo / L.LEDGER_REL).read_bytes()
+        before: bytes = (repo / MODEL.LEDGER_REL).read_bytes()
         bad: Path = write_rows(root, [
             {"type": "task", "title": "x", "source": "Z.md:1", "key": "k"},
             {"type": "task", "title": "y", "source": "Z.md:2", "key": "k"},
@@ -3655,7 +3677,7 @@ def test_import_key_links() -> None:
         assert lines[0] == f"{bad}:2: duplicate key 'k' (first at {bad}:1)", out
         assert lines[1] == f"{bad}:3: link @nope: no row with that key", out
         assert lines[2].startswith(f"{bad}:4: key 'a b'"), out
-        assert (repo / L.LEDGER_REL).read_bytes() == before
+        assert (repo / MODEL.LEDGER_REL).read_bytes() == before
 
 
 def test_import_help_documents_rows() -> None:
@@ -3666,7 +3688,9 @@ def test_import_help_documents_rows() -> None:
         except SystemExit:
             pass
     text: str = buf.getvalue()
-    for key in (*L.IMPORT_STR_KEYS, *L.IMPORT_LIST_KEYS, "@KEY", "FILE [FILE ...]"):
+    for key in (
+        *ENTRIES.IMPORT_STR_KEYS, *ENTRIES.IMPORT_LIST_KEYS, "@KEY", "FILE [FILE ...]"
+    ):
         assert key in text, key
     assert "required: type, title, source" in text and "order given" in text, text
     assert "never @KEY" in text and "must come\nbefore" in text, text
@@ -3686,7 +3710,7 @@ def test_import_help_documents_rows() -> None:
         (root / "ex.jsonl").write_text("\n".join(rows) + "\n")
         code, out = lrun(repo, "import", str(root / "ex.jsonl"))
         assert code == 0, out
-        assert L.load(repo)["T-1"].links == ["F-1"]
+        assert STORE.load(repo)["T-1"].links == ["F-1"]
 
 
 def test_search_exact() -> None:
@@ -3718,7 +3742,7 @@ def test_label_add_set_unique() -> None:
         repo: Path = new_repo(Path(d))
         code, out = lrun(repo, "add", "task", "a", "--note", "n", "--label", "03b/W4")
         assert code == 0 and out == "logged T-1: a (no stage)\n", out
-        assert L.load(repo)["T-1"].extra == {"legacy_id": "03b/W4"}
+        assert STORE.load(repo)["T-1"].extra == {"legacy_id": "03b/W4"}
         show: list[str] = lrun(repo, "show", "T-1")[1].splitlines()
         assert show[:2] == ["id: T-1", "label: 03b/W4"], show
         assert not any(ln.startswith("legacy_id:") for ln in show), show
@@ -3779,7 +3803,7 @@ def test_resolver_labels_and_stage_codes() -> None:
             "--link", "03b/W4", "--label", "03b/W7",
         )
         assert code == 0, out
-        e: Any = L.load(repo)["T-2"]
+        e: Any = STORE.load(repo)["T-2"]
         assert e.stage == "S-2" and e.links == ["T-1"], e
         assert lrun(repo, "set", "03b/W7", "--link", "03b/W4", "--stage", "03b")[
             1
@@ -3792,7 +3816,7 @@ def test_resolver_labels_and_stage_codes() -> None:
         )
         out = lrun(repo, "drop", "03b/W4", "--note", "y", "--link", "03b/W7")[1]
         assert out == "dropped T-1: y (stage S-2)\n"
-        assert L.load(repo)["T-1"].links == ["T-2"]
+        assert STORE.load(repo)["T-1"].links == ["T-2"]
         assert "T-2" in lrun(repo, "list", "--stage", "03b")[1]
         lrun(repo, "close", "T-2", "--note", "ok")
         lrun(repo, "add", "decision", "m", "--owner", "user", "--label", "03b/D1")
@@ -3802,10 +3826,10 @@ def test_resolver_labels_and_stage_codes() -> None:
         ), out
         lrun(repo, "add", "decision", "ok", "--owner", "user", "--link", "03b",
              "--label", "03b/signoff")
-        assert L.load(repo)["D-3"].links == ["S-2"]
+        assert STORE.load(repo)["D-3"].links == ["S-2"]
         code, out = lrun(repo, "stage-close", "03b", "--sign-off", "03b/signoff")
         assert code == 0 and out.startswith("closed S-2: sign-off D-3\n"), out
-        assert "D-3" in L.load(repo)["S-2"].links
+        assert "D-3" in STORE.load(repo)["S-2"].links
         # real ids win; a non-stage is no stage; more than one match is refused
         lrun(repo, "add", "task", "z", "--imported", "--source", "a:1",
              "--legacy-id", "T-2")
@@ -3847,7 +3871,7 @@ def test_brief_check_labels() -> None:
         assert code == 2 and "no TASK: line" in out, out
         code, out = bcheck(repo, "DELIVERABLE: x\nTASK: T-2 and then 03b/W2\n")
         assert code == 0 and out == "", out  # 03b/W2 follows prose: inert
-        st: dict[str, Any] = L.load(repo)
+        st: dict[str, Any] = STORE.load(repo)
         assert [st[i].status for i in ("T-3", "T-4", "T-5", "T-6")] == ["open"] * 4
         code, out = bcheck(repo, "DELIVERABLE: x\nTASK: T-2, 03b/W2 loader\n")
         assert code == 0 and out == "started T-6: c\n", out
@@ -3856,8 +3880,8 @@ def test_brief_check_labels() -> None:
             "type": "task", "title": "h", "status": "open", "owner": "lead",
             "stage": "", "note": "", "links": [], "refs": [], "legacy_id": "03b/W2",
         }
-        with (repo / L.LEDGER_REL).open("a") as fh:
-            fh.write(json.dumps(L.make_event("lead", "add", "T-9", f)) + "\n")
+        with (repo / MODEL.LEDGER_REL).open("a") as fh:
+            fh.write(json.dumps(MODEL.make_event("lead", "add", "T-9", f)) + "\n")
         code, out = bcheck(repo, "DELIVERABLE: x\nTASK: 03b/W2\n")
         assert code == 2 and "'03b/W2' names more than one entry" in out, out
 
@@ -3871,10 +3895,10 @@ def test_import_label_key() -> None:
             {"type": "task", "title": "b", "source": "P.md:2", "label": "03b/W4"},
         ])
         assert lrun(repo, "import", str(rows))[0] == 0
-        st: dict[str, Any] = L.load(repo)
+        st: dict[str, Any] = STORE.load(repo)
         assert st["T-1"].extra["legacy_id"] == "03b/W4" == st["T-2"].extra["legacy_id"]
         assert lrun(repo, "import", str(rows))[0] == 1  # re-run guard: label = key
-        before: bytes = (repo / L.LEDGER_REL).read_bytes()
+        before: bytes = (repo / MODEL.LEDGER_REL).read_bytes()
         bad: Path = write_rows(root, [
             {"type": "task", "title": "c", "source": "Q:1", "label": "a",
              "legacy_id": "a"},
@@ -3884,7 +3908,7 @@ def test_import_label_key() -> None:
         lines: list[str] = out.splitlines()
         assert code == 1 and "label or legacy_id, not both" in lines[0], out
         assert "label 'a b'" in lines[1], out
-        assert (repo / L.LEDGER_REL).read_bytes() == before
+        assert (repo / MODEL.LEDGER_REL).read_bytes() == before
 
 
 def test_task_needs_note() -> None:
@@ -3909,8 +3933,8 @@ def test_stage_folder() -> None:
         code, out = lrun(repo, "add", "stage", "paper-scan", "--open")
         assert code == 0, out
         folder: Path = repo / "pm/stages/01-paper-scan"
-        assert sorted(p.name for p in folder.iterdir()) == sorted(L.STAGE_DIRS)
-        assert L.load(repo)["S-1"].refs == ["pm/stages/01-paper-scan/"]
+        assert sorted(p.name for p in folder.iterdir()) == sorted(ENTRIES.STAGE_DIRS)
+        assert STORE.load(repo)["S-1"].refs == ["pm/stages/01-paper-scan/"]
         kept: Path = repo / "pm/stages/01b-software-x/notes/old.md"
         kept.parent.mkdir(parents=True)
         kept.write_text("keep")
@@ -3919,7 +3943,7 @@ def test_stage_folder() -> None:
                          "S-1", "--ref", "a.md")  # a letter code: 01b
         assert code == 0 and kept.read_text() == "keep", out
         assert (kept.parents[1] / "deliverables").is_dir()
-        assert L.load(repo)["S-2"].refs == ["pm/stages/01b-software-x/", "a.md"]
+        assert STORE.load(repo)["S-2"].refs == ["pm/stages/01b-software-x/", "a.md"]
         n: int = len(jl(repo))
         for bad in ("01-a", "1-paper-x", "03-Paper-x", "03b paper x", "paper"):
             code, out = lrun(repo, "add", "stage", bad)
@@ -3931,7 +3955,10 @@ def test_stage_folder() -> None:
         ]
         code, out = lrun(repo, "add", "stage", "old", "--imported", "--source", "a:1")
         assert code == 0 and out == "logged S-3: old\n", out
-        assert not (repo / "pm/stages/old").exists() and L.load(repo)["S-3"].refs == []
+        assert (
+            not (repo / "pm/stages/old").exists()
+            and STORE.load(repo)["S-3"].refs == []
+        )
 
 
 def test_names_unique_both_ways() -> None:
@@ -3959,9 +3986,9 @@ def test_names_unique_both_ways() -> None:
             ("03b-paper-other", "03b", "S-2"),
         ):
             try:
-                L._check_names(L.load(repo), "stage", title, new)
+                INPUTS._check_names(STORE.load(repo), "stage", title, new)
                 raise AssertionError(f"{title}: no clash")
-            except L.LedgerError as err:
+            except MODEL.LedgerError as err:
                 assert f"'{name}' already names {owner}" in str(err), err
         assert len(jl(repo)) == n and not (repo / "pm/stages/08-paper-z").exists()
         rows: Path = write_rows(root, [
@@ -4039,7 +4066,7 @@ def test_stage_dirs_match_agents() -> None:
         for ln in block.splitlines()[2:]
         if ln.strip() and ln.split()[0].endswith("/")
     ]
-    assert tuple(dirs) == L.STAGE_DIRS, dirs
+    assert tuple(dirs) == ENTRIES.STAGE_DIRS, dirs
 
 
 # ---- kit / sid / rules on events (P2) ---------------------------------------
@@ -4090,12 +4117,13 @@ def test_session_id_lookup() -> None:  # arch1-r6 R12, I6
     ]
     for kv, want in cases:
         with env(**kv):
-            assert L.session_id() == want, (kv, L.session_id())
-    hook: ModuleType = importlib.import_module("research_kit.scripts.hook")
-    assert hook.SID_CHAIN == L.SID_CHAIN  # drift: hook.py keeps its own copy (D-288)
+            assert MODEL.session_id() == want, (kv, MODEL.session_id())
+    hook_base: ModuleType = importlib.import_module("research_kit.scripts.hook_base")
+    # drift: the hooks keep their own copy (D-288)
+    assert hook_base.SID_CHAIN == MODEL.SID_CHAIN
     for kv, want in cases:  # and its lookup agrees
         with env(**kv):
-            assert hook._env_sid() == want, (kv, hook._env_sid())
+            assert hook_base._env_sid() == want, (kv, hook_base._env_sid())
     with tempfile.TemporaryDirectory() as d:  # events carry it, RK_SESSION_ID wins
         repo: Path = new_repo(Path(d))
         with env(RK_SESSION_ID="rk-sess", CLAUDE_CODE_SESSION_ID="cc-sess"):
@@ -4222,21 +4250,21 @@ def test_vibe_session_walk_limits() -> None:  # 0.3.5 T1: 20 steps, cycles, time
 
         with env(PATH=stand.bare_path(bindir), XDG_CACHE_HOME=str(cache)):
             with mock.patch.object(subprocess, "check_output", patient):
-                assert L.vibe_session() == ""
+                assert MODEL.vibe_session() == ""
                 _vibe_file(cache, chain[19], json.dumps({"session": "step-20"}))
-                assert L.vibe_session() == "step-20"  # the 20th pid is still read
+                assert MODEL.vibe_session() == "step-20"  # the 20th pid is still read
                 (cache / "research-kit" / "vibe" / f"{chain[19]}.json").unlink()
                 _vibe_file(cache, chain[20], json.dumps({"session": "step-21"}))
-                assert L.vibe_session() == ""  # the 21st is not
+                assert MODEL.vibe_session() == ""  # the 21st is not
                 cycle: str = f'#!/bin/sh\nprintf "{start} {start}\\n"\n'
                 stand.stand_in(ps, cycle)
-                assert L.vibe_session() == ""
+                assert MODEL.vibe_session() == ""
             # slower than the 2 s limit: who waits for its answer finds the session
             _vibe_file(cache, chain[19], json.dumps({"session": "waited"}))
             stand.stand_in(ps, f'#!/bin/sh\nsleep 30\nprintf "{rows}"\n')
-            assert L.vibe_session() == ""
+            assert MODEL.vibe_session() == ""
             stand.stand_in(ps, "#!/bin/sh\nexit 3\n")
-            assert L.vibe_session() == ""
+            assert MODEL.vibe_session() == ""
 
 
 def test_sid_token() -> None:  # D-497, R15, I9 (DB-256)
@@ -4257,9 +4285,9 @@ def test_sid_token() -> None:  # D-497, R15, I9 (DB-256)
         ("ses_12345678\n", "ses_1234"),
         ("aaaaaaaa-session-a", "aaaaaaaa"), ("", ""),
     ]
-    hook: ModuleType = importlib.import_module("research_kit.scripts.hook")
+    hook_base: ModuleType = importlib.import_module("research_kit.scripts.hook_base")
     for sid, want in cases:
-        assert (L.sid_token(sid), hook._sid_token(sid)) == (want, want), sid
+        assert (MODEL.sid_token(sid), hook_base._sid_token(sid)) == (want, want), sid
     oa: str = "ses_d89c25287ffeOsnkyojBNu3Uao"
     ob: str = "ses_d89c25287ffeOsnkyocli6MWSu"
     with tempfile.TemporaryDirectory() as d:
@@ -4296,14 +4324,16 @@ def test_sid_token() -> None:  # D-497, R15, I9 (DB-256)
 
 def test_hint_names_claude_only_under_claude_code() -> None:  # DB-251, D-489
     with env(RK_HARNESS="claude-code"):
-        assert L._hint() == L.HINT and "outside Claude" in L.HINT
-        assert str(L._bad(1, "x")).endswith("; " + L.HINT)
+        assert MODEL._hint() == MODEL.HINT and "outside Claude" in MODEL.HINT
+        assert str(MODEL._bad(1, "x")).endswith("; " + MODEL.HINT)
     for h in ("opencode", "codex", "none"):
         with env(RK_HARNESS=h):
-            assert L._hint() == L.HINT_AGENT and "Claude" not in L._hint(), h
-            assert str(L._bad(1, "x")).endswith("; " + L.HINT_AGENT), h
-            assert L._hint_for(None) == L.HINT_AGENT, h
-            assert str(L._bad(1, "x", L.NEWER)).endswith("; " + L.NEWER), h
+            assert (
+                MODEL._hint() == MODEL.HINT_AGENT and "Claude" not in MODEL._hint()
+            ), h
+            assert str(MODEL._bad(1, "x")).endswith("; " + MODEL.HINT_AGENT), h
+            assert MODEL._hint_for(None) == MODEL.HINT_AGENT, h
+            assert str(MODEL._bad(1, "x", MODEL.NEWER)).endswith("; " + MODEL.NEWER), h
 
 
 def test_kit_and_sid_on_events() -> None:
@@ -4321,7 +4351,7 @@ def test_kit_and_sid_on_events() -> None:
         with env(CLAUDE_CODE_SESSION_ID=""):
             lrun(repo, "close", "T-1", "--note", "ok")
         evs: list[dict[str, Any]] = jl(repo)
-        version: str = L.KIT_VERSION.read_text().strip()
+        version: str = MODEL.KIT_VERSION.read_text().strip()
         assert all(e["kit"] == version for e in evs), evs
         assert [e.get("sid") for e in evs] == ["sess-1", "sess-1", None, None], evs
         assert "sid" not in evs[2] and "sid" not in evs[3], evs
@@ -4345,8 +4375,8 @@ def test_old_ledger_without_new_keys() -> None:
                                 "links": [], "refs": ["gone.md"], "imported": True,
                                 "source": "A.md:1"}},
         ]  # fmt: skip
-        (repo / L.LEDGER_REL).write_text("".join(json.dumps(e) + "\n" for e in old))
-        st: dict[str, Any] = L.load(repo)
+        (repo / MODEL.LEDGER_REL).write_text("".join(json.dumps(e) + "\n" for e in old))
+        st: dict[str, Any] = STORE.load(repo)
         assert st["T-1"].extra == {"imported": True, "source": "A.md:1"}, st
         for eid in ("S-1", "T-1"):
             out: str = lrun(repo, "show", eid)[1]
@@ -4354,7 +4384,7 @@ def test_old_ledger_without_new_keys() -> None:
             assert len(hist) == 1 and "kit=" not in out and "sid=" not in out, out
         with env(CLAUDE_CODE_SESSION_ID=None):  # mixed: old lines, then new ones
             assert lrun(repo, "add", "task", "new", "--note", "n")[0] == 0
-        assert L.load(repo)["T-2"].stage == "S-1"
+        assert STORE.load(repo)["T-2"].stage == "S-1"
         assert "kit" in jl(repo)[-1] and "kit" not in jl(repo)[0]
 
 
@@ -4418,10 +4448,10 @@ def test_ref_must_exist() -> None:
         inside: Path = (repo / "pm/stages/01-paper-x/notes/r.md").resolve()
         inside.write_text("x")
         assert lrun(repo, "set", "T-1", "--ref", str(inside))[0] == 0
-        assert L.load(repo)["T-1"].refs[-1] == "pm/stages/01-paper-x/notes/r.md"
+        assert STORE.load(repo)["T-1"].refs[-1] == "pm/stages/01-paper-x/notes/r.md"
         code, out = lrun(repo, "set", "T-1", "--ref-drop", str(inside))
         assert code == 0 and "pm/stages/01-paper-x/notes/r.md" not in (
-            L.load(repo)["T-1"].refs
+            STORE.load(repo)["T-1"].refs
         ), out
         refs: list[str] = [r for e in jl(repo) for r in e["f"].get("refs", [])]
         assert not any(r.startswith("/") for r in refs), refs
@@ -4447,7 +4477,7 @@ def test_ref_drop() -> None:
         (repo / "a.md").rename(Path(d) / "moved.md")  # moved away: the ref is stale
         code, out = lrun(repo, "set", "T-1", "--ref-drop", "a.md", "--ref", "c.md")
         assert code == 0 and out == "updated T-1: refs (no stage)\n", out
-        assert L.load(repo)["T-1"].refs == ["b.md", "c.md"]
+        assert STORE.load(repo)["T-1"].refs == ["b.md", "c.md"]
         show: str = lrun(repo, "show", "T-1")[1]
         assert '"a.md"' in show.split("history:")[1], show  # history keeps it
         n: int = len(jl(repo))
@@ -4455,7 +4485,7 @@ def test_ref_drop() -> None:
         assert code == 1 and "--ref-drop x.md: not a ref of T-1" in out, out
         assert "b.md, c.md" in out and len(jl(repo)) == n, out
         assert lrun(repo, "set", "T-1", "--ref-drop", "b.md")[0] == 0
-        assert L.load(repo)["T-1"].refs == ["c.md"]
+        assert STORE.load(repo)["T-1"].refs == ["c.md"]
 
 
 def test_show_several_ids() -> None:
@@ -4553,7 +4583,7 @@ def test_doctor_clean_and_read_only() -> None:
         before: dict[str, bytes | None] = snapshot(Path(d))
         stamps: list[tuple[int, int]] = [  # a rewrite in the same second: new inode
             ((repo / f).stat().st_ino, (repo / f).stat().st_mtime_ns)
-            for f in (L.LEDGER_REL, L.STATUS_REL)
+            for f in (MODEL.LEDGER_REL, STATUS.STATUS_REL)
         ]
         code, out = doctor(repo)
         assert code == 0 and out == "doctor: no findings\n", out
@@ -4567,7 +4597,7 @@ def test_doctor_clean_and_read_only() -> None:
         assert not changed, changed
         now: list[tuple[int, int]] = [
             ((repo / f).stat().st_ino, (repo / f).stat().st_mtime_ns)
-            for f in (L.LEDGER_REL, L.STATUS_REL)
+            for f in (MODEL.LEDGER_REL, STATUS.STATUS_REL)
         ]
         assert now == stamps, (stamps, now)
 
@@ -4575,7 +4605,7 @@ def test_doctor_clean_and_read_only() -> None:
 def test_doctor_parse_error() -> None:
     with tempfile.TemporaryDirectory() as d:
         repo: Path = staged_repo(Path(d))
-        with (repo / L.LEDGER_REL).open("a") as fh:
+        with (repo / MODEL.LEDGER_REL).open("a") as fh:
             fh.write("{torn\n")
         code, out = doctor(repo)
         assert code == 1 and out.startswith("HARD ledger does not parse (1)\n"), out
@@ -4612,7 +4642,7 @@ def test_doctor_ledger_against_head() -> None:
         commit_all(repo)
         lrun(repo, "add", "task", "u", "--note", "n")  # appended: fine
         assert doctor(repo)[0] == 0
-        path: Path = repo / L.LEDGER_REL
+        path: Path = repo / MODEL.LEDGER_REL
         lines: list[str] = path.read_text().splitlines(keepends=True)
         path.write_text(lines[0] + lines[2] + lines[1] + "".join(lines[3:]))
         code, out = doctor(repo)
@@ -4635,7 +4665,7 @@ def test_doctor_ref_in_waste_or_ignored() -> None:
              "build/out.md", "--ref", "notes.md")
         code, out = doctor(repo)
         assert code == 0, out
-        assert group(out, L.G_IGNORED) == [
+        assert group(out, CHECKS.G_IGNORED) == [
             "T-1 pm/waste/team/r1.md (waste)", "T-1 build/out.md (ignored)"
         ], out
 
@@ -4674,7 +4704,7 @@ def test_doctor_kit_ignored_places_not_flagged() -> None:
         )
         commit_all(repo)
         lrun(repo, "set", "T-1", *(x for rel in rels for x in ("--ref", rel)))
-        assert group(doctor(repo)[1], L.G_IGNORED) == [  # reviews: a finding
+        assert group(doctor(repo)[1], CHECKS.G_IGNORED) == [  # reviews: a finding
             "T-1 pm/reviews/critic_x.md (ignored)", "T-1 pm/scratch/x.md (ignored)"
         ]
 
@@ -4697,7 +4727,7 @@ def test_close_warns_on_uncommitted_refs() -> None:  # DB-78
         code, out, err = close_err(repo, "close", "T-1", "--note", "ok",
                                    "--ref", "work.py")
         assert code == 0 and out.startswith("closed T-1"), (code, out)
-        assert L.load(repo)["T-1"].status == "done"
+        assert STORE.load(repo)["T-1"].status == "done"
         assert err.startswith("warning: T-1 is closed, but its refs are not "
                               "committed: work.py;"), err
         assert "rk staged T-1" in err, err
@@ -4744,9 +4774,9 @@ def raw_err(repo: Path, *argv: str) -> tuple[int, str, str]:
 
 def raw_refused(repo: Path, *argv: str) -> str:
     """Output of a command run as given that must be refused and write nothing."""
-    before: bytes = (repo / L.LEDGER_REL).read_bytes()
+    before: bytes = (repo / MODEL.LEDGER_REL).read_bytes()
     code, out = lrun_raw(repo, *argv)
-    assert code == 1 and (repo / L.LEDGER_REL).read_bytes() == before, (argv, out)
+    assert code == 1 and (repo / MODEL.LEDGER_REL).read_bytes() == before, (argv, out)
     return out
 
 
@@ -4799,7 +4829,7 @@ def test_staged_records_files_branch_commits() -> None:  # D2
             repo, "staged", "T-1", "--note", "on t/T-1", "--desc", "Did it."
         )
         assert code == 0 and err == "", (code, out, err)
-        e: Entry = L.load(repo)["T-1"]
+        e: Entry = STORE.load(repo)["T-1"]
         assert e.status == "staged" and e.desc == "Did it.", e
         assert e.branch == "t/T-1" and len(e.commits) == 2, (e.branch, e.commits)
         got: dict[str, tuple[str, str, int, int]] = {
@@ -4809,7 +4839,9 @@ def test_staged_records_files_branch_commits() -> None:  # D2
             for x in e.files
         }
         assert got == TRACED, got
-        assert all(x["commit"] == "" and set(x) == set(L.FILE_KEYS) for x in e.files)
+        assert all(
+            x["commit"] == "" and set(x) == set(MODEL.FILE_KEYS) for x in e.files
+        )
         # show: desc after the title, a files block like git diff --stat
         shown: list[str] = lrun(repo, "show", "T-1")[1].splitlines()
         assert shown[shown.index("title: t") + 1] == "desc: Did it.", shown
@@ -4829,11 +4861,11 @@ def test_land_after_merge_keeps_files() -> None:  # D2: base...branch is empty
     with tempfile.TemporaryDirectory() as d:
         repo: Path = traced_repo(Path(d))
         assert raw_err(repo, "staged", "T-1", "--note", "b", "--desc", "x")[0] == 0
-        before: Entry = L.load(repo)["T-1"]
+        before: Entry = STORE.load(repo)["T-1"]
         git(repo, "merge", "-q", "--no-ff", "-m", "merge", "t/T-1")
         code, out, err = raw_err(repo, "land", "T-1", "--note", "merged")
         assert code == 0 and err == "", (out, err)  # desc came from staged
-        e: Entry = L.load(repo)["T-1"]
+        e: Entry = STORE.load(repo)["T-1"]
         assert e.status == "done" and e.files == before.files, e
         assert e.commits == before.commits and e.branch == "t/T-1"
 
@@ -4843,9 +4875,9 @@ def test_start_branch_and_staged_branch_base() -> None:  # D2
         repo: Path = traced_repo(Path(d))
         git(repo, "branch", "-m", "t/T-1", "work/x")
         assert lrun(repo, "start", "T-1", "--branch", "work/x")[0] == 0
-        assert L.load(repo)["T-1"].branch == "work/x"
+        assert STORE.load(repo)["T-1"].branch == "work/x"
         code, out, err = raw_err(repo, "staged", "T-1", "--note", "b", "--desc", "x")
-        e: Entry = L.load(repo)["T-1"]
+        e: Entry = STORE.load(repo)["T-1"]
         assert code == 0 and len(e.files) == 4 and e.branch == "work/x", (out, e)
         # bad names are refused before git sees them
         assert "not a branch name" in lrun(repo, "start", "T-1", "--branch", "a b")[1]
@@ -4857,12 +4889,12 @@ def test_start_branch_and_staged_branch_base() -> None:  # D2
             "--base", "nope",
         )
         assert code == 0 and "note: no files recorded for T-1" in err, (out, err)
-        assert len(L.load(repo)["T-1"].files) == 4
+        assert len(STORE.load(repo)["T-1"].files) == 4
         # pm/config.json `base`; a bad value is refused by the one reader
         assert lrun(repo, "start", "T-1")[0] == 0
         (repo / "pm/config.json").write_text('{"base": "dev"}\n')
         assert raw_err(repo, "staged", "T-1", "--note", "c")[0] == 0
-        assert len(L.load(repo)["T-1"].files) == 4
+        assert len(STORE.load(repo)["T-1"].files) == 4
         assert lrun(repo, "start", "T-1")[0] == 0
         (repo / "pm/config.json").write_text('{"base": "-x"}\n')
         out = refused(repo, "staged", "T-1", "--note", "c", "--desc", "x")
@@ -4880,7 +4912,7 @@ def test_commit_fallback_and_reuse_warning() -> None:  # D2
             repo, "close", "T-1", "--note", "direct", "--desc", "Fixed.",
             "--commit", full,
         )
-        e: Entry = L.load(repo)["T-1"]
+        e: Entry = STORE.load(repo)["T-1"]
         assert code == 0 and err == "" and e.branch == "", (out, err)
         assert len(e.commits) == 1 and full.startswith(e.commits[0]), e.commits
         paths: set[str] = {str(x["path"]) for x in e.files}
@@ -4891,7 +4923,7 @@ def test_commit_fallback_and_reuse_warning() -> None:  # D2
             "--commit", full[:10],
         )
         assert code == 0 and err == "", (out, err)
-        assert L.load(repo)["T-2"].commits == e.commits
+        assert STORE.load(repo)["T-2"].commits == e.commits
         # an unknown hash is refused, nothing is written
         lrun(repo, "add", "task", "w", "--note", "n")
         out = refused(repo, "close", "T-3", "--note", "x", "--desc", "x",
@@ -4905,7 +4937,7 @@ def test_commit_fallback_and_reuse_warning() -> None:  # D2
         git(repo, "tag", "-a", "v1", "-m", "tag")  # an annotated tag peels to its commit
         code, out = lrun(repo, "close", "T-3", "--note", "x", "--commit",
                          head_of(repo, "v1"))
-        e3: Entry = L.load(repo)["T-3"]
+        e3: Entry = STORE.load(repo)["T-3"]
         assert code == 0 and len(e3.commits) == 1, out
         assert head_of(repo).startswith(e3.commits[0]), e3.commits
         lrun(repo, "reopen", "T-3", "--note", "again")
@@ -4936,7 +4968,7 @@ def test_merge_commit_files_and_unmerged_close_warning() -> None:  # B2
         lrun(repo, "add", "task", "u", "--note", "n")
         git(repo, "branch", "t/T-2", "t/T-1")
         code, out, err = raw_err(repo, "close", "T-2", "--note", "n", "--desc", "x")
-        assert code == 0 and L.load(repo)["T-2"].files == [], (out, err)
+        assert code == 0 and STORE.load(repo)["T-2"].files == [], (out, err)
         assert err.startswith("warning: branch t/T-2 has 2 commits that are not on "
                               "main, and close records no files from it: rk reopen "
                               "T-2, then rk staged T-2"), err
@@ -4958,7 +4990,7 @@ def test_merge_commit_files_and_unmerged_close_warning() -> None:  # B2
         ), err
         # T-422: rk set --commit records them on the done entry, no reopen
         code, out, err = raw_err(repo, "set", "T-1", "--commit", merge)
-        e0: Entry = L.load(repo)["T-1"]
+        e0: Entry = STORE.load(repo)["T-1"]
         assert code == 0 and e0.status == "done" and e0.files, (out, err)
         assert {str(x["path"]) for x in e0.files} == {*TRACED, "new.txt"}, e0.files
         code, out = lrun(repo, "set", "S-1", "--commit", merge)
@@ -4969,7 +5001,7 @@ def test_merge_commit_files_and_unmerged_close_warning() -> None:  # B2
         # --commit <merge> stores the files of the merge
         code, out, err = raw_err(repo, "close", "T-1", "--note", "n", "--desc", "x",
                                  "--commit", merge)
-        e: Entry = L.load(repo)["T-1"]
+        e: Entry = STORE.load(repo)["T-1"]
         assert code == 0 and "unmerged" not in err and "not on main" not in err, err
         got: dict[str, tuple[str, str, int, int]] = {
             str(x["path"]): (
@@ -4996,7 +5028,7 @@ def test_merge_commit_files_and_unmerged_close_warning() -> None:  # B2
         lrun(repo, "add", "task", "w", "--note", "n")  # T-5
         code, out, err = raw_err(repo, "close", "T-5", "--note", "n", "--desc", "x",
                                  "--commit", head_of(repo))
-        e = L.load(repo)["T-5"]
+        e = STORE.load(repo)["T-5"]
         assert code == 0 and "changes no files here" in err, err
         assert e.files == [] and len(e.commits) == 1
 
@@ -5008,7 +5040,7 @@ def test_tracing_minors_crit1_m4() -> None:
         # a commit of the branch adds no second row for a file the branch trace has
         tip: str = head_of(repo, "t/T-1")
         code, out, err = raw_err(repo, "land", "T-1", "--note", "m", "--commit", tip)
-        e: Entry = L.load(repo)["T-1"]
+        e: Entry = STORE.load(repo)["T-1"]
         assert code == 0 and len(e.files) == 4, [x["path"] for x in e.files]
         assert sorted(str(x["path"]) for x in e.files) == sorted(TRACED), e.files
         # a branch with no commits beyond the base: staged says so, land does not
@@ -5043,7 +5075,7 @@ def test_no_branch_or_no_git_no_files_no_error() -> None:  # D2
         repo: Path = traced_repo(Path(d))
         add_bare(repo, "task", "u")
         code, out, err = raw_err(repo, "staged", "T-2", "--note", "b", "--desc", "x")
-        e: Entry = L.load(repo)["T-2"]
+        e: Entry = STORE.load(repo)["T-2"]
         assert code == 0 and err == "" and e.files == [] and e.branch == "", (e, err)
     with tempfile.TemporaryDirectory() as d:
         repo = staged_repo(Path(d))  # no git repo at all
@@ -5052,7 +5084,7 @@ def test_no_branch_or_no_git_no_files_no_error() -> None:  # D2
         code, out, err = raw_err(
             repo, "land", "T-1", "--note", "m", "--commit", "abcd1234"
         )  # git cannot run: nothing stored, not an error
-        assert code == 0 and L.load(repo)["T-1"].files == [], (out, err)
+        assert code == 0 and STORE.load(repo)["T-1"].files == [], (out, err)
 
 
 def test_files_relative_to_a_repo_below_the_git_top() -> None:  # D2
@@ -5073,13 +5105,13 @@ def test_files_relative_to_a_repo_below_the_git_top() -> None:  # D2
         git(top, "commit", "-q", "-am", "work")
         git(top, "checkout", "-q", "main")
         code, out, err = raw_err(repo, "staged", "T-1", "--note", "b", "--desc", "x")
-        e: Entry = L.load(repo)["T-1"]
+        e: Entry = STORE.load(repo)["T-1"]
         assert code == 0 and [x["path"] for x in e.files] == ["a.txt"], (err, e.files)
         lrun(repo, "add", "task", "u", "--note", "n")
         full: str = head_of(top, "t/T-1")
         code, out, err = raw_err(repo, "close", "T-2", "--note", "n", "--desc", "x",
                                  "--commit", full)
-        e = L.load(repo)["T-2"]
+        e = STORE.load(repo)["T-2"]
         assert code == 0 and [x["path"] for x in e.files] == ["a.txt"], (err, e.files)
 
 
@@ -5089,14 +5121,14 @@ def test_parse_diff_shapes() -> None:  # D2: no git needed
         b"1\t0\t\0r.txt\0q.txt\0" b"0\t1\td.txt\0" b"2\t0\tn b.txt\0"
         b"1\t1\tt.sh\0" b"-\t-\tbin.dat\0"
     )
-    got: list[dict[str, object]] = L._parse_diff(ns, nu, "abc1234")
+    got: list[dict[str, object]] = GIT._parse_diff(ns, nu, "abc1234")
     assert [(x["status"], x["old"], x["path"], x["add"], x["del"]) for x in got] == [
         ("R", "r.txt", "q.txt", 1, 0), ("D", "", "d.txt", 0, 1),
         ("A", "", "n b.txt", 2, 0), ("M", "", "t.sh", 1, 1),
         ("M", "", "bin.dat", -1, -1),
     ], got
     assert all(x["commit"] == "abc1234" for x in got)
-    assert L._parse_diff(b"", b"", "") == []
+    assert GIT._parse_diff(b"", b"", "") == []
 
 
 def test_desc_ending_commands_need_one() -> None:  # D1
@@ -5121,16 +5153,16 @@ def test_desc_ending_commands_need_one() -> None:  # D1
             assert out.startswith("error: an entry needs --desc"), out
         code, out = lrun_raw(repo, "add", "task", "z", "--note", "n", "--status",
                              "done", "--desc", "Did it myself.")
-        assert code == 0 and L.load(repo)["T-3"].desc == "Did it myself.", out
+        assert code == 0 and STORE.load(repo)["T-3"].desc == "Did it myself.", out
         lrun(repo, "staged", "T-2", "--note", "w", "--desc", "Staged it.")
         assert lrun_raw(repo, "land", "--note", "m")[0] == 0  # desc from staged
         # a later desc counts; --desc on staged/land fills, rk set replaces
         assert lrun_raw(repo, "set", "T-1", "--desc", "Early text.")[0] == 0
         assert lrun_raw(repo, "close", "T-1", "--note", "ok")[0] == 0
-        assert L.load(repo)["T-1"].desc == "Early text."
+        assert STORE.load(repo)["T-1"].desc == "Early text."
         code, _ = lrun_raw(repo, "close", "DB-1", "--note", "ok", "--desc", " New. ")
         assert code == 0
-        assert L.load(repo)["DB-1"].desc == "New."
+        assert STORE.load(repo)["DB-1"].desc == "New."
         # a decision is dropped with a desc too; reopen needs none
         add_bare(repo, "decision", "q", status="done")
         out = raw_refused(repo, "drop", "D-2", "--note", "x")
@@ -5138,11 +5170,11 @@ def test_desc_ending_commands_need_one() -> None:  # D1
         assert lrun_raw(repo, "reopen", "T-1", "--note", "again")[0] == 0
         # set --desc replaces; empty text is refused; add --desc stores
         assert lrun_raw(repo, "set", "T-1", "--desc", "Replaced.")[0] == 0
-        assert L.load(repo)["T-1"].desc == "Replaced."
+        assert STORE.load(repo)["T-1"].desc == "Replaced."
         out = raw_refused(repo, "set", "T-1", "--desc", "  ")
         assert out.startswith("error: --desc needs text"), out
         code, out = lrun_raw(repo, "add", "task", "n", "--note", "n", "--desc", "At.")
-        assert code == 0 and L.load(repo)["T-4"].desc == "At.", out
+        assert code == 0 and STORE.load(repo)["T-4"].desc == "At.", out
 
 
 def test_land_desc_fills_only_missing() -> None:  # D1
@@ -5154,7 +5186,7 @@ def test_land_desc_fills_only_missing() -> None:  # D1
         code, out, err = raw_err(repo, "land", "--note", "m", "--desc", "Land text.")
         assert code == 0, out
         assert "note: T-1 keeps its desc; rk set T-1 --desc replaces it" in err, err
-        st: dict[str, Entry] = L.load(repo)
+        st: dict[str, Entry] = STORE.load(repo)
         assert (st["T-1"].desc, st["T-2"].desc) == ("One.", "Two.")
 
 
@@ -5162,7 +5194,7 @@ def test_land_desc_fills_only_missing() -> None:  # D1
 def test_ledger_with_a_bom_reads() -> None:
     with tempfile.TemporaryDirectory() as d:
         repo: Path = new_repo(Path(d))
-        path: Path = repo / L.LEDGER_REL
+        path: Path = repo / MODEL.LEDGER_REL
         path.write_bytes(b"\xef\xbb\xbf" + ev_line("T-1", "first").encode())
         code, out = lrun(repo, "show", "T-1")
         assert code == 0 and "title: first" in out, out
@@ -5170,8 +5202,8 @@ def test_ledger_with_a_bom_reads() -> None:
         assert doctor(repo)[0] == 0
         raw: bytes = path.read_bytes()
         assert raw.startswith(b"\xef\xbb\xbf{") and raw.count(b"\xef\xbb\xbf") == 1
-        assert [e.id for e in L.load(repo).values()] == ["T-1", "T-2"]
-        assert L.load(repo)["T-2"].lines == [2]  # line numbers as before
+        assert [e.id for e in STORE.load(repo).values()] == ["T-1", "T-2"]
+        assert STORE.load(repo)["T-2"].lines == [2]  # line numbers as before
 
 
 def test_newer_kit_line_gives_one_clear_error() -> None:  # D-139: clean break
@@ -5180,31 +5212,34 @@ def test_newer_kit_line_gives_one_clear_error() -> None:  # D-139: clean break
     with tempfile.TemporaryDirectory() as d:
         repo: Path = new_repo(Path(d))
         ok: str = ev_line("T-1", "t")
-        bad: dict[str, object] = L.make_event("lead", "set", "T-1", {"files": "x"})
+        bad: dict[str, object] = MODEL.make_event("lead", "set", "T-1", {"files": "x"})
         for kit, newer in (("99.0.0", True), ("0.0.1", False), ("junk", False)):
             bad["kit"] = kit
-            (repo / L.LEDGER_REL).write_text(ok + json.dumps(bad) + "\n")
+            (repo / MODEL.LEDGER_REL).write_text(ok + json.dumps(bad) + "\n")
             code, out = lrun(repo, "list")
             assert code == 1, out
             if newer:
                 assert out.startswith(
                     "error: pm/ledger.jsonl line 2 was written by kit 99.0.0, newer "
-                    f"than this rk ({L.kit_version()}): update research-kit, then "
+                    f"than this rk ({MODEL.kit_version()}): update research-kit, then "
                     "run rk-sync and rk-doctor"
                 ), out
             else:
                 assert "field files must be a list" in out, out
         # an unknown list field of a future kit (the case an old rk meets)
-        fut: dict[str, object] = L.make_event("lead", "set", "T-1", {"zzz": ["a"]})
+        fut: dict[str, object] = MODEL.make_event("lead", "set", "T-1", {"zzz": ["a"]})
         fut["kit"] = "99.0.0"
-        (repo / L.LEDGER_REL).write_text(ok + json.dumps(fut) + "\n")
+        (repo / MODEL.LEDGER_REL).write_text(ok + json.dumps(fut) + "\n")
         out = lrun(repo, "list")[1]
         assert out.startswith("error: pm/ledger.jsonl line 2 was written by kit 99"), out
-        fut["kit"] = L.kit_version()  # the same kit: the plain field error
-        (repo / L.LEDGER_REL).write_text(ok + json.dumps(fut) + "\n")
+        fut["kit"] = MODEL.kit_version()  # the same kit: the plain field error
+        (repo / MODEL.LEDGER_REL).write_text(ok + json.dumps(fut) + "\n")
         assert "field zzz must be a string or boolean" in lrun(repo, "list")[1]
-        assert L._version("0.2.10") > L._version("0.2.9") and L._version("x") == ()
-        assert L._version("0.2.10+hotfix") > L._version("0.2.10")  # T-213
+        assert (
+            MODEL._version("0.2.10") > MODEL._version("0.2.9")
+            and MODEL._version("x") == ()
+        )
+        assert MODEL._version("0.2.10+hotfix") > MODEL._version("0.2.10")  # T-213
 
 
 KIT_ORDER: tuple[str, ...] = (  # T-213: strictly ascending
@@ -5216,23 +5251,27 @@ KIT_ORDER: tuple[str, ...] = (  # T-213: strictly ascending
 def test_kit_version_order() -> None:  # T-213
     for i, low in enumerate(KIT_ORDER):
         for high in KIT_ORDER[i + 1:]:
-            assert L._version(low) < L._version(high), (low, high)
-            assert not L._version(low) >= L._version(high), (low, high)
-        assert L._version(low) == L._version(low) and L._version(low), low
+            assert MODEL._version(low) < MODEL._version(high), (low, high)
+            assert not MODEL._version(low) >= MODEL._version(high), (low, high)
+        assert MODEL._version(low) == MODEL._version(low) and MODEL._version(low), low
     # a number at the end decides, then the text; a pre-release stays below its release
-    assert L._version("0.2.10+a2") < L._version("0.2.10+b2")
-    assert L._version("0.3.0-dev") < L._version("0.3.0-rc1") < L._version("0.3.0")
-    assert L._version("0.3.0-dev") > L._version("0.2.99+hotfix9")
+    assert MODEL._version("0.2.10+a2") < MODEL._version("0.2.10+b2")
+    assert (
+        MODEL._version("0.3.0-dev")
+        < MODEL._version("0.3.0-rc1")
+        < MODEL._version("0.3.0")
+    )
+    assert MODEL._version("0.3.0-dev") > MODEL._version("0.2.99+hotfix9")
     # neither form: not comparable, as before
     for junk in ("", "x", "unknown", "0.2.", "0.2.10+", "0.2.10-", "v0.2.10", "0.2 .1",
                  "0.2.10+a b", "0.2.10+hot_fix", "-dev", "+hotfix"):
-        assert L._version(junk) == (), junk
+        assert MODEL._version(junk) == (), junk
 
 
 @contextlib.contextmanager
 def as_kit(version: str) -> Iterator[None]:
-    """`L.kit_version()` answers `version` for the block."""
-    real: Callable[[], str] = L.kit_version
+    """`MODEL.kit_version()` answers `version` for the block."""
+    real: Callable[[], str] = MODEL.kit_version
     MODEL.kit_version = lambda: version
     try:
         yield
@@ -5249,16 +5288,16 @@ def test_newer_kit_with_suffixed_versions() -> None:  # T-213
         "0.2.10+hotfix2", "0.2.10+hotfix", "0.2.10", "0.2.9", "junk", "",
     )
     stage: str = ev_line("S-1", "01-paper-x", typ="stage")
-    bad_claim: dict[str, object] = L.make_event(
+    bad_claim: dict[str, object] = MODEL.make_event(
         "lead", "claim", "S-1", {"session": 7}
     )
     with tempfile.TemporaryDirectory() as d, as_kit("0.2.10+hotfix2"):
         repo: Path = new_repo(Path(d))
         ok: str = ev_line("T-1", "t")
-        bad: dict[str, object] = L.make_event("lead", "set", "T-1", {"files": "x"})
+        bad: dict[str, object] = MODEL.make_event("lead", "set", "T-1", {"files": "x"})
         for kit in (*newer, *not_newer):
             bad["kit"] = bad_claim["kit"] = kit
-            (repo / L.LEDGER_REL).write_text(ok + json.dumps(bad) + "\n")
+            (repo / MODEL.LEDGER_REL).write_text(ok + json.dumps(bad) + "\n")
             code, out = lrun(repo, "list")
             assert code == 1, (kit, out)
             if kit in newer:
@@ -5272,15 +5311,15 @@ def test_newer_kit_with_suffixed_versions() -> None:  # T-213
             # the bad claim line: the same four get the upgrade hint through fold
             text: str = stage + json.dumps(bad_claim) + "\n"
             try:
-                L.fold(L._parse(text.encode()))
+                MODEL.fold(STORE._parse(text.encode()))
                 raise AssertionError(f"folded a bad claim, kit {kit!r}")
-            except L.LedgerError as err:
+            except MODEL.LedgerError as err:
                 if kit in newer:  # fold names the kit; the hint is the helper's
                     assert f"written by kit {kit}" in str(err), (kit, err)
-                    assert L._hint_for(kit) == L.NEWER, kit
+                    assert MODEL._hint_for(kit) == MODEL.NEWER, kit
                 else:
-                    assert str(err).endswith(f"; {L.HINT}"), (kit, err)
-                    assert L._hint_for(kit) == L.HINT, kit
+                    assert str(err).endswith(f"; {MODEL.HINT}"), (kit, err)
+                    assert MODEL._hint_for(kit) == MODEL.HINT, kit
 
 
 # ---- S-6 W3: claims (R2-R4, D-153, D-165) -------------------------------------
@@ -5296,8 +5335,8 @@ def test_claim_line_stops_an_older_reader() -> None:  # R2, D-165: clean break
         with env(CLAUDE_CODE_SESSION_ID=SA):
             assert lrun(repo, "add", "stage", "paper-x", "--open")[0] == 0
         assert [e["ev"] for e in jl(repo)] == ["add", "claim"]
-        kit: Callable[[], str] = L.kit_version
-        events: tuple[str, ...] = L.EVENTS
+        kit: Callable[[], str] = MODEL.kit_version
+        events: tuple[str, ...] = MODEL.EVENTS
         try:
             MODEL.kit_version, MODEL.EVENTS = (lambda: "0.0.1"), ("add", "set")
             code, out = lrun(repo, "list")
@@ -5317,10 +5356,10 @@ def test_claim_fold_rules() -> None:  # R2
     task: str = ev_line("T-1", "t")
 
     def claim(eid: str, f: dict[str, object]) -> str:
-        return json.dumps(L.make_event("lead", "claim", eid, f)) + "\n"
+        return json.dumps(MODEL.make_event("lead", "claim", eid, f)) + "\n"
 
     def fold(text: str) -> dict[str, Entry]:
-        return L.fold(L._parse(text.encode()))
+        return MODEL.fold(STORE._parse(text.encode()))
 
     for text, want in (
         (task + claim("T-1", {"session": SA}), "claim on T-1: not a stage"),
@@ -5334,7 +5373,7 @@ def test_claim_fold_rules() -> None:  # R2
         try:
             fold(text)
             raise AssertionError(f"folded: {text}")
-        except L.LedgerError as err:
+        except MODEL.LedgerError as err:
             assert want in str(err), err
     two: str = stage + ev_line("S-2", "02-paper-y", typ="stage")
     st: dict[str, Entry] = fold(two + claim("S-1", {"session": SA}))
@@ -5343,9 +5382,9 @@ def test_claim_fold_rules() -> None:  # R2
     assert (st["S-1"].claim, st["S-2"].claim) == ("", SA)  # one per session
     st = fold(two + claim("S-1", {"session": SA}) + claim("S-1", {"session": SB}))
     assert st["S-1"].claim == SB  # taken over
-    done: str = json.dumps(L.make_event("lead", "set", "S-1", {"status": "done"}))
+    done: str = json.dumps(MODEL.make_event("lead", "set", "S-1", {"status": "done"}))
     st = fold(stage + claim("S-1", {"session": SA}) + done + "\n")
-    assert st["S-1"].claim == "" and L.shown_status(st, st["S-1"]) == "done"
+    assert st["S-1"].claim == "" and STATUS.shown_status(st, st["S-1"]) == "done"
     # F2: a claim on a stage that is not open (planned, done, dropped, shelved):
     # no claim, no error, and the session keeps its claim elsewhere
     for status in ("planned", "done", "dropped", "shelved"):
@@ -5359,7 +5398,7 @@ def test_claim_fold_rules() -> None:  # R2
     # claimed it; the ledger still loads, S-1 stays done and unclaimed
     st = fold(stage + done + "\n" + claim("S-1", {"session": SB}))
     assert (st["S-1"].status, st["S-1"].claim) == ("done", ""), st["S-1"]
-    assert L.shown_status(st, st["S-1"]) == "done"
+    assert STATUS.shown_status(st, st["S-1"]) == "done"
 
 
 def test_unclaim_fold_and_upgrade_hint() -> None:  # D-217
@@ -5370,35 +5409,37 @@ def test_unclaim_fold_and_upgrade_hint() -> None:  # D-217
     stage: str = ev_line("S-1", "01-paper-x", typ="stage")
 
     def claim(eid: str, sess: object) -> str:
-        return json.dumps(L.make_event("lead", "claim", eid, {"session": sess})) + "\n"
+        return json.dumps(
+            MODEL.make_event("lead", "claim", eid, {"session": sess})
+        ) + "\n"
 
     def fold(text: str) -> dict[str, Entry]:
-        return L.fold(L._parse(text.encode()))
+        return MODEL.fold(STORE._parse(text.encode()))
 
     st: dict[str, Entry] = fold(stage + claim("S-1", SA) + claim("S-1", ""))
     assert (st["S-1"].claim, st["S-1"].unclaimed, st["S-1"].status) == (
         "", SA, "open"
     ), st["S-1"]
-    assert L.shown_status(st, st["S-1"]) == "open" and st["S-1"].lines == [1, 2, 3]
+    assert STATUS.shown_status(st, st["S-1"]) == "open" and st["S-1"].lines == [1, 2, 3]
     # crit3 m1: a second empty claim (a union merge) keeps the holder
     st = fold(stage + claim("S-1", SA) + claim("S-1", "") + claim("S-1", ""))
     assert (st["S-1"].claim, st["S-1"].unclaimed) == ("", SA), st["S-1"]
     st = fold(stage + claim("S-1", SA) + claim("S-1", "") + claim("S-1", SB))
     assert (st["S-1"].claim, st["S-1"].unclaimed) == (SB, "")  # retaken
-    done: str = json.dumps(L.make_event("lead", "set", "S-1", {"status": "done"}))
+    done: str = json.dumps(MODEL.make_event("lead", "set", "S-1", {"status": "done"}))
     st = fold(stage + claim("S-1", SA) + claim("S-1", "") + done + "\n")
     assert (st["S-1"].claim, st["S-1"].unclaimed) == ("", "")
     st = fold(stage + done + "\n" + claim("S-1", ""))  # ignored: not open
     assert (st["S-1"].status, st["S-1"].lines) == ("done", [1, 2])
-    events: list[tuple[int, dict[str, object]]] = L._parse(
+    events: list[tuple[int, dict[str, object]]] = STORE._parse(
         (stage + done + "\n" + claim("S-1", "")).encode()
     )
-    assert L._ignored_claims(events) == [(3, "S-1")]
-    unknown: str = json.dumps(L.make_event("lead", "pause", "S-1", {}))
+    assert CHECKS._ignored_claims(events) == [(3, "S-1")]
+    unknown: str = json.dumps(MODEL.make_event("lead", "pause", "S-1", {}))
     try:  # an unknown ev keeps the upgrade hint
         fold(stage + unknown + "\n")
         raise AssertionError("folded an unknown ev")
-    except L.LedgerError as err:
+    except MODEL.LedgerError as err:
         assert "unknown ev 'pause'" in str(err) and str(err).endswith(
             "; a newer research-kit may have written it: update the plugin"
         ), err
@@ -5408,9 +5449,9 @@ def test_unclaim_fold_and_upgrade_hint() -> None:  # D-217
     try:
         fold(stage + bad)
         raise AssertionError("folded a bad claim")
-    except L.LedgerError as err:
+    except MODEL.LedgerError as err:
         want: str = 'a claim needs f {"session": <session id>} only'
-        assert want in str(err) and str(err).endswith(f"; {L.HINT}"), err
+        assert want in str(err) and str(err).endswith(f"; {MODEL.HINT}"), err
         assert "newer" not in str(err), err
     for kit in ("", "unknown", None):  # no kit stamp, or no version: plain hint
         row: dict[str, Any] = json.loads(bad)
@@ -5421,14 +5462,14 @@ def test_unclaim_fold_and_upgrade_hint() -> None:  # D-217
         try:
             fold(stage + json.dumps(row) + "\n")
             raise AssertionError(f"folded a bad claim, kit {kit!r}")
-        except L.LedgerError as err:
-            assert str(err).endswith(f"; {L.HINT}"), (kit, err)
+        except MODEL.LedgerError as err:
+            assert str(err).endswith(f"; {MODEL.HINT}"), (kit, err)
     row = json.loads(bad)
     row["kit"] = "99.0.0"
     try:
         fold(stage + json.dumps(row) + "\n")
         raise AssertionError("folded a bad claim of a newer kit")
-    except L.LedgerError as err:
+    except MODEL.LedgerError as err:
         assert "was written by kit 99.0.0, newer than this rk" in str(err), err
 
 
@@ -5463,8 +5504,10 @@ def test_claim_commands_and_display() -> None:  # R1, R3, R4
         assert out.startswith("open 5 (running 2): "), out
         out = lrun(repo, "list", "--status", "running")[1]  # the shown status
         assert "\nS-2   running bbbbbbbb" in out, out
-        assert L.shown_status(L.load(repo), L.load(repo)["S-2"]) == "running"
-        status: str = (repo / L.STATUS_REL).read_text()
+        assert STATUS.shown_status(
+            STORE.load(repo), STORE.load(repo)["S-2"]
+        ) == "running"
+        status: str = (repo / STATUS.STATUS_REL).read_text()
         assert "- S-1 01-paper-x (running aaaaaaaa 0m; tasks: 1 open)" in status, status
         out = lrun(repo, "show", "S-1")[1]
         assert "\nstatus: open\nshown: running aaaaaaaa (claimed by session " \
@@ -5489,7 +5532,7 @@ def test_claim_commands_and_display() -> None:  # R1, R3, R4
             ), out
             out = raw_refused(repo, "stage-claim", "T-1")
             assert out == "error: T-1 is a task, not a stage\n", out
-        st: dict[str, Entry] = L.load(repo)
+        st: dict[str, Entry] = STORE.load(repo)
         assert (st["S-1"].claim, st["S-2"].claim) == ("", SA)
         with env(CLAUDE_CODE_SESSION_ID=None):
             out = raw_refused(repo, "stage-claim", "S-1")
@@ -5506,12 +5549,12 @@ def test_claim_commands_and_display() -> None:  # R1, R3, R4
             "a session takes it with rk stage-claim S-3 (parallel plain shells: export "
             "RK_SESSION_ID=<a name of your own> in each first)\n"  # DB-235
         ), err
-        assert L.load(repo)["S-3"].claim == "" and jl(repo)[-1]["ev"] == "set"
+        assert STORE.load(repo)["S-3"].claim == "" and jl(repo)[-1]["ev"] == "set"
         # stage-close ends the claim; reopen claims it for the reopening session
         for t in ("T-2", "T-3"):
             lrun(repo, "close", t, "--note", "ok")
         sign_off_close(repo, "S-2")
-        assert L.load(repo)["S-2"].claim == ""
+        assert STORE.load(repo)["S-2"].claim == ""
         record: str = (repo / "pm/stages/02-paper-y/LEDGER.md").read_text()
         assert "running" not in record and "\nsid: bbbbbbbb-" in record, record
         with env(CLAUDE_CODE_SESSION_ID=SB):
@@ -5519,7 +5562,7 @@ def test_claim_commands_and_display() -> None:  # R1, R3, R4
         assert code == 0 and out == (
             "reopened S-2: more\nclaimed S-2 for session bbbbbbbb\n"
         ), out
-        assert L.load(repo)["S-2"].claim == SB
+        assert STORE.load(repo)["S-2"].claim == SB
         # session start lines
         with env(CLAUDE_CODE_SESSION_ID=SB):
             lines: list[str] = start_lines(repo)
@@ -5564,7 +5607,7 @@ def test_stage_unclaim() -> None:  # B5, D-214..D-216
                             "reason": "pause: wait for data"}, SB),
             ("claim", "S-1", {"session": ""}, SB),
         ], evs
-        st: Entry = L.load(repo)["S-1"]
+        st: Entry = STORE.load(repo)["S-1"]
         assert (st.claim, st.unclaimed, st.status) == ("", SA, "open"), st
         assert "\nS-1   open " in lrun(repo, "list")[1]
         out = lrun(repo, "show", "S-1")[1]
@@ -5596,7 +5639,7 @@ def test_stage_unclaim() -> None:  # B5, D-214..D-216
                 0, "claimed S-1 for session bbbbbbbb\n"
             )
             assert not any("unclaimed by" in x for x in start_lines(repo))
-        st = L.load(repo)["S-1"]
+        st = STORE.load(repo)["S-1"]
         assert (st.claim, st.unclaimed) == (SB, "")
         # blind9 3: the pause reason is shown only while the stage is unclaimed
         out = lrun(repo, "show", "S-1")[1]
@@ -5617,7 +5660,7 @@ def test_show_keeps_a_reason_not_from_unclaim() -> None:  # blind9 3
         sign_off_close(repo, "S-1")
         with env(CLAUDE_CODE_SESSION_ID=SA):
             assert lrun(repo, "reopen", "S-1", "--note", "more work")[0] == 0
-        st: Entry = L.load(repo)["S-1"]
+        st: Entry = STORE.load(repo)["S-1"]
         assert st.claim == SA and st.extra["reason"] == "more work", st
         assert "\nreason: more work\n" in lrun(repo, "show", "S-1")[1]
 
@@ -5675,7 +5718,7 @@ def test_reopen_of_several_stages_claims_the_last() -> None:  # R2 (lead: one li
             "session\n"
         ), out
         assert [e["ev"] for e in jl(repo)[-3:]] == ["set", "set", "claim"]
-        st: dict[str, Entry] = L.load(repo)
+        st: dict[str, Entry] = STORE.load(repo)
         assert [st[i].claim for i in ("S-1", "S-2", "S-3")] == ["", SA, ""]
 
 
@@ -5707,13 +5750,13 @@ def test_stage_close_checks_again_under_the_lock() -> None:  # R5, DB-21
         root: Path = Path(d)
         repo: Path = staged_repo(root)  # S-1 01-paper-x, T-1, D-1
         lrun(repo, "close", "T-1", "--note", "ok")
-        real: Callable[..., dict[str, Entry]] = L.append
+        real: Callable[..., dict[str, Entry]] = STORE.append
 
         def racing(*args: Any, **kw: Any) -> dict[str, Entry]:
             (repo / "pm/stages/01-paper-x").rename(root / "moved")
             return real(*args, **kw)
 
-        before: bytes = (repo / L.LEDGER_REL).read_bytes()
+        before: bytes = (repo / MODEL.LEDGER_REL).read_bytes()
         STORE.append = racing
         try:
             code, out = lrun(repo, "stage-close", "S-1", "--sign-off", "D-1")
@@ -5721,7 +5764,7 @@ def test_stage_close_checks_again_under_the_lock() -> None:  # R5, DB-21
             STORE.append = real
         assert code == 1 and "HARD missing stage folder (1)" in out, out
         assert "error: stage-close S-1 refused: 1 HARD finding(s) above" in out, out
-        assert (repo / L.LEDGER_REL).read_bytes() == before
+        assert (repo / MODEL.LEDGER_REL).read_bytes() == before
         (root / "moved").rename(repo / "pm/stages/01-paper-x")
         code, out = lrun(repo, "stage-close", "S-1", "--sign-off", "D-1")
         assert code == 0 and out.startswith(CLOSED_D1), out
@@ -5732,7 +5775,7 @@ def test_search_file_matches_ref_suffix() -> None:  # as the viewer does
     e: Entry = Entry("T-1", "task", "t", "open", "x", "", "", [], refs, "", "", {}, [])
     for p, want in (("a/b.py", True), ("c.md", True), ("d.py", True),
                     ("a/b.p", False), ("b.py", False), ("a/b.py:12", False)):
-        assert L._names_file(e, p) is want, p
+        assert VIEWS._names_file(e, p) is want, p
 
 
 def test_files_field_shape_refused_on_load() -> None:  # D2: the stored shape
@@ -5742,24 +5785,24 @@ def test_files_field_shape_refused_on_load() -> None:  # D2: the stored shape
                                    "add": 1, "del": 0, "commit": ""}
         for bad in ({**good, "status": "X"}, {**good, "add": True},
                     {"path": "a"}, {**good, "extra": 1}, "a"):
-            line: str = json.dumps(L.make_event("lead", "add", "T-1", {
+            line: str = json.dumps(MODEL.make_event("lead", "add", "T-1", {
                 "type": "task", "title": "t", "status": "open", "owner": "x",
                 "stage": "", "note": "n", "links": [], "refs": [], "files": [bad],
             })) + "\n"
-            (repo / L.LEDGER_REL).write_text(line)
+            (repo / MODEL.LEDGER_REL).write_text(line)
             try:
-                L.load(repo)
-            except L.LedgerError as err:
+                STORE.load(repo)
+            except MODEL.LedgerError as err:
                 assert "files" in str(err), err
             else:
                 raise AssertionError(f"accepted {bad!r}")
-        ok: str = json.dumps(L.make_event("lead", "add", "T-1", {
+        ok: str = json.dumps(MODEL.make_event("lead", "add", "T-1", {
             "type": "task", "title": "t", "status": "open", "owner": "x",
             "stage": "", "note": "n", "links": [], "refs": [], "files": [good],
             "branch": "t/T-1", "commits": ["abc1234"], "desc": "D.",
         })) + "\n"
-        (repo / L.LEDGER_REL).write_text(ok)
-        e: Entry = L.load(repo)["T-1"]
+        (repo / MODEL.LEDGER_REL).write_text(ok)
+        e: Entry = STORE.load(repo)["T-1"]
         assert e.files == [good] and e.branch == "t/T-1" and e.desc == "D."
         assert e.commits == ["abc1234"] and e.extra == {}
 
@@ -5774,12 +5817,12 @@ def test_doctor_done_stage_not_in_head() -> None:
         lrun(repo, "add", "task", "later", "--note", "n")  # after the close
         code, out = doctor(repo)
         assert code == 0, out
-        assert group(out, L.G_UNCOMMITTED) == [
+        assert group(out, CHECKS.G_UNCOMMITTED) == [
             # the note and the LEDGER.md that stage-close wrote
             "S-1 01-paper-x: 2 ledger lines and 2 folder files not in HEAD"
         ], out
         commit_all(repo)
-        assert group(doctor(repo)[1], L.G_UNCOMMITTED) == []
+        assert group(doctor(repo)[1], CHECKS.G_UNCOMMITTED) == []
 
 
 def test_reopen_stage() -> None:  # a stage closed too early
@@ -5800,7 +5843,7 @@ def test_reopen_stage() -> None:  # a stage closed too early
         assert code == 0 and out == "reopened S-1: closed too early\n", out
         ev: dict[str, Any] = jl(repo)[-1]
         assert ev["who"] == "lead" and ev["f"]["reason"] == "closed too early", ev
-        assert L.load(repo)["S-1"].status == "open"
+        assert STORE.load(repo)["S-1"].status == "open"
         assert rec.read_text() == first  # left as it is until the next close
         assert lrun(repo, "reopen", "T-1", "--note", "more")[0] == 0  # check passes
         assert lrun(repo, "start", "T-1")[0] == 0
@@ -5819,9 +5862,9 @@ def test_reopen_stage() -> None:  # a stage closed too early
         ), out
         text: str = rec.read_text()
         assert text != first, text
-        assert text == L.render_stage_record(L.read_events(repo), "S-1")
+        assert text == RECORD.render_stage_record(STORE.read_events(repo), "S-1")
         assert "- T-2 task done (lead) u\n" in text and "- D-3 ok3" in text, text
-        st: Any = L.load(repo)["S-1"]
+        st: Any = STORE.load(repo)["S-1"]
         assert st.status == "done" and st.extra["reason"] == "closed"
         assert st.extra["signed_off"].split(", ")[-1] == "D-3", st
         assert st.links == ["D-1", "D-3"], st.links
@@ -5860,11 +5903,11 @@ def test_reopened_stage_record_write_failure() -> None:  # blind11 F1
         finally:
             MODEL.os.replace = real
         assert code == 1 and "could not be written" in out, out
-        assert L.load(repo)["S-1"].status == "done" and rec.read_text() == first
+        assert STORE.load(repo)["S-1"].status == "done" and rec.read_text() == first
         code, out = lrun(repo, "stage-close", "S-1")  # the documented rerun
         assert code == 0 and out.startswith("S-1 is already closed"), out
         text: str = rec.read_text()
-        assert text == L.render_stage_record(L.read_events(repo), "S-1"), text
+        assert text == RECORD.render_stage_record(STORE.read_events(repo), "S-1"), text
         assert "Window: ledger lines 1 to 5 (" in text, text
         assert f"), 7 to {len(jl(repo))} (" in text, text
         code, out = lrun(repo, "stage-close", "S-1")  # current now: plain refusal
@@ -5876,13 +5919,19 @@ def test_doctor_gap_of_reopened_stage() -> None:  # blind11 F2, crit8 m1
         repo: Path = reopened_repo(Path(d))
         late: list[str] = ["DB-1 (after S-1) gap"]
         out: str = doctor(repo)[1]
-        assert group(out, L.G_LATE) == late and group(out, L.G_NOSTAGE) == [], out
+        assert (
+            group(out, CHECKS.G_LATE) == late
+            and group(out, CHECKS.G_NOSTAGE) == []
+        ), out
         lrun(repo, "stage-close", "S-1", "--sign-off", "D-2")
         out = doctor(repo)[1]
-        assert group(out, L.G_LATE) == late and group(out, L.G_NOSTAGE) == [], out
+        assert (
+            group(out, CHECKS.G_LATE) == late
+            and group(out, CHECKS.G_NOSTAGE) == []
+        ), out
         lrun(repo, "add", "debt", "after")  # DB-2, after the second close
         out = doctor(repo)[1]
-        assert group(out, L.G_LATE) == ["DB-2 (after S-1) after", *late], out
+        assert group(out, CHECKS.G_LATE) == ["DB-2 (after S-1) after", *late], out
 
 
 def test_doctor_reopened_imported_stage() -> None:  # blind14 F1, crit8-r12 m1
@@ -5902,8 +5951,8 @@ def test_doctor_reopened_imported_stage() -> None:  # blind14 F1, crit8-r12 m1
         lrun(repo, "stage-close", "S-1", "--sign-off", "D-2")  # line 7
         lrun(repo, "add", "debt", "made after")  # DB-1, no stage open
         out: str = doctor(repo)[1]
-        assert group(out, L.G_LATE) == ["DB-1 (after S-1) made after"], out
-        assert group(out, L.G_UNCOMMITTED) == [
+        assert group(out, CHECKS.G_LATE) == ["DB-1 (after S-1) made after"], out
+        assert group(out, CHECKS.G_UNCOMMITTED) == [
             "S-1 01-paper-old: 3 ledger lines and 1 folder files not in HEAD"
         ], out
 
@@ -5934,8 +5983,8 @@ def test_doctor_imported_open_stage_reopened() -> None:  # blind15 F1
         assert "- T-1 task open (lead) loose [no stage]" in rec, rec  # in span 0
         out: str = doctor(repo)[1]
         # made while S-2 and S-3 were open: both, S-3 (opened last) first
-        assert group(out, L.G_NOSTAGE) == ["T-1 (S-3, S-2) loose"], out
-        assert group(out, L.G_LATE) == [], out
+        assert group(out, CHECKS.G_NOSTAGE) == ["T-1 (S-3, S-2) loose"], out
+        assert group(out, CHECKS.G_LATE) == [], out
 
 
 def test_doctor_import_line_is_no_close() -> None:  # exp6-r4 Lead's call 1
@@ -5947,7 +5996,10 @@ def test_doctor_import_line_is_no_close() -> None:  # exp6-r4 Lead's call 1
         lrun(repo, "add", "task", "t1", "--note", "n")
         lrun(repo, "add", "debt", "d1")
         out: str = doctor(repo)[1]
-        assert group(out, L.G_LATE) == [] and group(out, L.G_NOSTAGE) == [], out
+        assert (
+            group(out, CHECKS.G_LATE) == []
+            and group(out, CHECKS.G_NOSTAGE) == []
+        ), out
         lrun(repo, "add", "stage", "paper-new", "--open")  # S-3, a real open and close
         lrun(repo, "add", "decision", "ok", "--owner", "user", "--link", "S-3")
         lrun(repo, "stage-close", "S-3", "--sign-off", "D-1")
@@ -5955,7 +6007,7 @@ def test_doctor_import_line_is_no_close() -> None:  # exp6-r4 Lead's call 1
              "--status", "done")  # an import line ends no gap either
         lrun(repo, "add", "debt", "d2")  # DB-2: late after S-3
         out = doctor(repo)[1]
-        assert group(out, L.G_LATE) == ["DB-2 (after S-3) d2"], out
+        assert group(out, CHECKS.G_LATE) == ["DB-2 (after S-3) d2"], out
 
 
 def test_doctor_and_pre_check_name_one_stage() -> None:  # crit8-r14 B1
@@ -5971,9 +6023,9 @@ def test_doctor_and_pre_check_name_one_stage() -> None:  # crit8-r14 B1
         lrun(repo, "reopen", "S-2", "--note", "again")
         lrun(repo, "add", "decision", "ok3", "--owner", "user", "--link", "S-2")
         hint: str = "D-3 (S-2, S-3) ok3"  # both open: S-2 (reopened) opened last
-        assert group(doctor(repo)[1], L.G_NOSTAGE) == [hint]
-        assert group(doctor(repo, "--stage", "S-2")[1], L.G_NOSTAGE) == [hint]
-        assert group(doctor(repo, "--stage", "S-3")[1], L.G_NOSTAGE) == [hint]
+        assert group(doctor(repo)[1], CHECKS.G_NOSTAGE) == [hint]
+        assert group(doctor(repo, "--stage", "S-2")[1], CHECKS.G_NOSTAGE) == [hint]
+        assert group(doctor(repo, "--stage", "S-3")[1], CHECKS.G_NOSTAGE) == [hint]
         code, out = lrun(repo, "stage-close", "S-2", "--sign-off", "D-3")
         assert code == 0 and f"  {hint}\n" in out, out  # the pre-check: the same
 
@@ -5982,9 +6034,9 @@ def test_doctor_hint_one_open_stage() -> None:  # exp6-r7: the 0.2.3 form
     with tempfile.TemporaryDirectory() as d:
         repo: Path = new_repo(Path(d))
         lrun(repo, "add", "stage", "paper-x", "--open")
-        with (repo / L.LEDGER_REL).open("a") as fh:  # stage-less, S-1 alone open
+        with (repo / MODEL.LEDGER_REL).open("a") as fh:  # stage-less, S-1 alone open
             fh.write(ev_line("T-1", "inside"))
-        assert group(doctor(repo)[1], L.G_NOSTAGE) == ["T-1 (S-1) inside"]
+        assert group(doctor(repo)[1], CHECKS.G_NOSTAGE) == ["T-1 (S-1) inside"]
 
 
 def test_doctor_stage_late_pass_sees_all_stages() -> None:  # blind16 F1
@@ -5995,15 +6047,18 @@ def test_doctor_stage_late_pass_sees_all_stages() -> None:  # blind16 F1
         lrun(repo, "add", "decision", "ok", "--owner", "user", "--link", "S-1",
              "--stage", "S-1")
         lrun(repo, "stage-close", "S-1", "--sign-off", "D-1")  # S-2 still open
-        with (repo / L.LEDGER_REL).open("a") as fh:  # stage-less, after S-1 closed
+        with (repo / MODEL.LEDGER_REL).open("a") as fh:  # stage-less, after S-1 closed
             fh.write(ev_line("DB-1", "while S-2", typ="debt"))
         out: str = doctor(repo)[1]
-        assert group(out, L.G_NOSTAGE) == ["DB-1 (S-2) while S-2"], out
-        assert group(out, L.G_LATE) == [], out
+        assert group(out, CHECKS.G_NOSTAGE) == ["DB-1 (S-2) while S-2"], out
+        assert group(out, CHECKS.G_LATE) == [], out
         out = doctor(repo, "--stage", "S-1")[1]  # was "DB-1 (after S-1)"
-        assert group(out, L.G_LATE) == [] and group(out, L.G_NOSTAGE) == [], out
+        assert (
+            group(out, CHECKS.G_LATE) == []
+            and group(out, CHECKS.G_NOSTAGE) == []
+        ), out
         out = doctor(repo, "--stage", "S-2")[1]
-        assert group(out, L.G_NOSTAGE) == ["DB-1 (S-2) while S-2"], out
+        assert group(out, CHECKS.G_NOSTAGE) == ["DB-1 (S-2) while S-2"], out
 
 
 def test_doctor_imported_open_stage_closed_here() -> None:  # crit8-r13 m1
@@ -6014,7 +6069,7 @@ def test_doctor_imported_open_stage_closed_here() -> None:  # crit8-r13 m1
         assert lrun(repo, "stage-close", "S-2", "--sign-off", "D-2")[0] == 0
         lrun(repo, "add", "debt", "late")  # DB-1, right after S-2 closed
         out: str = doctor(repo)[1]
-        assert group(out, L.G_LATE) == ["DB-1 (after S-2) late"], out
+        assert group(out, CHECKS.G_LATE) == ["DB-1 (after S-2) late"], out
 
 
 def test_record_of_reopened_stage() -> None:  # brief 025 fixes 1, 2
@@ -6078,9 +6133,9 @@ def test_several_open_stages_of_one_kind() -> None:  # R1 (D-152)
         assert lrun(repo, "stage-close", "S-1", "--sign-off", "D-1")[0] == 0
         code, out = lrun(repo, "reopen", "S-1", "--note", "x")
         assert code == 0 and out == "reopened S-1: x\n", out
-        st: dict[str, Entry] = L.load(repo)
+        st: dict[str, Entry] = STORE.load(repo)
         assert [st[i].status for i in ("S-1", "S-2", "S-3")] == ["open"] * 3
-        assert L._default_stage(st, "task", False) == ""  # several open: none
+        assert INPUTS._default_stage(st, "task", False) == ""  # several open: none
 
 
 def test_add_stage_open_computes_nn() -> None:  # W1 T1, Q2, Q11, Q12
@@ -6098,11 +6153,11 @@ def test_add_stage_open_computes_nn() -> None:  # W1 T1, Q2, Q11, Q12
         assert evs[0]["f"]["refs"] == ["pm/stages/01-paper-x/"], evs[0]
         assert evs[0]["rules"] == {"AGENTS.md": "2026-01-01a"}, evs[0]
         folder: Path = repo / "pm/stages/01-paper-x"
-        assert sorted(p.name for p in folder.iterdir()) == sorted(L.STAGE_DIRS)
+        assert sorted(p.name for p in folder.iterdir()) == sorted(ENTRIES.STAGE_DIRS)
         out = lrun(repo, "add", "stage", "software-y", "--open")[1]
         assert out.startswith("logged S-2: 02-software-y\n"), out
         lrun(repo, "add", "stage", "07-paper-old", "--imported", "--source", "a:1")
-        assert L._max_nn(L.load(repo)) == 7  # imported NN titles count (Q2)
+        assert MODEL._max_nn(STORE.load(repo)) == 7  # imported NN titles count (Q2)
         out = lrun(repo, "add", "stage", "experiment-z", "--open")[1]
         assert out.startswith("logged S-4: 08-experiment-z\n"), out
         lrun(repo, "add", "task", "o", "--imported", "--source", "a:2",
@@ -6111,7 +6166,7 @@ def test_add_stage_open_computes_nn() -> None:  # W1 T1, Q2, Q11, Q12
         assert out.startswith("logged S-5: 10-thesis-w\n"), out
         assert not (repo / "pm/stages/09-thesis-w").exists()
         lrun(repo, "add", "stage", "99-paper-old", "--imported", "--source", "a:3")
-        assert L._max_nn(L.load(repo)) == 99
+        assert MODEL._max_nn(STORE.load(repo)) == 99
         out = lrun(repo, "add", "stage", "reverse-v", "--open")[1]
         assert out.startswith("logged S-7: 100-reverse-v\n"), out
 
@@ -6130,7 +6185,7 @@ def test_add_stage_open_refuses_nn_title() -> None:  # W1 T1, Q1
             code, out = lrun(repo, "add", *argv)
             assert code == 1 and out.startswith("error: "), (argv, out)
         code, out = lrun(repo, "add", "stage", "03-paper-x", "--open")
-        assert L.PLAN_FORM in out, out
+        assert STAGES.PLAN_FORM in out, out
         assert snapshot(root) == before
 
 
@@ -6138,19 +6193,19 @@ def test_open_title_follows() -> None:  # W1 T1, Q3, Q12
     with tempfile.TemporaryDirectory() as d:
         repo: Path = new_repo(Path(d))
         lrun(repo, "add", "stage", "paper-x", "--open")  # S-1 01-paper-x
-        st: dict[str, Any] = L.load(repo)
-        assert L._open_title(st, "paper-y", "S-1") == "01b-paper-y"
-        assert L._open_title(st, "paper-y", None) == "02-paper-y"
+        st: dict[str, Any] = STORE.load(repo)
+        assert STAGES._open_title(st, "paper-y", "S-1") == "01b-paper-y"
+        assert STAGES._open_title(st, "paper-y", None) == "02-paper-y"
         lrun(repo, "add", "stage", "software-q", "--open", "--follows", "S-1")  # S-2
-        st = L.load(repo)
+        st = STORE.load(repo)
         assert st["S-2"].title == "01b-software-q", st["S-2"]
-        assert L._open_title(st, "paper-y", "S-1") == "01c-paper-y"
-        assert L._open_title(st, "paper-y", "S-2") == "01c-paper-y"
+        assert STAGES._open_title(st, "paper-y", "S-1") == "01c-paper-y"
+        assert STAGES._open_title(st, "paper-y", "S-2") == "01c-paper-y"
         lrun(repo, "add", "stage", "old", "--imported", "--source", "a:1")  # S-3
         try:
-            L._open_title(L.load(repo), "paper-y", "S-3")
+            STAGES._open_title(STORE.load(repo), "paper-y", "S-3")
             raise AssertionError("no NN title: refused")
-        except L.LedgerError as err:
+        except MODEL.LedgerError as err:
             assert "S-3" in str(err), err
         code, out = lrun(repo, "add", "stage", "thesis-z", "--open", "--follows", "S-1")
         assert code == 0 and out.startswith("logged S-4: 01c-thesis-z\n"), out
@@ -6162,17 +6217,17 @@ def test_add_stage_plans() -> None:
     with tempfile.TemporaryDirectory() as d:
         repo: Path = new_repo(Path(d))
         (repo / "a.md").write_text("a")
-        dirs: str = " ".join(f"{s}/" for s in L.STAGE_DIRS)
-        assert L.STATUSES[-1] == "shelved" and "planned" in L.STATUSES
-        assert L._queue_end(L.load(repo)) == "1"  # no stage yet
+        dirs: str = " ".join(f"{s}/" for s in ENTRIES.STAGE_DIRS)
+        assert MODEL.STATUSES[-1] == "shelved" and "planned" in MODEL.STATUSES
+        assert STATUS._queue_end(STORE.load(repo)) == "1"  # no stage yet
         code, out = lrun(repo, "add", "stage", "paper-scan")
         assert code == 0 and out == (
             "logged S-1: paper-scan (planned)\n"
             f"folder pm/stages/P-1-paper-scan/ ({dirs})\n"
         ), out
         folder: Path = repo / "pm/stages/P-1-paper-scan"
-        assert sorted(p.name for p in folder.iterdir()) == sorted(L.STAGE_DIRS)
-        st: Any = L.load(repo)
+        assert sorted(p.name for p in folder.iterdir()) == sorted(ENTRIES.STAGE_DIRS)
+        st: Any = STORE.load(repo)
         assert st["S-1"].status == "planned" and st["S-1"].title == "paper-scan"
         assert st["S-1"].refs == ["pm/stages/P-1-paper-scan/"], st["S-1"].refs
         assert st["S-1"].extra["queue"] == "1", st["S-1"].extra
@@ -6180,15 +6235,15 @@ def test_add_stage_plans() -> None:
         code, out = lrun(repo, "add", "stage", "software-y", "--ref", "a.md")
         assert code == 0 and out.splitlines()[0] == "logged S-2: software-y (planned)"
         assert out.splitlines()[1].startswith("folder pm/stages/P-2-software-y/ ("), out
-        st = L.load(repo)
+        st = STORE.load(repo)
         assert st["S-2"].extra["queue"] == "2", st["S-2"].extra
         assert st["S-2"].refs == ["pm/stages/P-2-software-y/", "a.md"], st["S-2"].refs
         assert (repo / "pm/stages/P-2-software-y/notes").is_dir()
-        assert L._queue_end(st) == "3"
-        assert L._stage_dir(st["S-1"]) == "pm/stages/P-1-paper-scan/"
+        assert STATUS._queue_end(st) == "3"
+        assert MODEL._stage_dir(st["S-1"]) == "pm/stages/P-1-paper-scan/"
         code, out = lrun(repo, "add", "stage", "old", "--imported", "--source", "a:1")
         assert code == 0 and out == "logged S-3: old\n", out  # imported: as it was
-        assert L._stage_dir(L.load(repo)["S-3"]) == "pm/stages/old/"
+        assert MODEL._stage_dir(STORE.load(repo)["S-3"]) == "pm/stages/old/"
         assert not (repo / "pm/stages/old").exists()
         code, out = lrun(repo, "add", "stage", "paper-scan")  # a title names one
         assert code == 1 and "already names S-1" in out, out
@@ -6203,7 +6258,7 @@ def test_planned_not_open() -> None:
         out: str = lrun(repo, "list")[1]
         assert out.splitlines()[0] == "open 0 (running 0)", out
         assert "S-1" not in out, out
-        assert L._default_stage(L.load(repo), "task", False) == ""
+        assert INPUTS._default_stage(STORE.load(repo), "task", False) == ""
         code, out = lrun(
             repo, "add", "debt", "later", "--owner", "lead", "--stage", "S-1"
         )
@@ -6211,7 +6266,7 @@ def test_planned_not_open() -> None:
         code, out = lrun(repo, "add", "task", "t", "--note", "n", "--stage", "S-1")
         assert code == 0 and "T-1" in out, out
         assert lrun(repo, "add", "debt", "loose", "--owner", "lead")[0] == 0  # DB-2
-        st: Any = L.load(repo)
+        st: Any = STORE.load(repo)
         stages_of: list[str] = [st[i].stage for i in ("DB-1", "T-1", "DB-2")]
         assert stages_of == ["S-1", "S-1", ""], stages_of
         before: dict[str, bytes | None] = snapshot(root)
@@ -6220,11 +6275,13 @@ def test_planned_not_open() -> None:
         assert snapshot(root) == before
         code, out = lrun(repo, "add", "stage", "paper-x", "--open")  # beside a plan
         assert code == 0 and out.startswith("logged S-2: 01-paper-x\n"), out
-        assert L._default_stage(L.load(repo), "task", False) == "S-2"  # not S-1
+        assert INPUTS._default_stage(  # not S-1
+            STORE.load(repo), "task", False
+        ) == "S-2"
         rows: list[str] = lrun(repo, "list")[1].splitlines()[1:]
         ids: list[str] = [ln.split()[0] for ln in rows]
         assert "S-2" in ids and "S-1" not in ids, ids
-        assert L.load(repo)["S-1"].status == "planned"
+        assert STORE.load(repo)["S-1"].status == "planned"
 
 
 # T3, D-29/Q1: an NN title is refused with the hint; red: today it opens the stage
@@ -6352,7 +6409,7 @@ def test_stage_open_basic() -> None:
             f"folder {old}/ -> {new}/\n"
             "refs: 2 rewritten\n"  # the stage's own ref and DB-1's
         ), out
-        st: Any = L.load(repo)
+        st: Any = STORE.load(repo)
         assert st["S-1"].status == "open" and st["S-1"].title == "01-paper-scan"
         assert st["S-1"].refs == [f"{new}/"], st["S-1"].refs
         assert st["DB-1"].refs == [f"{new}/notes/a.md", "keep.md"], st["DB-1"].refs
@@ -6360,7 +6417,9 @@ def test_stage_open_basic() -> None:
         assert st["DB-3"].refs == ["keep.md"] and st["DB-1"].stage == "S-1"
         assert not (repo / old).exists(), "P folder must be gone"
         assert (repo / new / "notes/a.md").read_text() == "a"
-        assert sorted(p.name for p in (repo / new).iterdir()) == sorted(L.STAGE_DIRS)
+        assert sorted(p.name for p in (repo / new).iterdir()) == sorted(
+            ENTRIES.STAGE_DIRS
+        )
         evs: list[dict[str, Any]] = jl(repo)[n:]  # one set on the stage, one per ref
         by_id: dict[str, dict[str, Any]] = {e["id"]: e for e in evs}
         assert sorted(by_id) == ["DB-1", "S-1"] and len(evs) == 2, evs
@@ -6437,7 +6496,7 @@ def test_stage_open_takes_next_nn() -> None:
             "opened S-1: 02-paper-a",
             "folder pm/stages/P-1-paper-a/ -> pm/stages/02-paper-a/",
         ], out
-        st: Any = L.load(repo)
+        st: Any = STORE.load(repo)
         assert (st["S-1"].title, st["S-1"].status) == ("02-paper-a", "open")
         assert (st["S-2"].title, st["S-2"].status) == ("01-software-b", "open")
         assert sorted(p.name for p in (repo / "pm/stages").iterdir()) == [
@@ -6473,7 +6532,7 @@ def test_stage_open_follows() -> None:
         assert code == 0 and out.splitlines()[0] == "opened S-4: 01c-software-w", out
         code, out = lrun(repo, "stage-open", "S-5")  # a letter uses up no number
         assert code == 0 and out.splitlines()[0] == "opened S-5: 02-experiment-v", out
-        st: Any = L.load(repo)
+        st: Any = STORE.load(repo)
         assert [st[f"S-{i}"].title for i in (1, 2, 3, 4, 5)] == [
             "01-paper-x", "01b-paper-y", "paper-z", "01c-software-w",
             "02-experiment-v",
@@ -6499,7 +6558,7 @@ def test_stage_open_rolls_back_rename() -> None:
         )  # fmt: skip
         assert code == 0, out
         before: dict[str, bytes | None] = snapshot(Path(d))
-        real: Any = L.fold
+        real: Any = MODEL.fold
 
         def fold_fails_after_rename(events: Any) -> Any:
             """append folds the new lines before it writes them; at that point the
@@ -6517,7 +6576,7 @@ def test_stage_open_rolls_back_rename() -> None:
         assert snapshot(Path(d)) == before  # P folder and file back, ledger as was
         assert (pdir / "notes/a.md").read_text() == "a"
         assert not (repo / "pm/stages/01-paper-scan").exists()
-        st: Any = L.load(repo)
+        st: Any = STORE.load(repo)
         assert st["S-1"].status == "planned" and st["S-1"].title == "paper-scan"
         code, out = lrun(repo, "stage-open", "S-1")  # a retry works
         assert code == 0 and out.startswith("opened S-1: 01-paper-scan\n"), out
@@ -6578,8 +6637,8 @@ def test_record_of_planned_stage() -> None:
         sign_off_close(repo, "S-1")  # D-1, closes
         rec: Path = repo / "pm/stages/01-paper-x/LEDGER.md"
         text: str = rec.read_text()
-        events: list[tuple[int, dict[str, object]]] = L.read_events(repo)
-        assert text == L.render_stage_record(events, "S-1"), text
+        events: list[tuple[int, dict[str, object]]] = STORE.read_events(repo)
+        assert text == RECORD.render_stage_record(events, "S-1"), text
         opened: list[tuple[int, dict[str, object]]] = []  # the stage-open event
         for n, ev in events:
             f: Any = ev.get("f")
@@ -6593,7 +6652,7 @@ def test_record_of_planned_stage() -> None:
         end, close_ev = events[-1]
         assert text.startswith("# Ledger of stage S-1 01-paper-x (generated)\n"), text
         assert "Reopened" not in text and "rk:stage-record" not in text, text
-        assert L.RECORD_MARK_RE.search(text) is None, text
+        assert RECORD.RECORD_MARK_RE.search(text) is None, text
         assert text.count("Window: ledger lines") == 1, text  # one span, 0.2.3 form
         assert (
             f"Window: ledger lines {open_n} to {end}, "
@@ -6645,15 +6704,15 @@ def plan_stages(repo: Path, *titles: str) -> None:
 
 
 def queue_ids(repo: Path) -> list[str]:
-    return [e.id for e in L._queue(L.load(repo))]
+    return [e.id for e in STATUS._queue(STORE.load(repo))]
 
 
 def queue_values(repo: Path) -> dict[str, str]:
-    return {e.id: e.extra["queue"] for e in L._queue(L.load(repo))}
+    return {e.id: e.extra["queue"] for e in STATUS._queue(STORE.load(repo))}
 
 
 def forecast_of(repo: Path) -> dict[str, str]:
-    return L._forecast(L.load(repo))
+    return STATUS._forecast(STORE.load(repo))
 
 
 def lrun_exit(repo: Path, *argv: str) -> int:
@@ -6669,10 +6728,10 @@ def lrun_exit(repo: Path, *argv: str) -> int:
 
 def refused(repo: Path, *argv: str) -> str:
     """argv must be refused by the handler (code 1) and write nothing."""
-    before: bytes = (repo / L.LEDGER_REL).read_bytes()
+    before: bytes = (repo / MODEL.LEDGER_REL).read_bytes()
     code, out = lrun(repo, *argv)
     assert code == 1 and out.startswith("error: "), (argv, code, out)
-    assert (repo / L.LEDGER_REL).read_bytes() == before, argv
+    assert (repo / MODEL.LEDGER_REL).read_bytes() == before, argv
     return out
 
 
@@ -6682,7 +6741,7 @@ def plan_row(eid: str, title: str, queue: str, status: str = "planned") -> str:
         "type": "stage", "title": title, "status": status, "owner": "lead",
         "stage": "", "note": "", "links": [], "refs": [], "queue": queue,
     }
-    return json.dumps(L.make_event("lead", "add", eid, f)) + "\n"
+    return json.dumps(MODEL.make_event("lead", "add", eid, f)) + "\n"
 
 
 # T6 / D-27, plan 3.1; red: --before/--after, `queue`, ._queue, ._queue_slot missing
@@ -6692,14 +6751,14 @@ def test_queue_append_and_moves() -> None:
     with tempfile.TemporaryDirectory() as d:
         repo: Path = new_repo(Path(d))
         plan_stages(repo, "paper-a", "paper-b", "paper-c")  # S-1 S-2 S-3
-        st: dict[str, Any] = L.load(repo)
+        st: dict[str, Any] = STORE.load(repo)
         assert [st[s].extra["queue"] for s in ("S-1", "S-2", "S-3")] == [
             "1", "2", "3",
         ]
-        assert L._queue_slot(st, "S-2", None) == "3/2"  # midpoint of 1 and 2
-        assert L._queue_slot(st, None, "S-1") == "3/2"
-        assert L._queue_slot(st, None, "S-2") == "5/2"
-        assert L._queue_slot(st, None, None) == "4"  # no place given: the end
+        assert STATUS._queue_slot(st, "S-2", None) == "3/2"  # midpoint of 1 and 2
+        assert STATUS._queue_slot(st, None, "S-1") == "3/2"
+        assert STATUS._queue_slot(st, None, "S-2") == "5/2"
+        assert STATUS._queue_slot(st, None, None) == "4"  # no place given: the end
         # insert: one add event carries the value, nobody else is touched
         n: int = len(jl(repo))
         code, out = lrun(repo, "add", "stage", "paper-d", "--before", "S-2")
@@ -6781,13 +6840,13 @@ def test_queue_append_and_moves() -> None:
     with tempfile.TemporaryDirectory() as d:
         repo = new_repo(Path(d))
         plan_stages(repo, *[f"paper-t{i:02d}" for i in range(1, 11)])
-        assert L.load(repo)["S-10"].extra["queue"] == "10"
+        assert STORE.load(repo)["S-10"].extra["queue"] == "10"
         assert queue_ids(repo) == [f"S-{i}" for i in range(1, 11)]
     # _queue: planned only, by Fraction(queue) then id; a shelved stage keeps a
     # stale value that is ignored
     with tempfile.TemporaryDirectory() as d:
         repo = new_repo(Path(d))
-        (repo / L.LEDGER_REL).write_text(
+        (repo / MODEL.LEDGER_REL).write_text(
             plan_row("S-1", "paper-a", "1")
             + plan_row("S-2", "paper-b", "1")
             + plan_row("S-3", "paper-c", "1/2")
@@ -6809,19 +6868,19 @@ def test_forecast_shift_and_fix() -> None:
         assert code == 0, out
         new: list[dict[str, Any]] = jl(repo)[n:]
         assert [(x["ev"], x["id"]) for x in new] == [("add", "S-5")], new
-        assert L.load(repo)["S-5"].title == "02-experiment-i"
+        assert STORE.load(repo)["S-5"].title == "02-experiment-i"
         assert forecast_of(repo) == {"S-2": "~03", "S-3": "~04", "S-4": "~05"}
         # its own open fixes the NN; the others keep theirs
         code, out = lrun(repo, "stage-open", "S-2")
         assert code == 0, out
-        assert L.load(repo)["S-2"].title == "03-software-a"
+        assert STORE.load(repo)["S-2"].title == "03-software-a"
         assert forecast_of(repo) == {"S-3": "~04", "S-4": "~05"}
         # imported NN titles count (Q2), shelved or not; same base as stage-open
         lrun(repo, "add", "stage", "07-paper-old", "--imported", "--source",
              "A:1", "--status", "shelved")  # S-6
         assert forecast_of(repo) == {"S-3": "~08", "S-4": "~09"}
         assert lrun(repo, "stage-open", "S-3")[0] == 0
-        assert L.load(repo)["S-3"].title == "08-thesis-b"  # = its forecast
+        assert STORE.load(repo)["S-3"].title == "08-thesis-b"  # = its forecast
         # two digits pad, three do not
         lrun(repo, "add", "stage", "98-paper-huge", "--imported", "--source",
              "A:2", "--status", "shelved")  # S-7
@@ -6838,7 +6897,7 @@ def test_forecast_follows() -> None:
             code, out = lrun(repo, "add", "stage", title, "--follows", "S-1")
             assert code == 0, out
         plan_stages(repo, "software-z")  # S-4, a plain planned stage
-        st: dict[str, Any] = L.load(repo)
+        st: dict[str, Any] = STORE.load(repo)
         assert st["S-2"].status == "planned" and st["S-2"].extra["follows"] == "S-1"
         assert st["S-3"].extra["follows"] == "S-1"
         assert "follows" not in st["S-4"].extra
@@ -6850,7 +6909,7 @@ def test_forecast_follows() -> None:
         # free letter, the plain stages keep their numbers
         code, out = lrun(repo, "stage-open", "S-3")
         assert code == 0, out
-        assert L.load(repo)["S-3"].title == "01b-thesis-w"
+        assert STORE.load(repo)["S-3"].title == "01b-thesis-w"
         assert forecast_of(repo) == {"S-2": "~01c", "S-4": "~02", "S-5": "~03"}
         # the target must be open or done
         n: int = len(jl(repo))
@@ -6880,7 +6939,7 @@ def test_forecast_follows() -> None:
         assert code == 0 and out.startswith("closed S-1"), out
         code, out = lrun(repo, "add", "stage", "software-y", "--follows", "S-1")
         assert code == 0, out
-        assert L.load(repo)["S-2"].extra["follows"] == "S-1"
+        assert STORE.load(repo)["S-2"].extra["follows"] == "S-1"
         assert forecast_of(repo) == {"S-2": "~01b"}
 
 
@@ -6906,7 +6965,7 @@ def test_set_status_stage_transitions() -> None:
         why: str = "not now: waiting for data"
         code, out = lrun(repo, "set", "S-1", "--status", "shelved", "--note", why)
         assert code == 0 and out == "updated S-1: status, reason, note\n", out
-        st: dict[str, Any] = L.load(repo)
+        st: dict[str, Any] = STORE.load(repo)
         assert st["S-1"].status == "shelved" and st["S-1"].extra["reason"] == why
         ev: dict[str, Any] = jl(repo)[-1]
         assert ev["ev"] == "set" and ev["id"] == "S-1", ev
@@ -6918,10 +6977,10 @@ def test_set_status_stage_transitions() -> None:
         # shelved -> planned: no note, back at the queue end
         code, out = lrun(repo, "set", "S-1", "--status", "planned")
         assert code == 0 and out == "updated S-1: status, queue, reason\n", out
-        assert L.load(repo)["S-1"].status == "planned"
+        assert STORE.load(repo)["S-1"].status == "planned"
         assert jl(repo)[-1]["f"]["status"] == "planned", jl(repo)[-1]
         assert jl(repo)[-1]["f"]["queue"] == "4", jl(repo)[-1]  # floor(max) + 1
-        assert L.load(repo)["S-1"].extra["reason"] == ""  # the shelve's is cleared
+        assert STORE.load(repo)["S-1"].extra["reason"] == ""  # the shelve's is cleared
         assert queue_ids(repo) == ["S-2", "S-3", "S-1"]
         assert forecast_of(repo) == {"S-2": "~06", "S-3": "~07", "S-1": "~08"}
         # the three refusals of the plan (text pinned), the S-n being the real id
@@ -6953,7 +7012,7 @@ def test_set_status_stage_transitions() -> None:
         refused(repo, "set", "S-2", "--status", "dropped")
         code, out = lrun(repo, "set", "S-2", "--status", "dropped", "--note", "no")
         assert code == 0, out
-        st = L.load(repo)
+        st = STORE.load(repo)
         assert st["S-2"].status == "dropped" and st["S-2"].extra["reason"] == "no"
         assert queue_ids(repo) == ["S-3", "S-1"]
         assert forecast_of(repo) == {"S-3": "~06", "S-1": "~07"}
@@ -6963,10 +7022,10 @@ def test_set_status_stage_transitions() -> None:
         assert code == 0, out
         code, out = lrun(repo, "set", "S-3", "--status", "dropped", "--note", "never")
         assert code == 0, out
-        assert L.load(repo)["S-3"].extra["reason"] == "never"
+        assert STORE.load(repo)["S-3"].extra["reason"] == "never"
         code, out = lrun(repo, "set", "S-5", "--status", "dropped", "--note", "old")
         assert code == 0, out  # an imported shelved stage may be dropped
-        assert L.load(repo)["S-5"].status == "dropped"
+        assert STORE.load(repo)["S-5"].status == "dropped"
         # a dropped stage does not come back
         for status in ("planned", "shelved"):
             out = refused(repo, "set", "S-2", "--status", status, "--note", "x")
@@ -7001,7 +7060,7 @@ def test_drop_planned_stage_with_open_entries() -> None:
             "only in an open stage): close or shelve it first, or open the stage: "
             "rk stage-open S-2\n"
         ), moved
-        assert L.load(repo)["T-1"].status == "running"
+        assert STORE.load(repo)["T-1"].status == "running"
         assert lrun(
             repo, "add", "task", "next", "--note", "n", "--stage", "S-2"
         )[0] == 0  # T-2
@@ -7013,7 +7072,7 @@ def test_drop_planned_stage_with_open_entries() -> None:
             repo, "set", "S-2", "--status", "dropped", "--note", "not needed"
         )
         assert out == busy, out
-        assert L.load(repo)["S-2"].status == "planned"
+        assert STORE.load(repo)["S-2"].status == "planned"
         # shelving is allowed with open entries; the drop is still refused
         code, out = lrun(repo, "set", "S-2", "--status", "shelved", "--note", "later")
         assert code == 0, out
@@ -7028,7 +7087,7 @@ def test_drop_planned_stage_with_open_entries() -> None:
         folders: dict[str, bytes | None] = snapshot(repo / "pm" / "stages")
         code, out = lrun(repo, "set", "S-2", "--status", "dropped", "--note", "gone")
         assert code == 0, out
-        st: dict[str, Any] = L.load(repo)
+        st: dict[str, Any] = STORE.load(repo)
         assert st["S-2"].status == "dropped" and st["S-2"].extra["reason"] == "gone"
         assert snapshot(repo / "pm" / "stages") == folders  # waste step is later
         assert (repo / "pm/stages/P-2-software-p").is_dir()
@@ -7048,7 +7107,7 @@ def test_stage_rename_open() -> None:
             "--ref", f"{old}/notes/a.md", "--ref", "keep.md",
         )  # fmt: skip
         assert code == 0, out  # DB-1, in S-1
-        assert L._renamed_title(L.load(repo)["S-1"], "paper-y") == "01-paper-y"
+        assert STAGES._renamed_title(STORE.load(repo)["S-1"], "paper-y") == "01-paper-y"
         n: int = len(jl(repo))
         code, out = lrun(repo, "stage-rename", "S-1", "paper-y")
         assert code == 0 and out.splitlines() == [
@@ -7056,13 +7115,15 @@ def test_stage_rename_open() -> None:
             f"folder {old}/ -> {new}/",
             "refs: 2 rewritten",  # the stage's own ref and the debt's: every ref
         ], out
-        st: Any = L.load(repo)
+        st: Any = STORE.load(repo)
         assert st["S-1"].status == "open" and st["S-1"].title == "01-paper-y"
         assert st["S-1"].refs == [f"{new}/"], st["S-1"].refs
         assert st["DB-1"].refs == [f"{new}/notes/a.md", "keep.md"], st["DB-1"].refs
         assert not (repo / old).exists()
         assert (repo / new / "notes/a.md").read_text() == "a"
-        assert sorted(p.name for p in (repo / new).iterdir()) == sorted(L.STAGE_DIRS)
+        assert sorted(p.name for p in (repo / new).iterdir()) == sorted(
+            ENTRIES.STAGE_DIRS
+        )
         evs: list[dict[str, Any]] = jl(repo)[n:]  # one set on the stage, one per entry
         by_id: dict[str, dict[str, Any]] = {e["id"]: e for e in evs}
         assert sorted(by_id) == ["DB-1", "S-1"] and len(evs) == 2, evs
@@ -7099,7 +7160,9 @@ def test_stage_rename_planned() -> None:
             "--ref", f"{old}/notes/a.md",
         )  # fmt: skip
         assert code == 0, out
-        assert L._renamed_title(L.load(repo)["S-1"], "paper-survey") == "paper-survey"
+        assert STAGES._renamed_title(
+            STORE.load(repo)["S-1"], "paper-survey"
+        ) == "paper-survey"
         n: int = len(jl(repo))
         code, out = lrun(repo, "stage-rename", "S-1", "paper-survey")
         assert code == 0 and out.splitlines() == [
@@ -7107,7 +7170,7 @@ def test_stage_rename_planned() -> None:
             f"folder {old}/ -> {new}/",
             "refs: 2 rewritten",
         ], out
-        st: Any = L.load(repo)
+        st: Any = STORE.load(repo)
         assert st["S-1"].title == "paper-survey" and st["S-1"].status == "planned"
         assert st["S-1"].extra["queue"] == "1" and st["S-2"].extra["queue"] == "2"
         assert st["S-1"].refs == [f"{new}/"], st["S-1"].refs
@@ -7122,7 +7185,7 @@ def test_stage_rename_planned() -> None:
             "folder pm/stages/P-2-paper-draft/ -> pm/stages/P-2-software-draft/",
         ], out
         assert (repo / "pm/stages/P-2-software-draft").is_dir()
-        assert L.load(repo)["S-2"].extra["queue"] == "2"
+        assert STORE.load(repo)["S-2"].extra["queue"] == "2"
 
 
 # T11, D-42: done stage needs --note; record rewritten; red: stage-rename unknown
@@ -7156,7 +7219,7 @@ def test_stage_rename_done() -> None:
             "refs: 2 rewritten",
             f"wrote {new}/LEDGER.md",
         ], out
-        st: Any = L.load(repo)
+        st: Any = STORE.load(repo)
         assert st["S-1"].status == "done" and st["S-1"].title == "01-paper-y"
         assert st["DB-1"].refs == [f"{new}/notes/a.md"]
         ev: dict[str, Any] = next(e for e in jl(repo)[n:] if e["id"] == "S-1")
@@ -7165,7 +7228,7 @@ def test_stage_rename_done() -> None:
         assert not (repo / old).exists() and (repo / new / "notes/a.md").is_file()
         rec: Path = repo / new / "LEDGER.md"
         text: str = rec.read_text()
-        assert text == L.render_stage_record(L.read_events(repo), "S-1"), text
+        assert text == RECORD.render_stage_record(STORE.read_events(repo), "S-1"), text
         commit_all(repo)
         code, out = doctor(repo)
         assert code == 0 and "HARD" not in out, out
@@ -7187,7 +7250,7 @@ def test_stage_rename_done() -> None:
         last: str = evs2[-1]["ts"][:10]  # the date of the last title change
         rec = repo / "pm/stages/01-paper-z/LEDGER.md"
         text = rec.read_text()
-        assert text == L.render_stage_record(L.read_events(repo), "S-1"), text
+        assert text == RECORD.render_stage_record(STORE.read_events(repo), "S-1"), text
         assert text.startswith(
             "# Ledger of stage S-1 01-paper-x (generated)\n"
             f"renamed to 01-paper-z on {last}\n\n"
@@ -7290,7 +7353,7 @@ def test_stage_rename_rolls_back() -> None:
         )  # fmt: skip
         assert code == 0, out
         before: dict[str, bytes | None] = snapshot(Path(d))
-        real: Any = L.fold
+        real: Any = MODEL.fold
 
         def fold_fails_after_rename(events: Any) -> Any:
             """append folds the new lines before it writes them; at that point the
@@ -7308,7 +7371,7 @@ def test_stage_rename_rolls_back() -> None:
         assert snapshot(Path(d)) == before  # folder and file back, ledger as was
         assert (old / "notes/a.md").read_text() == "a"
         assert not (repo / "pm/stages/01-paper-y").exists()
-        assert L.load(repo)["S-1"].title == "01-paper-x"
+        assert STORE.load(repo)["S-1"].title == "01-paper-x"
         code, out = lrun(repo, "stage-rename", "S-1", "paper-y")  # a retry works
         assert code == 0 and out.startswith("renamed S-1: 01-paper-x -> 01-paper-y\n")
 
@@ -7351,7 +7414,7 @@ def test_db29_probe() -> None:
             f"folder {p}/ -> pm/stages/02-paper-scan/\n"
             "refs: 2 rewritten\n"
         ), out
-        st: Any = L.load(repo)
+        st: Any = STORE.load(repo)
         assert (st["S-1"].status, st["S-1"].title) == ("open", "02-paper-scan")
         assert st["DB-1"].stage == "S-1" and st["T-1"].stage == "S-1"
         assert st["DB-1"].refs == ["pm/stages/02-paper-scan/notes/a.md"]
@@ -7376,7 +7439,7 @@ def test_reopen_stage_without_folder() -> None:  # brief 025 fix 4
             "error: cannot reopen S-1: no folder pm/stages/01-pilot/ (an imported "
             "or folderless stage); restore it or add a new stage\n"
         ), out
-        assert len(jl(repo)) == n and L.load(repo)["S-1"].status == "done"
+        assert len(jl(repo)) == n and STORE.load(repo)["S-1"].status == "done"
         (repo / "pm/stages/01-pilot").mkdir(parents=True)  # restored: reopens
         assert lrun(repo, "reopen", "S-1", "--note", "x")[0] == 0
 
@@ -7394,8 +7457,8 @@ def test_record_recognised_by_mark() -> None:  # brief 025 fix 5
         assert code == 1 and "S-1 is done, not open" in out, out
         assert rec.read_text() == other  # recognised: not rewritten
         # a 0.2.3 record of the last close: no mark, Window from add to close
-        events: list[tuple[int, dict[str, object]]] = L.read_events(repo)
-        st: Any = L.fold(events)["S-1"]
+        events: list[tuple[int, dict[str, object]]] = STORE.read_events(repo)
+        st: Any = MODEL.fold(events)["S-1"]
         old: str = "\n".join([
             text.split("\n", 1)[0], "",
             f"Window: ledger lines 1 to 9, {st.created} to {st.updated}.", "",
@@ -7429,13 +7492,13 @@ def test_doctor_entries_without_stage() -> None:
         lrun(repo, "add", "task", "inside", "--note", "n")
         lrun(repo, "add", "task", "staged", "--note", "n", "--stage", "S-1")
         lrun(repo, "add", "task", "imp", "--imported", "--source", "A:1")
-        g: str = L.G_NOSTAGE
+        g: str = CHECKS.G_NOSTAGE
         assert g.endswith(" (set ID --stage S-n)"), g  # the heading names the fix
         both: list[str] = ["T-2 (S-2, S-1) inside"]  # two open: both, S-2 first
         assert group(doctor(repo)[1], g) == both
         assert group(doctor(repo, "--stage", "S-1")[1], g) == both
         assert group(doctor(repo, "--stage", "S-2")[1], g) == both
-        late: str = L.G_LATE
+        late: str = CHECKS.G_LATE
         assert "(set ID --stage S-n;" in late, late
         assert group(doctor(repo)[1], late) == []
         lrun(repo, "set", "T-2", "--stage", "S-1")
@@ -7463,15 +7526,15 @@ def test_doctor_running_over_24h() -> None:
         lrun(repo, "add", "task", "slow", "--note", "n")
         lrun(repo, "add", "task", "fast", "--note", "n")
         old: str = (datetime.now().astimezone() - timedelta(hours=30)).isoformat()
-        ev: dict[str, object] = L.make_event(
+        ev: dict[str, object] = MODEL.make_event(
             "lead", "set", "T-1", {"status": "running"}
         )
         ev["ts"] = old
-        with (repo / L.LEDGER_REL).open("a") as fh:
+        with (repo / MODEL.LEDGER_REL).open("a") as fh:
             fh.write(json.dumps(ev) + "\n")
         lrun(repo, "start", "T-2")
         out: str = doctor(repo)[1]
-        assert group(out, L.G_RUNNING) == ["T-1 (lead, 1d) slow"], out
+        assert group(out, CHECKS.G_RUNNING) == ["T-1 (lead, 1d) slow"], out
 
 
 def test_doctor_imported_missing_refs_counted() -> None:
@@ -7486,7 +7549,7 @@ def test_doctor_imported_missing_refs_counted() -> None:
         lrun(repo, "import", str(rows))
         code, out = doctor(repo)
         assert code == 0, out
-        assert group(out, L.G_IMPORTED) == [
+        assert group(out, CHECKS.G_IMPORTED) == [
             "3 refs of 3 imported entries missing, e.g. T-1 gone0.md"
         ], out
 
@@ -7505,22 +7568,24 @@ def test_core_values() -> None:
             )
 
         agents.unlink(missing_ok=True)
-        assert L.core_values(repo) == {"git": "", "mode": "", "pm": "tracked"}
+        assert RULES.core_values(repo) == {"git": "", "mode": "", "pm": "tracked"}
         for policy in ("user", "orchestrator", "integrator"):
             for mode in ("full", "light"):
                 for pm in ("local", "tracked"):
                     app(f"Mode: {mode}", f"Git policy: {policy} commits")
                     cfg.write_text(json.dumps({"pm": pm}))
-                    assert L.core_values(repo) == {
+                    assert RULES.core_values(repo) == {
                         "git": policy, "mode": mode, "pm": pm
                     }, (policy, mode, pm)
         app("Mode:  full ", "Git policy: user commits (asked in May)", "Mode: light")
-        assert L.appendix_values(agents.read_text()) == {"git": "user", "mode": "full"}
+        assert RULES.appendix_values(agents.read_text()) == {
+            "git": "user", "mode": "full"
+        }
         app("Mode: heavy", "Git policy: users commits", "Git policy: user commits")
         cfg.write_text("{")
-        assert L.core_values(repo) == {"git": "", "mode": "", "pm": ""}
+        assert RULES.core_values(repo) == {"git": "", "mode": "", "pm": ""}
         agents.write_text("Mode: full\nGit policy: user commits\n")  # no appendix
-        assert L.appendix_values(agents.read_text()) == {"git": "", "mode": ""}
+        assert RULES.appendix_values(agents.read_text()) == {"git": "", "mode": ""}
 
 
 def test_light_mode_refuses_new_and_opened_stages() -> None:
@@ -7533,14 +7598,14 @@ def test_light_mode_refuses_new_and_opened_stages() -> None:
         lrun(repo, "add", "stage", "paper-old", "--open")  # S-1, no mode line yet
         lrun(repo, "add", "stage", "paper-next")  # S-2, planned
         agents.write_text("## Project appendix\n\nMode: light\n")
-        before: bytes = (repo / L.LEDGER_REL).read_bytes()
+        before: bytes = (repo / MODEL.LEDGER_REL).read_bytes()
         folders: list[str] = sorted(p.name for p in (repo / "pm/stages").iterdir())
         for argv in (("add", "stage", "paper-x"), ("add", "stage", "paper-x", "--open"),
                      ("stage-open", "S-2")):
             code, out = lrun(repo, *argv)
             assert code == 1 and out.startswith("error: ") and "light mode" in out, out
             assert "rk upgrade" in out and out.count("\n") == 1, out
-        assert (repo / L.LEDGER_REL).read_bytes() == before
+        assert (repo / MODEL.LEDGER_REL).read_bytes() == before
         assert sorted(p.name for p in (repo / "pm/stages").iterdir()) == folders
         assert lrun(repo, "add", "task", "a", "--note", "n")[0] == 0
         lrun(repo, "close", "T-1", "--note", "ok")
@@ -7568,7 +7633,7 @@ def test_core_values_in_a_worktree_of_a_local_only_repo() -> None:
         wt: Path = Path(d) / "wt"
         wt.mkdir()
         (wt / ".git").write_text(f"gitdir: {repo}/.git/worktrees/wt\n")
-        assert L.core_values(wt) == {
+        assert RULES.core_values(wt) == {
             "git": "orchestrator", "mode": "full", "pm": "local"
         }
 
@@ -7576,8 +7641,8 @@ def test_core_values_in_a_worktree_of_a_local_only_repo() -> None:
 def test_doctor_stamps_behind() -> None:
     with tempfile.TemporaryDirectory() as d:
         repo: Path = new_repo(Path(d))
-        kit: str | None = L._line1_stamp(L.TEMPLATE_DIR / "AGENTS.md")
-        kpaper: str | None = L._line1_stamp(L.TEMPLATE_DIR / "kinds/paper.md")
+        kit: str | None = RULES._line1_stamp(RULES.TEMPLATE_DIR / "AGENTS.md")
+        kpaper: str | None = RULES._line1_stamp(RULES.TEMPLATE_DIR / "kinds/paper.md")
         (repo / "AGENTS.md").write_text("<!-- research-kit: 2000-01-01a -->\n")
         (repo / "pm/kinds/paper.md").write_text(
             "<!-- research-kit-kind paper: 2000-01-01a -->\n"
@@ -7671,7 +7736,7 @@ def test_stage_close_runs_stage_checks() -> None:
 def test_doctor_start() -> None:
     with tempfile.TemporaryDirectory() as d:
         root: Path = Path(d)
-        kit: str = f"kit {L.kit_version()}"
+        kit: str = f"kit {MODEL.kit_version()}"
         bare: Path = root / "bare"  # no ledger anywhere above: kit line only
         bare.mkdir()
         cwd: Path = Path.cwd()
@@ -7690,10 +7755,10 @@ def test_doctor_start() -> None:
         (repo / "pm/kinds/paper.md").write_text(
             "<!-- research-kit-kind paper: 2000-01-01a -->\n"
         )
-        (repo / L.LEDGER_REL).write_text("{torn\n")  # no fold: still fine
+        (repo / MODEL.LEDGER_REL).write_text("{torn\n")  # no fold: still fine
         code, out = lrun(repo, "doctor", "--start")
-        a_kit: str | None = L._line1_stamp(L.TEMPLATE_DIR / "AGENTS.md")
-        p_kit: str | None = L._line1_stamp(L.TEMPLATE_DIR / "kinds/paper.md")
+        a_kit: str | None = RULES._line1_stamp(RULES.TEMPLATE_DIR / "AGENTS.md")
+        p_kit: str | None = RULES._line1_stamp(RULES.TEMPLATE_DIR / "kinds/paper.md")
         assert code == 0 and out.splitlines() == [  # two behind: both shown
             kit,
             f"AGENTS.md 2000-01-01a, kit {a_kit}: run /rk-sync",
@@ -7766,7 +7831,7 @@ def test_reref() -> None:
             ("set", "T-2", ["refs"]),
             ("set", "DB-1", ["refs"]),
         ], evs
-        st: dict[str, Any] = L.load(repo)
+        st: dict[str, Any] = STORE.load(repo)
         assert st["T-1"].refs == [f"{new}a.md"] and st["T-1"].status == "done"
         assert st["T-2"].refs == [f"{new}b.md", "keep/pm/waste/team/03b/a.md"]
         assert st["DB-1"].refs == [f"{new}c.md"] and st["DB-1"].status == "open"
@@ -7794,13 +7859,13 @@ def test_ref_fix_on_imported_and_done_stage() -> None:
         lrun(repo, "add", "debt", "left open", "--ref", "x.md")
         lrun(repo, "add", "decision", "ok", "--owner", "user", "--link", "S-1")
         assert lrun(repo, "stage-close", "S-1", "--sign-off", "D-1")[0] == 0
-        st: dict[str, Any] = L.load(repo)
+        st: dict[str, Any] = STORE.load(repo)
         assert st["DB-1"].status == "open" and st["DB-1"].stage == "S-1"
         assert st["S-1"].status == "done"
         for eid, old in (("T-1", "gone.md"), ("DB-1", "x.md")):
             code, out = lrun(repo, "set", eid, "--ref-drop", old, "--ref", "y.md")
             assert code == 0 and out.startswith(f"updated {eid}: refs ("), (eid, out)
-            assert L.load(repo)[eid].refs == ["y.md"], eid
+            assert STORE.load(repo)[eid].refs == ["y.md"], eid
 
 
 # A ledger as the previous released tool (0.1.8, commit 05bf026) wrote it: no
@@ -7852,13 +7917,13 @@ def test_compat_emptied_waste_is_soft() -> None:
             e for e in COMPAT_0_1_8
             if not (e["id"] == "S-2" and e["ev"] == "set") and e["id"] != "T-3"
         ]
-        (repo / L.LEDGER_REL).write_text(
+        (repo / MODEL.LEDGER_REL).write_text(
             "".join(json.dumps(e) + "\n" for e in open_stage)
         )
         (repo / "pm/stages/02-paper-new/notes").mkdir(parents=True)
         code, out = doctor(repo)  # no waste folder at all: emptied by the user
         assert code == 0 and "HARD" not in out, out
-        assert group(out, L.G_WASTE_GONE) == [
+        assert group(out, CHECKS.G_WASTE_GONE) == [
             "T-1 pm/waste/team/run1/sr1-r1.md", "T-2 pm/waste/team/02/sr1-r1.md"
         ], out
         code, out = lrun(repo, "stage-close", "S-2", "--sign-off", "D-1")
@@ -7870,7 +7935,7 @@ def test_compat_emptied_waste_is_soft() -> None:
         code, out = doctor(repo)
         assert code == 1 and group(out, "missing ref") == ["T-3 x.md"], out
         for ref in ("./pm/waste/team/02/sr1-r1.md", "pm/waste/../waste/team/x.md"):
-            assert L._waste(ref), ref  # compared after normpath
+            assert CHECKS._waste(ref), ref  # compared after normpath
 
 
 def test_ref_forms() -> None:
@@ -7884,19 +7949,21 @@ def test_ref_forms() -> None:
             assert code == 1 and ("empty" in out or "outside the repo" in out), out
         for ok in ("DOI:10.1/X", "arXiv:2401.00001", "doi:10.2/y"):
             assert lrun(repo, "set", "T-1", "--ref", ok)[0] == 0, ok
-        with (repo / L.LEDGER_REL).open("a") as fh:  # an old tool wrote ../
-            ev: dict[str, object] = L.make_event(
+        with (repo / MODEL.LEDGER_REL).open("a") as fh:  # an old tool wrote ../
+            ev: dict[str, object] = MODEL.make_event(
                 "lead", "set", "T-1", {"refs": ["../old.md", "doi:10.2/y"]}
             )
             fh.write(json.dumps(ev) + "\n")
         code, out = lrun(repo, "set", "T-1", "--ref-drop", "../old.md")
-        assert code == 0 and L.load(repo)["T-1"].refs == ["doi:10.2/y"], out
+        assert code == 0 and STORE.load(repo)["T-1"].refs == ["doi:10.2/y"], out
         long: str = "a" * 300 + ".md"
-        with (repo / L.LEDGER_REL).open("a") as fh:
-            fh.write(json.dumps(L.make_event("lead", "set", "T-1", {"refs": [long]})))
+        with (repo / MODEL.LEDGER_REL).open("a") as fh:
+            fh.write(json.dumps(
+                MODEL.make_event("lead", "set", "T-1", {"refs": [long]})
+            ))
             fh.write("\n")
         line: str = group(doctor(repo)[1], "missing ref")[0]
-        assert len(line) == L.TITLE_MAX and line.endswith("..."), line
+        assert len(line) == MODEL.TITLE_MAX and line.endswith("..."), line
 
 
 def test_reref_whole_path_components() -> None:
@@ -7909,8 +7976,8 @@ def test_reref_whole_path_components() -> None:
             (repo / rel).write_text("x")
         lrun(repo, "add", "task", "t", "--note", "n", "--ref", "./old/a.md",
              "--ref", "old2/a.md", "--ref", "H.md.bak")
-        with (repo / L.LEDGER_REL).open("a") as fh:  # a ref to a moved file
-            ev: dict[str, object] = L.make_event(
+        with (repo / MODEL.LEDGER_REL).open("a") as fh:  # a ref to a moved file
+            ev: dict[str, object] = MODEL.make_event(
                 "lead", "set", "T-1", {"refs": ["./old/a.md", "old2/a.md",
                                                 "H.md.bak", "H.md"]}
             )
@@ -7918,9 +7985,9 @@ def test_reref_whole_path_components() -> None:
         code, out = lrun(repo, "reref", "old", "new/")
         assert code == 0 and out.splitlines()[0] == "T-1 ./old/a.md -> new/a.md", out
         assert lrun(repo, "reref", "H.md", "new/H.md")[0] == 0
-        assert L.load(repo)["T-1"].refs == [
+        assert STORE.load(repo)["T-1"].refs == [
             "new/a.md", "old2/a.md", "H.md.bak", "new/H.md"
-        ], L.load(repo)["T-1"].refs
+        ], STORE.load(repo)["T-1"].refs
         n: int = len(jl(repo))
         code, out = lrun(repo, "reref", "old2", "old2/sub")
         assert code == 1 and "inside OLD" in out and len(jl(repo)) == n, out
@@ -7930,7 +7997,7 @@ def test_compat_previous_ledger_doctor_no_hard() -> None:
     """Plan T6: a ledger of the previous release, with its folders, gives 0 hard."""
     with tempfile.TemporaryDirectory() as d:
         repo: Path = new_repo(Path(d))
-        (repo / L.LEDGER_REL).write_text(
+        (repo / MODEL.LEDGER_REL).write_text(
             "".join(json.dumps(e) + "\n" for e in COMPAT_0_1_8)
         )
         for rel in ("pm/waste/team/run1/sr1-r1.md", "pm/waste/team/02/sr1-r1.md",
@@ -7979,10 +8046,12 @@ def test_doctor_in_fresh_clone() -> None:
             cl: Path = clone_of(repo, root / "clone")
         code, out = doctor(cl)
         assert code == 0 and "HARD" not in out, out
-        assert group(out, L.G_IGNORED_GONE) == [
+        assert group(out, CHECKS.G_IGNORED_GONE) == [
             "T-1 pm/stages/01-paper-goal/chat/INDEX.md", "T-1 pm/reviews/crit.md"
         ], out
-        assert group(out, L.G_FOLDER_EMPTY) == ["S-1 pm/stages/01-paper-goal/"], out
+        assert group(out, CHECKS.G_FOLDER_EMPTY) == [
+            "S-1 pm/stages/01-paper-goal/"
+        ], out
         (cl / "kept.md").rename(root / "moved.md")  # tracked, then gone: damage
         assert group(doctor(cl)[1], "missing ref") == ["T-1 kept.md"]
         old: Path = new_repo(root / "b")  # the previous release's ledger
@@ -7997,7 +8066,9 @@ def test_doctor_in_fresh_clone() -> None:
                                "note": "", "links": [],
                                "refs": ["pm/stages/03-paper-empty/chat/INDEX.md"]}},
         ]  # fmt: skip
-        (old / L.LEDGER_REL).write_text("".join(json.dumps(e) + "\n" for e in lines))
+        (old / MODEL.LEDGER_REL).write_text(
+            "".join(json.dumps(e) + "\n" for e in lines)
+        )
         for rel in ("pm/waste/team/run1/sr1-r1.md", "pm/waste/team/02/sr1-r1.md",
                     "pm/stages/02-paper-new/notes/x.md",
                     "pm/stages/03-paper-empty/chat/INDEX.md"):
@@ -8009,7 +8080,9 @@ def test_doctor_in_fresh_clone() -> None:
             ocl: Path = clone_of(old, root / "oclone")
         code, out = doctor(ocl)
         assert code == 0 and "HARD" not in out, out
-        assert group(out, L.G_FOLDER_EMPTY) == ["S-3 pm/stages/03-paper-empty/"], out
+        assert group(out, CHECKS.G_FOLDER_EMPTY) == [
+            "S-3 pm/stages/03-paper-empty/"
+        ], out
         tracked: Path = ocl / "pm/stages/02-paper-new"  # had a tracked file
         tracked.rename(root / "moved-stage")
         assert group(doctor(ocl)[1], "missing stage folder") == [
@@ -8034,20 +8107,20 @@ def test_reref_and_doctor_ref_rules() -> None:
         assert len(jl(repo)) == n
         code, out = lrun(repo, "reref", str(repo / "old"), str(repo / "new") + "/")
         assert code == 0 and out.splitlines()[0] == "T-1 old/a.md -> new/a.md", out
-        assert L.load(repo)["T-1"].refs == ["new/a.md"]
-        with (repo / L.LEDGER_REL).open("a") as fh:  # what an older tool stored
-            ev: dict[str, object] = L.make_event(
+        assert STORE.load(repo)["T-1"].refs == ["new/a.md"]
+        with (repo / MODEL.LEDGER_REL).open("a") as fh:  # what an older tool stored
+            ev: dict[str, object] = MODEL.make_event(
                 "lead", "set", "T-1",
                 {"refs": [str(repo / "new/a.md"), "../up.md", "new/a.md"]},
             )
             fh.write(json.dumps(ev) + "\n")
         code, out = doctor(repo)
-        assert code == 0 and group(out, L.G_OUTSIDE) == [
+        assert code == 0 and group(out, CHECKS.G_OUTSIDE) == [
             f"T-1 {repo / 'new/a.md'}", "T-1 ../up.md"
         ], out
         code, out = lrun(repo, "reref", str(repo / "new"), "old")
         assert code == 0, out  # the absolute stored ref matched as well
-        assert L.load(repo)["T-1"].refs == ["old/a.md", "../up.md"]
+        assert STORE.load(repo)["T-1"].refs == ["old/a.md", "../up.md"]
 
 
 def test_ref_from_worktree_only() -> None:
@@ -8220,7 +8293,7 @@ def test_decision_that_says_it_replaces_one_in_force() -> None:
             "D-<n> \"<title>\" --owner NAME --desc TEXT --then WHAT --because TEXT "
             "replaces one and marks it superseded\n"
         ), err
-        assert L.load(repo)["D-1"].status == "done"  # nothing acted on
+        assert STORE.load(repo)["D-1"].status == "done"  # nothing acted on
         code, out, err = raw_err(  # the one it supersedes is no longer in force
             repo, "supersede", "D-1", "rule v2", "--owner", "user", "--desc",
             "Replaces D-1.", *FOLLOW,
@@ -8303,7 +8376,7 @@ def test_denial_anywhere_in_the_clause_gets_no_note() -> None:
             ("This is not it (see D-2) and so it replaces D-1", True),
         ):
             at: int = text.index("replace")
-            assert L.says_denied(text, at, len(text)) is said, text
+            assert DECISIONS.says_denied(text, at, len(text)) is said, text
 
 
 # T-242 (crit1 v4 F1-F3, DB-139..DB-143): "instead of / rather than replacing",
@@ -8356,7 +8429,9 @@ def test_unclear_or_quoted_wording_gets_no_note() -> None:
                 "--desc", desc, *FOLLOW,
             )
             assert code == 0 and " says it replaces D-1, " in err, (desc, err)
-        assert L.says_replaces("replaces D-1 and D-2, not D-3") == ["D-1", "D-2"]
+        assert DECISIONS.says_replaces("replaces D-1 and D-2, not D-3") == [
+            "D-1", "D-2"
+        ]
 
 
 # T-248 (DB-146, the month only): "May" with a capital M inside a clause is the
@@ -8369,7 +8444,9 @@ def test_may_the_month_is_no_denial() -> None:
         ("We may later replace D-3.", []),
         ("May we replace D-3 later.", []),
     ):
-        assert L.says_replaces(text) == said, (text, L.says_replaces(text))
+        assert DECISIONS.says_replaces(text) == said, (
+            text, DECISIONS.says_replaces(text)
+        )
 
 
 # T-250: "May" is the month only next to a date (DB-154); a passive "replaced
@@ -8406,7 +8483,9 @@ def test_may_by_a_date_quote_on_its_line_passive_by() -> None:
         ("Panels, replacing D-5 in practice.", ["D-5"]),
         ("Replaces rules set by D-5.", ["D-5"]),  # active: "by" names the old
     ):
-        assert L.says_replaces(text) == said, (text, L.says_replaces(text))
+        assert DECISIONS.says_replaces(text) == said, (
+            text, DECISIONS.says_replaces(text)
+        )
 
 
 # T-222, design v2 3.1 (flag `pin`, lead calls 1): --pin / --no-pin, --milestone
@@ -8439,7 +8518,7 @@ def test_pin_and_milestone_flags() -> None:
         for bad in ("", "  ", "a\nb"):
             out = refused(repo, "set", "T-1", "--milestone", bad)
             assert out == "error: --milestone: one non-empty line, e.g. 0.3.0\n", out
-        st: dict[str, Entry] = L.load(repo)
+        st: dict[str, Entry] = STORE.load(repo)
         assert st["D-1"].extra["pin"] is True and st["T-1"].extra["pin"] is False
         assert (st["DB-1"].extra["pin"], st["DB-1"].extra["milestone"]) == (True, "m1")
         # supersede: the new decision inherits pin; --pin pins it anyway
@@ -8451,14 +8530,14 @@ def test_pin_and_milestone_flags() -> None:
         lrun(repo, "supersede", "D-3", "plain v2", "--owner", "user")  # D-4
         assert "pin" not in jl(repo)[-2]["f"]
         lrun(repo, "supersede", "D-4", "plain v3", "--owner", "user", "--pin")  # D-5
-        assert L.load(repo)["D-5"].extra["pin"] is True
+        assert STORE.load(repo)["D-5"].extra["pin"] is True
         out = lrun(repo, "show", "D-2")[1]
         assert "\npin: True\n" in out, out
         out = lrun(repo, "show", "DB-1")[1]
         assert "\npin: True\n" in out and "\nmilestone: m1\n" in out, out
         # the 0.2.10 reader's rule (its _apply): a field outside its known ones must
         # be a string or a boolean; no new `ev`
-        known: set[str] = {*L.STR_FIELDS, *L.LIST_FIELDS, "files"}
+        known: set[str] = {*MODEL.STR_FIELDS, *MODEL.LIST_FIELDS, "files"}
         for ev in jl(repo):
             assert ev["ev"] in ("add", "set", "claim"), ev
             for k, v in ev["f"].items():
@@ -8474,19 +8553,19 @@ def test_relative_ref_stored_normalised() -> None:
         (repo / "a.md").write_text("x")
         lrun(repo, "add", "task", "a", "--note", "n", "--ref", "./pm/x/../x/",
              "--ref", "pm//kinds")
-        assert L.load(repo)["T-1"].refs == ["pm/x/", "pm/kinds"]
+        assert STORE.load(repo)["T-1"].refs == ["pm/x/", "pm/kinds"]
 
         def old(state: dict[str, Entry]) -> list[dict[str, object]]:
-            return [L.make_event("lead", "set", "T-1", {"refs": ["./a.md"]})]
+            return [MODEL.make_event("lead", "set", "T-1", {"refs": ["./a.md"]})]
 
-        L.append(repo, old)  # as an older rk stored it
+        STORE.append(repo, old)  # as an older rk stored it
         assert lrun(repo, "set", "T-1", "--owner", "ann")[0] == 0
-        assert L.load(repo)["T-1"].refs == ["./a.md"]  # not rewritten
+        assert STORE.load(repo)["T-1"].refs == ["./a.md"]  # not rewritten
         code, out = lrun(repo, "set", "T-1", "--ref", "a.md", "--ref-drop", "a.md")
         assert code == 0, out
-        assert L.load(repo)["T-1"].refs == ["a.md"]
+        assert STORE.load(repo)["T-1"].refs == ["a.md"]
         assert lrun(repo, "set", "T-1", "--ref-drop", "./a.md")[0] == 0
-        assert L.load(repo)["T-1"].refs == []
+        assert STORE.load(repo)["T-1"].refs == []
 
 
 # bughunt L2: a stage is not its own stage
@@ -8514,7 +8593,7 @@ def test_add_receipt_closed_stage_link() -> None:
             "logged D-2: late (no stage: S-1 is closed)\n  then: nothing: d\n"
         ), out
         assert "rk set" not in out  # the closed stage's record is frozen
-        assert L.load(repo)["D-2"].stage == ""  # the rule is kept
+        assert STORE.load(repo)["D-2"].stage == ""  # the rule is kept
         out = lrun(repo, "set", "D-2", "--stage", "S-1")[1]  # set is unchanged
         assert out == "updated D-2: stage (stage S-1)\n", out
         # an open entry gets the plain tail (it may be set into S-1 by hand)
@@ -8542,20 +8621,22 @@ def test_doctor_status_word_titles() -> None:
         lrun(repo, "add", "task", "TODO: dropped row", "--imported", "--source", "A:9",
              "--status", "dropped")
         out: str = doctor(repo)[1]
-        assert group(out, L.G_STATUS_WORD) == [
+        assert group(out, CHECKS.G_STATUS_WORD) == [
             "T-1 (open) OPEN: scan the rest",
             "T-2 (open) todo port it",
             "T-3 (open) Done reading",
         ], out  # the dropped imported row is not listed
-        assert group(out, L.G_DONE_OPEN) == ["F-1 OPEN: old", "F-2 OPEN old"], out
+        assert group(out, CHECKS.G_DONE_OPEN) == ["F-1 OPEN: old", "F-2 OPEN old"], out
         assert doctor(repo)[0] == 0  # soft only
         capped: str = doctor(repo, "--limit", "1")[1]  # both groups obey --limit
-        assert group(capped, L.G_STATUS_WORD)[0] == "T-1 (open) OPEN: scan the rest"
-        assert group(capped, L.G_DONE_OPEN)[0] == "F-1 OPEN: old", capped
+        assert group(capped, CHECKS.G_STATUS_WORD)[0] == (
+            "T-1 (open) OPEN: scan the rest"
+        )
+        assert group(capped, CHECKS.G_DONE_OPEN)[0] == "F-1 OPEN: old", capped
         assert "T-2" not in capped and "F-2" not in capped, capped
         assert capped.count("+2 more") == 1 and capped.count("+1 more") == 1, capped
         lrun(repo, "set", "T-1", "--title", "scan the rest")
-        assert len(group(doctor(repo)[1], L.G_STATUS_WORD)) == 2
+        assert len(group(doctor(repo)[1], CHECKS.G_STATUS_WORD)) == 2
 
 
 def stage_ledger_lines() -> list[str]:
@@ -8636,14 +8717,14 @@ rules at close: AGENTS.md 2026-11-14a, pm/kinds/paper.md 2026-11-14a
 
 
 def test_stage_record_golden() -> None:
-    events: list[tuple[int, dict[str, object]]] = L._parse(
+    events: list[tuple[int, dict[str, object]]] = STORE._parse(
         ("\n".join(stage_ledger_lines()) + "\n").encode()
     )
-    text: str = L.render_stage_record(events, "S-1")
+    text: str = RECORD.render_stage_record(events, "S-1")
     assert text == STAGE_RECORD_GOLDEN, text
     # frozen: lines after the close do not change it, nor does a rerun
-    assert L.render_stage_record(events[:9], "S-1") == text
-    assert L.render_stage_record(events, "S-1") == text
+    assert RECORD.render_stage_record(events[:9], "S-1") == text
+    assert RECORD.render_stage_record(events, "S-1") == text
 
 
 def test_stage_record_dropped_without_reason() -> None:
@@ -8657,10 +8738,10 @@ def test_stage_record_dropped_without_reason() -> None:
         else:
             ev["f"]["reason"] = reason
         rows[7] = json.dumps(ev)
-        events: list[tuple[int, dict[str, object]]] = L._parse(
+        events: list[tuple[int, dict[str, object]]] = STORE._parse(
             ("\n".join(rows) + "\n").encode()
         )
-        text: str = L.render_stage_record(events, "S-1")
+        text: str = RECORD.render_stage_record(events, "S-1")
         assert "- DB-1 debt dropped (lead) old path [no stage]\n" in text, text
         assert "reason" not in text and "None" not in text, text
 
@@ -8675,7 +8756,7 @@ def test_status_commands_help_names_reason() -> None:
             pass
         text: str = " ".join(buf.getvalue().split())
         assert "required" in text and "stored as the entry's `reason`" in text, text
-    assert "shelve" in L.G_RUNNING  # the over-24h hint names it too
+    assert "shelve" in CHECKS.G_RUNNING  # the over-24h hint names it too
 
 
 def test_stage_close_writes_record() -> None:
@@ -8694,7 +8775,7 @@ def test_stage_close_writes_record() -> None:
             "closed S-1: sign-off D-1\nwrote pm/stages/01-paper-x/LEDGER.md\n"
         ), out
         text: str = rec.read_text()
-        assert text == L.render_stage_record(L.read_events(repo), "S-1")
+        assert text == RECORD.render_stage_record(STORE.read_events(repo), "S-1")
         assert text.startswith("# Ledger of stage S-1 01-paper-x (generated)\n")
         assert "- T-1 task done (lead) t\n" in text and "### user\n- D-1 ok" in text
         assert not (rec.parent / "LEDGER.md.tmp").exists()
@@ -8721,14 +8802,14 @@ def test_reason_field_of_close_drop_reopen() -> None:
         lrun(repo, "add", "task", "a", "--note", "n")
         lrun(repo, "add", "decision", "dd", "--owner", "user")
         old: str = ev_line("T-9", "old style")  # an entry from an older ledger
-        with (repo / L.LEDGER_REL).open("a") as fh:
+        with (repo / MODEL.LEDGER_REL).open("a") as fh:
             fh.write(old)
         assert "reason:" not in lrun(repo, "show", "T-9")[1]
         lrun(repo, "drop", "T-1", "--note", "not needed\nsecond line")
         f: dict[str, Any] = jl(repo)[-1]["f"]
         assert f["reason"] == "not needed\nsecond line", f  # key "reason" in "f"
         assert f["note"] == "n\nnot needed\nsecond line", f  # the note keeps it too
-        assert L.load(repo)["T-1"].extra["reason"] == "not needed\nsecond line"
+        assert STORE.load(repo)["T-1"].extra["reason"] == "not needed\nsecond line"
         out: str = lrun(repo, "show", "T-1")[1]
         assert "\nreason: not needed\\nsecond line\n" in out, out
         lrun(repo, "reopen", "T-1", "--note", "needed after all")
@@ -8745,16 +8826,16 @@ def test_reason_field_of_close_drop_reopen() -> None:
              "--status", "dropped")
         for ev in jl(repo)[-4:]:
             assert "reason" not in ev["f"], ev
-        assert "reason" not in (repo / L.STATUS_REL).read_text()
-        assert L.load(repo)["T-1"].extra["reason"] == "shipped"  # set kept it
-        assert "reason" not in L.load(repo)["D-1"].extra
+        assert "reason" not in (repo / STATUS.STATUS_REL).read_text()
+        assert STORE.load(repo)["T-1"].extra["reason"] == "shipped"  # set kept it
+        assert "reason" not in STORE.load(repo)["D-1"].extra
 
 
 # ---- shelved: known, not planned now ----------------------------------------
 
 
 def test_shelve_cycle() -> None:  # R1-R3, R8, R9, I1, I3
-    assert L.STATUSES[-1] == "shelved" and L.OPEN_STATUSES == (
+    assert MODEL.STATUSES[-1] == "shelved" and MODEL.OPEN_STATUSES == (
         "open", "running", "staged"
     )
     with tempfile.TemporaryDirectory() as d:
@@ -8779,7 +8860,7 @@ def test_shelve_cycle() -> None:  # R1-R3, R8, R9, I1, I3
             "error: D-1 is a decision; decisions are in force when logged: "
             "supersede or drop\n"
         ), out
-        assert L.load(repo)["T-1"].status == "open"
+        assert STORE.load(repo)["T-1"].status == "open"
         # the move: receipt (I3), event (I1)
         code, out = lrun(repo, "shelve", "T-1", "--note", "not now: no user need\nmore")
         assert code == 0 and out == (
@@ -8813,12 +8894,12 @@ def test_shelve_cycle() -> None:  # R1-R3, R8, R9, I1, I3
         assert code == 2 and "T-1 is shelved" in out, out
         code, out = lrun(repo, "reopen", "T-1", "--note", "wanted again")
         assert code == 0 and out == "reopened T-1: wanted again (no stage)\n", out
-        e: Any = L.load(repo)["T-1"]
+        e: Any = STORE.load(repo)["T-1"]
         assert e.status == "open" and e.extra["reason"] == "wanted again", e
         lrun(repo, "shelve", "T-1", "--note", "again not now")
         code, out = lrun(repo, "drop", "T-1", "--note", "never")
         assert code == 0 and out == "dropped T-1: never (no stage)\n", out
-        assert L.load(repo)["T-1"].extra["reason"] == "never"
+        assert STORE.load(repo)["T-1"].extra["reason"] == "never"
         # only from open or running
         lrun(repo, "start", "T-2")
         assert lrun(repo, "shelve", "T-2", "--note", "from running")[0] == 0
@@ -8834,14 +8915,14 @@ def test_shelve_cycle() -> None:  # R1-R3, R8, R9, I1, I3
         code, out = lrun(repo, "add", "task", "z", "--imported", "--source", "A:1",
                          "--status", "shelved")
         assert code == 0, out
-        assert "reason" not in L.load(repo)["T-3"].extra
+        assert "reason" not in STORE.load(repo)["T-3"].extra
         rows: Path = write_rows(
             Path(d), [{"type": "debt", "title": "old", "source": "B:2",
                        "status": "shelved"}]
         )
         code, out = lrun(repo, "import", str(rows))
         assert code == 0 and "shelved 1" in out, out
-        assert L.load(repo)["DB-2"].status == "shelved"
+        assert STORE.load(repo)["DB-2"].status == "shelved"
 
 
 def test_shelve_views() -> None:  # R4-R6, I2
@@ -8855,12 +8936,12 @@ def test_shelve_views() -> None:  # R4-R6, I2
         lrun(repo, "add", "fetch", "smith2020")  # F-1
         lrun(repo, "add", "deferred", "plot later")  # DF-1
         lrun(repo, "start", "T-1")
-        before: str = (repo / L.STATUS_REL).read_text()
+        before: str = (repo / STATUS.STATUS_REL).read_text()
         assert "## Shelved" not in before and "Open: 7." in before, before
         lrun(repo, "add", "task", "imp", "--imported", "--source", "A:1")  # T-4
         for eid in ("T-1", "T-3", "DB-1", "T-4", "DF-1"):
             assert lrun(repo, "shelve", eid, "--note", "not now")[0] == 0
-        st: str = (repo / L.STATUS_REL).read_text()
+        st: str = (repo / STATUS.STATUS_REL).read_text()
         assert "Open: 3." in st, st  # S-1, T-2, F-1
         sec: dict[str, str] = sections(st)
         assert "## Running" not in sec and "## Needs you" not in sec, st
@@ -8888,7 +8969,9 @@ def test_shelve_views() -> None:  # R4-R6, I2
         assert out.index("F-1 ") < out.index("T-3 "), out  # after the open rows
         assert lrun(repo, "render")[1] == "wrote pm/STATUS.md (3 open)\n"
         lrun(repo, "reopen", "T-1", "--note", "back")
-        assert "T-1" in sections((repo / L.STATUS_REL).read_text())["## Open tasks"]
+        assert "T-1" in sections(
+            (repo / STATUS.STATUS_REL).read_text()
+        )["## Open tasks"]
 
 
 def test_shelve_stage_close() -> None:  # R4, R7, D1
@@ -8922,7 +9005,7 @@ def test_shelve_stage_close() -> None:  # R4, R7, D1
         lrun(repo, "add", "stage", "paper-y", "--open")  # S-2
         code, out = lrun(repo, "set", "T-1", "--stage", "S-2")  # any stage is fine
         assert code == 0 and out == "updated T-1: stage (stage S-2)\n", out
-        assert L.load(repo)["T-1"].status == "shelved"
+        assert STORE.load(repo)["T-1"].status == "shelved"
         assert lrun(repo, "reopen", "T-1", "--note", "again")[0] == 0
 
 
@@ -8953,7 +9036,7 @@ def test_stage_record_write_failure_and_regenerate() -> None:
         want: str = "pm/stages/01-paper-x/LEDGER.md could not be written: denied"
         assert code == 1 and want in out, out
         assert "rk stage-close S-1" in out, out  # says how to write it again
-        assert L.load(repo)["S-1"].status == "done"  # the close line is there
+        assert STORE.load(repo)["S-1"].status == "done"  # the close line is there
         assert not (folder / "LEDGER.md").exists(), "no half record"
         assert not (folder / "LEDGER.md.tmp").exists(), "no tmp left behind"
         n: int = len(jl(repo))
@@ -8964,7 +9047,7 @@ def test_stage_record_write_failure_and_regenerate() -> None:
         ), out
         assert len(jl(repo)) == n  # the record only, no ledger line
         text: str = (folder / "LEDGER.md").read_text()
-        assert text == L.render_stage_record(L.read_events(repo), "S-1")
+        assert text == RECORD.render_stage_record(STORE.read_events(repo), "S-1")
         code, out = lrun(repo, "stage-close", "S-1", "--sign-off", "D-1")
         assert code == 1 and "S-1 is done, not open" in out, out  # as before
         assert len(jl(repo)) == n and (folder / "LEDGER.md").read_text() == text
@@ -9030,7 +9113,7 @@ def test_stage_record_not_over_a_hand_made_file() -> None:
         assert code == 1 and "pm/stages/01-paper-x/LEDGER.md is there" in out, out
         assert "not overwritten" in out, out
         assert rec.read_text() == "my own notes\n"
-        assert L.load(repo)["S-1"].status == "done"  # the close line is written
+        assert STORE.load(repo)["S-1"].status == "done"  # the close line is written
         n: int = len(jl(repo))
         code, out = lrun(repo, "stage-close", "S-1")  # still refused, still intact
         assert code == 1 and "not overwritten" in out, out
@@ -9077,26 +9160,26 @@ def test_start_refused_in_planned_stage() -> None:
             extra: tuple[str, ...] = ("--stage", "S-1") if staged else ()
             code, out = lrun(repo, "add", *argv, *extra)
             assert code == 0, (argv, out)
-        st: dict[str, Any] = L.load(repo)
+        st: dict[str, Any] = STORE.load(repo)
         assert st["T-1"].stage == "S-1" and st["T-2"].stage == "", st
         # unit: the check raises the T8 sentence, or returns None
         try:
-            L._check_stage_startable(st, st["T-1"])
+            STAGES._check_stage_startable(st, st["T-1"])
             raise AssertionError("planned stage accepted")
-        except L.LedgerError as err:
+        except MODEL.LedgerError as err:
             assert str(err) == planned, str(err)
-        assert L._check_stage_startable(st, st["T-2"]) is None
+        assert STAGES._check_stage_startable(st, st["T-2"]) is None
         # every type start accepts, exact error, ledger unchanged
         for eid in ("T-1", "DB-1", "F-1", "DF-1"):
             assert refused(repo, "start", eid) == f"error: {planned}\n", eid
         # brief-check: rc 2, nothing started, all or nothing
-        raw: bytes = (repo / L.LEDGER_REL).read_bytes()
+        raw: bytes = (repo / MODEL.LEDGER_REL).read_bytes()
         code, out = bcheck(repo, "DELIVERABLE: x\nTASK: T-1\n")
         assert code == 2 and planned in out, out
         code, out = bcheck(repo, "DELIVERABLE: x\nTASK: T-4, T-1\n")
         assert code == 2 and planned in out, out
-        assert (repo / L.LEDGER_REL).read_bytes() == raw
-        assert L.load(repo)["T-4"].status == "open"
+        assert (repo / MODEL.LEDGER_REL).read_bytes() == raw
+        assert STORE.load(repo)["T-4"].status == "open"
         # an unstaged task starts as before
         code, out = lrun(repo, "start", "T-2")
         assert code == 0 and out == "started T-2: free\n", out
@@ -9104,21 +9187,21 @@ def test_start_refused_in_planned_stage() -> None:
         assert lrun(repo, "set", "S-1", "--status", "shelved", "--note", "r")[0] == 0
         for eid in ("T-1", "DB-1"):
             assert refused(repo, "start", eid) == f"error: {shelved}\n", eid
-        raw = (repo / L.LEDGER_REL).read_bytes()
+        raw = (repo / MODEL.LEDGER_REL).read_bytes()
         code, out = bcheck(repo, "DELIVERABLE: x\nTASK: T-3\n")
         assert code == 2 and shelved in out, out
-        assert (repo / L.LEDGER_REL).read_bytes() == raw
-        st = L.load(repo)
+        assert (repo / MODEL.LEDGER_REL).read_bytes() == raw
+        st = STORE.load(repo)
         try:
-            L._check_stage_startable(st, st["T-3"])
+            STAGES._check_stage_startable(st, st["T-3"])
             raise AssertionError("shelved stage accepted")
-        except L.LedgerError as err:
+        except MODEL.LedgerError as err:
             assert str(err) == shelved, str(err)
         # after stage-open everything starts
         assert lrun(repo, "set", "S-1", "--status", "planned")[0] == 0
         assert lrun(repo, "stage-open", "S-1")[0] == 0
-        st = L.load(repo)
-        assert L._check_stage_startable(st, st["T-1"]) is None
+        st = STORE.load(repo)
+        assert STAGES._check_stage_startable(st, st["T-1"]) is None
         code, out = lrun(repo, "start", "T-1")
         assert code == 0 and out == "started T-1: t1\n", out
         assert lrun(repo, "start", "DB-1")[1] == "started DB-1: d\n"
@@ -9133,10 +9216,10 @@ def test_start_refused_in_planned_stage() -> None:
                          "A:2", "--stage", "S-1")  # T-1
         assert code == 0, out
         assert refused(repo, "start", "T-1") == "error: stage S-1 is shelved\n"
-        raw = (repo / L.LEDGER_REL).read_bytes()
+        raw = (repo / MODEL.LEDGER_REL).read_bytes()
         code, out = bcheck(repo, "DELIVERABLE: x\nTASK: T-1\n")
         assert code == 2 and "stage S-1 is shelved" in out, out
-        assert "rk set S-1" not in out and (repo / L.LEDGER_REL).read_bytes() == raw
+        assert "rk set S-1" not in out and (repo / MODEL.LEDGER_REL).read_bytes() == raw
 
 
 def bullets(text: str) -> list[str]:
@@ -9150,10 +9233,10 @@ def test_status_md_planned_block() -> None:
     with tempfile.TemporaryDirectory() as d:
         repo: Path = new_repo(Path(d))
         assert lrun(repo, "add", "stage", "paper-x", "--open")[0] == 0  # S-1, 01
-        assert "## Planned stages" not in (repo / L.STATUS_REL).read_text()
+        assert "## Planned stages" not in (repo / STATUS.STATUS_REL).read_text()
         plan_stages(repo, "paper-scan", "software-b", "thesis-c")  # S-2 S-3 S-4
         assert lrun(repo, "add", "debt", "needs scan", "--stage", "S-2")[0] == 0
-        st: str = (repo / L.STATUS_REL).read_text()
+        st: str = (repo / STATUS.STATUS_REL).read_text()
         sec: dict[str, str] = sections(st)
         rows: list[str] = bullets(sec["## Planned stages"])
         assert rows == [
@@ -9168,7 +9251,7 @@ def test_status_md_planned_block() -> None:
         assert code == 0, out
         # an open debt in S-1 for `## Open debt` (DB-1 shows planned, D-56)
         assert lrun(repo, "add", "debt", "in S-1", "--stage", "S-1")[0] == 0  # DB-2
-        st = (repo / L.STATUS_REL).read_text()
+        st = (repo / STATUS.STATUS_REL).read_text()
         sec = sections(st)
         assert [r.split()[2] for r in bullets(sec["## Planned stages"])] == [
             "S-2", "S-4",
@@ -9179,18 +9262,22 @@ def test_status_md_planned_block() -> None:
         assert heads.index("## Open debt") < heads.index("## Planned stages"), heads
         # queue order and forecast follow a move
         assert lrun(repo, "set", "S-4", "--before", "S-2")[0] == 0
-        rows = bullets(sections((repo / L.STATUS_REL).read_text())["## Planned stages"])
+        rows = bullets(
+            sections((repo / STATUS.STATUS_REL).read_text())["## Planned stages"]
+        )
         assert [(r.split()[1], r.split()[2]) for r in rows] == [
             ("~02", "S-4"), ("~03", "S-2"),
         ], rows
         # a closed entry no longer counts
         assert lrun(repo, "close", "DB-1", "--note", "done")[0] == 0
-        rows = bullets(sections((repo / L.STATUS_REL).read_text())["## Planned stages"])
+        rows = bullets(
+            sections((repo / STATUS.STATUS_REL).read_text())["## Planned stages"]
+        )
         assert rows[1] == "- ~03 S-2 paper-scan (entries: 0)", rows
         # nothing planned: no section
         assert lrun(repo, "set", "S-2", "--status", "dropped", "--note", "x")[0] == 0
         assert lrun(repo, "set", "S-4", "--status", "shelved", "--note", "y")[0] == 0
-        st = (repo / L.STATUS_REL).read_text()
+        st = (repo / STATUS.STATUS_REL).read_text()
         assert "## Planned stages" not in st and "## Shelved" in st, st
 
 
@@ -9236,12 +9323,12 @@ def test_list_planned_line() -> None:
     exp: str = "planned 3: ~03 paper-scan, ~04 paper-draft, ~05 paper-review"
     with tempfile.TemporaryDirectory() as d:
         repo: Path = new_repo(Path(d))
-        assert L._planned_line(L.load(repo)) == ""
+        assert STATUS._planned_line(STORE.load(repo)) == ""
         assert lrun(repo, "add", "stage", "paper-x", "--open")[0] == 0  # S-1, 01
         assert lrun(repo, "add", "stage", "software-y", "--open")[0] == 0  # S-2, 02
         assert "planned" not in lrun(repo, "list")[1]  # none planned: no line
         plan_stages(repo, "paper-scan", "paper-draft", "paper-review")  # S-3 S-4 S-5
-        assert L._planned_line(L.load(repo)) == exp
+        assert STATUS._planned_line(STORE.load(repo)) == exp
         lines: list[str] = lrun(repo, "list")[1].splitlines()
         assert lines[0].startswith("open 2 (running 0)"), lines  # planned not counted
         assert lines[1] == exp, lines  # line 2, right after the head line
@@ -9256,7 +9343,7 @@ def test_list_planned_line() -> None:
             assert not any(ln.startswith("planned ") for ln in body), argv
         # a planned follow-up counts and shows `~NNx`, in queue order
         assert lrun(repo, "add", "stage", "paper-fu", "--follows", "S-1")[0] == 0
-        assert L._planned_line(L.load(repo)) == (
+        assert STATUS._planned_line(STORE.load(repo)) == (
             "planned 4: ~03 paper-scan, ~04 paper-draft, ~05 paper-review, "
             "~01b paper-fu"
         )
@@ -9264,7 +9351,7 @@ def test_list_planned_line() -> None:
         for sid in ("S-3", "S-4", "S-5"):
             assert lrun(repo, "set", sid, "--status", "shelved", "--note", "x")[0] == 0
         assert lrun(repo, "set", "S-6", "--status", "dropped", "--note", "x")[0] == 0
-        assert L._planned_line(L.load(repo)) == ""
+        assert STATUS._planned_line(STORE.load(repo)) == ""
         assert not any(
             ln.startswith("planned ") for ln in lrun(repo, "list")[1].splitlines()
         )
@@ -9273,7 +9360,7 @@ def test_list_planned_line() -> None:
         repo = new_repo(Path(d))
         plan_stages(repo, *[f"paper-t{i:02d}" for i in range(1, 13)])  # S-1..S-12
         out = lrun(repo, "list")[1]
-        assert all(len(ln) <= L.LINE_MAX for ln in out.splitlines()), out
+        assert all(len(ln) <= STATUS.LINE_MAX for ln in out.splitlines()), out
         line: str = out.splitlines()[1]
         assert line.startswith("planned 12: ~01 paper-t01, ~02 paper-t02"), line
         more: str = ": rk list --status planned"  # R13 (T-82): the cut names the list
@@ -9303,7 +9390,7 @@ def test_stage_open_failure_after_write() -> None:
             "--ref", "pm/stages/P-1-paper-scan/notes/a.md",
         )  # fmt: skip
         assert code == 0, out
-        real: Any = L.write_status
+        real: Any = STATUS.write_status
         STATUS.write_status = _injected
         try:
             code, out = lrun(repo, "stage-open", "S-1")
@@ -9311,7 +9398,7 @@ def test_stage_open_failure_after_write() -> None:
             STATUS.write_status = real
         # an error nobody expects there: the message must not say "nothing was written"
         assert code == 1 and "rk recent whether it logged" in out, out
-        st: Any = L.load(repo)
+        st: Any = STORE.load(repo)
         assert st["S-1"].status == "open" and st["S-1"].title == "01-paper-scan"
         assert st["DB-1"].refs == ["pm/stages/01-paper-scan/notes/a.md"]
         assert (repo / "pm/stages/01-paper-scan/notes/a.md").read_text() == "a"
@@ -9336,7 +9423,7 @@ def test_stage_rename_failure_after_write() -> None:
         finally:
             os.fsync = real
         assert code == 0 and out.startswith("renamed S-1"), out  # it is written
-        st: Any = L.load(repo)
+        st: Any = STORE.load(repo)
         assert st["S-1"].title == "01-paper-y"
         assert st["DB-1"].refs == ["pm/stages/01-paper-y/notes/a.md"]
         assert (repo / "pm/stages/01-paper-y/notes/a.md").read_text() == "a"
@@ -9361,7 +9448,7 @@ def test_record_imported_dated_stage() -> None:
         assert code == 0, out
         code, out = lrun(repo, "stage-close", "S-1", "--sign-off", "D-1")
         assert code == 0, out
-        st: Any = L.load(repo)["S-1"]
+        st: Any = STORE.load(repo)["S-1"]
         rec: Path = repo / "pm/stages/07-paper-old/LEDGER.md"
         window: str = (
             f"Window: ledger lines 1 to {st.lines[-1]}, 2025-01-01 to {st.updated}."
@@ -9379,17 +9466,17 @@ def test_fold_refuses_bad_queue() -> None:
     with tempfile.TemporaryDirectory() as d:
         repo: Path = new_repo(Path(d))
         plan_stages(repo, "paper-a", "software-b")
-        good: str = (repo / L.LEDGER_REL).read_text()
+        good: str = (repo / MODEL.LEDGER_REL).read_text()
         for val in ("x", "1/0", True):
             ev: dict[str, Any] = {
                 "ts": "2026-11-16T10:00:00+01:00", "who": "hand", "ev": "set",
                 "id": "S-2", "f": {"queue": val},
             }
-            (repo / L.LEDGER_REL).write_text(good + json.dumps(ev) + "\n")
+            (repo / MODEL.LEDGER_REL).write_text(good + json.dumps(ev) + "\n")
             for argv in (("list",), ("add", "debt", "x"), ("stage-open", "S-1")):
                 out: str = refused(repo, *argv)
                 assert out.startswith(
-                    f"error: {L.LEDGER_REL}:3: bad queue {val!r}: want a number "
+                    f"error: {MODEL.LEDGER_REL}:3: bad queue {val!r}: want a number "
                     "like 2 or 3/2"
                 ), (val, argv, out)
             assert (repo / "pm/stages/P-1-paper-a").is_dir()
@@ -9483,7 +9570,7 @@ def test_import_keeps_history_past_m4_guards() -> None:
         ])
         code, out = lrun(repo, "import", str(rows))
         assert code == 0, out
-        st: Any = L.load(repo)
+        st: Any = STORE.load(repo)
         assert st["T-1"].stage == "S-1" and st["S-1"].status == "dropped"
         assert st["T-2"].stage == "S-2" and st["T-2"].status == "running"
         code, out = lrun(
@@ -9491,7 +9578,7 @@ def test_import_keeps_history_past_m4_guards() -> None:
             "--stage", "S-1",
         )  # fmt: skip
         assert code == 0, out
-        assert L.load(repo)["DB-1"].stage == "S-1"
+        assert STORE.load(repo)["DB-1"].stage == "S-1"
         # not imported: the guard holds
         out = refused(repo, "add", "debt", "new", "--stage", "S-1")
         assert out.startswith("error: S-1 is dropped and takes no entry"), out
@@ -9533,7 +9620,7 @@ def test_staged_command() -> None:
             "staged DB-1: on w1 at abc1234 (stage S-1)\n"
         ), out
         assert len(jl(repo)) == n + 2
-        st: Any = L.load(repo)
+        st: Any = STORE.load(repo)
         for i in ("T-1", "DB-1"):
             assert st[i].status == "staged" and st[i].extra["reason"] == (
                 "on w1 at abc1234"
@@ -9549,7 +9636,7 @@ def test_staged_command() -> None:
         ):
             out = refused(repo, "staged", *argv, "--note", "x")
             assert out == f"error: {want}\n", (argv, out)
-        assert L.load(repo)["DB-2"].status == "open"
+        assert STORE.load(repo)["DB-2"].status == "open"
         # one way in: not by set, not by add
         out = refused(repo, "set", "DB-2", "--status", "staged")
         assert out.startswith("error: --status staged: set gives a status"), out
@@ -9571,13 +9658,13 @@ def test_staged_ways_out() -> None:
         assert code == 0 and out == "closed DB-1: landed on dev (stage S-1)\n", out
         code, out = lrun(repo, "start", "T-1")
         assert code == 0 and out == "started T-1: run\n", out
-        assert L.load(repo)["T-1"].status == "running"
+        assert STORE.load(repo)["T-1"].status == "running"
         code, out = bcheck(repo, "DELIVERABLE: x\nTASK: T-2\n")
         assert code == 0 and out == "started T-2: two\n", out
         assert lrun(repo, "staged", "T-2", "--note", "w1 again")[0] == 0
         code, out = lrun(repo, "reopen", "T-2", "--note", "not done after all")
         assert code == 0 and out.startswith("reopened T-2: not done after all"), out
-        assert L.load(repo)["T-2"].status == "open"
+        assert STORE.load(repo)["T-2"].status == "open"
 
 
 # spec Landing: all, named, --stage, refusal, landed 0
@@ -9616,7 +9703,7 @@ def test_land() -> None:
         assert out.startswith(BARE_LAND) and "staged: S-1: T-1;" in out, out
         code, out = lrun(repo, "land", "--stage", "S-1", "--note", "on dev 5e6f")
         assert code == 0 and out == "landed T-1: on dev 5e6f (stage S-1)\n", out
-        st: Any = L.load(repo)
+        st: Any = STORE.load(repo)
         assert [st[i].status for i in ("T-1", "DB-1", "DB-2", "DB-3", "DB-4")] == [
             "done"
         ] * 5
@@ -9639,10 +9726,10 @@ BARE_LAND: str = (
 def test_bare_land_lands_only_the_sessions_stage() -> None:
     with tempfile.TemporaryDirectory() as d:
         repo: Path = new_repo(Path(d))
-        with env(**{L.SID_ENV: "aaaaaaaa-1"}):
+        with env(**{MODEL.SID_ENV: "aaaaaaaa-1"}):
             assert lrun(repo, "add", "stage", "software-a", "--open")[0] == 0  # S-1
             assert lrun(repo, "add", "task", "a", "--note", "n")[0] == 0  # T-1, S-1
-        with env(**{L.SID_ENV: "bbbbbbbb-2"}):
+        with env(**{MODEL.SID_ENV: "bbbbbbbb-2"}):
             assert lrun(repo, "add", "stage", "software-b", "--open")[0] == 0  # S-2
             assert lrun(repo, "add", "task", "b", "--note", "n")[0] == 0  # T-2, S-2
             assert lrun(repo, "add", "debt", "c")[0] == 0  # DB-1, S-2
@@ -9650,25 +9737,26 @@ def test_bare_land_lands_only_the_sessions_stage() -> None:
         assert lrun(repo, "add", "stage", "paper-c", "--open")[0] == 0  # S-3
         assert lrun(repo, "add", "debt", "none", "--stage", "S-3")[0] == 0  # DB-2
         assert lrun(repo, "staged", "DB-2", "--note", "w")[0] == 0
-        with env(**{L.SID_ENV: "aaaaaaaa-1"}):
+        with env(**{MODEL.SID_ENV: "aaaaaaaa-1"}):
             code, out = lrun(repo, "land", "--note", "merged a")
         assert code == 0 and out == "landed T-1: merged a (stage S-1)\n", out
-        st: dict[str, Entry] = L.load(repo)
+        st: dict[str, Entry] = STORE.load(repo)
         assert [st[i].status for i in ("T-2", "DB-1", "DB-2")] == ["staged"] * 3
         # no claim, three stages open: refused, the staged ids listed per stage
         out = refused(repo, "land", "--note", "m")
         assert out == (
-            f"{BARE_LAND}no session id ({L.SID_NAMES} unset) and 3 stages are open; "
+            f"{BARE_LAND}no session id ({MODEL.SID_NAMES} unset) and 3 stages are "
+            "open; "
             "staged: S-2: T-2, DB-1; S-3: DB-2; name them (rk land ID... --note T) "
             "or pass --stage S-<n>\n"
         ), out
-        with env(**{L.SID_ENV: "cccccccc-3"}):  # a session that claims none
+        with env(**{MODEL.SID_ENV: "cccccccc-3"}):  # a session that claims none
             out = refused(repo, "land", "--note", "m")
         assert out.startswith(f"{BARE_LAND}this session claims no stage and 3"), out
         # ids and --stage are unchanged
         code, out = lrun(repo, "land", "--stage", "S-3", "--note", "m3")
         assert code == 0 and out == "landed DB-2: m3 (stage S-3)\n", out
-        with env(**{L.SID_ENV: "bbbbbbbb-2"}):
+        with env(**{MODEL.SID_ENV: "bbbbbbbb-2"}):
             code, out = lrun(repo, "land", "--note", "merged b")
         assert code == 0 and out == (
             "landed T-2: merged b (stage S-2)\nlanded DB-1: merged b (stage S-2)\n"
@@ -9710,7 +9798,7 @@ def test_start_takes_several_ids() -> None:
         assert lrun(repo, "start", "T-1", "--owner", "sr1")[1] == (
             "T-1 already running\n")  # the owner it has: nothing to say
         assert err.count("note: running ends with") == 1, err
-        state: dict[str, Any] = L.load(repo)
+        state: dict[str, Any] = STORE.load(repo)
         assert [state[i].status for i in ("T-1", "T-2", "T-3")] == ["running"] * 3
         assert state["T-1"].owner == state["T-3"].owner == "sr1"
         assert state["T-2"].owner == "lead"
@@ -9762,7 +9850,7 @@ def test_multi_id_close_drop_shelve_reopen() -> None:
             "closed DB-1: on main (stage S-1) (done, not checked)\n"
         ), out
         assert len(jl(repo)) == n + 2
-        assert [L.load(repo)[i].status for i in ("T-1", "DB-1")] == ["done"] * 2
+        assert [STORE.load(repo)[i].status for i in ("T-1", "DB-1")] == ["done"] * 2
         code, out = lrun_raw(repo, "reopen", "T-1", "DB-1", "--note", "again")
         assert code == 0 and out == (
             "reopened T-1: again (stage S-1)\nreopened DB-1: again (stage S-1)\n"
@@ -9780,7 +9868,7 @@ def test_multi_id_close_drop_shelve_reopen() -> None:
             "shelved DB-3: later (stage S-1)\nshelved DB-1: later (stage S-1)\n"
         ), out
         assert err == "note: DB-1 keeps its desc; rk set DB-1 --desc replaces it\n"
-        st: Any = L.load(repo)
+        st: Any = STORE.load(repo)
         assert (st["DB-3"].desc, st["DB-1"].desc) == ("Shared.", "own DB-1")
         assert len(jl(repo)) == n + 2
         code, out, err = raw_err(  # the same text again: no note
@@ -9790,12 +9878,12 @@ def test_multi_id_close_drop_shelve_reopen() -> None:
             "dropped DB-3: gone (stage S-1)\ndropped DB-4: gone (stage S-1)\n"
         ), (out, err)
         assert len(jl(repo)) == n + 4
-        st = L.load(repo)
+        st = STORE.load(repo)
         assert [st[i].status for i in ("DB-3", "DB-4")] == ["dropped"] * 2
         assert st["DB-4"].desc == "Shared."
         # one id: --desc replaces as before
         assert lrun_raw(repo, "drop", "DB-1", "--note", "x", "--desc", "New.")[0] == 0
-        assert L.load(repo)["DB-1"].desc == "New."
+        assert STORE.load(repo)["DB-1"].desc == "New."
         # shared --ref and --link reach every entry
         (repo / "notes.md").write_text("x")
         assert lrun(repo, "add", "debt", "d6", "--desc", "six")[0] == 0  # DB-6
@@ -9804,7 +9892,7 @@ def test_multi_id_close_drop_shelve_reopen() -> None:
             "--ref", "notes.md", "--link", "T-1",
         )  # fmt: skip
         assert code == 0, out
-        st = L.load(repo)
+        st = STORE.load(repo)
         for i in ("DB-5", "DB-6"):
             assert st[i].refs == ["notes.md"] and st[i].links == ["T-1"], st[i]
     with tempfile.TemporaryDirectory() as d:  # reopen: several stages, one kind
@@ -9842,8 +9930,8 @@ def test_show_list_json() -> None:
         assert lrun(repo, "close", "DB-1", "--note", "n", "--desc", "done")[0] == 0
         for i in range(32):  # more than the default list limit
             assert lrun(repo, "add", "debt", f"bulk {i}", "--desc", "b")[0] == 0
-        state: dict[str, Entry] = L.load(repo)
-        keys: set[str] = {f.name for f in dataclasses.fields(L.Entry)} | {"shown"}
+        state: dict[str, Entry] = STORE.load(repo)
+        keys: set[str] = {f.name for f in dataclasses.fields(MODEL.Entry)} | {"shown"}
         # show: argument order, every field, no history, shown = the shown status
         obj: dict[str, Any] = json_out(repo, "show", "DB-2", "T-1", "T-2")
         assert [e["id"] for e in obj["entries"]] == ["DB-2", "T-1", "T-2"]
@@ -9869,7 +9957,7 @@ def test_show_list_json() -> None:
             got: list[dict[str, Any]] = json_out(repo, "list", *opts)["entries"]
             assert [e["id"] for e in got] == want, (opts, want, got)
             assert all(set(e) == keys for e in got)
-        assert len(json_out(repo, "list")["entries"]) > L.LIST_LIMIT
+        assert len(json_out(repo, "list")["entries"]) > VIEWS.LIST_LIMIT
         # an explicit --limit cuts, as for the text list
         got = json_out(repo, "list", "--limit", "3")["entries"]
         assert len(got) == 3, got
@@ -9947,11 +10035,11 @@ def test_staged_land_list_every_bad_id() -> None:
 # DB-103 m5: the "<ID>: " prefix is decided by the whole id, not a substring
 def test_all_or_none_prefix_whole_id() -> None:
     def one(x: str) -> str:
-        raise L.LedgerError("cannot do T-10: no")  # names only T-10
+        raise MODEL.LedgerError("cannot do T-10: no")  # names only T-10
 
     try:
-        L._all_or_none(["T-1", "T-10"], one)
-    except L.LedgerError as err:
+        INPUTS._all_or_none(["T-1", "T-10"], one)
+    except MODEL.LedgerError as err:
         assert str(err) == "T-1: cannot do T-10: no\nerror: cannot do T-10: no", err
     else:
         raise AssertionError("no refusal")
@@ -10001,7 +10089,7 @@ def test_reopen_stage_and_its_task_together() -> None:
             assert "or reopen its stage with it: rk reopen S-1 T-1" in out, out
             code, out = lrun_raw(repo, "reopen", *order, "--note", "again")
             assert code == 0, out
-            st: Any = L.load(repo)
+            st: Any = STORE.load(repo)
             assert (st["S-1"].status, st["T-1"].status) == ("open", "open"), out
 
 
@@ -10070,7 +10158,7 @@ def test_multi_id_set() -> None:
             "error: T-2: S-1 is closed (done); an open task cannot go into it: "
             "pick an open stage\n"
         ), out
-        assert L.load(repo)["DB-3"].stage == "S-2"
+        assert STORE.load(repo)["DB-3"].stage == "S-2"
         # an entry already there: unchanged, no event; the others write
         n = len(jl(repo))
         code, out = lrun_raw(repo, "set", "DB-1", "DB-3", "--stage", "S-1")
@@ -10102,8 +10190,8 @@ def test_staged_blocks_and_guards() -> None:
         out = refused(repo, "set", "T-1", "--stage", "S-2")
         assert out.startswith("error: S-2 is planned: a staged task cannot go"), out
         # a staged entry in a planned stage (only by a hand edit) blocks its drop
-        ev: dict[str, Any] = L.make_event("hand", "set", "T-1", {"stage": "S-2"})
-        with (repo / L.LEDGER_REL).open("a") as fh:
+        ev: dict[str, Any] = MODEL.make_event("hand", "set", "T-1", {"stage": "S-2"})
+        with (repo / MODEL.LEDGER_REL).open("a") as fh:
             fh.write(json.dumps(ev) + "\n")
         assert lrun(repo, "close", "DB-2", "--note", "x")[0] == 0
         out = refused(repo, "set", "S-2", "--status", "dropped", "--note", "no")
@@ -10118,7 +10206,7 @@ def test_staged_display() -> None:
         repo: Path = work_repo(Path(d))
         before: str = lrun(repo, "list")[1]
         assert before.splitlines()[0] == "open 3 (running 1): task 1, debt 1, stage 1"
-        assert "Staged" not in (repo / L.STATUS_REL).read_text()
+        assert "Staged" not in (repo / STATUS.STATUS_REL).read_text()
         assert lrun(repo, "add", "debt", "mine", "--owner", "user")[0] == 0  # DB-2
         assert lrun(repo, "staged", "DB-1", "DB-2", "--note", "w1 at abc")[0] == 0
         lines: list[str] = lrun(repo, "list")[1].splitlines()
@@ -10126,12 +10214,12 @@ def test_staged_display() -> None:
         assert any(ln.startswith("DB-1  staged ") for ln in lines), lines
         lines = lrun(repo, "list", "--status", "staged")[1].splitlines()
         assert [ln.split()[0] for ln in lines[1:]] == ["DB-2", "DB-1"], lines
-        sec: dict[str, str] = sections((repo / L.STATUS_REL).read_text())
+        sec: dict[str, str] = sections((repo / STATUS.STATUS_REL).read_text())
         block: str = sec["## Staged (done, not landed)"]
         assert "DB-1" in block and "fix it" in block and "w1 at abc" in block, block
         assert "DB-2" in block and "DB-2" not in sec.get("## Needs you", "")
         assert "DB-1" not in sec.get("## Open debt", ""), sec
-        st: str = (repo / L.STATUS_REL).read_text()
+        st: str = (repo / STATUS.STATUS_REL).read_text()
         assert st.index("## Staged") < st.index("## Running"), st
 
 
@@ -10150,7 +10238,7 @@ def test_staged_probe() -> None:
                             "--note T) or pass --stage S-<n>\n"), out
         code, out = lrun(repo, "land", "DB-1", "--note", "merged to dev")
         assert code == 0 and out == "landed DB-1: merged to dev (no stage)\n", out
-        assert L.load(repo)["DB-1"].status == "done"
+        assert STORE.load(repo)["DB-1"].status == "done"
 
 
 # ---- shown status (D-56, spec-staged-status "Addition ... (D-56)") -----------
@@ -10180,22 +10268,22 @@ def shown_repo(root: Path) -> Path:
 def test_shown_status_rule() -> None:
     with tempfile.TemporaryDirectory() as d:
         repo: Path = shown_repo(Path(d))
-        st: dict[str, Any] = L.load(repo)
-        shown: Any = L.shown_status
+        st: dict[str, Any] = STORE.load(repo)
+        shown: Any = STATUS.shown_status
         assert [shown(st, st[i]) for i in ("DB-1", "T-1", "DB-2", "DB-3")] == [
             "planned", "planned", "planned", "open"
         ]
         assert [shown(st, st[i]) for i in ("S-1", "S-2")] == ["open", "planned"]
         assert lrun(repo, "set", "S-2", "--status", "shelved", "--note", "l")[0] == 0
         assert lrun(repo, "close", "DB-2", "--note", "x")[0] == 0
-        st = L.load(repo)
+        st = STORE.load(repo)
         assert shown(st, st["DB-1"]) == "shelved" and st["DB-1"].status == "open"
         assert shown(st, st["DB-2"]) == "done"  # only stored open inherits
         assert lrun(repo, "start", "DB-3")[0] == 0
-        st = L.load(repo)
+        st = STORE.load(repo)
         assert shown(st, st["DB-3"]) == "running"
         assert lrun(repo, "stage-open", "S-3")[0] == 0  # turns open by itself
-        st = L.load(repo)
+        st = STORE.load(repo)
         assert shown(st, st["T-1"]) == "open" and st["S-3"].title == "02-paper-c"
 
 
@@ -10236,7 +10324,7 @@ def test_status_md_shown_status() -> None:
             repo, "add", "debt", "ask", "--owner", "user", "--stage", "S-2"
         )
         assert code == 0, out  # DB-4
-        text: str = (repo / L.STATUS_REL).read_text()
+        text: str = (repo / STATUS.STATUS_REL).read_text()
         assert "Open: 2." in text.splitlines()[2], text
         sec: dict[str, str] = sections(text)
         assert "DB-3" in sec["## Open debt"] and "DB-1" not in sec["## Open debt"]
@@ -10244,7 +10332,7 @@ def test_status_md_shown_status() -> None:
         assert "T-1" not in sec.get("## Open tasks", ""), sec
         assert "S-2 paper-b (entries: 2)" in sec["## Planned stages"], sec
         code, out = lrun(repo, "render")
-        assert code == 0 and out == f"wrote {L.STATUS_REL} (2 open)\n", out
+        assert code == 0 and out == f"wrote {STATUS.STATUS_REL} (2 open)\n", out
 
 
 # D-56: rk show adds one line when the shown status differs
@@ -10269,11 +10357,11 @@ def test_shown_status_imported_shelved_stage() -> None:
         )  # fmt: skip
         assert code == 0, out
         assert lrun(repo, "add", "debt", "old one", "--stage", "S-1")[0] == 0
-        st: dict[str, Any] = L.load(repo)
-        assert L.shown_status(st, st["DB-1"]) == "shelved"
+        st: dict[str, Any] = STORE.load(repo)
+        assert STATUS.shown_status(st, st["DB-1"]) == "shelved"
         lines: list[str] = lrun(repo, "list")[1].splitlines()
         assert lines == ["open 0 (running 0)"], lines
-        sec: dict[str, str] = sections((repo / L.STATUS_REL).read_text())
+        sec: dict[str, str] = sections((repo / STATUS.STATUS_REL).read_text())
         assert "- DB-1 (" in sec["## Shelved"], sec  # blind7 F1: not lost
 
 
@@ -10286,7 +10374,7 @@ def test_status_md_inherited_entries_findable() -> None:
 
     with tempfile.TemporaryDirectory() as d:
         repo: Path = shown_repo(Path(d))
-        text: str = (repo / L.STATUS_REL).read_text()
+        text: str = (repo / STATUS.STATUS_REL).read_text()
         for i in ("T-1", "DB-2", "DB-1"):
             assert where(text, i) == ["## Planned stages"], (i, text)
         block: list[str] = sections(text)["## Planned stages"].splitlines()
@@ -10294,7 +10382,7 @@ def test_status_md_inherited_entries_findable() -> None:
         assert [ln.split()[1] for ln in block[k + 1:k + 3]] == ["T-1", "DB-2"]
         assert where(text, "DB-3") == ["## Open debt"], text
         assert lrun(repo, "set", "S-2", "--status", "shelved", "--note", "l")[0] == 0
-        text = (repo / L.STATUS_REL).read_text()
+        text = (repo / STATUS.STATUS_REL).read_text()
         assert where(text, "DB-1") == ["## Shelved"], text
         assert where(text, "S-2") == ["## Shelved"], text
         rows: dict[str, str] = {
@@ -10381,7 +10469,7 @@ def test_local_read_config() -> None:
         repo: Path = new_repo(Path(d))
         cfg: Path = repo / "pm/config.json"
         before: dict[str, bytes | None] = snapshot(Path(d))
-        assert L.read_config(repo) == {"pm": "tracked"}  # no file
+        assert RULES.read_config(repo) == {"pm": "tracked"}  # no file
         assert snapshot(Path(d)) == before  # read-only
         good: list[tuple[str, dict[str, object]]] = [
             ('{"pm": "local"}', {"pm": "local"}),
@@ -10392,15 +10480,15 @@ def test_local_read_config() -> None:
         ]
         for text, want in good:
             cfg.write_text(text)
-            assert L.read_config(repo) == want, (text, L.read_config(repo))
+            assert RULES.read_config(repo) == want, (text, RULES.read_config(repo))
         bad: list[tuple[str, str]] = [
             *BROKEN_CONFIGS, ("null", "not a JSON object"), ("", "not a JSON object"),
         ]
         for text, what in bad:
             cfg.write_text(text)
             try:
-                L.read_config(repo)
-            except L.LedgerError as e:
+                RULES.read_config(repo)
+            except MODEL.LedgerError as e:
                 assert str(e) == f"pm/config.json: {what}", (text, str(e))
             else:
                 raise AssertionError(f"read_config accepted {text!r}")
@@ -10410,8 +10498,8 @@ def test_local_read_config() -> None:
                 cfg.unlink()
                 cfg.mkdir()
             try:
-                L.read_config(repo)
-            except L.LedgerError as e:
+                RULES.read_config(repo)
+            except MODEL.LedgerError as e:
                 assert str(e) == "pm/config.json: not a JSON object", (shape, str(e))
             else:
                 raise AssertionError(f"read_config accepted {shape}")
@@ -10425,21 +10513,21 @@ def test_local_git_helpers() -> None:
         plain: Path = root / "plain"
         plain.mkdir()
         with env(**GIT_ENV):
-            assert L.git_exclude_file(plain) is None  # in no git repo
-            assert L.git_tracked(plain, "pm/") is False
+            assert GIT.git_exclude_file(plain) is None  # in no git repo
+            assert GIT.git_tracked(plain, "pm/") is False
             git(repo, "init", "-q")
-            got: Path | None = L.git_exclude_file(repo)
+            got: Path | None = GIT.git_exclude_file(repo)
             assert got is not None and got.is_absolute(), got
             assert got.resolve() == (repo / ".git/info/exclude").resolve(), got
             (repo / "pm/x.md").write_text("x")
-            assert L.git_tracked(repo, "pm/") is False  # untracked: no
+            assert GIT.git_tracked(repo, "pm/") is False  # untracked: no
             git(repo, "add", "pm/x.md")
-            assert L.git_tracked(repo, "pm/") is True
-            assert L.git_tracked(repo, "pm/x.md") is True
-            assert L.git_tracked(repo, "other/") is False
+            assert GIT.git_tracked(repo, "pm/") is True
+            assert GIT.git_tracked(repo, "pm/x.md") is True
+            assert GIT.git_tracked(repo, "other/") is False
             with env(PATH=str(root / "nobin")):  # git cannot run
-                assert L.git_exclude_file(repo) is None
-                assert L.git_tracked(repo, "pm/") is False
+                assert GIT.git_exclude_file(repo) is None
+                assert GIT.git_tracked(repo, "pm/") is False
 
 
 # I3 (addendum v2): the path of the repo folder below the git top level
@@ -10451,13 +10539,13 @@ def test_local_git_prefix() -> None:
         plain: Path = root / "plain"
         plain.mkdir()
         with env(**GIT_ENV):
-            assert L.git_prefix(plain) is None  # in no git repo
+            assert GIT.git_prefix(plain) is None  # in no git repo
             git(top, "init", "-q")
-            assert L.git_prefix(top) == ""  # the top level: empty, no slash
-            assert L.git_prefix(top / "sub") == "sub/"
-            assert L.git_prefix(top / "sub/deep") == "sub/deep/"
+            assert GIT.git_prefix(top) == ""  # the top level: empty, no slash
+            assert GIT.git_prefix(top / "sub") == "sub/"
+            assert GIT.git_prefix(top / "sub/deep") == "sub/deep/"
             with env(PATH=str(root / "nobin")):  # git cannot run
-                assert L.git_prefix(top / "sub") is None
+                assert GIT.git_prefix(top / "sub") is None
 
 
 # R3: rk.py never parses the config itself (and holds no subprocess: the
@@ -10501,15 +10589,15 @@ def test_local_doctor_skips_ledger_against_head() -> None:
         repo: Path = staged_repo(Path(d))
         commit_all(repo)
         lrun(repo, "add", "task", "u", "--note", "n")
-        path: Path = repo / L.LEDGER_REL
+        path: Path = repo / MODEL.LEDGER_REL
         lines: list[str] = path.read_text().splitlines(keepends=True)
         path.write_text(lines[0] + lines[2] + lines[1] + "".join(lines[3:]))
         code, out = doctor(repo)  # tracked: the 0.2.5 finding
-        assert code == 1 and group(out, L.G_HEAD) != [], out
+        assert code == 1 and group(out, CHECKS.G_HEAD) != [], out
         make_local(repo)
         code, out = doctor(repo)
         assert out.splitlines()[0] == LOCAL_NOTICE, out
-        assert group(out, L.G_HEAD) == [] and "append-only" not in out, out
+        assert group(out, CHECKS.G_HEAD) == [] and "append-only" not in out, out
         assert code == 0, out
 
 
@@ -10518,11 +10606,11 @@ def test_local_doctor_skips_done_stage_not_in_head() -> None:
     with tempfile.TemporaryDirectory() as d:
         repo: Path = done_uncommitted(Path(d))
         code, out = doctor(repo)  # tracked: the 0.2.5 finding
-        assert code == 0 and group(out, L.G_UNCOMMITTED) != [], out
+        assert code == 0 and group(out, CHECKS.G_UNCOMMITTED) != [], out
         make_local(repo)
         code, out = doctor(repo)
         assert out.splitlines()[0] == LOCAL_NOTICE, out
-        assert group(out, L.G_UNCOMMITTED) == [] and "not in HEAD" not in out, out
+        assert group(out, CHECKS.G_UNCOMMITTED) == [] and "not in HEAD" not in out, out
         assert code == 0 and out.endswith("doctor: no findings\n"), out
 
 
@@ -10537,12 +10625,12 @@ def test_local_doctor_ignored_refs_under_pm() -> None:
         waste: str = "T-1 pm/waste/team/r1.md (waste)"
         outside: str = "T-1 build/out.md (ignored)"
         want: list[str] = [waste, "T-1 pm/scratch/x.md (ignored)", outside]
-        assert group(doctor(repo)[1], L.G_IGNORED) == want  # tracked: 0.2.5
+        assert group(doctor(repo)[1], CHECKS.G_IGNORED) == want  # tracked: 0.2.5
         make_local(repo)
         code, out = doctor(repo)
         assert out.splitlines()[0] == LOCAL_NOTICE, out
         assert code == 0, out  # a ref outside pm/ stays as in 0.2.5
-        assert group(out, L.G_IGNORED) == [waste, outside], out
+        assert group(out, CHECKS.G_IGNORED) == [waste, outside], out
 
 
 def test_local_doctor_rule_file_refs_not_flagged() -> None:  # DB-64
@@ -10552,16 +10640,18 @@ def test_local_doctor_rule_file_refs_not_flagged() -> None:  # DB-64
         rels: list[str] = ["AGENTS.md", "CLAUDE.md", "./CLAUDE.md", "notes.md"]
         repo: Path = committed_refs_repo(Path(d), rels, "AGENTS.md\nCLAUDE.md\n")
         agents: str = "T-1 AGENTS.md (ignored)"  # tracked: 0.2.5 behaviour
-        assert agents in group(doctor(repo)[1], L.G_IGNORED), doctor(repo)[1]
+        assert agents in group(doctor(repo)[1], CHECKS.G_IGNORED), doctor(repo)[1]
         make_local(repo)
         code, out = doctor(repo)
         assert out.splitlines()[0] == LOCAL_NOTICE, out
-        assert code == 0 and group(out, L.G_IGNORED) == [], out
+        assert code == 0 and group(out, CHECKS.G_IGNORED) == [], out
         (repo / "build").mkdir()  # another ignored ref still is a finding
         (repo / "build/out.md").write_text("x")
         (repo / ".gitignore").write_text("AGENTS.md\nCLAUDE.md\nbuild/\n")
         assert lrun(repo, "set", "T-1", "--ref", "build/out.md")[0] == 0
-        assert group(doctor(repo)[1], L.G_IGNORED) == ["T-1 build/out.md (ignored)"]
+        assert group(doctor(repo)[1], CHECKS.G_IGNORED) == [
+            "T-1 build/out.md (ignored)"
+        ]
 
 
 # R5 table row "ref to a git-ignored file that is not here": under pm/ (chat/
@@ -10576,14 +10666,14 @@ def test_local_doctor_missing_ref_under_pm_is_hard() -> None:
         for rel in rels:
             (repo / rel).unlink()
         code, out = doctor(repo)  # tracked: all three SOFT
-        assert code == 0 and group(out, L.G_REF) == [], out
-        assert group(out, L.G_IGNORED_GONE) == [f"T-1 {r}" for r in rels], out
+        assert code == 0 and group(out, CHECKS.G_REF) == [], out
+        assert group(out, CHECKS.G_IGNORED_GONE) == [f"T-1 {r}" for r in rels], out
         make_local(repo)
         code, out = doctor(repo)
         assert out.splitlines()[0] == LOCAL_NOTICE, out
         assert code == 1, out
-        assert group(out, L.G_REF) == [f"T-1 {r}" for r in rels[:2]], out
-        assert group(out, L.G_IGNORED_GONE) == ["T-1 build/out.md"], out
+        assert group(out, CHECKS.G_REF) == [f"T-1 {r}" for r in rels[:2]], out
+        assert group(out, CHECKS.G_IGNORED_GONE) == ["T-1 build/out.md"], out
         assert "HARD missing ref (2)" in out, out
 
 
@@ -10596,9 +10686,9 @@ def test_local_doctor_unchanged_groups() -> None:
         (repo / rels[0]).unlink()
         (repo / rels[2]).unlink()
         want: dict[str, list[str]] = {
-            L.G_WASTE_GONE: ["T-1 pm/waste/team/r1.md"],
-            L.G_IGNORED: ["T-1 build/out.md (ignored)"],
-            L.G_IGNORED_GONE: ["T-1 build/gone.md"],
+            CHECKS.G_WASTE_GONE: ["T-1 pm/waste/team/r1.md"],
+            CHECKS.G_IGNORED: ["T-1 build/out.md (ignored)"],
+            CHECKS.G_IGNORED_GONE: ["T-1 build/gone.md"],
         }
         code, out = doctor(repo)
         assert code == 0 and {g: group(out, g) for g in want} == want, out
@@ -10617,12 +10707,12 @@ def test_local_doctor_missing_stage_folder_is_hard() -> None:
         shutil.rmtree(repo / "pm/stages/01-paper-x")
         code, out = doctor(repo)  # tracked: git has no file of it: SOFT
         assert code == 0, out
-        assert group(out, L.G_FOLDER_EMPTY) == ["S-1 pm/stages/01-paper-x/"], out
+        assert group(out, CHECKS.G_FOLDER_EMPTY) == ["S-1 pm/stages/01-paper-x/"], out
         make_local(repo)
         code, out = doctor(repo)
         assert out.splitlines()[0] == LOCAL_NOTICE, out
-        assert code == 1 and group(out, L.G_FOLDER_EMPTY) == [], out
-        assert group(out, L.G_FOLDER) == ["S-1 pm/stages/01-paper-x/"], out
+        assert code == 1 and group(out, CHECKS.G_FOLDER_EMPTY) == [], out
+        assert group(out, CHECKS.G_FOLDER) == ["S-1 pm/stages/01-paper-x/"], out
         assert "HARD missing stage folder (1)" in out, out
 
 
@@ -10650,7 +10740,7 @@ def test_local_doctor_count_line_counts_printed() -> None:
 # R6: local doctor and stage-close run no `git show`, no `git status`, no
 # check-ignore / ls-files on a path under pm/ except the _git_skip probe
 def test_local_runs_no_git_on_pm() -> None:
-    probe: str = f"ls-files -- {L.LEDGER_REL}"
+    probe: str = f"ls-files -- {MODEL.LEDGER_REL}"
     with tempfile.TemporaryDirectory() as d:
         root: Path = Path(d)
         fakebin, log = fake_git_log(root)
@@ -10700,7 +10790,7 @@ def test_local_runs_no_git_on_pm() -> None:
         make_local(local)
         got = calls(local, *sc)
         assert set(got) <= {probe}, got
-        assert L.load(local)["S-1"].status == "done"  # the close itself ran
+        assert STORE.load(local)["S-1"].status == "done"  # the close itself ran
 
 
 # D-73 (Q5): stage-close prints the notice only when it prints findings; it is
@@ -10739,7 +10829,7 @@ def test_local_stage_close_notice_only_with_findings() -> None:
 def test_local_doctor_start_lines() -> None:
     with tempfile.TemporaryDirectory() as d:
         root: Path = Path(d)
-        kit: str = f"kit {L.kit_version()}"
+        kit: str = f"kit {MODEL.kit_version()}"
         repo: Path = new_repo(root)
         make_local(repo)
         fakebin, log = fake_git_log(root)
@@ -10756,7 +10846,7 @@ def test_local_doctor_start_lines() -> None:
         got: list[str] = start()
         assert got == [kit, "pm: local only"], got
         (repo / "AGENTS.md").write_text("<!-- research-kit: 2000-01-01a -->\n")
-        a_kit: str | None = L._line1_stamp(L.TEMPLATE_DIR / "AGENTS.md")
+        a_kit: str | None = RULES._line1_stamp(RULES.TEMPLATE_DIR / "AGENTS.md")
         assert start() == [
             kit, "pm: local only", f"AGENTS.md 2000-01-01a, kit {a_kit}: run /rk-sync"
         ]
@@ -10772,7 +10862,7 @@ def test_local_doctor_start_lines() -> None:
 def test_local_broken_config_doctor() -> None:
     with tempfile.TemporaryDirectory() as d:
         repo: Path = done_uncommitted(Path(d))
-        assert group(doctor(repo)[1], L.G_UNCOMMITTED) != []  # tracked
+        assert group(doctor(repo)[1], CHECKS.G_UNCOMMITTED) != []  # tracked
         for text, what in BROKEN_CONFIGS:
             make_local(repo, text)
             code, out = doctor(repo)
@@ -10780,14 +10870,14 @@ def test_local_broken_config_doctor() -> None:
             assert out.startswith("HARD pm/config.json does not parse (1)\n"), out
             assert group(out, "pm/config.json does not parse") == [what], out
             assert LOCAL_NOTICE not in out, out
-            assert group(out, L.G_UNCOMMITTED) != [], out  # as tracked
+            assert group(out, CHECKS.G_UNCOMMITTED) != [], out  # as tracked
 
 
 # R4 + I5b: broken config: doctor --start prints its line and exits 0
 def test_local_broken_config_doctor_start() -> None:
     with tempfile.TemporaryDirectory() as d:
         repo: Path = new_repo(Path(d))
-        kit: str = f"kit {L.kit_version()}"
+        kit: str = f"kit {MODEL.kit_version()}"
         for text, _ in BROKEN_CONFIGS:
             make_local(repo, text)
             code, out = lrun(repo, "doctor", "--start")
@@ -10866,7 +10956,7 @@ def start_lines(repo: Path) -> list[str]:
 # R3 (I1, I2): one `spec:` line per open stage that has no user decision labelled
 # `<stage code>/SPEC`, after the kit part
 def test_spec_start_line() -> None:
-    kit: str = f"kit {L.kit_version()}"
+    kit: str = f"kit {MODEL.kit_version()}"
     with tempfile.TemporaryDirectory() as d:
         root: Path = Path(d)
         repo: Path = new_repo(root / "a")
@@ -10910,7 +11000,7 @@ def test_spec_start_line() -> None:
 # R3 (I2): the stage code is the title up to the first `-` (03b); an open
 # imported stage without an NN title gets no line; a torn ledger gives none
 def test_spec_start_line_codes_and_torn_ledger() -> None:
-    kit: str = f"kit {L.kit_version()}"
+    kit: str = f"kit {MODEL.kit_version()}"
     with tempfile.TemporaryDirectory() as d:
         root: Path = Path(d)
         repo: Path = new_repo(root / "a")
@@ -10928,14 +11018,14 @@ def test_spec_start_line_codes_and_torn_ledger() -> None:
         assert got == [kit, spec_line("S-1", "03b-paper-scan", "03b")], got
         torn: Path = new_repo(root / "b")
         assert lrun(torn, "add", "stage", "software-x", "--open")[0] == 0
-        with (torn / L.LEDGER_REL).open("a") as fh:
+        with (torn / MODEL.LEDGER_REL).open("a") as fh:
             fh.write("{torn\n")
         assert start_lines(torn) == [kit]  # the ledger does not fold: no line
 
 
 # R3, R4 (D1): the spec lines come after the kit part (kit, pm, rule files)
 def test_spec_start_line_after_kit_part() -> None:
-    kit: str = f"kit {L.kit_version()}"
+    kit: str = f"kit {MODEL.kit_version()}"
     with tempfile.TemporaryDirectory() as d:
         repo: Path = new_repo(Path(d))
         assert lrun(repo, "add", "stage", "software-x", "--open")[0] == 0
@@ -10944,14 +11034,14 @@ def test_spec_start_line_after_kit_part() -> None:
         got: list[str] = start_lines(repo)
         assert got == [kit, "pm: local only", want], got
         (repo / "AGENTS.md").write_text("<!-- research-kit: 2000-01-01a -->\n")
-        a_kit: str | None = L._line1_stamp(L.TEMPLATE_DIR / "AGENTS.md")
+        a_kit: str | None = RULES._line1_stamp(RULES.TEMPLATE_DIR / "AGENTS.md")
         a_line: str = f"AGENTS.md 2000-01-01a, kit {a_kit}: run /rk-sync"
         assert start_lines(repo) == [kit, "pm: local only", a_line, want]
         make_local(repo, "{}")  # tracked: kit, two rule files, then the line
         (repo / "pm/kinds/paper.md").write_text(
             "<!-- research-kit-kind paper: 2000-01-01a -->\n"
         )
-        p_kit: str | None = L._line1_stamp(L.TEMPLATE_DIR / "kinds/paper.md")
+        p_kit: str | None = RULES._line1_stamp(RULES.TEMPLATE_DIR / "kinds/paper.md")
         p_line: str = f"pm/kinds/paper.md 2000-01-01a, kit {p_kit}: run /rk-sync"
         assert start_lines(repo) == [kit, a_line, p_line, want]
 
@@ -10985,7 +11075,7 @@ def spec_chain_lines(
         if drop_last:
             last: str = f"D-{len(owners) + 1}"
             assert lrun(repo, "drop", last, "--note", "withdrawn")[0] == 0
-        return start_lines(repo), [f"kit {L.kit_version()}"]
+        return start_lines(repo), [f"kit {MODEL.kit_version()}"]
 
 
 # T-105 (crit1 F5 c): one test per case, so a failing case masks no other
@@ -11118,7 +11208,7 @@ def test_spec_missing_refuses_nothing() -> None:
 
 # R6: no stage entries (light mode), or none open: no `spec:` line
 def test_spec_no_line_without_open_stage() -> None:
-    kit: str = f"kit {L.kit_version()}"
+    kit: str = f"kit {MODEL.kit_version()}"
     with tempfile.TemporaryDirectory() as d:
         root: Path = Path(d)
         control: Path = new_repo(root / "control")  # a stage entry: the line is there
@@ -11169,28 +11259,28 @@ def test_worktree_without_pm_uses_main() -> None:
         plain.mkdir()
         fakebin, log = fake_git_log(root)
         with env(PATH=f"{fakebin}{os.pathsep}{os.environ['PATH']}"):
-            assert L.find_repo(wt) == main
-            assert L.find_repo(wt / "sub") == main
-            assert L.read_config(wt)["pm"] == "local"
+            assert MODEL.find_repo(wt) == main
+            assert MODEL.find_repo(wt / "sub") == main
+            assert RULES.read_config(wt)["pm"] == "local"
             for explicit in (plain, wt):  # --repo DIR: as given
                 try:
-                    L.find_repo(explicit, explicit=True)
-                except L.LedgerError:
+                    MODEL.find_repo(explicit, explicit=True)
+                except MODEL.LedgerError:
                     pass
                 else:
                     raise AssertionError(f"find_repo({explicit}, explicit=True)")
             try:
-                L.find_repo(plain)
-            except L.LedgerError:
+                MODEL.find_repo(plain)
+            except MODEL.LedgerError:
                 pass
             else:
                 raise AssertionError("find_repo found a ledger outside a worktree")
         assert git_calls(log) == [], "a lookup ran git"
         (wt / "pm").mkdir()  # the worktree's own config wins
         (wt / "pm/config.json").write_text('{"pm": "tracked"}\n')
-        assert L.read_config(wt)["pm"] == "tracked"
+        assert RULES.read_config(wt)["pm"] == "tracked"
         (wt / "pm/config.json").unlink()
-        assert L.read_config(wt)["pm"] == "local"
+        assert RULES.read_config(wt)["pm"] == "local"
         assert lrun(main, "add", "task", "from main", "--note", "n")[0] == 0
 
         def tool(*argv: str) -> subprocess.CompletedProcess[str]:
@@ -11203,7 +11293,7 @@ def test_worktree_without_pm_uses_main() -> None:
         assert r.returncode == 0 and "T-1" in r.stdout, (r.stdout, r.stderr)
         r = tool("doctor")
         assert r.stdout.splitlines()[0] == LOCAL_NOTICE, (r.stdout, r.stderr)
-        assert not (wt / L.LEDGER_REL).exists()
+        assert not (wt / MODEL.LEDGER_REL).exists()
         assert lrun(wt, "list")[0] == 1  # --repo wt: no ledger there
 
 
@@ -11247,11 +11337,11 @@ def test_reopen_a_running_task() -> None:  # DB-127, D-234
         assert lrun(repo, "add", "task", "job", "--note", "n")[0] == 0  # T-1
         assert lrun(repo, "add", "task", "idle", "--note", "n")[0] == 0  # T-2
         assert lrun(repo, "start", "T-1")[0] == 0
-        started: str = L.load(repo)["T-1"].started
-        assert started and L.load(repo)["T-1"].status == "running"
+        started: str = STORE.load(repo)["T-1"].started
+        assert started and STORE.load(repo)["T-1"].status == "running"
         code, out = lrun(repo, "reopen", "T-1", "--note", "blocked by X")
         assert code == 0 and out == "reopened T-1: blocked by X (no stage)\n", out
-        t1: Entry = L.load(repo)["T-1"]
+        t1: Entry = STORE.load(repo)["T-1"]
         assert (t1.status, t1.started) == ("open", started), t1  # the stamp stays
         assert t1.extra["reason"] == "blocked by X", t1.extra
         ev: dict[str, Any] = jl(repo)[-1]
@@ -11259,7 +11349,7 @@ def test_reopen_a_running_task() -> None:  # DB-127, D-234
         assert "set status=open" in lrun(repo, "show", "T-1")[1]  # in the history
         # it can start again
         assert lrun(repo, "start", "T-1")[1] == "started T-1: job\n"
-        assert L.load(repo)["T-1"].status == "running"
+        assert STORE.load(repo)["T-1"].status == "running"
         # several ids: a running and a closed one reopen together
         assert lrun(repo, "start", "T-2")[0] == 0
         assert lrun(repo, "close", "T-2", "--note", "ok")[0] == 0
@@ -11273,7 +11363,7 @@ def test_reopen_a_running_task() -> None:  # DB-127, D-234
         )
         assert lrun(repo, "start", "T-1")[0] == 0
         assert refused(repo, "reopen", "T-1").startswith("error: ")
-        assert L.load(repo)["T-1"].status == "running"
+        assert STORE.load(repo)["T-1"].status == "running"
         # the hint of `set --status` names a command that works for it now
         out = refused(repo, "set", "T-1", "--status", "open", "--note", "x")
         assert "use start, staged, land, close, drop, shelve or reopen" in out, out
@@ -11358,15 +11448,15 @@ def test_worktree_config_error_names_the_main_checkout_file() -> None:
             make_local(main, text)
             msg: str = ""
             try:
-                L.read_config(wt)
-            except L.LedgerError as e:
+                RULES.read_config(wt)
+            except MODEL.LedgerError as e:
                 msg = str(e)
             assert str(main / "pm/config.json") in msg, (text, msg)
             assert msg.endswith(what), (text, msg)
             msg = ""
             try:
-                L.read_config(main)  # the file read in place: its short name
-            except L.LedgerError as e:
+                RULES.read_config(main)  # the file read in place: its short name
+            except MODEL.LedgerError as e:
                 msg = str(e)
             assert msg == f"pm/config.json: {what}", (text, msg)
 
@@ -11447,7 +11537,7 @@ def test_stage_rename_case_only() -> None:
         code, out = lrun(repo, "stage-rename", "S-1", "paper-X")
         assert code == 0, out
         assert out.startswith("renamed S-1: 01-paper-x -> 01-paper-X\n"), out
-        assert L.load(repo)["S-1"].title == "01-paper-X"
+        assert STORE.load(repo)["S-1"].title == "01-paper-X"
         names: list[str] = os.listdir(repo / "pm/stages")  # the real case on disk
         assert "01-paper-X" in names, names
         assert (repo / "pm/stages/01-paper-X/notes/a.md").read_text() == "a"
@@ -11494,11 +11584,11 @@ def test_status_md_staged_line_keeps_note() -> None:
         assert lrun(repo, "add", "debt", "fix it")[0] == 0  # DB-2
         for i in ("DB-1", "DB-2"):
             assert lrun(repo, "staged", i, "--note", "w2-fix at 9f8e7d6")[0] == 0
-        text: str = (repo / L.STATUS_REL).read_text()
+        text: str = (repo / STATUS.STATUS_REL).read_text()
         lines: list[str] = bullets(sections(text)["## Staged (done, not landed)"])
         long_: str = next(ln for ln in lines if ln.startswith("- DB-1 "))
         short: str = next(ln for ln in lines if ln.startswith("- DB-2 "))
-        assert len(long_) <= L.LINE_MAX, long_
+        assert len(long_) <= STATUS.LINE_MAX, long_
         assert long_.endswith("... -- w2-fix at 9f8e7d6"), long_
         assert long_.startswith("- DB-1 (lead, ") and title[:20] in long_, long_
         assert short.endswith(") fix it -- w2-fix at 9f8e7d6"), short
@@ -11590,7 +11680,7 @@ def test_forecast_matches_stage_open() -> None:
             code_: str = forecast_of(repo)[head].lstrip("~")
             code, out = lrun(repo, "stage-open", head)
             assert code == 0, out
-            title: str = L.load(repo)[head].title
+            title: str = STORE.load(repo)[head].title
             assert title.startswith(f"{code_}-"), (head, code_, title)
             sign_off_close(repo, head)
 
@@ -11646,12 +11736,14 @@ def test_ignored_claim_does_not_move_entry_and_doctor_names_it() -> None:  # DB-
         repo: Path = new_repo(Path(d))
         lrun(repo, "add", "stage", "old-x", "--imported", "--source", "a:1",
              "--status", "done")
-        before: Entry = L.load(repo)["S-1"]
-        late: dict[str, object] = L.make_event("lead", "claim", "S-1", {"session": SA})
+        before: Entry = STORE.load(repo)["S-1"]
+        late: dict[str, object] = MODEL.make_event(
+            "lead", "claim", "S-1", {"session": SA}
+        )
         late["ts"] = "2031-01-01T00:00:00+00:00"
-        with (repo / L.LEDGER_REL).open("a") as fh:
+        with (repo / MODEL.LEDGER_REL).open("a") as fh:
             fh.write(json.dumps(late) + "\n")
-        after: Entry = L.load(repo)["S-1"]
+        after: Entry = STORE.load(repo)["S-1"]
         assert after.claim == "" and after.status == "done", after
         assert (after.updated, after.lines) == (before.updated, before.lines), after
         code, out = lrun(repo, "doctor")
@@ -11666,21 +11758,21 @@ def test_ignored_claim_does_not_move_entry_and_doctor_names_it() -> None:  # DB-
 def test_add_requires_desc_every_type() -> None:  # but an event (D-641)
     with tempfile.TemporaryDirectory() as d:
         repo: Path = new_repo(Path(d))
-        for typ in [t for t in L.BUILTIN_TYPES if t != "event"]:
+        for typ in [t for t in MODEL.BUILTIN_TYPES if t != "event"]:
             argv: list[str] = ["add", typ, f"{typ} title", "--owner", "ann",
                                "--note", "n"]
-            before: bytes = (repo / L.LEDGER_REL).read_bytes()
+            before: bytes = (repo / MODEL.LEDGER_REL).read_bytes()
             code, out, err = raw_err(repo, *argv)
             assert code == 1 and "--desc" in out, (typ, code, out, err)
-            assert (repo / L.LEDGER_REL).read_bytes() == before, typ
+            assert (repo / MODEL.LEDGER_REL).read_bytes() == before, typ
             for bad in ("", "  "):  # empty or blank is missing
                 code, out, err = raw_err(repo, *argv, "--desc", bad)
                 assert code == 1 and "--desc" in out, (typ, bad, code, out)
-            assert (repo / L.LEDGER_REL).read_bytes() == before, typ
+            assert (repo / MODEL.LEDGER_REL).read_bytes() == before, typ
         code, out, err = raw_err(
             repo, "add", "task", "t", "--note", "n", "--desc", "Why and what."
         )
-        assert code == 0 and L.load(repo)["T-1"].desc == "Why and what.", (out, err)
+        assert code == 0 and STORE.load(repo)["T-1"].desc == "Why and what.", (out, err)
 
 
 def test_add_imported_needs_no_desc() -> None:
@@ -11691,12 +11783,12 @@ def test_add_imported_needs_no_desc() -> None:
             repo, "add", "task", "old", "--imported", "--source", "P.md:1",
             "--owner", "ann",  # D-209: an import row names its owner
         )
-        assert code == 0 and not L.load(repo)["T-1"].desc, (out, err)
+        assert code == 0 and not STORE.load(repo)["T-1"].desc, (out, err)
         rows: Path = write_rows(root, [
             {"type": "task", "title": "t2", "source": "P.md:2", "status": "done"},
         ])
         code, out, err = raw_err(repo, "import", str(rows))
-        assert code == 0 and not L.load(repo)["T-2"].desc, (out, err)
+        assert code == 0 and not STORE.load(repo)["T-2"].desc, (out, err)
         # an ending still demands a desc of an entry that has none (old ledgers)
         code, out, err = raw_err(repo, "close", "T-1", "--note", "ok")
         assert code == 1 and "--desc" in out, (code, out, err)
@@ -11705,7 +11797,7 @@ def test_add_imported_needs_no_desc() -> None:
 def test_add_builds_the_stand_in_owner_only_after_every_refusal() -> None:  # DB-120
     """No `lead` stand-in is made for an entry that is refused (the order of
     checks in `_add_step`); an accepted add without --owner still gets it."""
-    real: Callable[[str, str], str] = L._name
+    real: Callable[[str, str], str] = MODEL._name
     made: list[str] = []
 
     def spy(value: str, flag: str) -> str:
@@ -11715,7 +11807,7 @@ def test_add_builds_the_stand_in_owner_only_after_every_refusal() -> None:  # DB
 
     with tempfile.TemporaryDirectory() as d:
         repo: Path = new_repo(Path(d))
-        L._name = MODEL._name = spy
+        MODEL._name = spy
         try:
             for argv in (
                 ("add", "task", "no desc", "--note", "n"),  # NO_DESC
@@ -11732,23 +11824,23 @@ def test_add_builds_the_stand_in_owner_only_after_every_refusal() -> None:  # DB
             )
             assert code == 0 and "lead" in made, (out, err, made)
         finally:
-            L._name = MODEL._name = real
-        assert L.load(repo)["T-1"].owner == "lead"
+            MODEL._name = real
+        assert STORE.load(repo)["T-1"].owner == "lead"
 
 
 def test_supersede_requires_desc() -> None:
     with tempfile.TemporaryDirectory() as d:
         repo: Path = new_repo(Path(d))
         assert lrun(repo, "add", "decision", "old", "--owner", "user")[0] == 0
-        before: bytes = (repo / L.LEDGER_REL).read_bytes()
+        before: bytes = (repo / MODEL.LEDGER_REL).read_bytes()
         argv: list[str] = ["supersede", "D-1", "new", "--owner", "user", *FOLLOW]
         for extra in ([], ["--desc", ""], ["--desc", "  "]):
             code, out, err = raw_err(repo, *argv, *extra)
             assert code == 1 and "--desc" in out, (extra, code, out)
-            assert (repo / L.LEDGER_REL).read_bytes() == before, extra
+            assert (repo / MODEL.LEDGER_REL).read_bytes() == before, extra
         code, out, err = raw_err(repo, *argv, "--desc", "Replaces the old one.")
         assert code == 0, (out, err)
-        e: Entry = L.load(repo)["D-2"]
+        e: Entry = STORE.load(repo)["D-2"]
         assert e.desc == "Replaces the old one." and e.extra["supersedes"] == "D-1", e
 
 
@@ -11795,7 +11887,7 @@ def td(
 
 
 def tip(repo: Path, branch: str) -> str:
-    return L._short(repo, f"refs/heads/{branch}")
+    return GIT._short(repo, f"refs/heads/{branch}")
 
 
 def has_ref(repo: Path, ref: str) -> bool:
@@ -11812,7 +11904,7 @@ def git_spy(fail: str = "") -> Iterator[list[list[str]]]:
     """Every git argument list rk runs (after -C DIR); `fail`: the first two
     words of a call ("worktree remove") answered with exit 1, not run."""
     calls: list[list[str]] = []
-    real: Callable[..., subprocess.CompletedProcess[bytes] | None] = L._git_run
+    real: Callable[..., subprocess.CompletedProcess[bytes] | None] = GIT._git_run
 
     def spy(
         repo: Path, args: list[str], stdin: bytes = b""
@@ -11822,11 +11914,11 @@ def git_spy(fail: str = "") -> Iterator[list[list[str]]]:
             return subprocess.CompletedProcess(args, 1, b"", b"boom\n")
         return real(repo, args, stdin)
 
-    L._git_run = GIT._git_run = spy
+    GIT._git_run = spy
     try:
         yield calls
     finally:
-        L._git_run = GIT._git_run = real
+        GIT._git_run = real
 
 
 def test_teardown_run_line_follows_harness() -> None:
@@ -11876,7 +11968,7 @@ def test_teardown_keeps_unfinished() -> None:
         lrun(repo, "drop", "T-3", "--note", "no")
         lrun(repo, "start", "T-4", "--branch", "t/T-3")  # running, records t/T-3
         h1, h2, h3 = tip(repo, "t/T-1"), tip(repo, "t/T-2"), tip(repo, "t/T-3")
-        before: bytes = (repo / L.LEDGER_REL).read_bytes()
+        before: bytes = (repo / MODEL.LEDGER_REL).read_bytes()
         want: list[str] = [
             "teardown plan, base main: 1 remove, 1 keep",
             f"REMOVE T-1  branch t/T-1 {h1}  worktree -",
@@ -11894,7 +11986,7 @@ def test_teardown_keeps_unfinished() -> None:
         ], out
         code, out = td(repo, "S-1")
         assert code == 1 and "S-1 is a stage" in out, out
-        assert (repo / L.LEDGER_REL).read_bytes() == before  # no ledger event
+        assert (repo / MODEL.LEDGER_REL).read_bytes() == before  # no ledger event
         assert all(has_ref(repo, f"refs/heads/t/T-{n}") for n in (1, 2, 3))
 
 
@@ -12206,7 +12298,7 @@ def test_teardown_protected() -> None:
                      ["branch", "-D", "-r", "origin/t/T-3"], ["worktree", "list"],
                      ["worktree", "list", "-z", "--porcelain"]):
             try:
-                L._git_teardown(repo, args)
+                GIT._git_teardown(repo, args)
             except ValueError:
                 continue
             raise AssertionError(f"teardown runner ran git {args}")
@@ -12250,14 +12342,14 @@ def test_teardown_run_receipt() -> None:
         for n in (1, 2, 3, 4):
             lrun(repo, "close", f"T-{n}", "--note", "ok")
         h: dict[int, str] = {n: tip(repo, f"t/T-{n}") for n in (1, 2, 3, 4)}
-        before: bytes = (repo / L.LEDGER_REL).read_bytes()
+        before: bytes = (repo / MODEL.LEDGER_REL).read_bytes()
         with git_spy() as calls:
             code, out = td(repo, "T-1", "T-2", "T-3")
         assert code == 0 and out.splitlines()[-1] == (
             "run it: rk teardown T-1 T-2 --base main" + RUN_TAIL
         ), out
         assert calls and all(
-            c[0] in L.GIT_READ or c == ["worktree", "list", "--porcelain", "-z"]
+            c[0] in GIT.GIT_READ or c == ["worktree", "list", "--porcelain", "-z"]
             for c in calls
         ), calls
         code, out = td(repo, "T-1", "T-2", "T-3", "--run")
@@ -12278,7 +12370,7 @@ def test_teardown_run_receipt() -> None:
             "teardown run, base main: 0 removed, 0 kept, 1 failed",
         ], out
         assert wt4.is_dir() and has_ref(repo, "refs/heads/t/T-4")
-        assert (repo / L.LEDGER_REL).read_bytes() == before
+        assert (repo / MODEL.LEDGER_REL).read_bytes() == before
 
 
 def test_teardown_branch_selector() -> None:
@@ -12316,7 +12408,7 @@ def test_teardown_branch_selector() -> None:
 def clock() -> Iterator[None]:
     """Each new ledger line is a minute later than the one before (from 10:00), so
     the order of a test's commands says which of two entries is the earlier one."""
-    real: Callable[..., dict[str, object]] = L.make_event
+    real: Callable[..., dict[str, object]] = MODEL.make_event
     minute: Iterator[int] = itertools.count()
 
     def ticking(
@@ -12389,7 +12481,7 @@ def view(repo: Path) -> dict[str, tuple[object, ...]]:
     """What a user sees of each entry: {title: (id, status, links, then, owner)}."""
     return {
         e.title: (e.id, e.status, e.links, e.extra.get("then"), e.owner)
-        for e in L.load(repo).values()
+        for e in STORE.load(repo).values()
     }
 
 
@@ -12398,13 +12490,13 @@ def same_view(a: Path, b: Path) -> dict[str, tuple[object, ...]]:
     command repairs nothing more and doctor finds nothing hard."""
     pull(a, "merge")
     for repo in (a, b):
-        raw: bytes = (repo / L.LEDGER_REL).read_bytes()
+        raw: bytes = (repo / MODEL.LEDGER_REL).read_bytes()
         rk_run(repo, "list")  # it may tell what the pull brought
-        assert (repo / L.LEDGER_REL).read_bytes() == raw
+        assert (repo / MODEL.LEDGER_REL).read_bytes() == raw
         assert "two entries were" not in rk_run(repo, "list")
         assert "HARD" not in rk_run(repo, "doctor"), rk_run(repo, "doctor")
     assert view(a) == view(b), (view(a), view(b))
-    assert len(view(a)) == len(L.load(a))
+    assert len(view(a)) == len(STORE.load(a))
     return view(a)
 
 
@@ -12423,13 +12515,13 @@ def test_double_number_merge_rebase_autostash() -> None:
                        "--then", "T-1", "--because", "x", "--desc", "d")
             push(a)
             pull(b, how)
-            old: bytes = (b / L.LEDGER_REL).read_bytes()
+            old: bytes = (b / MODEL.LEDGER_REL).read_bytes()
             out: str = rk_run(b, "list")
             assert 'two entries were T-1: "task two" (added later) is now T-2' in out
             assert 'two entries were D-1: "decision two" (added later) is now D-2' in (
                 out
             ), out
-            assert (b / L.LEDGER_REL).read_bytes().startswith(old), "a line changed"
+            assert (b / MODEL.LEDGER_REL).read_bytes().startswith(old), "a line changed"
             push(b)
             assert same_view(a, b) | {"01-paper-x": ()} == {
                 "01-paper-x": (),
@@ -12640,17 +12732,17 @@ def test_a_result_moves_with_its_records() -> None:  # T-508
             push(b)
             same_view(a, b)
             for repo in (a, b):
-                e: Entry = L.load(repo)["S-2"]
+                e: Entry = STORE.load(repo)["S-2"]
                 assert e.extra["result"] == (
                     "T-1 is built (T-2,D-4).\nD-1 (T-1) held (S-1, D-2)"
                 ), (how, closed, e)
-                assert [ids for _, ids, _ in L.sentences(e)] == [
+                assert [ids for _, ids, _ in RECORD.sentences(e)] == [
                     ["T-2", "D-4"], ["S-1", "D-2"]], e
                 assert (e.extra["why_from"], e.extra["turns"]) == (
                     "D-4", "D-4, T-2"), e
                 assert (e.status, e.links) == ("done", ["D-4", "D-3"]), e
-                assert L.result_gap(e) == "" and "unchecked" not in e.extra, e
-                assert L.changed_since_check(L.read_events(repo), e) == [], e
+                assert RECORD.result_gap(e) == "" and "unchecked" not in e.extra, e
+                assert RECORD.changed_since_check(STORE.read_events(repo), e) == [], e
 
 
 def test_a_check_goes_by_time() -> None:  # D-655
@@ -12697,16 +12789,18 @@ def test_a_check_belongs_to_its_draft() -> None:  # crit36 finding 1
             for repo, who in ((b, "crit2"), (a, "crit1")) if own else ((a, "crit1"),):
                 rk_run(repo, "stage-result", "S-1", "--who", who, "--verdicts",
                        text_file(repo, "supported"))
-                assert L.result_gap(L.load(repo)["S-1"]) == "", (how, repo)
+                assert RECORD.result_gap(STORE.load(repo)["S-1"]) == "", (how, repo)
             push(a)
             pull(b, how)
             rk_run(b, "list")
             push(b)
             same_view(a, b)
             for repo in (a, b):
-                e: Entry = L.load(repo)["S-1"]
-                assert [ids for _, ids, _ in L.sentences(e)] == [["T-2"]], (how, e)
-                assert ("not checked" in L.result_gap(e)) is not own, (how, same, e)
+                e: Entry = STORE.load(repo)["S-1"]
+                assert [ids for _, ids, _ in RECORD.sentences(e)] == [
+                    ["T-2"]
+                ], (how, e)
+                assert ("not checked" in RECORD.result_gap(e)) is not own, (how, same, e)
                 assert e.extra["check_by"] == ("crit2" if own else ""), (how, same, e)
                 shown: str = rk_run(repo, "show", "S-1")
                 assert ("\nresult_check: not checked\n" in shown) is not own, shown
@@ -12717,9 +12811,9 @@ def test_a_check_that_names_no_draft_does_not_count() -> None:
         repo: Path = new_repo(Path(d))
         why_stage(repo)
         result(repo, "--file", text_file(repo, "a (D-1)"))
-        L.append(repo, lambda s: [L.make_event(
+        STORE.append(repo, lambda s: [MODEL.make_event(
             "crit1", "set", "S-1", {"result_check": "supported", "check_by": "crit1"})])
-        assert "not checked" in L.result_gap(L.load(repo)["S-1"])
+        assert "not checked" in RECORD.result_gap(STORE.load(repo)["S-1"])
 
 
 def test_a_sign_off_goes_by_time() -> None:  # D-655
@@ -12768,7 +12862,7 @@ def test_a_sign_off_moves_with_its_decision() -> None:  # crit36 finding 6
             push(a)
             pull(b, how)
             rk_run(b, "list")
-            e: Entry = L.load(b)["S-1"]
+            e: Entry = STORE.load(b)["S-1"]
             assert e.links == ["D-2"] and ("D-1" in e.note) is old, (how, e)
             assert ("\nsigned_off: D-2\n" in rk_run(b, "show", "S-1")) is not old
             out: str = refused(b, "set", "D-2", "--type", "event")
@@ -12779,7 +12873,7 @@ def test_a_sign_off_moves_with_its_decision() -> None:  # crit36 finding 6
             rk_run(b, "reopen", "S-1", "--note", "more")
             log_decision(b, "ok 2", "--link", "S-1")
             rk_run(b, *close, "--sign-off", "D-3")
-            e = L.load(b)["S-1"]
+            e = STORE.load(b)["S-1"]
             assert e.extra["signed_off"] == ("D-3" if old else "D-2, D-3"), (how, e)
             assert e.extra["reason"] == "closed" and "D-3" not in e.note, (how, e)
 
@@ -12808,9 +12902,9 @@ def test_a_stage_reopened_on_both_computers() -> None:  # D-655
             push(b)
             pull(a, "merge")
             for repo in (a, b):
-                assert L.load(repo)["S-1"].status == "done"
-                events: list[tuple[int, dict[str, Any]]] = L.read_events(repo)
-                text: str = L.render_stage_record(events, "S-1")
+                assert STORE.load(repo)["S-1"].status == "done"
+                events: list[tuple[int, dict[str, Any]]] = STORE.read_events(repo)
+                text: str = RECORD.render_stage_record(events, "S-1")
                 line: dict[str, int] = {
                     f"{ev['f'].get('signed_off') or ev['f'].get('reason')}": n
                     for n, ev in events
@@ -12838,7 +12932,7 @@ def test_lists_go_by_time() -> None:  # D-655
             push(a)
             pull(b, how)
             rk_run(b, "list")
-            times: list[str] = [str(x[1]["ts"]) for x in L.read_events(b)]
+            times: list[str] = [str(x[1]["ts"]) for x in STORE.read_events(b)]
             assert times == sorted(times), (how, times)
             shown: str = rk_run(b, "show", "T-1")
             assert re.findall(r"set owner=(w\d)", shown) == [
@@ -12847,7 +12941,7 @@ def test_lists_go_by_time() -> None:  # D-655
                 x[:16] for x in rk_run(b, "recent", "-n", "9").splitlines()
             ]
             assert recent == sorted(recent, reverse=True), (how, recent)
-            status: str = (b / L.STATUS_REL).read_text()
+            status: str = (b / STATUS.STATUS_REL).read_text()
             assert re.findall(r"\) rule (\d)", status) == ["4", "3", "2", "1", "0"], (
                 status
             )
@@ -12884,7 +12978,7 @@ def test_a_dropped_commit_on_two_computers() -> None:  # T-555
             pull(b, how)
             want: list[str] = [one, two, three] if first == "A" else [two]
             for repo in (a, b):
-                e: Entry = L.load(repo)["T-1"]
+                e: Entry = STORE.load(repo)["T-1"]
                 case: tuple[object, ...] = (how, first, e.commits, e.files)
                 assert e.commits == want, case
                 assert {x["commit"] for x in e.files} == {*want}, case
@@ -12916,7 +13010,7 @@ def raw_add(
 
 def write_lines(repo: Path, *lines: dict[str, object]) -> bytes:
     raw: bytes = "".join(json.dumps(x) + "\n" for x in lines).encode()
-    (repo / L.LEDGER_REL).write_bytes(raw)
+    (repo / MODEL.LEDGER_REL).write_bytes(raw)
     return raw
 
 
@@ -12935,13 +13029,13 @@ def test_three_adds_and_a_stage() -> None:
             raw_add("T-1", "10:02", "second", "s3"),
             raw_line("S-1", "10:09", "claim", "s2", session="s2"),
         )
-        said: list[str] = L.repair_double(repo, "lead")
+        said: list[str] = STORE.repair_double(repo, "lead")
         assert said == [
             'two entries were S-1: "01-paper-y" (added later) is now S-2',
             'two entries were T-1: "second" (added later) is now T-2',
             'two entries were T-1: "third" (added later) is now T-3',
         ], said
-        state: dict[str, Entry] = L.load(repo)
+        state: dict[str, Entry] = STORE.load(repo)
         assert {e.id: (e.title, e.stage) for e in state.values()} == {
             "S-1": ("01-paper-x", ""), "S-2": ("01-paper-y", ""),
             "T-1": ("first", "S-2"), "T-2": ("second", ""), "T-3": ("third", "S-1"),
@@ -12949,9 +13043,9 @@ def test_three_adds_and_a_stage() -> None:
         assert [state[s].refs for s in ("S-1", "S-2")] == [[f] for f in folders]
         assert (state["S-1"].claim, state["S-2"].claim) == ("", "s2")
         assert all((repo / f).is_dir() for f in folders)
-        assert (repo / L.LEDGER_REL).read_bytes().startswith(raw)
-        assert L.repair_double(repo, "lead") == []  # nothing left to do
-        assert "S-2" in (repo / L.STATUS_REL).read_text()
+        assert (repo / MODEL.LEDGER_REL).read_bytes().startswith(raw)
+        assert STORE.repair_double(repo, "lead") == []  # nothing left to do
+        assert "S-2" in (repo / STATUS.STATUS_REL).read_text()
 
 
 def test_old_lines_without_on() -> None:
@@ -12972,17 +13066,17 @@ def test_old_lines_without_on() -> None:
                     then="T-1, D-1", links=["T-1", "D-1"], supersedes="T-1",
                     superseded_by="T-1", follows="T-1", because="T-1"),
         )
-        said: list[str] = L.repair_double(repo, "lead")
+        said: list[str] = STORE.repair_double(repo, "lead")
         assert said == [
             'two entries were T-1: "two" (added later) is now T-2',
         ], said
-        assert group(doctor(repo)[1], L.G_GUESS) == [  # by their order alone
+        assert group(doctor(repo)[1], CHECKS.G_GUESS) == [  # by their order alone
             'line 2 names T-1, counts for T-1 "one": if T-2 "two" was meant, rk set T-2 '
             "says it there (rk show T-1: what the line changed)",
             'line 5 names T-1, counts for T-2 "two": if T-1 "one" was meant, rk set T-1 '
             "says it there (rk show T-2: what the line changed)",
         ], doctor(repo)
-        state: dict[str, Entry] = L.load(repo)
+        state: dict[str, Entry] = STORE.load(repo)
         one, two = state["T-1"], state["T-2"]
         assert (one.title, one.note, one.owner, one.desc) == (
             "one", "order: one", "sid: one", ""
@@ -13007,18 +13101,21 @@ def test_on_without_an_add() -> None:
         write_lines(
             repo, one, raw_add("T-1", "10:02", "two"),
             {**raw_line("T-1", "10:03", owner="ann"), "on": {"T-1": "00000000"}},
-            {**raw_line("T-1", "10:04", desc="x"), "on": {"T-1": L.line_key(one)[:8]}},
+            {**raw_line("T-1", "10:04", desc="x"),
+             "on": {"T-1": MODEL.line_key(one)[:8]}},
             {**raw_line("T-1", "10:05", note="y"), "on": {"T-1": [7]}},
         )
-        assert len(L.repair_double(repo, "lead")) == 1
-        assert [x[:37] for x in group(doctor(repo)[1], L.G_GUESS)] == [
+        assert len(STORE.repair_double(repo, "lead")) == 1
+        assert [x[:37] for x in group(doctor(repo)[1], CHECKS.G_GUESS)] == [
             "lines 3, 5 name T-1, count for T-2 \"t"
         ], doctor(repo)
-        state: dict[str, Entry] = L.load(repo)
+        state: dict[str, Entry] = STORE.load(repo)
         assert (state["T-1"].owner, state["T-1"].desc) == ("lead", "x"), state
         assert (state["T-2"].owner, state["T-2"].note) == ("ann", "y"), state
         code, out = doctor(repo)
-        assert code == 0 and group(out, L.G_ON) == ["T-1 line 3", "T-1 line 5"], out
+        assert code == 0 and group(out, CHECKS.G_ON) == [
+            "T-1 line 3", "T-1 line 5"
+        ], out
 
 
 def test_every_reader_repairs() -> None:
@@ -13040,13 +13137,13 @@ def test_every_reader_repairs() -> None:
             repo: Path = new_repo(Path(d))
             old: bytes = write_lines(repo, *double)
             out: str = rk_run(repo, *argv)
-            new: bytes = (repo / L.LEDGER_REL).read_bytes()
+            new: bytes = (repo / MODEL.LEDGER_REL).read_bytes()
             assert new.startswith(old), argv
             if argv[0] == "note":  # reads no ledger: nothing to repair yet
                 assert new == old, out
                 continue
             assert out.count(say) == 1, (argv, out)
-            assert [e.title for e in L.load(repo).values()] == [
+            assert [e.title for e in STORE.load(repo).values()] == [
                 "first task", "second task"
             ], argv
             assert say not in rk_run(repo, "list"), argv  # told once
@@ -13063,7 +13160,7 @@ def test_every_reader_repairs() -> None:
             entries: list[dict[str, Any]] = ui.payload(repo)["entries"]
         finally:
             STORE.REPAIR = False
-            L.MENDED.clear()
+            STORE.MENDED.clear()
         assert [(e["id"], e["title"]) for e in entries] == [
             ("T-1", "first task"), ("T-2", "second task")
         ], entries
@@ -13079,7 +13176,7 @@ def moved_ledger(repo: Path, days: float, *more: str) -> bytes:
     two: dict[str, object] = {**raw_add("T-1", "", "B's"), "ts": days_ago(days + 1)}
     return write_lines(
         repo, {**raw_add("T-1", "", "A's"), "ts": days_ago(days + 2)}, two,
-        *({**raw_line("T-1", "", "renumber", to=to, lines=[L.line_key(two)]),
+        *({**raw_line("T-1", "", "renumber", to=to, lines=[MODEL.line_key(two)]),
            "ts": days_ago(days - k / 24)} for k, to in enumerate(("T-2", *more))),
     )
 
@@ -13093,7 +13190,7 @@ def test_each_computer_tells_once() -> None:
         raw: bytes = moved_ledger(repo, 13.9)
         assert rk_run(repo, "list").count(say) == 1
         assert say not in rk_run(repo, "list") + rk_run(repo, "show", "T-2")
-        assert (repo / L.LEDGER_REL).read_bytes() == raw
+        assert (repo / MODEL.LEDGER_REL).read_bytes() == raw
         old: Path = new_repo(Path(d) / "old")
         moved_ledger(old, 14.1)
         assert say not in rk_run(old, "list")
@@ -13126,13 +13223,14 @@ def test_a_line_that_may_mean_another_entry() -> None:
         two: Any = {**raw_add("T-1", "", "B's", "b"), "ts": days_ago(8)}
         event: Any = raw_add("D-1", "", "red", "c", type="decision", links=["T-1"])
         lines: list[Any] = [
-            one, two, old("T-1", 1, "rk", "renumber", to="T-2", lines=[L.line_key(two)]),
+            one, two,
+            old("T-1", 1, "rk", "renumber", to="T-2", lines=[MODEL.line_key(two)]),
             old("T-1", 2, "b", note="n"),  # before the repair, arrived after it
             old("T-1", 0.5, "a", desc="by the session that logged A's"),
             old("T-1", 0.4, "b", status="done", reason="r"),
             {**event, "ts": days_ago(0.3)},
             old("T-1", 0.2, "c", owner="ann"),
-            {**old("T-1", 0.1, "b", desc="x"), "on": {"T-1": L.line_key(one)[:8]}},
+            {**old("T-1", 0.1, "b", desc="x"), "on": {"T-1": MODEL.line_key(one)[:8]}},
         ]
         write_lines(repo, *lines)
         may: str = 'for T-1 "A\'s": if T-2 "B\'s" was meant, '
@@ -13147,12 +13245,12 @@ def test_a_line_that_may_mean_another_entry() -> None:
         for x in want:
             assert out.count(f"pm/ledger.jsonl, by an older kit: {x}\n") == 1, (x, out)
         assert "older kit" not in rk_run(repo, "list")
-        state: dict[str, Entry] = L.load(repo)
+        state: dict[str, Entry] = STORE.load(repo)
         assert (state["T-1"].status, state["T-1"].note) == ("done", "n"), state
         code, out = doctor(repo)
-        assert code == 0 and group(out, L.G_GUESS) == want, out
+        assert code == 0 and group(out, CHECKS.G_GUESS) == want, out
         # one more, and only that one is told; not one of a repair long ago
-        with (repo / L.LEDGER_REL).open("a") as fh:
+        with (repo / MODEL.LEDGER_REL).open("a") as fh:
             fh.write(json.dumps(old("T-1", 0, "b", desc="z")) + "\n")
         out = rk_run(repo, "list")
         assert "older kit: line 10 names T-1" in out and out.count("older kit") == 1, out
@@ -13177,7 +13275,8 @@ def test_what_does_not_fit_is_told_next_time() -> None:
             for k in range(6)
         ]
         write_lines(repo, *adds, *(
-            {**raw_line("T-1", "", "renumber", to=f"T-{k + 1}", lines=[L.line_key(x)]),
+            {**raw_line("T-1", "", "renumber", to=f"T-{k + 1}",
+                        lines=[MODEL.line_key(x)]),
              "ts": days_ago(1)} for k, x in enumerate(adds) if k
         ))
         seen: list[list[str]] = [
@@ -13243,11 +13342,11 @@ def test_repair_needs_a_ledger_it_can_write() -> None:
         raw: bytes = write_lines(
             repo, raw_add("T-1", "10:00", "one"), raw_add("T-1", "10:01", "two")
         )
-        (repo / L.LEDGER_REL).chmod(0o444)
+        (repo / MODEL.LEDGER_REL).chmod(0o444)
         code, out = rk._inproc(["list", "--repo", str(repo)], True)
-        (repo / L.LEDGER_REL).chmod(0o644)
+        (repo / MODEL.LEDGER_REL).chmod(0o644)
         assert code == 1 and "duplicate id T-1: lines 1 and 2" in out, out
-        assert (repo / L.LEDGER_REL).read_bytes() == raw
+        assert (repo / MODEL.LEDGER_REL).read_bytes() == raw
 
 
 def test_line_twice_counts_once() -> None:  # D-654
@@ -13264,15 +13363,15 @@ def test_line_twice_counts_once() -> None:  # D-654
         push(b)
         rk_run(a, "set", "T-1", "--owner", "eve")
         pull(a, "autostash")
-        raw: bytes = (a / L.LEDGER_REL).read_bytes()
+        raw: bytes = (a / MODEL.LEDGER_REL).read_bytes()
         lines: list[bytes] = raw.splitlines()
         assert len(lines) == len(set(lines)) + 1, raw  # git did it
         assert "two entries were" not in rk_run(a, "list")
-        assert (a / L.LEDGER_REL).read_bytes() == raw
+        assert (a / MODEL.LEDGER_REL).read_bytes() == raw
         push(a)
         now: dict[str, tuple[object, ...]] = same_view(b, a)
         assert (now["A's"][4], now["B's"][4]) == ("eve", "bob"), now
-        assert len(L.load(a)["DB-1"].lines) == 2, L.load(a)["DB-1"]
+        assert len(STORE.load(a)["DB-1"].lines) == 2, STORE.load(a)["DB-1"]
     with tempfile.TemporaryDirectory() as d:  # a doubled change: the old value stays
         repo: Path = new_repo(Path(d))  # old, no double number, and doctor is quiet
         add: dict[str, object] = raw_add("T-1", "10:00", "x")
@@ -13281,9 +13380,9 @@ def test_line_twice_counts_once() -> None:  # D-654
         write_lines(repo, add, old, new)
         quiet: tuple[int, str] = doctor(repo)
         raw = write_lines(repo, add, old, new, add, old)
-        assert L.load(repo)["T-1"].owner == "new", L.load(repo)
-        assert L.repair_double(repo, "lead") == [] and doctor(repo) == quiet
-        assert (repo / L.LEDGER_REL).read_bytes() == raw
+        assert STORE.load(repo)["T-1"].owner == "new", STORE.load(repo)
+        assert STORE.repair_double(repo, "lead") == [] and doctor(repo) == quiet
+        assert (repo / MODEL.LEDGER_REL).read_bytes() == raw
 
 
 def test_later_change_counts() -> None:  # D-655
@@ -13319,7 +13418,7 @@ def test_later_change_counts() -> None:  # D-655
             same_view(a, b)
             case: tuple[object, ...] = (how, what, a_first)
             for repo in (a, b):
-                state: dict[str, Entry] = L.load(repo)
+                state: dict[str, Entry] = STORE.load(repo)
                 e: Entry = state["S-1" if what == "claim" else "T-1"]
                 got: str = {
                     "owner": e.owner, "note": e.note, "claim": e.claim
@@ -13334,7 +13433,7 @@ def test_confirmed_change_counts() -> None:  # D-656
     """What rk confirms counts: on a computer whose clock is behind (a new line is
     not dated before the last change it knows of its entry), and for a command that
     is given again within one second (the same line gets a second more)."""
-    real: Callable[..., dict[str, object]] = L.make_event
+    real: Callable[..., dict[str, object]] = MODEL.make_event
     now: str = ""
 
     def dated(
@@ -13368,10 +13467,10 @@ def test_confirmed_change_counts() -> None:  # D-656
                 ("reopen", "T-1", "--note", "n"), ("start", "T-1"),
             ):
                 rk_run(repo, *argv)
-                state: dict[str, Entry] = L.load(repo)
+                state: dict[str, Entry] = STORE.load(repo)
                 want: str = "running" if argv[0] == "start" else "open"
                 assert state["T-1"].status == want, (argv, jl(repo))
-            assert len(L.load(repo)["T-1"].lines) == 6, jl(repo)
+            assert len(STORE.load(repo)["T-1"].lines) == 6, jl(repo)
             assert max(x["ts"][11:19] for x in jl(repo)) <= "12:00:02", jl(repo)
     finally:
         MODEL.make_event = real
@@ -13392,7 +13491,7 @@ def test_order_of_times() -> None:  # D-655
             raw_add("T-2", "10:05", "y"),
             raw_line("T-2", "10:01", owner="clock behind", status="done"),
         )
-        state: dict[str, Entry] = L.load(repo)
+        state: dict[str, Entry] = STORE.load(repo)
         one, two = state["T-1"], state["T-2"]
         assert (one.owner, one.note, one.desc) == (
             "nine again", "seven", "no time"
@@ -13407,9 +13506,9 @@ def test_duplicate_id_is_its_own_error() -> None:
         repo: Path = new_repo(Path(d))
         write_lines(repo, raw_add("T-1", "10:00", "a"), raw_add("T-1", "10:01", "b"))
         try:
-            L.load(repo)
-        except L.DuplicateId as err:
-            assert isinstance(err, L.LedgerError), err
+            STORE.load(repo)
+        except MODEL.DuplicateId as err:
+            assert isinstance(err, MODEL.LedgerError), err
         else:
             raise AssertionError("no DuplicateId")
 
@@ -13417,11 +13516,11 @@ def test_duplicate_id_is_its_own_error() -> None:
 def test_line_key() -> None:
     """The same on every computer: not the order of the keys, not `on`."""
     line: dict[str, object] = raw_add("T-1", "10:00", "ä")
-    key: str = L.line_key(line)
+    key: str = MODEL.line_key(line)
     assert len(key) == 16 and set(key) <= set("0123456789abcdef"), key
-    assert key == L.line_key(dict(reversed(list(line.items()))))
-    assert key == L.line_key({**line, "on": {"S-1": "0" * 8}})
-    assert key != L.line_key({**line, "who": "x"})
+    assert key == MODEL.line_key(dict(reversed(list(line.items()))))
+    assert key == MODEL.line_key({**line, "on": {"S-1": "0" * 8}})
+    assert key != MODEL.line_key({**line, "who": "x"})
 
 
 def test_lines_say_which_entry_they_mean() -> None:
@@ -13436,7 +13535,7 @@ def test_lines_say_which_entry_they_mean() -> None:
         lrun(repo, "supersede", "D-1", "y", "--owner", "user")
         lines: list[dict[str, Any]] = jl(repo)
         key: dict[str, str] = {
-            x["id"]: L.line_key(x)[:8] for x in lines if x["ev"] == "add"
+            x["id"]: MODEL.line_key(x)[:8] for x in lines if x["ev"] == "add"
         }
         assert set(key) == {"S-1", "T-1", "D-1", "T-2", "D-2"}, key
         said: list[tuple[str, str, set[str]]] = [
@@ -13505,7 +13604,7 @@ def two_folders(root: Path) -> tuple[Path, Path]:
 
 
 def ledger_bytes(repo: Path) -> bytes:
-    return (repo / L.LEDGER_REL).read_bytes()
+    return (repo / MODEL.LEDGER_REL).read_bytes()
 
 
 def put_file(path: Path, raw: bytes) -> None:
@@ -13523,7 +13622,7 @@ def second_files(repo: Path) -> list[str]:
 
 
 def moved_files(repo: Path) -> dict[str, bytes]:
-    return {x.name: x.read_bytes() for x in (repo / L.COPIES_REL).glob("*")}
+    return {x.name: x.read_bytes() for x in (repo / MEND.COPIES_REL).glob("*")}
 
 
 def test_second_file_is_joined() -> None:
@@ -13560,12 +13659,12 @@ def test_second_file_is_joined() -> None:
                 "decision one": ("D-1", "done", ["T-1"], "T-1", "user"),
                 "decision two": ("D-2", "done", ["T-2"], "T-2", "user"),
             }, view(here)
-            assert "task two" in (here / L.STATUS_REL).read_text()
+            assert "task two" in (here / STATUS.STATUS_REL).read_text()
             out = rk_run(here, "list")
             assert JOINED not in out and "two entries" not in out, out
             assert ledger_bytes(here) == new
             assert "HARD" not in rk_run(here, "doctor")
-            put_file(there / L.LEDGER_REL, new)  # the service brings it over
+            put_file(there / MODEL.LEDGER_REL, new)  # the service brings it over
             out = rk_run(there, "list")
             assert "is now T-2" in out and JOINED not in out and GONE not in out, out
             assert view(there) == view(here)
@@ -13590,7 +13689,9 @@ def test_every_command_joins() -> None:
             assert out.count(say) == 1, (
                 argv, out
             )
-            assert "T-1" in L.load(a) and "other" in rk_run(a, "find", "other"), argv
+            assert (
+                "T-1" in STORE.load(a) and "other" in rk_run(a, "find", "other")
+            ), argv
 
 
 def test_a_join_by_a_hook_is_told_later() -> None:
@@ -13600,13 +13701,13 @@ def test_a_join_by_a_hook_is_told_later() -> None:
         put_file(a / "pm/ledger 2.jsonl", ledger_bytes(b))
         with env(RK_HOOK_CALL="1"):  # its stderr is dropped
             assert JOINED not in rk_run(a, "list")
-            assert second_files(a) == [] and "T-1" in L.load(a)
+            assert second_files(a) == [] and "T-1" in STORE.load(a)
             assert rk_run(a, "session-start").count(JOINED) == 1
         assert JOINED not in rk_run(a, "list") + rk_run(a, "session-start")
         log_task(b, "other")  # the same words again are a new event
         put_file(a / "pm/ledger 2.jsonl", ledger_bytes(b))
         assert rk_run(a, "list").count(JOINED) == 1
-        with env(XDG_CACHE_HOME=str(a / L.LEDGER_REL)):  # nothing can be kept there
+        with env(XDG_CACHE_HOME=str(a / MODEL.LEDGER_REL)):  # nothing can be kept there
             log_task(b, "more")
             put_file(a / "pm/ledger 2.jsonl", ledger_bytes(b))
             assert rk_run(a, "list").count(JOINED) == 1
@@ -13631,7 +13732,7 @@ def test_both_computers_join_at_once() -> None:
         assert ledger_bytes(a) != ledger_bytes(b)
         put_file(b / "pm/ledger 3.jsonl", ledger_bytes(a))  # A's version is second
         assert f"{JOINED}2 changes (T-1, D-1) from " in rk_run(b, "list")
-        put_file(a / L.LEDGER_REL, ledger_bytes(b))
+        put_file(a / MODEL.LEDGER_REL, ledger_bytes(b))
         out: str = rk_run(a, "list")
         assert JOINED not in out and GONE not in out, out
         assert view(a) == view(b) and len(view(a)) == 5, (view(a), view(b))
@@ -13666,7 +13767,7 @@ def test_second_file_that_stays() -> None:
         }
         for name, (raw, _) in files.items():
             (a / "pm" / name).write_bytes(raw)
-        (a / "pm/ledger-link.jsonl").symlink_to(b / L.LEDGER_REL)
+        (a / "pm/ledger-link.jsonl").symlink_to(b / MODEL.LEDGER_REL)
         (a / "pm/ledger-dir.jsonl").mkdir()
         put_file(a / "pm/kinds/ledger 2.jsonl", full)
         old: bytes = ledger_bytes(a)
@@ -13678,7 +13779,7 @@ def test_second_file_that_stays() -> None:
         assert ledger_bytes(a) == old and moved_files(a) == {}
         assert all((a / "pm" / n).read_bytes() == raw for n, (raw, _) in files.items())
         code, text = doctor(a)
-        found: list[str] = group(text, L.G_COPY)
+        found: list[str] = group(text, CHECKS.G_COPY)
         assert code == 0 and len(found) == len(files), text
         for name, (_, why) in files.items():
             line: str = next(x for x in found if x.startswith(f'"{name}": '))
@@ -13686,7 +13787,7 @@ def test_second_file_that_stays() -> None:
         with (a / "pm/ledger 3.jsonl").open("ab") as fh:  # the service goes on
             fh.write(full[-9:])
         assert f'{JOINED}1 entry (T-1) from "ledger 3.jsonl"' in rk_run(a, "list")
-        with (a / L.LEDGER_REL).open("ab") as fh:  # the ledger itself is broken
+        with (a / MODEL.LEDGER_REL).open("ab") as fh:  # the ledger itself is broken
             fh.write(b"<<<<<<< x\n")
         (a / "pm/ledger 6.jsonl").write_bytes(full + json.dumps(
             raw_line("DB-1", "10:00", note="x")
@@ -13709,7 +13810,7 @@ def test_two_entries_of_one_second() -> None:  # crit42, round 2
         ]
         one, two = (base + json.dumps(x).encode() + b"\n" for x in lines)
         put_file(a / "pm/ledger 2.jsonl", one)
-        put_file(a / L.LEDGER_REL, two)
+        put_file(a / MODEL.LEDGER_REL, two)
         out: str = rk_run(a, "list")
         assert f"{JOINED}1 entry (DB-2) from " in out and LEFT not in out, out
         assert {"base", "the build is slow", "the logo is too dark"} == set(view(a))
@@ -13723,9 +13824,9 @@ def test_a_line_edited_by_hand() -> None:  # crit42, finding 2 and round 2
         a, b = two_folders(Path(d))
         log_task(a, "first name")
         rk_run(a, "set", "T-1", "--owner", "ann")
-        put_file(b / L.LEDGER_REL, ledger_bytes(a))
+        put_file(b / MODEL.LEDGER_REL, ledger_bytes(a))
         log_task(b, "work of B")
-        (a / L.LEDGER_REL).write_bytes(
+        (a / MODEL.LEDGER_REL).write_bytes(
             ledger_bytes(a).replace(b"first name", b"right name")
         )
         copy: Path = a / "pm/ledger 2.jsonl"
@@ -13737,7 +13838,7 @@ def test_a_line_edited_by_hand() -> None:  # crit42, finding 2 and round 2
         for k in range(3):
             log_task(a, f"goes on {k}")
             assert LEFT not in rk_run(a, "list"), k
-        assert UNFIT in group(doctor(a)[1], L.G_COPY)[0]
+        assert UNFIT in group(doctor(a)[1], CHECKS.G_COPY)[0]
         put_file(copy, copy.read_bytes().replace(b"first name", b"right name"))
         assert f"{JOINED}1 entry (T-2) from " in rk_run(a, "list")
         assert {"right name", "work of B"} <= set(view(a))
@@ -13752,11 +13853,11 @@ def test_a_join_that_fails_says_so() -> None:  # crit42, findings 2 and 3
         base: bytes = ledger_bytes(a)
         log_task(b, "other")
         put_file(a / "pm/ledger 2.jsonl", ledger_bytes(b))
-        put_file(a / L.LEDGER_REL, b"")
+        put_file(a / MODEL.LEDGER_REL, b"")
         out: str = rk_run(a, "list")
         assert f'"ledger 2.jsonl" in pm/ {LEFT}the ledger itself is empty' in out, out
         assert ledger_bytes(a) == b"" and moved_files(a) == {}
-        put_file(a / L.LEDGER_REL, base)
+        put_file(a / MODEL.LEDGER_REL, base)
         assert JOINED in rk_run(a, "list") and "other" in view(a)
         write_lines(a, raw_add("T-1", "10:00", "one"), raw_add("T-2", "10:01", "two"))
         good: bytes = ledger_bytes(a)
@@ -13766,7 +13867,7 @@ def test_a_join_that_fails_says_so() -> None:  # crit42, findings 2 and 3
         out = rk_run(a, "list")
         assert out.count(f'"ledger 3.jsonl" in pm/ {LEFT}') == 1, out
         assert ledger_bytes(a) == good and LEFT not in rk_run(a, "list")
-        assert "joined by the next" not in group(doctor(a)[1], L.G_COPY)[0]
+        assert "joined by the next" not in group(doctor(a)[1], CHECKS.G_COPY)[0]
 
 
 def test_full_disk_leaves_no_half_line() -> None:  # crit42, finding 4
@@ -13789,7 +13890,7 @@ def test_full_disk_leaves_no_half_line() -> None:  # crit42, finding 4
             ("", double, ("list",)),
             ("", ledger_bytes(a), ("add", "debt", "more", "--desc", "d")),
         ):
-            put_file(a / L.LEDGER_REL, raw)
+            put_file(a / MODEL.LEDGER_REL, raw)
             if name:
                 put_file(a / "pm" / name, ledger_bytes(b))
             os.write = full
@@ -13809,7 +13910,7 @@ def test_full_disk_leaves_no_half_line() -> None:  # crit42, finding 4
 def test_joined_file_that_cannot_be_moved() -> None:
     """The service holds it open (Windows): it is joined all the same, once; the receipt
     says where it is, and no empty file stands for it in the waste folder."""
-    real: Callable[[Path, Path], None] = L.replace_file
+    real: Callable[[Path, Path], None] = MODEL.replace_file
 
     def held(src: Path, dst: Path) -> None:
         if src.name == "ledger 2.jsonl":
@@ -13828,7 +13929,7 @@ def test_joined_file_that_cannot_be_moved() -> None:
             MODEL.replace_file = real
         assert f'{JOINED}1 entry (T-1) from "ledger 2.jsonl", which could not be' in out
         assert "stays in pm/ (held open)" in out and JOINED not in again, (out, again)
-        assert "T-1" in L.load(a) and second_files(a) == ["ledger 2.jsonl"]
+        assert "T-1" in STORE.load(a) and second_files(a) == ["ledger 2.jsonl"]
         assert moved_files(a) == {}, moved_files(a)
 
 
@@ -13842,7 +13943,7 @@ def test_second_file_that_is_still_written() -> None:
         log_task(b, "B's")
         mine: bytes = ledger_bytes(a)
         put_file(a / "pm/ledger 2.jsonl", mine)
-        put_file(a / L.LEDGER_REL, ledger_bytes(b))
+        put_file(a / MODEL.LEDGER_REL, ledger_bytes(b))
         with settled(3600):  # just written, however long the commands take
             out: str = rk_run(a, "list")
             assert not any(x in out for x in (JOINED, LEFT, GONE)), out
@@ -13877,17 +13978,17 @@ def test_joined_lines_stand_at_their_time() -> None:
         copy.write_text("".join(json.dumps(x) + "\n" for x in (base, *lines)))
         assert f"{JOINED}1 entry and 3 changes (T-1, T-2) from " in rk_run(a, "list")
         assert [json.loads(x) for x in ledger_bytes(a).splitlines()[3:]] == list(lines)
-        one: Entry = L.load(a)["T-1"]
+        one: Entry = STORE.load(a)["T-1"]
         assert (one.owner, one.note) == ("ann", "B's, newer"), one
         assert one.desc == "before its entry was added", one
-        times: list[str] = [str(x[1]["ts"]) for x in L.read_events(a)]
+        times: list[str] = [str(x[1]["ts"]) for x in STORE.read_events(a)]
         assert times[0].startswith("2026-12-22T09:00"), times
         ahead: str = (datetime.now().astimezone() + timedelta(hours=2)).isoformat()
         copy.write_text("".join(json.dumps(x) + "\n" for x in (
             base, {**raw_line("T-1", "", owner="bob"), "ts": ahead}
         )))
         rk_run(a, "set", "T-1", "--owner", "eve")  # the command joins, then writes
-        assert L.load(a)["T-1"].owner == "eve"
+        assert STORE.load(a)["T-1"].owner == "eve"
 
 
 HELD_OPEN: str = "Windows replaces no file that rk holds open"
@@ -13909,7 +14010,7 @@ def test_service_replaces_the_ledger_during_a_join() -> None:
 
         def replaced(fd: int) -> None:
             real(fd)
-            put_file(a / L.LEDGER_REL, base)
+            put_file(a / MODEL.LEDGER_REL, base)
 
         os.fsync = replaced
         try:
@@ -13917,7 +14018,7 @@ def test_service_replaces_the_ledger_during_a_join() -> None:
         finally:
             os.fsync = real
         assert JOINED not in out and copy.is_file() and ledger_bytes(a) == base, out
-        assert JOINED in rk_run(a, "list") and "T-1" in L.load(a)
+        assert JOINED in rk_run(a, "list") and "T-1" in STORE.load(a)
 
 
 def test_line_written_into_a_replaced_ledger() -> None:
@@ -13929,11 +14030,11 @@ def test_line_written_into_a_replaced_ledger() -> None:
     with tempfile.TemporaryDirectory() as d:
         a, b = two_folders(Path(d))
         log_task(b, "other")
-        real: Callable[..., None] = L._write_whole
+        real: Callable[..., None] = STORE._write_whole
 
         def replacing(*args: Any) -> None:
             STORE._write_whole = real
-            put_file(a / L.LEDGER_REL, ledger_bytes(b))
+            put_file(a / MODEL.LEDGER_REL, ledger_bytes(b))
             real(*args)
 
         STORE._write_whole = replacing
@@ -13957,7 +14058,7 @@ def test_missing_lines_are_told_once() -> None:
         mine: bytes = ledger_bytes(a)
         log_task(b, "B's")
         assert GONE not in rk_run(a, "list") + rk_run(a, "doctor")
-        put_file(a / L.LEDGER_REL, ledger_bytes(b))
+        put_file(a / MODEL.LEDGER_REL, ledger_bytes(b))
         with env(RK_HOOK_CALL="1"):
             assert GONE not in rk_run(a, "list")
         out: str = rk_run(a, "list")
@@ -13971,7 +14072,7 @@ def test_missing_lines_are_told_once() -> None:
         assert GONE not in rk_run(a, "list") + rk_run(a, "session-start")
         assert ledger_bytes(a) == ledger_bytes(b)
         code, text = doctor(a)
-        found: list[str] = group(text, L.G_GONE)
+        found: list[str] = group(text, CHECKS.G_GONE)
         assert code == 0 and len(found) == 1 and str(kept) in found[0], text
         assert found[0].startswith("13 lines (T-1, "), found
         log_task(a, "goes on")  # only what is new is told
@@ -13979,8 +14080,8 @@ def test_missing_lines_are_told_once() -> None:
         with settled():  # the file turns up after all
             put_file(a / "pm/ledger 2.jsonl", mine)
             assert JOINED in rk_run(a, "list")
-        assert group(doctor(a)[1], L.G_GONE) == []
-        put_file(a / L.LEDGER_REL, ledger_bytes(b))
+        assert group(doctor(a)[1], CHECKS.G_GONE) == []
+        put_file(a / MODEL.LEDGER_REL, ledger_bytes(b))
         assert f"1 ledger line {GONE}" in rk_run(a, "list")  # the others were told
 
 
@@ -14008,7 +14109,7 @@ def test_missing_lines_that_are_no_loss() -> None:
         try:
             for k in range(5):
                 log_task(a, f"t{k}")
-            put_file(a / L.LEDGER_REL, ledger_bytes(a).splitlines(True)[0])
+            put_file(a / MODEL.LEDGER_REL, ledger_bytes(a).splitlines(True)[0])
             assert f"3 ledger lines {GONE}" in rk_run(a, "list")
         finally:
             STORE.WROTE_MAX = real
@@ -14077,7 +14178,7 @@ def cloud_run(seed: int, root: Path) -> None:
     cloud: Cloud = Cloud(rng, a, b)
     ahead: dict[Path, int] = {a: 0, b: rng.randint(-60, 60)}
     now: list[Any] = [datetime.fromisoformat("2026-12-22T10:00:00+01:00"), a]
-    real: Callable[..., dict[str, object]] = L.make_event
+    real: Callable[..., dict[str, object]] = MODEL.make_event
 
     def dated(*args: Any) -> dict[str, object]:
         now[0] += timedelta(seconds=rng.choice((0, 1, 60, 600)))
@@ -14093,7 +14194,7 @@ def cloud_run(seed: int, root: Path) -> None:
             repo: Path = rng.choice((a, b))
             now[1] = repo
             what: str = rng.choice(("task", "decision", "set", "list", "sync", "sync"))
-            tasks: list[str] = sorted(x for x in L.load(repo) if x[0] == "T")
+            tasks: list[str] = sorted(x for x in STORE.load(repo) if x[0] == "T")
             if what == "sync":
                 cloud.sync(repo)
                 continue
@@ -14126,7 +14227,7 @@ def cloud_run(seed: int, root: Path) -> None:
     assert len(lines) == len(set(lines)), "a line twice"
     assert set(lines) == written, "a line lost"
     assert view(a) == view(b)
-    state: dict[str, Entry] = L.load(a)
+    state: dict[str, Entry] = STORE.load(a)
     assert sorted(e.title for e in state.values()) == sorted(titles), view(a)
     assert GONE not in said and LEFT not in said, said
     assert "HARD" not in rk_run(a, "doctor") + rk_run(b, "doctor")
@@ -14159,7 +14260,7 @@ def test_teardown_sees_untracked_files_git_hides() -> None:
             assert "worktree not clean: 1 uncommitted path" in out, (argv, out)
             assert (wt / "results.csv").is_file(), argv
         with env(**GIT_ENV):  # a file that came after the look at the worktree
-            res: Any = L._git_teardown(repo, ["worktree", "remove", str(wt)])
+            res: Any = GIT._git_teardown(repo, ["worktree", "remove", str(wt)])
         assert res.returncode != 0 and (wt / "results.csv").is_file(), res
         (repo / "new.md").write_text("x\n")
         err: str = raw_err(
@@ -14173,13 +14274,13 @@ def test_teardown_sees_untracked_files_git_hides() -> None:
 def replaced_at_lock(repo: Path, times: int) -> Iterator[None]:
     """The first `times` that rk has opened the ledger and waits for its lock, git or a
     sync service puts a new file in its place."""
-    real: Callable[[Any], None] = L._lock
+    real: Callable[[Any], None] = STORE._lock
     left: list[int] = [times]
 
     def lock(fh: Any) -> None:
         if left[0]:
             left[0] -= 1
-            put_file(repo / L.LEDGER_REL, ledger_bytes(repo))
+            put_file(repo / MODEL.LEDGER_REL, ledger_bytes(repo))
         real(fh)
 
     STORE._lock = lock
@@ -14204,10 +14305,12 @@ def test_ledger_replaced_while_rk_waits() -> None:
             before: bytes = ledger_bytes(a)
             undone: list[int] = []
             try:
-                L.append(a, lambda _: [L.make_event("x", "set", "T-1", {"note": "n"})],
-                         lambda: undone.append(1))
+                STORE.append(
+                    a, lambda _: [MODEL.make_event("x", "set", "T-1", {"note": "n"})],
+                    lambda: undone.append(1),
+                )
                 raise AssertionError("written into a file that is gone")
-            except L.LedgerError as e:
+            except MODEL.LedgerError as e:
                 assert "nothing was written" in str(e) and "again" in str(e), e
             assert ledger_bytes(a) == before and undone == [1], undone
             code, out, _ = raw_err(a, "set", "T-1", "--note", "n")
@@ -14218,16 +14321,16 @@ def test_ledger_replaced_while_rk_waits() -> None:
 
         def slow(_: dict[str, Entry]) -> list[dict[str, object]]:
             ran.append(1)
-            put_file(a / L.LEDGER_REL, other[len(ran) - 1])
-            return [L.make_event("x", "set", "T-1", {"note": "slow"})]
+            put_file(a / MODEL.LEDGER_REL, other[len(ran) - 1])
+            return [MODEL.make_event("x", "set", "T-1", {"note": "slow"})]
 
         # replaced later, while the command works out its lines: it does so once
-        L.append(a, slow, lambda: undone.append(2))
-        assert L.load(a)["T-1"].note == "slow" and (ran, undone) == ([1], [1])
+        STORE.append(a, slow, lambda: undone.append(2))
+        assert STORE.load(a)["T-1"].note == "slow" and (ran, undone) == ([1], [1])
         try:  # the new file does not have the entry
-            L.append(a, slow, lambda: undone.append(3))
+            STORE.append(a, slow, lambda: undone.append(3))
             raise AssertionError("a line about an entry that is not there")
-        except L.LedgerError as e:
+        except MODEL.LedgerError as e:
             assert "nothing was written" in str(e), e
         assert ledger_bytes(a) == other[1] and undone == [1, 3], undone
         log_task(b, "B's")
@@ -14236,10 +14339,10 @@ def test_ledger_replaced_while_rk_waits() -> None:
             assert JOINED in rk_run(a, "list")
         assert "B's" in view(a)
         row: str = ev_line("T-9", "one")
-        put_file(a / L.LEDGER_REL, (row + row.replace("one", "two")).encode())
+        put_file(a / MODEL.LEDGER_REL, (row + row.replace("one", "two")).encode())
         with replaced_at_lock(a, 1):
-            assert len(L.repair_double(a, "lead")) == 1
-        assert sorted(L.load(a)) == ["T-10", "T-9"]
+            assert len(STORE.repair_double(a, "lead")) == 1
+        assert sorted(STORE.load(a)) == ["T-10", "T-9"]
 
 
 ODD: str = "bad \udcff title"  # what Python makes of a byte that is not UTF-8
@@ -14264,7 +14367,7 @@ def test_text_that_is_not_utf8_is_refused() -> None:
         code, out, _ = raw_err(repo, "show", ODD)  # the error itself can be printed
         assert code == 1 and "bad ? title" in out, out
         lrun(repo, "add", "task", "whole \U0001f600", "--note", "n")
-        assert L.load(repo)["T-1"].title == "whole \U0001f600"
+        assert STORE.load(repo)["T-1"].title == "whole \U0001f600"
 
 
 def test_ledger_with_text_that_is_not_utf8_works() -> None:
@@ -14272,7 +14375,7 @@ def test_ledger_with_text_that_is_not_utf8_works() -> None:
     and the way out, and the way out works."""
     with tempfile.TemporaryDirectory() as d:
         repo: Path = new_repo(Path(d))
-        put_file(repo / L.LEDGER_REL, ev_line("T-1", ODD).encode())
+        put_file(repo / MODEL.LEDGER_REL, ev_line("T-1", ODD).encode())
         for argv in (
             ("add", "task", "good \U0001f600", "--note", "n", "--desc", "d", "--link",
              "T-1"),
@@ -14288,13 +14391,15 @@ def test_ledger_with_text_that_is_not_utf8_works() -> None:
             if argv[0] in ("list", "find", "show"):
                 assert b"bad ? title" in r.stdout, (argv, r)
         assert len(jl(repo)) == 3, "a line twice"
-        assert "good \U0001f600" in (repo / L.STATUS_REL).read_text(encoding="utf-8")
+        assert "good \U0001f600" in (
+            repo / STATUS.STATUS_REL
+        ).read_text(encoding="utf-8")
         code, out = doctor(repo)
-        assert code == 0 and group(out, L.G_ON) == [], out
-        assert group(out, L.G_HALF) == ["T-1 title: rk set T-1 --title TEXT"], out
+        assert code == 0 and group(out, CHECKS.G_ON) == [], out
+        assert group(out, CHECKS.G_HALF) == ["T-1 title: rk set T-1 --title TEXT"], out
         assert lrun(repo, "set", "T-1", "--title", "good title")[0] == 0
         out = doctor(repo)[1]
-        assert group(out, L.G_HALF) == [], out
+        assert group(out, CHECKS.G_HALF) == [], out
 
 
 def test_fault_after_the_ledger_write_is_a_warning() -> None:
@@ -14321,7 +14426,7 @@ def test_fault_after_the_ledger_write_is_a_warning() -> None:
             os.fsync = real
         assert code == 0 and out.startswith("logged T-2"), out
         assert "in the ledger" in err and err.count("\n") == 1, err
-        assert len(jl(repo)) == 2 and "T-2" in (repo / L.STATUS_REL).read_text()
+        assert len(jl(repo)) == 2 and "T-2" in (repo / STATUS.STATUS_REL).read_text()
 
 
 def test_file_errors_are_one_line() -> None:
@@ -14342,9 +14447,11 @@ def test_file_errors_are_one_line() -> None:
         finally:
             os.write = real
         assert code == 1 and out.count("\n") == 1 and jl(repo) == [], out
-        assert out.startswith(f"error: {L.LEDGER_REL}: No space left on device"), out
+        assert out.startswith(
+            f"error: {MODEL.LEDGER_REL}: No space left on device"
+        ), out
         assert "nothing was written" in out and "again" in out, out
-        config: Callable[..., Any] = L.load
+        config: Callable[..., Any] = STORE.load
 
         def unreadable(_: Path) -> dict[str, Entry]:
             raise PermissionError(errno.EACCES, "Permission denied", "/x/a file")
@@ -14378,10 +14485,10 @@ def test_line_ends_of_a_windows_checkout() -> None:
             assert code == 0 and "HARD" not in out, out
             log_task(here, "three")
             raw: bytes = ledger_bytes(here)
-            assert L._head_lines(here, raw) == (2, None), text
-            put_file(here / L.LEDGER_REL, raw.replace(b"two", b"2"))
-            assert group(doctor(here)[1], L.G_HEAD)[0].startswith(
-                f"{L.LEDGER_REL}:2 differs"
+            assert CHECKS._head_lines(here, raw) == (2, None), text
+            put_file(here / MODEL.LEDGER_REL, raw.replace(b"two", b"2"))
+            assert group(doctor(here)[1], CHECKS.G_HEAD)[0].startswith(
+                f"{MODEL.LEDGER_REL}:2 differs"
             ), text
 
 
@@ -14392,7 +14499,7 @@ def test_sync_in_a_checkout_with_windows_line_ends() -> None:
 
     def status(repo: Path) -> bytes:
         with env(**GIT_ENV):
-            res: Any = L._git(repo, ["status", "--porcelain"])
+            res: Any = GIT._git(repo, ["status", "--porcelain"])
         assert res.returncode == 0, res
         return res.stdout
 
@@ -14414,14 +14521,14 @@ def test_sync_in_a_checkout_with_windows_line_ends() -> None:
         assert b"\r\n" in ledger_bytes(b)
         rc, out = rk._inproc(["sync", str(b), "--write"], True)
         assert rc == 0 and "wrote .gitattributes" in out, out
-        os.utime(b / L.LEDGER_REL, (1, 1))  # git must look into the file again
-        assert L.LEDGER_REL.encode() not in status(b), status(b)
+        os.utime(b / MODEL.LEDGER_REL, (1, 1))  # git must look into the file again
+        assert MODEL.LEDGER_REL.encode() not in status(b), status(b)
         commit_all(b)
         assert status(b) == b"", status(b)
         log_task(b, "two")
         commit_all(b)
         with env(**GIT_ENV):
-            head: Any = L._git(b, ["show", f"HEAD:{L.LEDGER_REL}"])
+            head: Any = GIT._git(b, ["show", f"HEAD:{MODEL.LEDGER_REL}"])
         assert head.returncode == 0 and b"\r" not in head.stdout, head
         log_task(a, "three")
         commit_all(a)
@@ -14461,9 +14568,9 @@ def test_wait_for_the_lock_speaks_and_ends() -> None:
 
     def add(said: list[str]) -> None:
         try:
-            L.append(repo, lambda _: [json.loads(ev_line("T-1", "a"))])
+            STORE.append(repo, lambda _: [json.loads(ev_line("T-1", "a"))])
             said.append("written")
-        except L.LedgerError as e:
+        except MODEL.LedgerError as e:
             said.append(str(e))
 
     old: tuple[float, float] = (
@@ -14479,8 +14586,8 @@ def test_wait_for_the_lock_speaks_and_ends() -> None:
                 waiter: threading.Thread = threading.Thread(
                     target=add, args=(said,), daemon=True
                 )
-                with (repo / L.LEDGER_REL).open("ab+") as fh:
-                    L._lock(fh)
+                with (repo / MODEL.LEDGER_REL).open("ab+") as fh:
+                    STORE._lock(fh)
                     with contextlib.redirect_stderr(err):
                         waiter.start()
                         end: float = time.monotonic() + 60  # an rk that hangs is mute
@@ -14492,7 +14599,7 @@ def test_wait_for_the_lock_speaks_and_ends() -> None:
                             STORE.LOCK_MAX_S = min(STORE.LOCK_MAX_S, 0.2)
                             waiter.join(60)
                         hung: bool = waiter.is_alive()
-                        L._unlock(fh)
+                        STORE._unlock(fh)
                         waiter.join(60)
                 assert wrote or not hung, "rk waits for ever"
                 assert err.getvalue().count("\n") == (hook is None), err.getvalue()
@@ -14555,7 +14662,7 @@ def git_works(repo: Path, new: bytes, held: bool, early: bool) -> Iterator[None]
         folder = Path(folder.read_text(encoding="utf-8").partition(": ")[2].strip())
     lock: Path = folder / "index.lock"
     sleep: Callable[[float], None] = time.sleep
-    write: Callable[..., None] = L._write_whole
+    write: Callable[..., None] = STORE._write_whole
     left: list[int] = []  # one for each wait until git replaces the file
 
     def begin() -> None:
@@ -14566,7 +14673,7 @@ def git_works(repo: Path, new: bytes, held: bool, early: bool) -> Iterator[None]
 
     def end() -> None:
         left.clear()
-        put_file(repo / L.LEDGER_REL, new)
+        put_file(repo / MODEL.LEDGER_REL, new)
         lock.unlink(missing_ok=True)
 
     def waiting(seconds: float) -> None:
@@ -14612,7 +14719,7 @@ def test_entry_logged_while_git_replaces_the_ledger() -> None:
                 for early in (False, True):
                     case: tuple[str, bool, bool] = (repo.name, held, early)
                     k += 1
-                    put_file(repo / L.LEDGER_REL, start)
+                    put_file(repo / MODEL.LEDGER_REL, start)
                     with git_works(repo, new, held, early):
                         out: str = rk_run(repo, "add", "task", f"mine {k}", *more)
                     seen: dict[str, tuple[object, ...]] = view(repo)
@@ -14635,7 +14742,7 @@ def test_line_never_changes_another_entry() -> None:
         mine, theirs = ledger_bytes(a), ledger_bytes(b)
         log_task(a, "third")  # T-2 beside my T-1
         third: bytes = ledger_bytes(a)
-        put_file(a / L.LEDGER_REL, theirs + mine.splitlines(keepends=True)[-1])
+        put_file(a / MODEL.LEDGER_REL, theirs + mine.splitlines(keepends=True)[-1])
         rk_run(a, "list")  # two entries were T-1: mine is T-2 now
         moved: bytes = ledger_bytes(a)
         assert view(a)["mine"][0] == "T-2", view(a)
@@ -14644,7 +14751,7 @@ def test_line_never_changes_another_entry() -> None:
                 "close", eid, "--note", "ok", "--checked", "c", "--desc", "d"
             )
             for held in (True, False):  # replaced after the write
-                put_file(a / L.LEDGER_REL, here)
+                put_file(a / MODEL.LEDGER_REL, here)
                 with git_works(a, there, held, early=False):
                     _, _, err = raw_err(a, *close)
                 assert ledger_bytes(a) == there, (eid, held, view(a))
@@ -14654,15 +14761,17 @@ def test_line_never_changes_another_entry() -> None:
                 continue
 
             def switched(_: dict[str, Entry]) -> list[dict[str, object]]:
-                put_file(a / L.LEDGER_REL, there)
-                return [L.make_event("x", "set", eid, {"status": "done", "note": "ok"})]
+                put_file(a / MODEL.LEDGER_REL, there)
+                return [MODEL.make_event(
+                    "x", "set", eid, {"status": "done", "note": "ok"}
+                )]
 
-            put_file(a / L.LEDGER_REL, here)
+            put_file(a / MODEL.LEDGER_REL, here)
             undone: list[int] = []
             try:  # replaced before it
-                L.append(a, switched, lambda: undone.append(1))
+                STORE.append(a, switched, lambda: undone.append(1))
                 raise AssertionError(f"another entry was changed: {view(a)}")
-            except L.LedgerError as e:
+            except MODEL.LedgerError as e:
                 assert "nothing was written" in str(e), e
             assert ledger_bytes(a) == there and undone == [1], (eid, undone)
 
@@ -14704,10 +14813,10 @@ def test_wait_for_git_has_an_end() -> None:
                 with env(**{name: "x"}):
                     code, out, err = raw_err(repo, *add)
                 assert (code, err, waits) == (0, "", []), (name, out, err, waits)
-            ev: dict[str, object] = L.make_event("x", "set", "T-1", {"note": "n"})
+            ev: dict[str, object] = MODEL.make_event("x", "set", "T-1", {"note": "n"})
             with git_spy() as calls:
-                L.append(repo, lambda _: [ev])
-            assert calls == [] and L.load(repo)["T-1"].note == "n", calls
+                STORE.append(repo, lambda _: [ev])
+            assert calls == [] and STORE.load(repo)["T-1"].note == "n", calls
             (repo / "pm/config.json").write_text('{"pm": "local"}', encoding="utf-8")
             waits.clear()
             assert raw_err(repo, *add)[2] == "" and not waits, waits
@@ -14722,7 +14831,7 @@ def test_read_while_git_writes_the_ledger() -> None:
     with tempfile.TemporaryDirectory() as d:
         repo, _ = two_computers(Path(d))
         log_task(repo, "one")
-        path: Path = repo / L.LEDGER_REL
+        path: Path = repo / MODEL.LEDGER_REL
         lock: Path = repo / ".git/index.lock"
         whole: bytes = ledger_bytes(repo)
         sleep: Callable[[float], None] = time.sleep
@@ -14798,7 +14907,7 @@ def test_doctor_path_behind_a_link_keeps_the_ignore_check() -> None:
         for p in made:
             p.unlink()
         out: str = doctor(repo)[1]
-        assert group(out, L.G_IGNORED_GONE) == ["T-1 build/gone.md"], out
+        assert group(out, CHECKS.G_IGNORED_GONE) == ["T-1 build/gone.md"], out
 
 
 def test_files_git_refuses_to_judge_do_not_hide_the_others() -> None:
@@ -14854,7 +14963,7 @@ def test_commit_files_with_a_git_before_2_31() -> None:
             code, out, err = raw_err(
                 repo, "set", "T-1", "--commit", head_of(repo), "--desc", "x"
             )
-        files: list[dict[str, object]] = L.load(repo)["T-1"].files
+        files: list[dict[str, object]] = STORE.load(repo)["T-1"].files
         assert {str(x["path"]) for x in files} == {*TRACED, "new.txt"}, (out, err)
         with git_spy(fail="show --name-status"):  # git fails: its reason is passed on
             code, out, err = raw_err(repo, "set", "T-1", "--commit", head_of(repo))
@@ -14894,7 +15003,7 @@ def test_line_end_behind_a_name_label_or_hash_is_refused() -> None:
         ):
             code, out = lrun(repo, *argv)
             assert code == 1, (argv, out)
-        assert list(L.load(repo)) == ["T-1"]
+        assert list(STORE.load(repo)) == ["T-1"]
 
 
 def test_close_warning_reads_a_ref_as_a_path_not_a_pattern() -> None:
@@ -14920,7 +15029,7 @@ def test_import_reads_a_file_with_a_bom() -> None:
 
 def test_updated_does_not_go_back_across_time_zones() -> None:
     def line(ev: str, ts: str, **f: object) -> str:
-        got: dict[str, object] = L.make_event("lead", ev, "T-1", f)
+        got: dict[str, object] = MODEL.make_event("lead", ev, "T-1", f)
         return json.dumps({**got, "ts": ts}) + "\n"
 
     add: str = line(
@@ -14930,15 +15039,15 @@ def test_updated_does_not_go_back_across_time_zones() -> None:
     with tempfile.TemporaryDirectory() as d:
         repo: Path = new_repo(Path(d))
         # 09:30 UTC, from a clock that is behind: older than the add (11:00 UTC)
-        (repo / L.LEDGER_REL).write_text(
+        (repo / MODEL.LEDGER_REL).write_text(
             add + line("set", "2026-01-05T11:30:00+02:00", note="a")
         )
-        assert L.load(repo)["T-1"].updated == "2026-01-05T12:00:00+01:00"
+        assert STORE.load(repo)["T-1"].updated == "2026-01-05T12:00:00+01:00"
         # 11:30 UTC: later, though its text sorts first
-        (repo / L.LEDGER_REL).write_text(
+        (repo / MODEL.LEDGER_REL).write_text(
             add + line("set", "2026-01-05T11:30:00+00:00", note="b")
         )
-        assert L.load(repo)["T-1"].updated == "2026-01-05T11:30:00+00:00"
+        assert STORE.load(repo)["T-1"].updated == "2026-01-05T11:30:00+00:00"
 
 
 def main() -> int:

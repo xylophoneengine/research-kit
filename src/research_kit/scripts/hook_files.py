@@ -144,11 +144,11 @@ def guard_delete(data: dict[str, object] | None) -> int:
 
 
 def _sandbox_off(repo: str) -> bool:
-    """D-692: the user switched rk's sandbox off (ledger.sandbox_off): a teammate's
+    """D-692: the user switched rk's sandbox off (rules.sandbox_off): a teammate's
     line goes to the agent tool's own permission check."""
-    from research_kit.scripts import ledger
+    from research_kit.scripts import ledger_rules as rules
 
-    return ledger.sandbox_off(Path(repo))
+    return rules.sandbox_off(Path(repo))
 
 
 def _waste_ask(cmd: str) -> str:

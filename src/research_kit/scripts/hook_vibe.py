@@ -176,8 +176,8 @@ def _vibe_compacted(data: dict[str, object], start: bool = False) -> bool:
 
 def _vibe_record(data: dict[str, object], lead: str) -> bool:
     """K1: <cache>/research-kit/vibe/<RK_VIBE_PID>.json = {"session": `lead`}, written
-    when it differs: ledger.vibe_session finds it from Vibe's shell, whose parent the
-    same process is (V15). True when the file names `lead` now."""
+    when it differs: ledger_model.vibe_session finds it from Vibe's shell, whose parent
+    the same process is (V15). True when the file names `lead` now."""
     pid: str = os.environ.get("RK_VIBE_PID", "")
     path: Path | None = base._cache_file("vibe", "", pid)
     if not (lead and path and re.fullmatch(r"[1-9][0-9]*", pid)):

@@ -735,18 +735,19 @@ def _brief_commands(text: str) -> list[list[str]]:
 
 def _guard_notes(text: str, repo: Path) -> list[str]:
     """T-604: a note for each command of the brief that the teammate-line guard
-    would refuse, judged by the guard's own function (hook._team_why); three at
+    would refuse, judged by the guard's own function (hook_team._team_why); three at
     most, then their count. A warning only: whatever fails, there is none."""
     hits: dict[str, str] = {}
     try:
         if rules.sandbox_off(repo):
             return []
-        from research_kit.scripts import hook
+        from research_kit.scripts import hook_shell
+        from research_kit.scripts import hook_team as team
 
         for block in _brief_commands(text):
             for line in block:
                 words: list[str] = line.split()
-                while words and hook.ASSIGN.match(words[0]):
+                while words and hook_shell.ASSIGN.match(words[0]):
                     del words[0]
                 # prose, output, comments: no program (or cd) comes first
                 if (
@@ -757,11 +758,11 @@ def _guard_notes(text: str, repo: Path) -> list[str]:
                     if "<<" in line or line.endswith("\\"):
                         break  # what follows belongs to this line
                     continue
-                part: str = hook._team_why(line, str(repo), str(repo))
+                part: str = team._team_why(line, str(repo), str(repo))
                 if part == "a part the guard cannot read":
                     break  # an open quote or heredoc: what follows may be inside it
                 if part:
-                    hits[hook._team_cut(line.split())] = part
+                    hits[team._team_cut(line.split())] = part
                 if line.endswith("\\"):
                     break  # what follows belongs to this line
     except Exception:  # a warning never makes the brief check fail

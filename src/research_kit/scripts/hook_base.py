@@ -22,7 +22,7 @@ from pathlib import Path, PureWindowsPath
 # (their sys.platform is "msys" / "cygwin" and os.name is "posix").
 WINDOWS: bool = sys.platform.startswith(("win", "cygwin", "msys")) or os.name == "nt"
 # the session id lookup order: this module may not import ledger (D-288), so it keeps
-# its own copy of ledger.SID_CHAIN; test_ledger compares the two
+# its own copy of ledger_model.SID_CHAIN; test_ledger compares the two
 SID_CHAIN: tuple[str, ...] = (
     "RK_SESSION_ID", "OPENCODE_SESSION_ID", "CODEX_THREAD_ID", "CLAUDE_CODE_SESSION_ID"
 )
@@ -392,7 +392,7 @@ def _worktree_ledger(root: str) -> bool:
 
 def _ledger_main(root: str) -> str:
     """The main checkout of linked worktree `root` when it holds pm/ledger.jsonl, the
-    ledger rk uses then (ledger.find_repo), also over a pm/ of the worktree's own;
+    ledger rk uses then (ledger_model.find_repo), also over a pm/ of the worktree's own;
     else ''."""
     try:
         text: str = (Path(root) / ".git").read_text(encoding="utf-8", errors="replace")
@@ -617,7 +617,8 @@ def _hook_input() -> dict[str, object]:
 
 
 def _env_sid() -> str:
-    """The first non-blank variable of SID_CHAIN, else '' (ledger.session_id's copy)."""
+    """The first non-blank variable of SID_CHAIN, else '' (a copy of
+    ledger_model.session_id)."""
     for var in SID_CHAIN:
         sid: str = os.environ.get(var, "").strip()
         if sid:
@@ -626,7 +627,7 @@ def _env_sid() -> str:
 
 
 def _sid_token(sid: str) -> str:
-    """ledger.sid_token's copy (D-288, D-497; test_ledger compares the two): an
+    """ledger_model.sid_token's copy (D-288, D-497; test_ledger compares the two): an
     opencode id's last 8 characters (its random tail), any other id's first 8."""
     return sid[-8:] if re.fullmatch(r"ses_[0-9A-Za-z]{8,}", sid) else sid[:8]
 

@@ -69,6 +69,11 @@ def load(name: str, file: str) -> ModuleType:
 
 
 hook_mod: ModuleType = load("hook_t", "hook.py")
+delete: ModuleType = importlib.import_module("research_kit.scripts.hook_delete")
+files: ModuleType = importlib.import_module("research_kit.scripts.hook_files")
+hook_base: ModuleType = importlib.import_module("research_kit.scripts.hook_base")
+hook_session: ModuleType = importlib.import_module("research_kit.scripts.hook_session")
+team: ModuleType = importlib.import_module("research_kit.scripts.hook_team")
 stand: ModuleType = load("test_stand_in", "test_stand_in.py")
 BASH: str = stand.BASH
 
@@ -157,7 +162,7 @@ def last_event(r: Path) -> dict[str, Any]:
 
 
 def compact_dir(r: Path) -> Path:
-    return hook_mod._compact_dir(str(r))
+    return hook_session._compact_dir(str(r))
 
 
 def rec(name: str, cwd: Path) -> dict[str, Any]:
@@ -247,7 +252,7 @@ def test_replay_recorded_inputs() -> None:
 
 
 def test_codex_variants() -> None:  # shapes of the recorded inputs, other values
-    assert hook_mod.CODEX_ASK == (
+    assert hook_base.CODEX_ASK == (
         "Codex cannot ask: the user runs this line in their own terminal."
     )
     r: Path = ledger_repo()
@@ -263,16 +268,16 @@ def test_codex_variants() -> None:  # shapes of the recorded inputs, other value
     )
     assert reason(out).startswith("pm/ledger.jsonl and pm/STATUS.md are written only")
     out = hook("pre-tool", bash(r, ASK_CMD))
-    assert decision(out) == "deny" and reason(out).endswith(hook_mod.CODEX_ASK), out
+    assert decision(out) == "deny" and reason(out).endswith(hook_base.CODEX_ASK), out
     assert decision(hook("pre-tool", bash(r, ASK_CMD), harness="claude-code")) == "ask"
     out = hook("pre-tool", bash(r, "touch notes.txt", agent_id="a1"))
-    assert reason(out) == hook_mod._team_text(
+    assert reason(out) == team._team_text(
         "`touch notes.txt` (a write outside the temp folder)"
     ), out
     # scope: each is denied without its skip (T-999: not the form; t_999: no task)
     assert hook("pre-tool", spawn(NOLEDGER, "T-999")) == ""
     assert hook("pre-tool", spawn(r, "t_999_jr1", agent_id="a1")) == ""
-    helper: str = shlex.quote(hook_mod.shipped("waste.sh"))
+    helper: str = shlex.quote(hook_base.shipped("waste.sh"))
     waste: str = f'bash {helper} lead "old" notes.txt'
     assert hook("pre-tool", bash(r, waste)) == ""
     why: str = reason(hook("pre-tool", rec("bash-rm", r)))
@@ -409,7 +414,7 @@ def test_guard_looks_each_program_up_once() -> None:
     shutil.which = which
     try:
         line: str = "cat > n.md <<'EOF'\nrm f\nEOF\n" + "date; rk list; " * 50
-        assert hook_mod.verdict(line, cwd=str(TMP)) == ("", "")
+        assert delete.verdict(line, cwd=str(TMP)) == ("", "")
     finally:
         shutil.which = real
     assert sorted(asked) == ["cat", "date", "rk"], asked
@@ -424,7 +429,7 @@ def test_spawn_names_outside_the_form_are_denied_with_the_form() -> None:  # RF 
     assert hook("pre-tool", spawn(r, "t_1")) == ""
     # rk's refusal speaks of TASK: lines: on Codex the form comes first
     why: str = reason(hook("pre-tool", spawn(r, "t_999_jr1")))
-    assert why.startswith(hook_mod.SPAWN_FORM) and "T-999 unknown" in why, why
+    assert why.startswith(files.SPAWN_FORM) and "T-999 unknown" in why, why
 
 
 def test_start_and_compaction_under_codex() -> None:
@@ -589,7 +594,7 @@ def changed_repo() -> Path:
 def test_git_rule_refused_under_codex() -> None:  # DB-260, K3
     r: Path = changed_repo()
     why: str = ("overwrites the uncommitted changes in a.txt for good; keeps the "
-                "commits. " + hook_mod.CODEX_ASK)
+                "commits. " + hook_base.CODEX_ASK)
     out: str = hook("pre-tool", bash(r, "git checkout -- a.txt"))
     assert (decision(out), reason(out)) == ("deny", why), out
     for wd in (str(r), "../" + r.name):  # tool_input.workdir is the line's folder
@@ -618,7 +623,7 @@ def test_launcher_without_rk_refuses_a_patch() -> None:  # D-537
         if want == "deny":
             # D-555: the install line, then the way to turn the plugin off, then rk's tail
             why: str = reason(p.stdout)
-            head, _, tail = hook_mod.INSTALL.partition(" Until then")
+            head, _, tail = hook_base.INSTALL.partition(" Until then")
             assert head in why and why.endswith(" Until then" + tail), p.stdout
             assert 'turn research-kit off: run "codex plugin remove research-kit@research-kit"' in why
 

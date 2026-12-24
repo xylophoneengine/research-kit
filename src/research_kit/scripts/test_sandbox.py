@@ -53,7 +53,9 @@ def load(name: str, file: str) -> ModuleType:
 
 
 sb: ModuleType = load("sandbox_t", "sandbox.py")
-hook_mod: ModuleType = load("hook_t", "hook.py")
+load("hook_t", "hook.py")  # it makes the package research_kit known
+delete: ModuleType = importlib.import_module("research_kit.scripts.hook_delete")
+team: ModuleType = importlib.import_module("research_kit.scripts.hook_team")
 
 
 def git(args: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
@@ -849,9 +851,9 @@ def test_guard_passes_one_rk_run_line_only() -> None:
         "PYTHONPATH=src rk run -- python3 -m pytest",  # crit1 M3
     ]
     for cmd in passes:
-        assert hook_mod._team_deny(cmd, repo, repo) is False, cmd
+        assert team._team_deny(cmd, repo, repo) is False, cmd
     for cmd in refused:
-        assert hook_mod._team_deny(cmd, repo, repo) is True, cmd
+        assert team._team_deny(cmd, repo, repo) is True, cmd
 
 
 def test_guard_passes_one_rk_run_dash_c_line() -> None:
@@ -885,16 +887,16 @@ def test_guard_passes_one_rk_run_dash_c_line() -> None:
         "cd /nowhere/wt; rk run -- python3 a.py",
     ]
     for cmd in passes:
-        assert hook_mod._team_deny(cmd, repo, repo) is False, cmd
+        assert team._team_deny(cmd, repo, repo) is False, cmd
     for cmd in refused:
-        assert hook_mod._team_deny(cmd, repo, repo) is True, cmd
-    why: str = hook_mod._team_why("rk run -C $WT -- python3 a.py", repo, repo)
+        assert team._team_deny(cmd, repo, repo) is True, cmd
+    why: str = team._team_why("rk run -C $WT -- python3 a.py", repo, repo)
     assert "`$WT`" in why, why
     # D-573: the refusal names rk run for any line, reads included, both forms
     # crit5 B1: "your" task worktree, never another agent's; m2: temp-only outside one
     for says in ("reads included", "rk run -- sh -c '<line>' outside a task worktree",
                  "temp folders", "rk run -C <your task worktree> -- sh -c '<line>'"):
-        assert says in hook_mod.TEAM_DENY, (says, hook_mod.TEAM_DENY)
+        assert says in team.TEAM_DENY, (says, team.TEAM_DENY)
 
 
 def test_a_temp_folder_macos_does_not_name_is_a_refusal() -> None:
@@ -1098,7 +1100,7 @@ def test_switched_off_every_other_rule_holds() -> None:
     (main / "pm" / "ledger.jsonl").write_text("\n")  # a commit of the ledger alone
     assert git(["add", "pm/ledger.jsonl"], main).returncode == 0
     one = guard(main, "Bash", {"command": "git commit -m x"})
-    assert one == f"deny: {hook_mod.COMMIT_DENY}", one
+    assert one == f"deny: {delete.COMMIT_DENY}", one
 
 
 def test_a_teammate_never_writes_the_config() -> None:

@@ -19,7 +19,9 @@ import threading
 from collections.abc import Callable
 from pathlib import Path
 
-from research_kit.scripts import ledger
+from research_kit.scripts import ledger_mend as mend
+from research_kit.scripts import ledger_model as model
+from research_kit.scripts import ledger_rules as rules
 
 COMMANDS: tuple[str, ...] = ("session-start", "pointers")  # rk.py dispatches them
 CEILING: int = 9500  # characters of one hook's output (Claude Code cuts at 10,000)
@@ -167,7 +169,7 @@ def _prefix_types(repo: Path) -> dict[str, str]:
     """{id prefix: type} of the repo (rk's own table, pm/kinds included); {} when it
     cannot be read."""
     try:
-        types: dict[str, str] = ledger.known_types(repo)
+        types: dict[str, str] = model.known_types(repo)
     except Exception:  # noqa: BLE001 - the header then keeps rk's own counts
         return {}
     return {p: t for t, p in types.items()}
@@ -294,10 +296,10 @@ def start_block(
 def _moved(repo: Path, budget: int) -> tuple[str, Callable[[], None]]:
     """(the lines on entries whose number changed that this computer's user was not
     told yet, as many as fit in `budget` characters; the call that counts them told)."""
-    said: dict[str, str] = ledger.untold(repo)
+    said: dict[str, str] = mend.untold(repo)
     text: str = _fit("\n".join(said), budget)
     keys: list[str] = [said[x] for x in text.split("\n")] if text else []
-    return text and text + "\n", lambda: ledger.told(repo, keys)
+    return text and text + "\n", lambda: mend.told(repo, keys)
 
 
 # ---- the commands ---------------------------------------------------------------
@@ -323,9 +325,9 @@ def _rules_line(repo: Path) -> str:
         top: Path = next(
             d for d in (here, *here.parents) if os.path.lexists(d / ".git")
         )
-        main: Path = ledger._main_checkout(top)
+        main: Path = model._main_checkout(top)
         if (main == top or main != repo.resolve()
-                or ledger.read_config(main)["pm"] != "local"):
+                or rules.read_config(main)["pm"] != "local"):
             return ""
         files: list[Path] = [
             main / "AGENTS.md", *sorted((main / "pm" / "kinds").glob("*.md"))
@@ -340,7 +342,7 @@ def _rules_line(repo: Path) -> str:
 
 
 def _sid() -> str:
-    return str(ledger.session_id())  # the one lookup
+    return str(model.session_id())  # the one lookup
 
 
 def _repo(given: str | None) -> Path | None:
@@ -350,7 +352,7 @@ def _repo(given: str | None) -> Path | None:
         repo: Path = Path(given)
     else:
         try:
-            repo = ledger.find_repo(Path.cwd())
+            repo = model.find_repo(Path.cwd())
         except Exception:  # noqa: BLE001 - no ledger: nothing to say
             return None
     return repo if (repo / "pm" / "ledger.jsonl").is_file() else None

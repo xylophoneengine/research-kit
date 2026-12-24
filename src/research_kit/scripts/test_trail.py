@@ -33,10 +33,13 @@ assert _spec is not None and _spec.loader is not None
 rk: ModuleType = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(rk)
 stand: ModuleType = importlib.import_module("research_kit.scripts.test_stand_in")
+ledger_git: ModuleType = importlib.import_module("research_kit.scripts.ledger_git")
+ledger_store: ModuleType = importlib.import_module("research_kit.scripts.ledger_store")
+model: ModuleType = importlib.import_module("research_kit.scripts.ledger_model")
 if stand.WINDOWS:  # sh, awk and sed are Git's own there
     os.environ["PATH"] = stand.bare_path() + os.pathsep + os.environ["PATH"]
 
-for _var in rk.ledger.GIT_LOCAL_ENV:  # the suite may run inside a git hook
+for _var in ledger_git.GIT_LOCAL_ENV:  # the suite may run inside a git hook
     os.environ.pop(_var, None)
 # no config of this computer (a global core.hooksPath), here and in trail.py's calls
 os.environ["GIT_CONFIG_GLOBAL"] = os.devnull
@@ -949,12 +952,12 @@ def put(repo: Path, name: str, text: str) -> None:
 
 
 def entry(repo: Path, eid: str) -> Any:
-    return rk.ledger.load(repo)[eid]
+    return ledger_store.load(repo)[eid]
 
 
 def judged(repo: Path, older: bool = False) -> dict[str, tuple[list[str], str, str]]:
     """Subject -> (tasks, source, why) of the commits rk trail judges."""
-    got: list[Any] = trail().commits(repo, rk.ledger.load(repo), older)
+    got: list[Any] = trail().commits(repo, ledger_store.load(repo), older)
     assert len({c.subject for c in got}) == len(got), got
     return {c.subject: (c.tasks, c.source, c.why) for c in got}
 
@@ -1166,8 +1169,8 @@ def test_tasks_without_a_decision_or_debt() -> None:
     rk_out(repo, "add", "task", "dropped", *TASK)
     rk_out(repo, "drop", "T-4", *TASK)
     rk_out(repo, "add", "task", "imported", *TASK)
-    rk.ledger.append(repo, lambda state: [
-        rk.ledger.make_event("lead", "set", "T-5", {"imported": True})
+    ledger_store.append(repo, lambda state: [
+        model.make_event("lead", "set", "T-5", {"imported": True})
     ])
     want: str = "tasks without a decision or debt\n  T-3 work 3\n" + '"nothing'
     assert want in rk_out(repo, "trail")
@@ -1308,19 +1311,17 @@ def test_settled_then_rebased() -> None:
     none: tuple[list[str], str, str] = ([], "none", "")
     # no gap: nothing more is asked of git than the commits
     calls: list[str] = []
-    # trail.py takes `_git` from the front door, the parts from ledger_git
-    ledger_git: ModuleType = importlib.import_module("research_kit.scripts.ledger_git")
-    real: Callable[..., Any] = rk.ledger._git
+    real: Callable[..., Any] = ledger_git._git
 
     def spy(at: Path, args: list[str], *rest: Any) -> Any:
         calls.append(args[0])
         return real(at, args, *rest)
 
-    rk.ledger._git = ledger_git._git = spy
+    ledger_git._git = spy
     try:
         assert judged(repo) == {"start": none, "a": settled, "b": none}
     finally:
-        rk.ledger._git = ledger_git._git = real
+        ledger_git._git = real
     assert calls.count("log") == 1 and "patch-id" not in calls, calls
     # the same change once more, while the settled commit is there: a gap
     git(repo, "checkout", "-q", "-b", "t/T-2", start)
@@ -1416,7 +1417,7 @@ def two_tasks() -> tuple[dict[str, Any], ...]:
                     stage="", note="", links=[], refs=[])
         for day, title in ((1, "A's"), (2, "B's"))
     )
-    moved: list[str] = [rk.ledger.line_key(b)]
+    moved: list[str] = [model.line_key(b)]
     return a, b, *(
         ledger_line("renumber", day, to=to, lines=moved)
         for day, to in ((5, "T-2"), (6, "T-3"))
@@ -1772,8 +1773,8 @@ def test_commit_with_two_tasks() -> None:
     assert judged(repo) == {"T-1, T-2: x": (["T-1", "T-2", "T-3"], "line", "")}
     # recorded when git's short form had another length: not a second time
     long: str = commit(repo, "T-3: y")[:9]
-    rk.ledger.append(repo, lambda state: [
-        rk.ledger.make_event("lead", "set", "T-3", {"commits": [long]})
+    ledger_store.append(repo, lambda state: [
+        model.make_event("lead", "set", "T-3", {"commits": [long]})
     ])
     rk_out(repo, "close", "T-3", *TASK)
     assert entry(repo, "T-3").commits == [long]
@@ -1875,8 +1876,8 @@ def test_only_what_an_entry_holds_is_known_again() -> None:
         return judged(repo)[subject]
 
     def store(eid: str, commits: list[str]) -> None:
-        rk.ledger.append(repo, lambda state: [
-            rk.ledger.make_event("lead", "set", eid, {"commits": commits})
+        ledger_store.append(repo, lambda state: [
+            model.make_event("lead", "set", eid, {"commits": commits})
         ])
 
     put(repo, "a.txt", "1\n")
@@ -2228,7 +2229,7 @@ def counts(repo: Path, eid: str) -> list[tuple[str, str, int, int, str]]:
 
 def store(repo: Path, eid: str, **f: object) -> None:
     """A line as an older kit wrote it."""
-    rk.ledger.append(repo, lambda state: [rk.ledger.make_event("lead", "set", eid, f)])
+    ledger_store.append(repo, lambda state: [model.make_event("lead", "set", eid, f)])
 
 
 def test_commit_drop() -> None:

@@ -424,15 +424,19 @@ def _install_hook(repo_dir: Path) -> None:
 
 # Not for a hook: it runs on every Bash and Edit, most of them need no ledger, and
 # ledger.py with its parts takes longest to load. `main` hands a hook to hook.py
-# before anything here uses `ledger`; hook.py imports it in the rules that ask it.
+# before anything here uses one of them; a hook's rule that asks a part imports it.
 # The other modules are imported by the command that needs them.
 if sys.argv[1:2] != ["hook"]:
-    from research_kit.scripts import ledger, ledger_model, ledger_store
+    from research_kit.scripts import ledger, ledger_model
+    from research_kit.scripts import ledger_git as git
+    from research_kit.scripts import ledger_mend as mend
+    from research_kit.scripts import ledger_rules as rules
+    from research_kit.scripts import ledger_store as store
 
 
 def _harness() -> str:
-    """The detected harness (ledger's one detection, `_detected`)."""
-    return ledger._detected()
+    """The detected harness (ledger_model's one detection, `_detected`)."""
+    return ledger_model._detected()
 
 
 def _read(path: Path) -> str:
@@ -468,7 +472,7 @@ def _cannot_start(repo_dir: Path, local: bool) -> bool:
     files: list[Path] = [
         repo_dir / name for name in (".gitignore", ".gitattributes", "CLAUDE.md")
     ]
-    exclude: Path | None = ledger.git_exclude_file(repo_dir) if local else None
+    exclude: Path | None = git.git_exclude_file(repo_dir) if local else None
     if exclude is not None:
         files.append(exclude)
     for path in files:
@@ -512,7 +516,7 @@ def split(text: str, name: str) -> tuple[str, str]:
 
 
 def stamp(text: str) -> str:
-    m: re.Match[str] | None = ledger.STAMP_RE.search(text)
+    m: re.Match[str] | None = rules.STAMP_RE.search(text)
     return m.group(1) if m else "none"
 
 
@@ -542,19 +546,19 @@ def _own_lines(
     a new version or another setup is not a dropped rule."""
     return [
         ln for ln in dropped_lines(template, repo, name, extra)
-        if not ledger.STAMP_RE.search(ln) and not ledger.WRITTEN_RE.fullmatch(ln)
+        if not rules.STAMP_RE.search(ln) and not rules.WRITTEN_RE.fullmatch(ln)
     ]
 
 
 def render_core(template: str, values: dict[str, str]) -> str:
-    """The core template for a repo with these `ledger.core_values`: its parts
+    """The core template for a repo with these `rules.core_values`: its parts
     (`guide.select_setup`) and the common text; line 2 says which values the text
     was written for."""
     from research_kit.scripts import guide
 
     text: str = guide.select_setup(template, values)
     line1, sep, rest = text.partition("\n")
-    return f"{line1}{sep}{ledger.written_for(values)}\n{rest}"
+    return f"{line1}{sep}{rules.written_for(values)}\n{rest}"
 
 
 CORE_MAX: int = 24576  # bytes of each variant: Codex reads 32 KiB, the appendix grows
@@ -565,9 +569,9 @@ def core_variants() -> dict[str, str]:
     what the size limit holds for."""
     raw: str = _read(TEMPLATE_DIR / "AGENTS.md")
     return {
-        " ".join(f"{a}={v}" for a, v in zip(ledger.CORE_AXES, combo)):
-            render_core(raw, dict(zip(ledger.CORE_AXES, combo)))
-        for combo in itertools.product(*ledger.CORE_AXES.values())
+        " ".join(f"{a}={v}" for a, v in zip(rules.CORE_AXES, combo)):
+            render_core(raw, dict(zip(rules.CORE_AXES, combo)))
+        for combo in itertools.product(*rules.CORE_AXES.values())
     }
 
 
@@ -762,8 +766,8 @@ def _excl_start(prefix: str) -> str:
 
 def _exclude_state(repo_dir: Path) -> tuple[Path, str, str] | None:
     """(git's exclude file, its text, text with the local block); None: no git."""
-    path: Path | None = ledger.git_exclude_file(repo_dir)
-    prefix: str | None = ledger.git_prefix(repo_dir)  # anchors the lines (D-76)
+    path: Path | None = git.git_exclude_file(repo_dir)
+    prefix: str | None = git.git_prefix(repo_dir)  # anchors the lines (D-76)
     if path is None or prefix is None:
         return None
     old: str = _read_own(path)
@@ -797,8 +801,8 @@ def _ensure_ignore(repo_dir: Path, local: bool) -> None:
 def _config(repo_dir: Path) -> dict[str, object] | None:
     """pm/config.json through the ledger's reader; None (line printed) if broken."""
     try:
-        return ledger.read_config(repo_dir)
-    except ledger.LedgerError as e:
+        return rules.read_config(repo_dir)
+    except ledger_model.LedgerError as e:
         print(e)
         return None
 
@@ -1018,7 +1022,7 @@ def cmd_init(
     if git_policy == "integrator" and not local:
         print(_INTEGRATOR_REFUSAL)
         return 1
-    if pm == "local" and ledger.git_tracked(repo_dir, "pm/"):
+    if pm == "local" and git.git_tracked(repo_dir, "pm/"):
         print(_REFUSAL)
         return 1
     if _cannot_start(repo_dir, local):
@@ -1117,7 +1121,7 @@ def cmd_upgrade(repo_dir: Path) -> int:
     if cfg is None:
         return 1
     head, app = split(text, "repo AGENTS.md")
-    now: dict[str, str] = ledger.appendix_values(app)
+    now: dict[str, str] = rules.appendix_values(app)
     if now["mode"] == "full":
         print("already full; nothing to do")
         return 0
@@ -1131,7 +1135,7 @@ def cmd_upgrade(repo_dir: Path) -> int:
     # the kit's own text of this version, unedited: it can be written anew
     ours: bool = stamp(text) == stamp(template) and not _own_lines(template, text)
     if ours:
-        values: dict[str, str] = {**ledger.appendix_values(app), "pm": str(cfg["pm"])}
+        values: dict[str, str] = {**rules.appendix_values(app), "pm": str(cfg["pm"])}
         head = split(render_core(template, values), "template")[0]
         _unknown_notes(app, values)
     _write(repo_dir / "AGENTS.md", head + app)
@@ -1183,14 +1187,14 @@ def cmd_sync(
         return 1
     local: bool = (pm or cfg["pm"]) == "local"
     # DB-113 F2: the appendix's own policy counts too
-    app_policy: str = ledger.appendix_values(repo)["git"]
+    app_policy: str = rules.appendix_values(repo)["git"]
     if not local and git_policy == "integrator":
         print(_INTEGRATOR_REFUSAL)
         return 1
     if not local and git_policy is None and app_policy == "integrator":
         print(_INTEGRATOR_APPENDIX_REFUSAL)
         return 1
-    if pm == "local" and ledger.git_tracked(repo_dir, "pm/"):
+    if pm == "local" and git.git_tracked(repo_dir, "pm/"):
         print(_REFUSAL)
         return 1
     if _cannot_start(repo_dir, local):
@@ -1228,7 +1232,7 @@ def cmd_sync(
         new_head, new_app = split(new, "repo AGENTS.md")
         new = new_head + set_git(new_app, git_policy)
     values: dict[str, str] = {
-        **ledger.appendix_values(new), "pm": "local" if local else "tracked"
+        **rules.appendix_values(new), "pm": "local" if local else "tracked"
     }
     new = merge(render_core(template, values), new)
     _unknown_notes(split(new, "repo AGENTS.md")[1], values)
@@ -1277,7 +1281,7 @@ def cmd_sync(
         for name in (".gitignore", ".gitattributes"):  # only to find a 0.2.5 block
             f: Path = repo_dir / name
             if (GI_START in _read_own(f).splitlines()
-                    and ledger.git_tracked(repo_dir, name)):
+                    and git.git_tracked(repo_dir, name)):
                 print(f"\nnote: {name} holds a research-kit block; remove it by hand")
     else:
         gi: Path = repo_dir / ".gitignore"
@@ -1295,8 +1299,8 @@ def cmd_sync(
             print(f"\n== .gitattributes == research-kit block (ledger merge=union)\n"
                   f"{_diff(ga_old, ga_new, '.gitattributes')}")
         if pm == "tracked" and cfg["pm"] == "local":  # the switch back
-            old_excl: Path | None = ledger.git_exclude_file(repo_dir)
-            prefix: str | None = ledger.git_prefix(repo_dir)
+            old_excl: Path | None = git.git_exclude_file(repo_dir)
+            prefix: str | None = git.git_prefix(repo_dir)
             if (old_excl is not None and prefix is not None
                     and _excl_start(prefix) in _read_own(old_excl).splitlines()):
                 print(f"\nnote: {_EXCL_LABEL} holds a research-kit block; "
@@ -1423,10 +1427,10 @@ def _ledger_repo(argv: list[str]) -> Path | None:
     try:
         repo_arg: Path | None = p.parse_known_args(argv)[0].repo
         return (
-            ledger.find_repo(repo_arg, explicit=True) if repo_arg
-            else ledger.find_repo(Path.cwd())
+            ledger_model.find_repo(repo_arg, explicit=True) if repo_arg
+            else ledger_model.find_repo(Path.cwd())
         )
-    except (ledger.LedgerError, SystemExit):
+    except (ledger_model.LedgerError, SystemExit):
         return None
 
 
@@ -1477,7 +1481,7 @@ def _vibe_session_env() -> None:
         return
     if os.environ.get("RK_SESSION_ID", "").strip():
         return
-    sid: str = ledger.vibe_session()
+    sid: str = ledger_model.vibe_session()
     if sid:
         os.environ["RK_SESSION_ID"] = sid
         return
@@ -1519,15 +1523,15 @@ UNTOLD_BY: tuple[str, ...] = ("run", "brief-check", "--version")
 
 def _tell(repo: Path | None, argv: list[str]) -> None:
     """On stderr what changed the numbers of entries, on whichever computer: once on
-    each (ledger.untold). Not by an rk that a hook started (RK_HOOK_CALL)."""
+    each (mend.untold). Not by an rk that a hook started (RK_HOOK_CALL)."""
     if repo is None or os.environ.get("RK_HOOK_CALL") or argv[0] in SESSION_COMMANDS:
-        ledger.MENDED.clear()
+        store.MENDED.clear()
         return
-    said: dict[str, str] = ledger.untold(repo)
+    said: dict[str, str] = mend.untold(repo)
     if said:
         sys.stdout.flush()
         print("\n".join(said), file=sys.stderr)
-        ledger.told(repo, said.values())
+        mend.told(repo, said.values())
 
 
 # The commands rk hands to another module, one function each: `argv` starts with the
@@ -1554,16 +1558,16 @@ def _trail(argv: list[str]) -> int:
 def _caps(argv: list[str]) -> int:  # W6: the capability files
     from research_kit.scripts import caps
 
-    return caps.main(argv[1:], ledger.sandbox_off(Path.cwd()))
+    return caps.main(argv[1:], rules.sandbox_off(Path.cwd()))
 
 
 def _handoff(argv: list[str]) -> int:  # W3: the PreCompact body
     if argv[1:] in HANDOFF_HELP_CALLS:  # DB-269: help exits 0, as elsewhere
         print(HANDOFF_HELP)
         return 0
-    from research_kit.scripts import hook
+    from research_kit.scripts import hook_session
 
-    return hook.snapshot_main(argv[1:])
+    return hook_session.snapshot_main(argv[1:])
 
 
 def _task_brief(argv: list[str]) -> int:  # W8 (D-417)
@@ -1587,7 +1591,7 @@ def _ui(argv: list[str]) -> int:
 def _sandbox(argv: list[str]) -> int:  # DB-254: one sandboxed command
     from research_kit.scripts import sandbox
 
-    return sandbox.main(argv[1:], ledger.sandbox_off)
+    return sandbox.main(argv[1:], rules.sandbox_off)
 
 
 def _browser(argv: list[str]) -> int:  # D-711: Orca's browser
@@ -1643,22 +1647,22 @@ RUN: dict[str, Callable[[list[str]], int]] = {
 
 def main() -> int:
     """One rk command. A second ledger file that a cloud service left is joined first
-    (D-646, ledger.join_copies). A number that two computers used for different
-    entries is repaired on the way (D-642, ledger.mended). A hook does none of this: it
+    (D-646, mend.join_copies). A number that two computers used for different
+    entries is repaired on the way (D-642, store.mended). A hook does none of this: it
     has its own session id in its input and goes to hook.py at once."""
     argv: list[str] = sys.argv[1:]
     if argv[:1] == ["hook"]:
         return RUN["hook"](_drop_who(argv))
-    outer: bool = not ledger_store.REPAIR  # not a command that runs within another
+    outer: bool = not store.REPAIR  # not a command that runs within another
     repo: Path | None = None
     if outer and argv and argv[0] not in UNTOLD_BY:
         repo = _ledger_repo(argv)
-    ledger_store.REPAIR = True
+    store.REPAIR = True
     try:
         return _main(repo)
     finally:
         if outer:
-            ledger_store.REPAIR = False
+            store.REPAIR = False
             _tell(repo, argv)
 
 
@@ -1667,11 +1671,11 @@ def _main(joins: Path | None) -> int:
     _utf8_stdio()
     sys.argv = [*sys.argv[:1], *_drop_who(sys.argv[1:])]
     if sys.argv[1:] == ["--version"]:  # I1, R7: the hook compares it with plugin.json
-        print(f"rk {ledger.kit_version()}")
+        print(f"rk {ledger_model.kit_version()}")
         return 0
     _vibe_session_env()
     if joins is not None:
-        ledger.MENDED.extend(ledger.join_copies(joins))
+        store.MENDED.extend(mend.join_copies(joins))
     if len(sys.argv) > 1 and sys.argv[1] in RUN:
         return RUN[sys.argv[1]](sys.argv[1:])
     p: argparse.ArgumentParser = argparse.ArgumentParser(

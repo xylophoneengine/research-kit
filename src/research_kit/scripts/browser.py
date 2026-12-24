@@ -38,11 +38,10 @@ from collections.abc import Iterator
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from research_kit.scripts import hook_team
+from research_kit.scripts import hook_team, sandbox
 from research_kit.scripts import ledger_model as model
 from research_kit.scripts import ledger_rules as rules
 from research_kit.scripts import ledger_store as store
-from research_kit.scripts.sandbox import Refused, temp_roots
 
 TIMEOUT: int = 60  # seconds for one call of Orca
 VERBS: dict[str, str] = {
@@ -77,7 +76,7 @@ PDF_LINK: str = (
 Tabs = dict[str, dict[str, str]]  # tab id -> {"who": NAME, "url": its first address}
 
 
-class OrcaError(Refused):
+class OrcaError(sandbox.Refused):
     """An error Orca reported: its code, and its own words."""
 
     def __init__(self, code: str, message: str) -> None:
@@ -118,7 +117,9 @@ def _orca(*words: str) -> dict[str, object]:
     name: str = _program()
     prog: str | None = shutil.which(name)
     if prog is None:
-        raise Refused(f"Orca's command line tool ({name}) is not found: tell the lead")
+        raise sandbox.Refused(
+            f"Orca's command line tool ({name}) is not found: tell the lead"
+        )
     env: dict[str, str] = {  # pictures: a temp folder, whatever the environment says
         **os.environ,
         "ORCA_BROWSER_SCREENSHOT_TMPDIR": str(_temps()[0] / "orca-browser-screenshots"),
@@ -129,7 +130,7 @@ def _orca(*words: str) -> dict[str, object]:
             encoding="utf-8", errors="replace", timeout=TIMEOUT, env=env, check=False,
         )
     except subprocess.TimeoutExpired:
-        raise Refused(
+        raise sandbox.Refused(
             f"no answer from Orca in {TIMEOUT} seconds: tell the lead"
         ) from None
     try:
@@ -138,12 +139,16 @@ def _orca(*words: str) -> dict[str, object]:
         answer = {}
     error: dict[str, object] = _dict(answer.get("error"))
     if error.get("code") == "runtime_unavailable":
-        raise Refused("Orca is not running or not ready: tell the lead, never start it")
+        raise sandbox.Refused(
+            "Orca is not running or not ready: tell the lead, never start it"
+        )
     if error:
         raise OrcaError(str(error.get("code")), str(error.get("message")))
     if not isinstance(answer.get("result"), dict):
         said: str = _line(p.stderr or p.stdout)[:200]
-        raise Refused(f"Orca gave no answer rk can read (exit {p.returncode}): {said}")
+        raise sandbox.Refused(
+            f"Orca gave no answer rk can read (exit {p.returncode}): {said}"
+        )
     return _dict(answer["result"])
 
 
@@ -193,7 +198,7 @@ def _check_who(repo: Path, who: str) -> None:
         and BROWSER_YES.search(e.note)
         for e in store.load(repo).values()
     ):
-        raise Refused(
+        raise sandbox.Refused(
             f"{who} has no running task with `BROWSER: yes` in its note: ask the lead"
         )
 
@@ -212,14 +217,14 @@ def _host(url: str) -> str:
 
 def _web(url: str) -> str:
     if not _host(url):
-        raise Refused("only http:// and https:// addresses")
+        raise sandbox.Refused("only http:// and https:// addresses")
     return url
 
 
 def _temps() -> list[Path]:
     """The system's temp folders. Not from TMPDIR, which the caller sets; on Windows,
     where the system names none of them, Python's."""
-    return temp_roots() or [Path(tempfile.gettempdir()).resolve()]
+    return sandbox.temp_roots() or [Path(tempfile.gettempdir()).resolve()]
 
 
 def _in_temp(path: Path) -> bool:
@@ -233,7 +238,7 @@ def _new_file(path: str, repo: Path) -> Path:
         not os.path.isabs(path) or os.path.lexists(path) or not real.parent.is_dir()
         or real.exists() or not _in_temp(real) or repo.resolve() in real.parents
     ):
-        raise Refused(
+        raise sandbox.Refused(
             "PATH must be a new file, given by its full path, in an existing "
             "temp folder"
         )
@@ -249,7 +254,7 @@ def _read_only(repo: Path) -> list[str]:
         for x in (given if isinstance(given, list) else [""])
     ]
     if not all(h and h.isascii() for h in hosts):
-        raise Refused(
+        raise sandbox.Refused(
             'pm/config.json: "browser_read_only" must be a list of hosts, like '
             '["gitlab.com"]: tell the lead'
         )
@@ -264,9 +269,9 @@ def _may_act(repo: Path, url: str) -> str:
     """The option that holds an action to the address it was allowed for."""
     host: str = _host(url)
     if not host:
-        raise Refused("the tab shows no web page")
+        raise sandbox.Refused("the tab shows no web page")
     if any(host == h or host.endswith(f".{h}") for h in _read_only(repo)):
-        raise Refused(
+        raise sandbox.Refused(
             f"{host} is read-only for agents (look, read, scroll and goto work): tell "
             "the lead what is to be done there"
         )
@@ -351,18 +356,18 @@ def _open(repo: Path, who: str, url: str, show: bool) -> None:
     )
     tab: object = result.get("browserPageId")
     if not isinstance(tab, str) or not tab:
-        raise Refused("Orca opened a tab but did not name it: tell the lead")
+        raise sandbox.Refused("Orca opened a tab but did not name it: tell the lead")
     try:
         with _change_tabs(repo) as tabs:
             tabs[tab] = {"who": who, "url": url}
     except BaseException:  # nobody's tab would stay open for good
-        with contextlib.suppress(Refused):
+        with contextlib.suppress(sandbox.Refused):
             _orca("tab", "close", f"--page={tab}")
         raise
     name: str = _line(tab)
     try:
         _say(_stop(_snapshot(tab)), f"tab {name}")
-    except Refused as e:  # the tab is there: its name is needed to close it
+    except sandbox.Refused as e:  # the tab is there: its name is needed to close it
         _say(f"tab {name}", f"not checked for a stop sign, look {name}: {e}")
 
 
@@ -393,7 +398,7 @@ def _save(repo: Path, tab: str, ref: str | None, path: str) -> None:
         on = f"--expect-url={_web(url)}"
         made: object = _orca("eval", page, on, f"--expression={PDF_LINK}").get("result")
         if PDF_READY not in str(made):
-            raise Refused(
+            raise sandbox.Refused(
                 "the tab shows no PDF: rk browser save TAB REF PATH takes the ref of "
                 "the download link"
             )
@@ -402,7 +407,7 @@ def _save(repo: Path, tab: str, ref: str | None, path: str) -> None:
         "download", page, on, f"--selector={ref}", f"--path={to}"
     )
     if not to.is_file():
-        raise Refused(f"Orca reported no error, but there is no file {to}")
+        raise sandbox.Refused(f"Orca reported no error, but there is no file {to}")
     with to.open("rb") as fh:
         pdf: bool = fh.read(4) == b"%PDF"
     odd: bool = to.suffix.lower() == ".pdf" and not pdf
@@ -418,7 +423,7 @@ def _act(repo: Path, who: str, verb: str, tab: str, rest: list[str]) -> None:
     url: str = ""
     words: list[str]
     if verb == "key" and rest[0] not in KEYS:
-        raise Refused(f"the keys are {', '.join(KEYS)}: no combinations")
+        raise sandbox.Refused(f"the keys are {', '.join(KEYS)}: no combinations")
     if verb in ("click", "fill", "type", "key"):
         url = _address(tab)
         on: str = _may_act(repo, url)
@@ -433,7 +438,7 @@ def _act(repo: Path, who: str, verb: str, tab: str, rest: list[str]) -> None:
         words = ["goto", page, f"--url={_web(rest[0])}"]
     elif verb == "scroll":
         if rest[0] not in ("up", "down"):
-            raise Refused("scroll goes up or down")
+            raise sandbox.Refused("scroll goes up or down")
         words = ["scroll", page, f"--direction={rest[0]}"]
     else:
         words = ["back", page]
@@ -476,20 +481,20 @@ def _on_tab(repo: Path, who: str, verb: str, tab: str, rest: list[str]) -> None:
 def _check_words(words: list[str]) -> None:
     """A verb of VERBS with as many words as it takes."""
     if not words or words[0] not in VERBS:
-        raise Refused(f"the verbs are {', '.join(VERBS)} (rk guide browser)")
+        raise sandbox.Refused(f"the verbs are {', '.join(VERBS)} (rk guide browser)")
     verb, *rest = words
     most: int = len(VERBS[verb].split())
     least: int = most - VERBS[verb].count("[")
     empty: bool = verb in ("click", "fill", "save") and "" in rest[1:2]
     show: bool = verb == "open" and len(rest) == 2 and rest[1] != "--show"
     if not least <= len(rest) <= most or empty or show:
-        raise Refused(f"usage: rk browser {verb} {VERBS[verb]}".rstrip())
+        raise sandbox.Refused(f"usage: rk browser {verb} {VERBS[verb]}".rstrip())
 
 
 def _run(words: list[str], names: list[str]) -> None:
     _check_words(words)
     if len(names) > 1 or "" in names:
-        raise Refused("--who takes one name, once")
+        raise sandbox.Refused("--who takes one name, once")
     who: str = names[0] if names else "lead"
     repo: Path = model.find_repo(Path.cwd())
     _check_who(repo, who)
@@ -506,7 +511,9 @@ def _run(words: list[str], names: list[str]) -> None:
         return
     tab, *rest = rest
     if tab not in tabs or tabs[tab]["who"] != who:
-        raise Refused(f"{_line(tab)[:80]} is not a tab of {who} (rk browser tabs)")
+        raise sandbox.Refused(
+            f"{_line(tab)[:80]} is not a tab of {who} (rk browser tabs)"
+        )
     try:
         _on_tab(repo, who, verb, tab, rest)
     except OrcaError as e:
@@ -525,7 +532,7 @@ def main(argv: list[str]) -> int:
         return 0
     try:
         _run(words, names)
-    except (Refused, model.LedgerError, OSError) as e:
+    except (sandbox.Refused, model.LedgerError, OSError) as e:
         print(f"rk browser: {_line(e)}", file=sys.stderr)
         return 1
     return 0

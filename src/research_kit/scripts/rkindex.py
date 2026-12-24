@@ -9,7 +9,7 @@ moves it elsewhere) and can be deleted at any time. `sync` compares the ledger's
 with the size the index was built from: equal means fresh (one stat, the
 ledger is not read); a grown ledger whose indexed part is untouched gets only
 its new lines folded; anything else is a full rebuild. The fold is the kit's
-own: ledger.py is loaded lazily and only to fold. A last line still being
+own: the ledger's modules are loaded lazily and only to fold. A last line still being
 written (no newline, not yet JSON) waits for the next sync. Standard library
 only.
 """
@@ -37,7 +37,7 @@ _T = TypeVar("_T")
 # 4: a denial anywhere in the clause, "no longer" and "was D-n" only in their
 #    explicit forms (DB-138): other rows again
 # 5: "instead of / rather than replacing", e.g., questions, conditions and
-#    quoted wording are no claim (ledger.says_replaces, DB-139..DB-143)
+#    quoted wording are no claim (decisions.says_replaces, DB-139..DB-143)
 # 6: title, note and desc are read one at a time; "May" inside a clause is the
 #    month (DB-145, DB-146)
 # 7: "May" is the month only next to a date, a single quote ends at its clause,
@@ -74,7 +74,7 @@ CITED_CAP: int = 5
 BODY: float = 0.6  # a term matched outside title and label
 GATE_REL: float = 0.34  # the prompt hook's floor on `rel`
 # replaced only in words (reported by suspects() and chains(), never changed);
-# the wording itself: ledger.says_replaces
+# the wording itself: decisions.says_replaces
 CHAIN_WORDS: int = 4  # same subject: titles share this many leading words
 CHAIN_CHARS: int = 25  # and that shared start is at least this long
 TERM_MIN: int = 3
@@ -155,7 +155,8 @@ SemanticProvider = Callable[[str, list[tuple[str, str]]], list[tuple[str, float]
 # ---- location, schema, open --------------------------------------------------
 
 
-# ledger.py is imported where it is used, on a rebuild only: a read needs none of it
+# the ledger's modules are imported where they are used, on a rebuild only: a read needs
+# none of them
 
 
 @functools.cache
@@ -300,11 +301,11 @@ def _open_file(repo: Path) -> sqlite3.Connection:
 def _delete_damaged(repo: Path) -> bool:
     """Deletes the index file if it is still damaged: another session may have built it
     anew since this one looked. False while another one is at it here."""
-    from research_kit.scripts import ledger
+    from research_kit.scripts import ledger_store as store
 
     path: Path = index_dir(repo) / INDEX_FILE
     with path.with_name(MEND_FILE).open("ab+") as fh:  # closing it frees the lock
-        if not ledger._try_lock(fh):
+        if not store._try_lock(fh):
             return False
         if damaged(repo):
             for tail in ("", "-wal", "-shm"):
@@ -327,7 +328,7 @@ def is_memory(con: sqlite3.Connection) -> bool:
 def open_index(repo: Path, sync: bool = True) -> sqlite3.Connection:
     """The index of `repo`'s ledger, synced unless told not to. Never raises
     for index trouble (no writable dir, a locked or broken file): it falls
-    back to an in-memory index. Raises ledger.LedgerError only when the ledger
+    back to an in-memory index. Raises model.LedgerError only when the ledger
     itself does not fold. Row factory sqlite3.Row."""
     try:
         con: sqlite3.Connection = _open_file(repo)
@@ -438,8 +439,8 @@ def _rows(
     list[tuple[object, ...]],
 ]:
     """(entries, links, files, fts) rows of (rid, folded Entry) pairs. The
-    Entry class is ledger.py's, loaded at run time: Any here."""
-    from research_kit.scripts import ledger
+    Entry class is ledger_model's, loaded at run time: Any here."""
+    from research_kit.scripts import ledger_decisions as decisions
 
     entries: list[tuple[object, ...]] = []
     links: list[tuple[str, str, str]] = []
@@ -466,7 +467,7 @@ def _rows(
             links += [  # one field at a time, as the add-time note (DB-145)
                 (eid, x, "says-replaces")
                 for f in ("title", "note", "desc")
-                for x in ledger.says_replaces(str(d[f]))
+                for x in decisions.says_replaces(str(d[f]))
                 if x != eid
             ]
         for x in d["files"]:
@@ -482,7 +483,7 @@ def _rows(
 def rebuild(con: sqlite3.Connection, repo: Path) -> None:
     """Refill every derived table from the ledger in one transaction; `shown`
     stays, minus rows older than SHOWN_DAYS, and `vectors` stays (a row whose
-    text changed is stale: vectors.py embeds it again). ledger.LedgerError
+    text changed is stale: vectors.py embeds it again). model.LedgerError
     when the ledger does not fold (nothing is changed then)."""
     con.execute("BEGIN IMMEDIATE")
     try:
@@ -629,17 +630,18 @@ def _by_time(events: list[tuple[int, dict[str, Any]]]) -> dict[int, int]:
 
 def _refill(con: sqlite3.Connection, repo: Path) -> None:
     """The full rebuild, inside the caller's write transaction."""
-    from research_kit.scripts import ledger as led
+    from research_kit.scripts import ledger_model as model
+    from research_kit.scripts import ledger_store as store
 
     path: Path = _ledger_path(repo)
     with path.open("rb") as fh:
         mtime: int = os.fstat(fh.fileno()).st_mtime_ns
         raw: bytes = fh.read()
     raw = raw[: _whole(raw)]
-    events: list[tuple[int, dict[str, Any]]] = led._parse(raw)
-    if led.mended(repo, events):  # two entries had one number: read it again
+    events: list[tuple[int, dict[str, Any]]] = store._parse(raw)
+    if store.mended(repo, events):  # two entries had one number: read it again
         return _refill(con, repo)
-    state: dict[str, Any] = led.fold(events)
+    state: dict[str, Any] = model.fold(events)
     line: dict[int, int] = _by_time(events)
     events = [(line[n], ev) for n, ev in events]
     for x in state.values():
@@ -699,26 +701,28 @@ def _tail(con: sqlite3.Connection, path: Path, meta: dict[str, str]) -> str:
     tail = tail[: _whole(tail)]
     if not tail:
         return "fresh"
-    from research_kit.scripts import ledger as led
+    from research_kit.scripts import ledger_model as model
+    from research_kit.scripts import ledger_numbers as numbers
+    from research_kit.scripts import ledger_store as store
 
     state: dict[str, Any] = {}
     rids: dict[str, int] = {}
     try:
-        events: list[tuple[int, dict[str, Any]]] = led._parse(tail)
+        events: list[tuple[int, dict[str, Any]]] = store._parse(tail)
         line: dict[int, int] = _by_time(events)
         events = [(base + line[n], ev) for n, ev in events]
         moved: dict[str, str] = json.loads(meta.get("moved", "{}"))
         if any(
             ev.get("ev") == "renumber"  # it changes lines that are indexed
-            or any(moved.get(k, x) != x for x, k in led._on(ev).items())
+            or any(moved.get(k, x) != x for x, k in numbers._on(ev).items())
             for _, ev in events
         ):
             return ""  # a line means an entry by a number it no longer has
         last: float = max((  # the latest per zone: there text sorts as time does
-            led._time({"ts": r[0]}) or 0.0
+            model._time({"ts": r[0]}) or 0.0
             for r in con.execute("SELECT max(ts) FROM events GROUP BY substr(ts, 20)")
         ), default=0.0)
-        times: list[float | None] = [led._time(ev) for _, ev in events]
+        times: list[float | None] = [model._time(ev) for _, ev in events]
         if any(at is None or at < last for at in times):
             return ""  # a line that does not come after all indexed ones
         if last in times:  # of the same second: maybe an indexed line again
@@ -736,10 +740,10 @@ def _tail(con: sqlite3.Connection, path: Path, meta: dict[str, str]) -> str:
                 (eid,),
             ).fetchall()
         for r in rows:
-            state[r["id"]] = led.Entry(**json.loads(r["json"]))
+            state[r["id"]] = model.Entry(**json.loads(r["json"]))
             rids[r["id"]] = r["rid"]
-        led.fold(events, state)
-    except (led.LedgerError, TypeError, ValueError):
+        model.fold(events, state)
+    except (model.LedgerError, TypeError, ValueError):
         return ""  # the rebuild raises the ledger's error with its real line
     with_fts: bool = meta.get("fts") == "1"
     old: list[tuple[int]] = [(rid,) for rid in rids.values()]

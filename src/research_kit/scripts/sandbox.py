@@ -506,7 +506,7 @@ def run(cmd: list[str], top: Path | None, temps: list[Path],
 
 
 def main(argv: list[str], off: Callable[[Path], bool] | None = None) -> int:
-    """`rk run <argv>`; `off` (rk.py's ledger.sandbox_off) says whether the user
+    """`rk run <argv>`; `off` (rk.py's rules.sandbox_off) says whether the user
     switched it off for the repo around a folder."""
     if argv[:1] in (["-h"], ["--help"]):
         print(f"{USAGE}\n\n{__doc__}")

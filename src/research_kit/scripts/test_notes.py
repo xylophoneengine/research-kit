@@ -31,6 +31,8 @@ assert _spec is not None and _spec.loader is not None
 ui: ModuleType = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(ui)
 notes: ModuleType = ui.notes
+ledger_store: ModuleType = importlib.import_module("research_kit.scripts.ledger_store")
+model: ModuleType = importlib.import_module("research_kit.scripts.ledger_model")
 
 RK_PY: Path = Path(__file__).with_name("rk.py")
 SID_ENV: str = "CLAUDE_CODE_SESSION_ID"
@@ -192,14 +194,14 @@ def test_r1_store_line_format() -> None:
         assert set(ev) == {"ts", "who", "ev", "id", "f", "kit", "harness", "on"}, ev
         assert ev["who"] == "sr1" and ev["ev"] == "add" and ev["id"] == "N-1"
         assert ev["f"] == {"text": "café", "links": ["T-1"]}, ev
-        assert ev["kit"] == ui.ledger.kit_version()
+        assert ev["kit"] == model.kit_version()
 
 
 def test_r1_ids_from_highest() -> None:
     """k = 1 + the highest k in the file, also with a gap."""
     with repo_dir() as repo:
         seeded(repo)
-        line: str = json.dumps(ui.ledger.make_event(
+        line: str = json.dumps(model.make_event(
             "user", "add", "N-7", {"text": "old", "links": []}
         ))
         store(repo).write_text(line + "\n")
@@ -324,7 +326,7 @@ def test_r4_edit_only_user_notes() -> None:
                     lambda: notes.remove_note(repo, "N-9")):
             try:
                 bad()
-            except ui.ledger.LedgerError:
+            except model.LedgerError:
                 pass
             else:
                 raise AssertionError("not refused")
@@ -338,7 +340,7 @@ def test_r4_edit_only_user_notes() -> None:
         assert lines_of(store(repo))[2]["f"] == {"text": "mine 2", "links": ["T-1"]}
         try:
             notes.remove_note(repo, "N-1")  # already removed
-        except ui.ledger.LedgerError:
+        except model.LedgerError:
             pass
         else:
             raise AssertionError("a second remove passed")
@@ -374,7 +376,7 @@ def test_r5_add_checks() -> None:
                      ("debt", "t", "x", ["T-9"]), ("debt", "t", "x", ["01/W1"])):
             try:
                 notes.add_item(repo, "user", *args)
-            except ui.ledger.LedgerError:
+            except model.LedgerError:
                 continue
             raise AssertionError(f"not refused: {args!r}")
         assert not store(repo, True).exists()
@@ -430,7 +432,7 @@ def test_r6_take_each_type() -> None:
             first: str = r.stdout.splitlines()[0]
             assert first.startswith("logged ") and f"a {typ}" in first, first
             eid: str = first.split()[1].rstrip(":")
-            e = ui.ledger.load(repo)[eid]
+            e = ledger_store.load(repo)[eid]
             assert e.type == typ and e.title == f"a {typ}", e
             # blind7 F2: the item reference is the desc's tail; --note is the lead's
             assert e.desc == f"Text of {typ}. (inbox {iid})", e
@@ -462,7 +464,7 @@ def test_r6_take_options() -> None:
         out: str = ok(repo, "inbox", "take", "I-1", "--desc", "Own desc.", "--note",
                       "more", "--link", "D-1", "--owner", "sr1", "--label", "01/W9")
         eid: str = out.split()[1].rstrip(":")
-        e = ui.ledger.load(repo)[eid]
+        e = ledger_store.load(repo)[eid]
         assert e.desc == "Own desc. (inbox I-1)" and e.note == "more", e
         assert e.links == ["T-1", "D-1"] and e.owner == "sr1", e
         assert e.extra.get("legacy_id") == "01/W9", e
@@ -656,7 +658,7 @@ def test_notes_and_items_stay_with_their_entry() -> None:  # T-501
         ok(repo, "inbox", "take", "I-1")  # DB-1
         for p in (store(repo), store(repo, True)):  # as an older kit wrote them
             old: dict[str, Any] = lines_of(p)[1]
-            assert old.pop("on") == {"T-1": ui.ledger.line_key(lines_of(led)[0])[:8]}
+            assert old.pop("on") == {"T-1": model.line_key(lines_of(led)[0])[:8]}
             with p.open("a") as fh:
                 fh.write(json.dumps({**old, "id": f"{old['id'][0]}-3"}) + "\n")
         theirs: list[dict[str, Any]] = [
@@ -699,7 +701,7 @@ def test_notes_and_items_stay_with_their_entry() -> None:  # T-501
             r = rk(repo, "inbox", "take", "I-3")
             assert f"note: I-3 is linked to both {word}" in r.stderr, r
             links: dict[str, list[str]] = {
-                e.id: e.links for e in ui.ledger.load(repo).values()
+                e.id: e.links for e in ledger_store.load(repo).values()
             }
             assert (links["DB-3"], links["DB-4"]) == (["T-2"], both), links
         finally:

@@ -65,6 +65,11 @@ def _load_codex() -> ModuleType:
 
 
 cx: ModuleType = _load_codex()
+base: ModuleType = importlib.import_module("research_kit.scripts.hook_base")
+hook_files: ModuleType = importlib.import_module("research_kit.scripts.hook_files")
+hook_session: ModuleType = importlib.import_module("research_kit.scripts.hook_session")
+hook_shell: ModuleType = importlib.import_module("research_kit.scripts.hook_shell")
+team: ModuleType = importlib.import_module("research_kit.scripts.hook_team")
 plainshell: ModuleType = cx.load("plainshell_t", "plainshell.py")
 caps: ModuleType = cx.load("caps_t", "caps.py")
 
@@ -460,7 +465,7 @@ def test_launcher_without_rk_refuses_edits_and_shell_lines() -> None:  # D-537
         if want == "deny":
             # D-555: the install line, then the way to turn the plugin off, then rk's tail
             why: str = cx.reason(p.stdout)
-            head, _, tail = hook_mod.INSTALL.partition(" Until then")
+            head, _, tail = base.INSTALL.partition(" Until then")
             assert head in why and why.endswith(" Until then" + tail), p.stdout
             assert "turn research-kit off: delete the link ~/.config/opencode/plugins" in why
 
@@ -557,32 +562,30 @@ def test_version_line_and_kit_notice_under_opencode() -> None:
 
 
 def test_opencode_texts_name_no_other_tool() -> None:  # DB-251, _slow_rk; in-process
-    hm: ModuleType = cx.load("hook_oc", "hook.py")
     with env(RK_HARNESS="opencode"):
-        t: str = hm._guarded_text("ledger", "rk")
+        t: str = base._guarded_text("ledger", "rk")
         assert t.endswith("the fix is by hand, outside the agent, so ask the user."
-                          + hm.SCRATCH_COPY) and "Claude" not in t, t
-        slow: str = hm._slow_rk()
+                          + base.SCRATCH_COPY) and "Claude" not in t, t
+        slow: str = base._slow_rk()
         assert "opencode service restart" in slow and "Claude" not in slow, slow
     with env(RK_HARNESS="codex"):
-        t = hm._guarded_text("ledger", "rk")
+        t = base._guarded_text("ledger", "rk")
         assert "outside the agent: ask the user first (numbered options)." in t, t
         assert "Claude" not in t, t
     with env(RK_HARNESS="claude-code"):
         assert "the fix is by hand outside Claude, so ask the user." in (
-            hm._guarded_text("ledger", "rk"))  # G3
+            base._guarded_text("ledger", "rk"))  # G3
     for h, banner in (("opencode", "a shell call keeps no shell state; start each "
                        'shell call that uses "rk"'),
                       ("codex", "a Bash call keeps no shell state"),
                       ("claude-code", "a Bash call keeps no shell state")):
         buf: io.StringIO = io.StringIO()
         with env(RK_HARNESS=h), contextlib.redirect_stdout(buf):
-            hm._rk_lines(str(cx.TMP / "nowhere" / "rk"))  # rk off PATH
+            hook_session._rk_lines(str(cx.TMP / "nowhere" / "rk"))  # rk off PATH
         assert banner in buf.getvalue(), (h, buf.getvalue())
 
 
 def test_slow_rk_text_names_the_tool() -> None:  # DB-255; in-process
-    hm: ModuleType = cx.load("hook_slow", "hook.py")
     for h, where in (
         ("codex", "environment Codex starts from."),
         ("vibe", "environment Vibe starts from."),
@@ -592,37 +595,36 @@ def test_slow_rk_text_names_the_tool() -> None:  # DB-255; in-process
                      "opencode service restart."),
     ):
         with env(RK_HARNESS=h):
-            slow: str = hm._slow_rk()
+            slow: str = base._slow_rk()
         assert slow.endswith(f"(seconds, at most 12) in the {where}"), (h, slow)
 
 
 def test_harness_reader_mirrors_caps_detect() -> None:  # R9, I3
-    hm: ModuleType = cx.load("hook_rd", "hook.py")
     cp: ModuleType = cx.load("caps_rd", "caps.py")
-    assert hm.HOOK_DETECT == cp.DETECT  # drift: hook.py keeps its own copy (D-288)
-    assert hm.STDIN_CWD == frozenset({"codex", "opencode", "vibe"})
+    assert base.HOOK_DETECT == cp.DETECT  # drift: hook.py keeps its own copy (D-288)
+    assert base.STDIN_CWD == frozenset({"codex", "opencode", "vibe"})
     with env(RK_HARNESS=None, OPENCODE_SESSION_ID="ses_x", CODEX_THREAD_ID="t",
              VIBE_SESSION=None):
-        assert hm._harness() == "" and hm._harness(cli=True) == "opencode"
+        assert base._harness() == "" and base._harness(cli=True) == "opencode"
     with env(RK_HARNESS=None, OPENCODE_SESSION_ID="ses_x", CODEX_THREAD_ID="t",
              VIBE_SESSION="1"):  # a Vibe shell carries the others: vibe first
-        assert hm._harness(cli=True) == "vibe"
+        assert base._harness(cli=True) == "vibe"
     with env(RK_HARNESS="", OPENCODE_SESSION_ID=None, CODEX_THREAD_ID="t",
              VIBE_SESSION=None):
-        assert hm._harness(cli=True) == "codex"
+        assert base._harness(cli=True) == "codex"
     with env(RK_HARNESS=None, OPENCODE_SESSION_ID=None, CODEX_THREAD_ID=None,
              CLAUDE_CODE_SESSION_ID=None, VIBE_SESSION=None):
-        assert hm._harness(cli=True) == ""
+        assert base._harness(cli=True) == ""
     with env(RK_HARNESS="claude-code", OPENCODE_SESSION_ID="ses_x"):
-        assert hm._harness(cli=True) == "claude-code"
-        assert not hm._codex() and not hm._opencode()
+        assert base._harness(cli=True) == "claude-code"
+        assert not base._codex() and not base._opencode()
     with env(RK_HARNESS="opencode", CLAUDE_PROJECT_DIR="/other"):  # I3's example
-        assert hm._harness() == "opencode" and hm._opencode() and not hm._codex()
-        assert hm._project({"cwd": "/r"}) == "/r"
+        assert base._harness() == "opencode" and base._opencode() and not base._codex()
+        assert base._project({"cwd": "/r"}) == "/r"
     with env(RK_HARNESS="codex", CLAUDE_PROJECT_DIR="/other"):
-        assert hm._codex() and hm._project({"cwd": "/r"}) == "/r"
+        assert base._codex() and base._project({"cwd": "/r"}) == "/r"
     with env(RK_HARNESS="claude-code", CLAUDE_PROJECT_DIR="/other"):
-        assert hm._project({"cwd": "/r"}) == "/other"  # G3
+        assert base._project({"cwd": "/r"}) == "/other"  # G3
 
 
 def test_two_opencode_sessions_have_their_own_token() -> None:  # R15, I9, DB-256
@@ -655,7 +657,7 @@ def test_two_opencode_sessions_have_their_own_token() -> None:  # R15, I9, DB-25
 
 def test_token_rule_texts_name_the_opencode_tail() -> None:  # D-497, blind9 B1, m1
     """The token rule an agent follows without a ledger (the compaction, ledger and
-    brief guides, `rk --help`, `rk token --help`) says what ledger.sid_token does:
+    brief guides, `rk --help`, `rk token --help`) says what ledger_model.sid_token does:
     an opencode id gives its last 8 characters."""
     rule: str = (
         "first 8 characters of {} (an opencode id, {}ses_...{}, gives its last 8)")
@@ -676,8 +678,8 @@ def test_token_rule_texts_name_the_opencode_tail() -> None:  # D-497, blind9 B1,
 
 # ---- T4: opencode guards, the ask split, DB-242 ---------------------------------
 
-hook_mod: ModuleType = cx.hook_mod
-UNREAD: str = "echo " + "a" * hook_mod.MAX_CMD  # over MAX_CMD: the guard cannot read it
+# over MAX_CMD: the guard cannot read it
+UNREAD: str = "echo " + "a" * hook_shell.MAX_CMD
 
 
 def oc_tool(r: Path, tool: str, inp: dict[str, Any], child: bool = False,
@@ -786,7 +788,7 @@ def test_ask_split_under_opencode() -> None:  # RF 2, R3, D-485, C5, C16, C17
         out: str = oc("pre-tool", oc_tool(r, "shell", {"command": cmd}))
         assert cx.decision(out) == o, (cmd[:60], out[:300])
         if o == "deny":
-            assert cx.reason(out).endswith(" " + hook_mod.OPENCODE_LOSES), out[-300:]
+            assert cx.reason(out).endswith(" " + base.OPENCODE_LOSES), out[-300:]
         assert cx.decision(cx.hook("pre-tool", cx.bash(r, cmd), "claude-code")) == c
         assert cx.decision(cx.hook("pre-tool", cx.bash(r, cmd))) == x, cmd[:60]
     # the unread deny drops the ask's "approve it" clause on opencode (Codex keeps it)
@@ -795,7 +797,7 @@ def test_ask_split_under_opencode() -> None:  # RF 2, R3, D-485, C5, C16, C17
     assert approve not in cx.reason(out), cx.reason(out)[-300:]
     assert approve in cx.reason(cx.hook("pre-tool", cx.bash(r, UNREAD)))
     waste: str = (
-        f'bash {shlex.quote(hook_mod.shipped("waste.sh"))} lead "old" notes.txt')
+        f'bash {shlex.quote(base.shipped("waste.sh"))} lead "old" notes.txt')
     out = oc("pre-tool", oc_tool(r, "shell", {"command": waste}))
     assert cx.decision(out) == "ask" and cx.reason(out) == (
         f"runs the waste helper ({waste}); approve to move its paths to the repo's "
@@ -808,15 +810,15 @@ def test_ask_split_under_opencode() -> None:  # RF 2, R3, D-485, C5, C16, C17
     for where in (r, cx.NOLEDGER):
         out = oc("pre-tool", {**wt, "cwd": str(where)})
         assert cx.decision(out) == "deny" and "removes worktree /tmp/w" in cx.reason(
-            out) and cx.reason(out).endswith(" " + hook_mod.OPENCODE_CODEMODE), out
+            out) and cx.reason(out).endswith(" " + base.OPENCODE_CODEMODE), out
     out = oc("pre-tool", oc_tool(r, "shell", {"command": "git branch -d x"},
                                  codemode=True))  # any ask of a Code Mode call
     assert cx.decision(out) == "deny" and cx.reason(out).endswith(
-        hook_mod.OPENCODE_CODEMODE), out
+        base.OPENCODE_CODEMODE), out
     auto: dict[str, Any] = oc_tool(r, "automation_create", {"prompt": "x"},
                                    codemode=True)
     out = oc("pre-tool", auto)
-    assert cx.decision(out) == "deny" and cx.reason(out) == hook_mod.AUTOMATION_DENY
+    assert cx.decision(out) == "deny" and cx.reason(out) == hook_files.AUTOMATION_DENY
     assert oc("pre-tool", {**auto, "cwd": str(cx.NOLEDGER)}) == ""
     assert oc("pre-tool", rec("codemode-worktree-list", r)) == ""
     assert oc("pre-tool", {**wt, "codemode": False}) == ""  # not Code Mode: no rule
@@ -828,7 +830,7 @@ def test_git_rule_refused_under_opencode() -> None:  # DB-260
                 "commits.")
     out: str = oc("pre-tool", oc_tool(r, "shell", {"command": "git checkout -- a.txt"}))
     assert cx.decision(out) == "deny" and cx.reason(out) == (
-        f"{why} {hook_mod.OPENCODE_LOSES}"), out
+        f"{why} {base.OPENCODE_LOSES}"), out
     out = cc(cc_tool(r, "Bash", {"command": "git checkout -- a.txt"}))
     assert (cx.decision(out), cx.reason(out)) == ("ask", why), out
 
@@ -869,7 +871,7 @@ def test_child_and_followup_under_opencode() -> None:  # RF 4, R7, DB-242, C12, 
     assert cx.decision(out) == "deny" and "stage S-2 is planned" in cx.reason(out), out
     out = oc("pre-tool", oc_tool(r, "shell", {"command": "touch notes.txt"},
                                  child=True))
-    assert cx.reason(out) == hook_mod._team_text(
+    assert cx.reason(out) == team._team_text(
         "`touch notes.txt` (a write outside the temp folder)"
     ), out
     # workdir is the line's folder: git reads there only inside the repo (F2)
@@ -878,7 +880,7 @@ def test_child_and_followup_under_opencode() -> None:  # RF 4, R7, DB-242, C12, 
     tmp: str = tempfile.mkdtemp(dir=cx.TMP)
     out = oc("pre-tool", oc_tool(r, "shell", {"command": "git status",
                                               "workdir": tmp}, child=True))
-    assert cx.reason(out) == hook_mod._team_text("`git status`"), out
+    assert cx.reason(out) == team._team_text("`git status`"), out
     # DB-244: a relative write target is read in workdir (blind10 F8's form)
     out = oc("pre-tool", oc_tool(r, "shell", {"command": "echo x > ledger.jsonl",
                                               "workdir": "pm"}))

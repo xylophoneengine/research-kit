@@ -38,8 +38,8 @@ Hook input is JSON on stdin; unparsable input means no opinion (exit 0).
 stdlib only, json instead of jq, PureWindowsPath for paths. Python 3.9 (macOS system).
 
 The code stands in the parts below; each imports only parts named before it. This file
-has the start, the dispatch and what follows a crash, and passes on the names that
-others use:
+has the start, the dispatch and what follows a crash; who needs a name of a part imports
+that part:
   hook_base: what every part uses: harness, input and answer, rk and git calls, repo and
       cache files, the files only rk writes; all state of a call
   hook_shell: a shell line read as the shell reads it: words, commands, wrappers, Python
@@ -76,77 +76,6 @@ from research_kit.scripts import hook_delete as delete
 from research_kit.scripts import hook_files as files
 from research_kit.scripts import hook_session, hook_shell
 from research_kit.scripts import hook_vibe as vibe
-from research_kit.scripts.hook_base import (  # noqa: F401 - passed on
-    _HUNG,
-    _SPENT,
-    _START,
-    CODEX_ASK,
-    HOOK_BUDGET,
-    HOOK_DETECT,
-    INSTALL,
-    OPENCODE_CODEMODE,
-    OPENCODE_LOSES,
-    RECALL_WAIT,
-    RECALL_WAIT_MAX,
-    SCRATCH_COPY,
-    SID_CHAIN,
-    STDIN_CWD,
-    VIBE_ASK,
-    _codex,
-    _deny,
-    _env_sid,
-    _guarded_text,
-    _harness,
-    _opencode,
-    _project,
-    _prune_kit_states,
-    _rk_timeout,
-    _run,
-    _sid_token,
-    _slow_rk,
-    guarded_file,
-    shipped,
-)
-from research_kit.scripts.hook_delete import (  # noqa: F401 - passed on
-    COMMIT_DENY,
-    COMMIT_HINT,
-    TO_WASTE,
-    _cd_to,
-    deletes,
-    verdict,
-)
-from research_kit.scripts.hook_files import (  # noqa: F401 - passed on
-    AUTOMATION_DENY,
-    SPAWN_FORM,
-)
-from research_kit.scripts.hook_session import (  # noqa: F401 - passed on
-    KIT_CALL,
-    _compact_dir,
-    _note_session,
-    _rk_lines,
-    _rk_part,
-    _session_record,
-    _wait,
-    snapshot_main,
-)
-from research_kit.scripts.hook_shell import (  # noqa: F401 - passed on
-    ASSIGN,
-    MAX_CMD,
-    _git_split,
-)
-from research_kit.scripts.hook_team import (  # noqa: F401 - passed on
-    TEAM_DENY,
-    _team_cut,
-    _team_deny,
-    _team_text,
-    _team_why,
-    _temp,
-)
-from research_kit.scripts.hook_vibe import (  # noqa: F401 - passed on
-    VIBE_BYTES,
-    VIBE_TOOLS,
-    VIBE_TYPED,
-)
 
 
 def _vibe_main(event: str) -> int:

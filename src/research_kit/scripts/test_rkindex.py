@@ -56,7 +56,7 @@ def _load(name: str, file: str) -> ModuleType:
 
 
 _load("rk", "rk.py")  # it makes the package research_kit known
-ledger: ModuleType = importlib.import_module("research_kit.scripts.ledger")
+model: ModuleType = importlib.import_module("research_kit.scripts.ledger_model")
 ledger_store: ModuleType = importlib.import_module("research_kit.scripts.ledger_store")
 rkindex: ModuleType = importlib.import_module("research_kit.scripts.rkindex")
 
@@ -158,7 +158,7 @@ def fixture_events() -> list[dict[str, object]]:
 
 def put(repo: Path, events: list[dict[str, object]]) -> None:
     """Append through the kit's own writer (it folds and validates them)."""
-    ledger.append(repo, lambda state: events)
+    ledger_store.append(repo, lambda state: events)
 
 
 def fixture(repo: Path) -> None:
@@ -336,7 +336,7 @@ def test_default_index_follows_the_ledger_of_a_worktree() -> None:  # D-245
         gitdir: Path = repo / ".git" / "worktrees" / "tree"
         gitdir.mkdir(parents=True)
         (tree / ".git").write_text(f"gitdir: {gitdir}\n", encoding="utf-8")
-        found: Path = ledger.find_repo(tree)
+        found: Path = model.find_repo(tree)
         assert found == repo, found
         assert rkindex.index_dir(found) == repo / "pm" / ".index"
         rkindex.open_index(found).close()
@@ -393,9 +393,9 @@ def test_rebuild_tables() -> None:
                 "D-1", "D-2", "D-4", "D-5"
             ]
             # the stored json is the fold state: it rebuilds the kit's Entry
-            state: dict[str, object] = ledger.load(repo)
+            state: dict[str, object] = ledger_store.load(repo)
             for r in rows:
-                assert ledger.Entry(**json.loads(r["json"])) == state[r["id"]], r["id"]
+                assert model.Entry(**json.loads(r["json"])) == state[r["id"]], r["id"]
             assert rkindex.entry(con, "D-2") == json.loads(by["D-2"]["json"])
             assert rkindex.entry(con, "D-99") is None
             evs: list[sqlite3.Row] = con.execute(
@@ -718,36 +718,36 @@ def test_double_number_rebuilds() -> None:  # T-501
             write(other)
             try:
                 rkindex.sync(con, repo)
-            except ledger.DuplicateId:
+            except model.DuplicateId:
                 pass
             else:
                 raise AssertionError("a double number without the flag is an error")
             assert dump(con) == before
             ledger_store.REPAIR = True
             synced("rebuild")
-            assert ledger.MENDED == [
+            assert ledger_store.MENDED == [
                 'two entries were T-1: "from B" (added later) is now T-3'
-            ], ledger.MENDED
+            ], ledger_store.MENDED
             got: dict[str, object] | None = rkindex.entry(con, "T-3")
             assert got is not None and got["title"] == "from B", got
             put(repo, [after(21, "set", "T-3", note="by its number of now")])
             synced("tail")
             late: dict[str, object] = after(22, "set", "T-1", note="written on B")
-            write({**late, "on": {"T-1": ledger.line_key(other)[:8]}})
+            write({**late, "on": {"T-1": model.line_key(other)[:8]}})
             synced("rebuild")
             got = rkindex.entry(con, "T-3")
             assert got is not None and got["note"] == "written on B", got
             got = rkindex.entry(con, "T-1")
             assert got is not None and got["title"] == "build the splitter", got
             write(after(23, "renumber", "T-2", to="T-9", lines=[
-                ledger.line_key(json.loads(path.read_text().splitlines()[12]))
+                model.line_key(json.loads(path.read_text().splitlines()[12]))
             ]))
             synced("rebuild")
             got = rkindex.entry(con, "T-9")
             assert got is not None and got["title"] == "document the splitter", got
         finally:
             ledger_store.REPAIR = False
-            ledger.MENDED.clear()
+            ledger_store.MENDED.clear()
             con.close()
 
 
@@ -862,7 +862,7 @@ def test_ledger_error_propagates() -> None:
         (repo / "pm" / "ledger.jsonl").write_bytes(b"\x00garbage\n{not json\n")
         try:
             rkindex.open_index(repo)
-        except ledger.LedgerError as e:
+        except model.LedgerError as e:
             assert "pm/ledger.jsonl:1" in str(e), str(e)
         else:
             raise AssertionError("no LedgerError")
@@ -1746,7 +1746,7 @@ def test_concurrent_sync() -> None:
         procs: list[subprocess.Popen[str]] = []
 
         def while_locked(state: object) -> list[dict[str, object]]:
-            """Run by ledger.append under the lock; appends nothing itself."""
+            """Run by ledger_store.append under the lock; appends nothing itself."""
             before: bytes = (repo / "pm" / "ledger.jsonl").read_bytes()
             for k in range(1, WORKERS + 1):
                 procs.append(subprocess.Popen(
@@ -1769,7 +1769,7 @@ def test_concurrent_sync() -> None:
             return []
 
         try:
-            ledger.append(repo, while_locked)
+            ledger_store.append(repo, while_locked)
             # apart: rk says on stderr that it waits for the lock
             ends: list[tuple[int, str, str]] = [
                 (p.returncode, out, err)
@@ -1933,7 +1933,7 @@ def test_index_mended_by_another_session() -> None:
         con.close()
         damage(file, "entries")
         with (file.parent / rkindex.MEND_FILE).open("ab+") as fh:
-            assert ledger._try_lock(fh)
+            assert ledger_store._try_lock(fh)
             con = rkindex.open_index(repo)
             assert rkindex.is_memory(con) and dump(con) == want
             con.close()

@@ -440,21 +440,14 @@ def test_brief_check_does_not_judge_what_follows_a_heredoc() -> None:
 
 
 def test_a_fault_in_the_warning_never_fails_the_check() -> None:
-    spec: ModuleSpec | None = importlib.util.spec_from_file_location(
-        "rk_ledger_t604", HERE / "ledger.py"
-    )
-    assert spec is not None and spec.loader is not None
-    led: Any = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = led
-    spec.loader.exec_module(led)
 
     def fail(_: Path) -> bool:
         raise ValueError("embedded null character in path")
 
+    checks: Any = importlib.import_module("research_kit.scripts.ledger_checks")
     rules: Any = importlib.import_module("research_kit.scripts.ledger_rules")
     with mock.patch.object(rules, "sandbox_off", fail):
-        assert led._guard_notes(fence("curl -s u"), TMP) == []
-    del sys.modules[spec.name]
+        assert checks._guard_notes(fence("curl -s u"), TMP) == []
 
 
 def test_a_refused_brief_gets_no_warning_and_append_gets_one() -> None:
@@ -801,14 +794,14 @@ def test_a_failed_start_leaves_no_brief_behind() -> None:
     brief is removed again (refused, exit 2, task open, no file); a rerun writes
     round 1."""
     tb: Any = importlib.import_module("research_kit.scripts.taskbrief")
-    ledger: Any = importlib.import_module("research_kit.scripts.ledger")
+    model: Any = importlib.import_module("research_kit.scripts.ledger_model")
 
     def fail(*_: object) -> dict[str, object]:
-        raise ledger.LedgerError("simulated failure of the start")
+        raise model.LedgerError("simulated failure of the start")
 
     r: Path = repo("failstart")
-    # the start fails inside ledger.append's build
-    with mock.patch.object(ledger, "make_event", fail):
+    # the start fails inside ledger_store.append's build
+    with mock.patch.object(model, "make_event", fail):
         rc: int = tb.main(
             ["T-1", "--to", "sr2", "--repo", str(r)], lambda *_: ("c", "m", "high")
         )

@@ -2527,11 +2527,11 @@ def test_teammate_guard_passes_a_plain_sleep() -> None:  # DB-276
     with tempfile.TemporaryDirectory() as d:
         repo: str = os.path.realpath(d)
         for ok in ("sleep 5", "sleep 0.5", "sleep 30 | tail -1"):
-            assert h._team_deny(ok, repo, repo) is False, ok
+            assert h.delete.team._team_deny(ok, repo, repo) is False, ok
         for bad in ("sleep", "sleep 5s", "sleep 1 2", "sleep -1", "sleep .5",
                     "sleep 1e3", "sleep $x", "sleep 5 > out.txt", "sleep 5; rm a",
                     "sleep $(cat n)", "sleep infinity"):
-            assert h._team_deny(bad, repo, repo) is True, bad
+            assert h.delete.team._team_deny(bad, repo, repo) is True, bad
 
 
 def test_hook_windows_bash_rules() -> None:
@@ -2548,13 +2548,13 @@ def test_hook_windows_bash_rules() -> None:
     ]
     for windows in (True, False):
         h.base.WINDOWS = windows
-        got: list[bool] = [h.deletes(c) for c in cases]
+        got: list[bool] = [h.delete.deletes(c) for c in cases]
         assert got == [windows] * len(cases), (windows, got)
     # D-270 (R9 withdrawn, DB-100 m2 open): on Windows a heredoc body is read with
     # bash quoting whoever reads it, so a PowerShell body bash cannot read is unread
     # (the lead is asked, an agent denied): a ceiling
     h.base.WINDOWS = True
-    assert h.deletes("cat <<'EOF' | pwsh -Command -\nRemove-Item x\nEOF")
+    assert h.delete.deletes("cat <<'EOF' | pwsh -Command -\nRemove-Item x\nEOF")
     # keep-asserts (T-267 rounds 1 and 2): a body a shell may run denies, as at 6db75ea
     comment: str = "echo \\<#\nrm -rf y\n#>"
     tick: str = 'echo "a`rm -rf x`b"'
@@ -2584,29 +2584,29 @@ def test_hook_windows_bash_rules() -> None:
         ("cat <<'EOF' | pwsh -Command - | bash", quote, ""),
     ]
     missed: list[tuple[str, tuple[str, str]]] = [
-        (c, h.verdict(c)) for c in (
+        (c, h.delete.verdict(c)) for c in (
             f"{head}\n{body}\nEOF{tail}" for head, body, tail in shell_first
-        ) if not h.deletes(c)
+        ) if not h.delete.deletes(c)
     ]
     assert not missed, missed
     # crit1's fourth probe: a body with a stray quote; since T-419 (D-551) the guard
     # reads it with the quote closed, finds the rm and denies (6db75ea: unread, the
     # lead asked; bf9fd89 read it as PowerShell and passed it)
     unread: str = "bash <<'EOF' | pwsh -Command -\necho \"x`rm -rf y`\"\"\nEOF"
-    assert h.verdict(unread)[0] == "deny", h.verdict(unread)
+    assert h.delete.verdict(unread)[0] == "deny", h.delete.verdict(unread)
     ps_cases: list[str] = [
         "powershell -Command - <<'EOF'\nWrite-Host \"a`\"b\"\nEOF",
         "cat <<'EOF' | pwsh -Command -\nWrite-Host \"a`\"b\"\nEOF",
     ]
     for windows in (True, False):
         h.base.WINDOWS = windows
-        kinds: list[str] = [h.verdict(c)[0] for c in ps_cases]
+        kinds: list[str] = [h.delete.verdict(c)[0] for c in ps_cases]
         assert kinds == ["unread" if windows else ""] * len(ps_cases), (windows, kinds)
     h.base.WINDOWS = False
-    assert h.deletes("rm -rf x") and not h.deletes("ls -la")
-    assert h.guarded_file("C:\\proj\\pat\\r\\PM\\Ledger.JSONL") == "ledger"
-    assert h.guarded_file("C:/r\\pm\\stages\\03b/LEDGER.md") == "record"
-    assert h.guarded_file("C:\\r\\pm\\README.md") is None
+    assert h.delete.deletes("rm -rf x") and not h.delete.deletes("ls -la")
+    assert h.base.guarded_file("C:\\proj\\pat\\r\\PM\\Ledger.JSONL") == "ledger"
+    assert h.base.guarded_file("C:/r\\pm\\stages\\03b/LEDGER.md") == "record"
+    assert h.base.guarded_file("C:\\r\\pm\\README.md") is None
 
 
 def test_hook_stdout_utf8_on_a_cp1252_pipe() -> None:
@@ -2760,14 +2760,15 @@ def test_hook_caps_fit_the_hooks_json_timeout() -> None:  # 0.3.2 W1, crit13 m2
     assert len(timeouts) == len(re.findall(r'"command":', text)) == 8, timeouts
     assert set(timeouts) == {"30"}, timeouts
     h: ModuleType = _hook_module()
-    assert h.RECALL_WAIT_MAX == 12.0 and h.HOOK_BUDGET + 2 + 2 <= 28
-    assert h.RECALL_WAIT_MAX + 1 <= h.HOOK_BUDGET  # one pointers call fits whole
+    assert h.base.RECALL_WAIT_MAX == 12.0 and h.base.HOOK_BUDGET + 2 + 2 <= 28
+    # one pointers call fits whole
+    assert h.base.RECALL_WAIT_MAX + 1 <= h.base.HOOK_BUDGET
     old: dict[str, str | None] = {
         k: os.environ.get(k) for k in ("RK_HOOK_TIMEOUT", "RK_RECALL_WAIT")
     }
     os.environ.update({"RK_HOOK_TIMEOUT": "99", "RK_RECALL_WAIT": "99"})
     try:
-        assert h._rk_timeout() == 12.0 and h._wait() == 12.0
+        assert h.base._rk_timeout() == 12.0 and h.hook_session._wait() == 12.0
     finally:
         for k, v in old.items():
             if v is None:
@@ -2777,14 +2778,14 @@ def test_hook_caps_fit_the_hooks_json_timeout() -> None:  # 0.3.2 W1, crit13 m2
     # the shared budget: a call is cut where the budget ends, and a call after its
     # end starts nothing; a direct call (no main(), _START empty) has no budget. Not
     # cut by the budget, this call would end by itself with 0, long before its timeout
-    h._START[:] = [time.monotonic() - h.HOOK_BUDGET + 0.5]
+    h.base._START[:] = [time.monotonic() - h.base.HOOK_BUDGET + 0.5]
     slow: list[str] = [sys.executable, "-c", "import time; time.sleep(5)"]
-    rc, _ = h._run(slow, ".", timeout=60)
+    rc, _ = h.base._run(slow, ".", timeout=60)
     assert rc == 124, rc
-    assert h._run([sys.executable, "-c", "pass"], ".")[0] == 124
-    h._START[:] = []
-    h._HUNG[0] = False
-    assert h._run([sys.executable, "-c", "pass"], ".")[0] == 0
+    assert h.base._run([sys.executable, "-c", "pass"], ".")[0] == 124
+    h.base._START[:] = []
+    h.base._HUNG[0] = False
+    assert h.base._run([sys.executable, "-c", "pass"], ".")[0] == 0
 
 
 def test_package_ships_the_modules_without_tests() -> None:  # blind9 F5, F6
@@ -2831,9 +2832,9 @@ def test_repo_holds_no_lock_or_compiled_requirements() -> None:  # T-310 R21
 
 
 def test_semantic_command_is_dispatched_to_semantic_py() -> None:  # T-310 R17
-    """`rk semantic` is listed and runs semantic.py, on rk's own ledger.py."""
+    """`rk semantic` is listed and runs semantic.py, on rk's own ledger parts."""
     sem: ModuleType = importlib.import_module("research_kit.scripts.semantic")
-    assert sem.ledger is rk.ledger
+    assert sem.model is rk.ledger_model and sem.rules is rk.rules
     assert "semantic" in _rk_cli("--help").stdout
     h: subprocess.CompletedProcess[str] = _rk_cli("semantic", "--help")
     assert h.returncode == 0 and h.stdout.startswith("usage: rk semantic "), h
@@ -2899,30 +2900,37 @@ def test_recall_command_names_match_the_modules() -> None:
 
 
 def test_session_loads_siblings_through_rk() -> None:  # DB-172
-    """session.py keeps no load-by-path code: it imports ledger.py, and gets the one
-    rk has, also when session.py itself was loaded some other way."""
+    """session.py keeps no load-by-path code: it imports parts of the ledger, and gets
+    the ones rk has, also when session.py itself was loaded some other way."""
     src: str = RK_PY.with_name("session.py").read_text(encoding="utf-8")
     assert "spec_from_file_location" not in src
     session: ModuleType = importlib.import_module("research_kit.scripts.session")
-    assert session.ledger is rk.ledger
+    assert session.model is rk.ledger_model and session.mend is rk.mend
     spec: ModuleSpec | None = importlib.util.spec_from_file_location(
         "session_bare", RK_PY.with_name("session.py")
     )
     assert spec is not None and spec.loader is not None
     bare: ModuleType = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(bare)
-    assert bare is not session and bare.ledger is rk.ledger
+    assert bare is not session
+    assert bare.model is rk.ledger_model and bare.mend is rk.mend
 
 
 def test_modules_load_siblings_through_rk() -> None:  # DB-199
-    """No program module holds load-by-path code, and those that name ledger.py at
-    their top all have the one rk has."""
+    """No program module holds load-by-path code, and those that name ledger.py or a
+    part of it at their top all have the ones rk has."""
     for file in (p.name for p in RK_PY.parent.glob("*.py") if p.name[:5] != "test_"):
         src: str = RK_PY.with_name(file).read_text(encoding="utf-8")
         assert "spec_from_file_location" not in src, file
     for name in ("guide", "recall", "semantic", "session", "story", "taskbrief"):
         mod: ModuleType = importlib.import_module(f"research_kit.scripts.{name}")
-        assert (mod.led if name == "recall" else mod.ledger) is rk.ledger, name
+        same: list[bool] = [
+            m is sys.modules[m.__name__] for m in vars(mod).values()
+            if isinstance(m, ModuleType) and ".scripts.ledger" in m.__name__
+        ]
+        assert same and all(same), name
+    assert rk.ledger is sys.modules["research_kit.scripts.ledger"]
+    assert rk.ledger_model is sys.modules["research_kit.scripts.ledger_model"]
 
 
 def test_ledger_and_rkindex_load_through_rk() -> None:  # DB-213
@@ -2934,7 +2942,8 @@ def test_ledger_and_rkindex_load_through_rk() -> None:  # DB-213
         assert "spec_from_file_location" not in src, file
     notes: ModuleType = importlib.import_module("research_kit.scripts.notes")
     ui: ModuleType = importlib.import_module("research_kit.scripts.ui")
-    assert notes.ledger is ui.ledger is rk.ledger and ui.notes is notes
+    assert notes.ledger is rk.ledger and ui.notes is notes
+    assert notes.model is ui.model is rk.ledger_model
     recall: ModuleType = importlib.import_module("research_kit.scripts.recall")
     story: ModuleType = importlib.import_module("research_kit.scripts.story")
     assert recall.ix is story.rkindex and story.recall is recall
@@ -3013,7 +3022,7 @@ def test_hook_takes_the_task_line_from_trail() -> None:  # T-502
         (Path(d) / "pm").mkdir()
         (Path(d) / "pm/ledger.jsonl").write_text("")
         for load, want in (
-            ("there", ("hint", h.COMMIT_HINT)), ("missing", ("", "")),
+            ("there", ("hint", h.delete.COMMIT_HINT)), ("missing", ("", "")),
             ("broken", ("", "")),
         ):
             with stand.swapped(trail=None if load == "missing" else trail):
@@ -3021,7 +3030,7 @@ def test_hook_takes_the_task_line_from_trail() -> None:  # T-502
                     stand.forget("trail")
                     sys.meta_path.insert(0, _BrokenTrail)
                 try:
-                    got: tuple[str, str] = h.verdict(
+                    got: tuple[str, str] = h.delete.verdict(
                         "git commit --allow-empty -m x", cwd=d
                     )
                 finally:
@@ -3279,8 +3288,8 @@ def test_unreadable_file_stops_before_the_first_write() -> None:
 
 
 def test_hook_call_loads_ledger_only_when_it_needs_it() -> None:
-    """Every Bash and every Edit pays for what a hook loads: ledger.py comes in only
-    for a rule that asks it (here: is the sandbox switched off)."""
+    """Every Bash and every Edit pays for what a hook loads: a part of the ledger comes
+    in only for a rule that asks it (here: is the sandbox switched off)."""
     probe: str = (
         "import importlib.util, sys\n"
         "path = sys.argv[1]\n"
@@ -3330,7 +3339,7 @@ h = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(h)
 def boom(*a, **k):
     if "--answered" in sys.argv:
-        h._deny("the guard's own answer")
+        h.base._deny("the guard's own answer")
     raise KeyError("a secret path")
 h.files.guard_delete = h.files.ledger_guard = h.files.guard_patch = boom
 h.hook_session.prompt = boom
@@ -3523,7 +3532,7 @@ def test_guard_sees_a_copy_that_lands_on_the_ledger() -> None:
             "gawk --include=inplace 1 pm/ledger.jsonl",
         ]
         missed: list[str] = [
-            c for c in writes if h.verdict(c, cwd=repo)[0] != "ledger"
+            c for c in writes if h.delete.verdict(c, cwd=repo)[0] != "ledger"
         ]
         assert not missed, missed
         passes: list[str] = [
@@ -3536,7 +3545,8 @@ def test_guard_sees_a_copy_that_lands_on_the_ledger() -> None:
             "awk '{print $1}' pm/ledger.jsonl", "awk -i lib 1 pm/ledger.jsonl",
         ]
         wrong: list[tuple[str, tuple[str, str]]] = [
-            (c, h.verdict(c, cwd=repo)) for c in passes if h.verdict(c, cwd=repo)[0]
+            (c, h.delete.verdict(c, cwd=repo)) for c in passes
+            if h.delete.verdict(c, cwd=repo)[0]
         ]
         assert not wrong, wrong
 
@@ -3579,17 +3589,18 @@ def test_guard_passes_a_dry_run() -> None:
     count as one."""
     h: ModuleType = _hook_module()
     refused: list[tuple[str, tuple[str, str]]] = [
-        (c, h.verdict(c)) for c in DRY_RUNS if h.verdict(c)[0]
+        (c, h.delete.verdict(c)) for c in DRY_RUNS if h.delete.verdict(c)[0]
     ]
     assert not refused, refused
     passed: list[tuple[str, tuple[str, str]]] = [
-        (c, h.verdict(c)) for c in REAL_DELETES if h.verdict(c)[0] != "deny"
+        (c, h.delete.verdict(c)) for c in REAL_DELETES
+        if h.delete.verdict(c)[0] != "deny"
     ]
     assert not passed, passed
     # a teammate runs none of these unasked, as before
     with tempfile.TemporaryDirectory() as d:
         repo: str = os.path.realpath(d)
-        assert all(h._team_deny(c, repo, repo) for c in DRY_RUNS)
+        assert all(h.delete.team._team_deny(c, repo, repo) for c in DRY_RUNS)
 
 
 def test_guard_on_windows_reads_a_message_as_text() -> None:
@@ -3607,21 +3618,21 @@ def test_guard_on_windows_reads_a_message_as_text() -> None:
         'if [ "$a" = rm ]; then echo x; fi', '[ "$a" == rm ] && echo x',
         '[[ $a != rm ]] && echo x',
     ]
-    refused: list[str] = [c for c in [*text, *test] if h.verdict(c)[0]]
-    refused += [c for c in text if h.verdict(c, True)[0]]  # the PowerShell tool
+    refused: list[str] = [c for c in [*text, *test] if h.delete.verdict(c)[0]]
+    refused += [c for c in text if h.delete.verdict(c, True)[0]]  # the PowerShell tool
     assert not refused, refused
     deletes: list[str] = [
         "$x = rm f", "$x = Remove-Item f", "$x=rm f", "echo a, rm f", "& { rm f }",
         "a, del f", 'powershell -c "$x = rm f"', 'pwsh -c "a, rm f"',
         'cmd /c "echo a, del f"', 'Write-Host "a"; rm f', "Write-Host 'a, b', rm f",
     ]
-    passed: list[str] = [c for c in deletes if not h.deletes(c, True)]
+    passed: list[str] = [c for c in deletes if not h.delete.deletes(c, True)]
     in_bash: list[str] = [
         'powershell -c "$x = rm f"', "x= rm f", 'echo "a, b"; rm f', "Remove-Item f",
         'cmd /c "echo a, del f"', 'trap "{ rm f; }" EXIT',
         "pwsh -Command - <<'EOF'\n$x = rm f\nEOF", '[ -f a ] && $x = rm f',
     ]
-    passed += [c for c in in_bash if not h.deletes(c)]
+    passed += [c for c in in_bash if not h.delete.deletes(c)]
     assert not passed, passed
 
 
@@ -3633,12 +3644,12 @@ def test_guard_takes_a_drive_letter_for_a_path() -> None:
     for windows in (False, True):
         h.base.WINDOWS = windows
         passed: list[str] = [
-            p for p in paths if h.verdict(f"git checkout {p}")[0] != "ask"
+            p for p in paths if h.delete.verdict(f"git checkout {p}")[0] != "ask"
         ]
         assert not passed, (windows, passed)
     asked: list[str] = [
         c for c in ("main", "x/y", "C", "HEAD:docs", "C:docs")
-        if h.verdict(f"git checkout {c}")[0]
+        if h.delete.verdict(f"git checkout {c}")[0]
     ]
     assert not asked, asked
 
@@ -3664,20 +3675,22 @@ def test_guard_knows_an_absolute_path_on_windows() -> None:
         _g(repo, "add", "pm/ledger.jsonl")
         line: str = "cat > /tmp/exp-msg <<'EOF'\ntext\nEOF\ngit commit -F /tmp/exp-msg"
         with mock.patch.object(os.path, "isabs", newer):
-            got: tuple[str, str] = h.verdict(line, cwd=str(repo))
+            got: tuple[str, str] = h.delete.verdict(line, cwd=str(repo))
             assert got[0] == "commit", ("a ledger-only commit passes", got)
-            assert h._temp("/tmp/x", str(repo))
-            assert not h._temp("tmp/x", str(repo))
+            assert h.delete.team._temp("/tmp/x", str(repo))
+            assert not h.delete.team._temp("tmp/x", str(repo))
         for to in ("/tmp/b", "C:/a/b"):  # /a/b is a drive in Git Bash
             with mock.patch.object(
                 os.path, "isabs", newer if to[0] == "/" else lambda p: p[:1] == "/"
             ):
-                assert h._cd_to(["cd", to], "") == os.path.normpath(to), to
-                assert h._git_split(["-C", to, "status"])[2] == to, to
-        assert h._cd_to(["cd", "a/b"], "") == "" == h._cd_to(["cd", "C:a"], "")
+                assert h.delete._cd_to(["cd", to], "") == os.path.normpath(to), to
+                assert h.hook_shell._git_split(["-C", to, "status"])[2] == to, to
+        assert h.delete._cd_to(["cd", "a/b"], "") == "" == h.delete._cd_to(
+            ["cd", "C:a"], ""
+        )
         h.base.WINDOWS = os.name == "nt"
         if not h.base.WINDOWS:  # a folder may be named C: there
-            assert h._cd_to(["cd", "C:/a/b"], "") == ""
+            assert h.delete._cd_to(["cd", "C:/a/b"], "") == ""
 
 
 def test_guard_follows_a_cd_in_git_bash_on_windows() -> None:  # T-652
@@ -3729,7 +3742,9 @@ def test_guard_follows_a_cd_in_git_bash_on_windows() -> None:  # T-652
         wrong: list[tuple[bool, str, str]] = []
         for windows in (False, True):
             h.base.WINDOWS = windows
-            got: list[tuple[str, str]] = [(h.verdict(c, cwd=at)[0], c) for _, c in rows]
+            got: list[tuple[str, str]] = [
+                (h.delete.verdict(c, cwd=at)[0], c) for _, c in rows
+            ]
             wrong += [(windows, *g) for g, row in zip(got, rows) if g != row]
         assert not wrong, wrong
         for want, line in (
@@ -3737,7 +3752,7 @@ def test_guard_follows_a_cd_in_git_bash_on_windows() -> None:  # T-652
             ("ask", "cd docs; git checkout -- c.txt"),
             ("ledger", "cd docs; echo x > STATUS.md"),
         ):
-            assert h.verdict(line, True, cwd=at)[0] == want, line
+            assert h.delete.verdict(line, True, cwd=at)[0] == want, line
 
 
 def test_guard_reads_a_git_bash_drive() -> None:  # T-652
@@ -3756,9 +3771,9 @@ def test_guard_reads_a_git_bash_drive() -> None:  # T-652
     )
     h.base.WINDOWS = True
     with mock.patch.object(os, "path", ntpath):
-        cd: list[str] = [h._cd_to(["cd", to], at) for to, at, _ in rows]
+        cd: list[str] = [h.delete._cd_to(["cd", to], at) for to, at, _ in rows]
         git: list[str] = [
-            ntpath.normpath(h._git_split(["-C", to, "status"], at)[2])
+            ntpath.normpath(h.hook_shell._git_split(["-C", to, "status"], at)[2])
             for to, at, _ in rows
         ]
     want: list[str] = [w for _, _, w in rows]
@@ -3813,7 +3828,7 @@ def test_guard_reads_a_git_bash_drive_in_every_place() -> None:  # T-655
                 line: str = (
                     f"cat > {c}/repo/{name} <<'E'\nrm f\nE\nrk set T-1 --commit HEAD"
                 )
-                rows.append((line, h.verdict(line, cwd="D:\\repo")[0], kind))
+                rows.append((line, h.delete.verdict(line, cwd="D:\\repo")[0], kind))
     wrong: list[tuple[str, object, object]] = [r for r in rows if r[1] != r[2]]
     assert not wrong, wrong
 
@@ -3955,7 +3970,9 @@ def test_guard_small_faults() -> None:  # T-650
         at: str = os.path.realpath(d)
         for point, lines in SMALL_FAULTS.items():
             for want, some in zip(("", "deny"), lines):
-                got: list[tuple[str, str]] = [(c, h.verdict(c, cwd=at)[0]) for c in some]
+                got: list[tuple[str, str]] = [
+                    (c, h.delete.verdict(c, cwd=at)[0]) for c in some
+                ]
                 wrong += [(point, c, kind) for c, kind in got if kind != want]
     assert not wrong, wrong
 
@@ -3966,20 +3983,20 @@ def test_guard_reads_perl_options() -> None:  # T-650
     h: ModuleType = _hook_module()
     for args in ("-Mstrict -ne 'print'", "-MList::Util -lne 1", "-Ilib -ne 1",
                  "-ne 'print if /x/'"):
-        assert h.verdict(f"perl {args} pm/ledger.jsonl")[0] == "", args
+        assert h.delete.verdict(f"perl {args} pm/ledger.jsonl")[0] == "", args
     for args in ("-Mstrict -i -pe 1", "-pi -e 1", "-pi.bak -Mstrict -e 1", "-wpi -e 1",
                  "-Mstrict -wpie 1", "-0777 -i -pe 1", "'-w -i' -pe 1", "'-p -i' -e 1",
                  "-0-i -pe 1"):
-        assert h.verdict(f"perl {args} pm/ledger.jsonl")[0] == "ledger", args
+        assert h.delete.verdict(f"perl {args} pm/ledger.jsonl")[0] == "ledger", args
 
 
 def test_guard_too_long_to_read() -> None:  # T-650
     """A command over MAX_CMD: words of a text (a clean run, remove it) are no delete.
     It is still not passed, and a delete word still refuses it."""
     h: ModuleType = _hook_module()
-    big: str = "x" * (h.MAX_CMD + 1)
+    big: str = "x" * (h.hook_shell.MAX_CMD + 1)
     text: str = f"cat > d.json <<'EOF'\n{{\"a clean run, remove, prune\": \"{big}\"}}\nEOF"
-    got: tuple[str, str] = h.verdict(text)
+    got: tuple[str, str] = h.delete.verdict(text)
     assert got[0] == "unread" and "(too long to read, use the Write tool)" in got[1], got
     for c in (
         "rm f", "rimraf x", "rsync -a --delete a/ b/", "git clean -fd",
@@ -3988,7 +4005,7 @@ def test_guard_too_long_to_read() -> None:  # T-650
         "python3 -c 'from os import remove; remove(1)'",
         "python3 -c 'import shutil; shutil.rmtree(1)'", "tar --remove-files -cf a d",
     ):
-        assert h.deletes(f"{c}; echo {big}"), c
+        assert h.delete.deletes(f"{c}; echo {big}"), c
 
 
 def test_guard_keeps_a_file_named_as_the_ledger() -> None:  # T-650
@@ -4001,7 +4018,7 @@ def test_guard_keeps_a_file_named_as_the_ledger() -> None:  # T-650
         "cp -R /tmp/l/pm /tmp/new/ && cp a/ledger.jsonl /tmp/new/pm/",
         "mv /tmp/new/pm y; ln -s $PWD/pm /tmp/new/pm; cp a/ledger.jsonl /tmp/new/pm/",
     ):
-        assert h.verdict(c)[0] == "ledger", c
+        assert h.delete.verdict(c)[0] == "ledger", c
 
 
 def test_handoff_search_ends_in_time() -> None:  # T-650

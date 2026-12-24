@@ -43,6 +43,13 @@ assert _spec is not None and _spec.loader is not None
 ui: ModuleType = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(ui)
 stand: ModuleType = importlib.import_module("research_kit.scripts.test_stand_in")
+ledger_git: ModuleType = importlib.import_module("research_kit.scripts.ledger_git")
+ledger_status: ModuleType = importlib.import_module(
+    "research_kit.scripts.ledger_status"
+)
+model: ModuleType = importlib.import_module("research_kit.scripts.ledger_model")
+store: ModuleType = importlib.import_module("research_kit.scripts.ledger_store")
+views: ModuleType = importlib.import_module("research_kit.scripts.ledger_views")
 
 WINDOWS: bool = os.name == "nt"
 REAL_DIST: Path = ui.DIST
@@ -286,17 +293,21 @@ def rk_run(repo: Path, *argv: str) -> None:
 
 
 def test_ui_uses_public_core_names() -> None:
-    """R13a: ledger.py exports plan_queue and plan_forecast (the results of the
+    """R13a: ledger_status.py has plan_queue and plan_forecast (the results of the
     private _queue and _forecast); ui.py names no underscore name of the core,
     except the git runners the diff route reuses (D-159; public names: DB-105)."""
     src: str = Path(ui.__file__).read_text(encoding="utf-8")
-    allowed: set[str] = {"ledger._git", "ledger._git_skip"}
-    private: list[str] = [
-        n for n in re.findall(r"\b(?:ledger|notes)\._\w+", src) if n not in allowed
-    ]
+    allowed: set[str] = {"git._git", "git._git_skip"}
+    kit: str = "|".join(  # the names ui.py has for modules of the core
+        n for n, m in vars(ui).items()
+        if isinstance(m, ModuleType) and m.__name__.startswith("research_kit.")
+    )
+    used: list[str] = re.findall(rf"\b(?:{kit})\._\w+", src)
+    assert used, "control: the pattern finds the two git runners"
+    private: list[str] = [n for n in used if n not in allowed]
     assert private == [], private
     for name in ("plan_queue", "plan_forecast"):
-        assert callable(getattr(ui.ledger, name, None)), f"ledger.{name} is missing"
+        assert callable(getattr(ledger_status, name, None)), f"{name} is missing"
     with tmpdir() as tmp:
         repo: Path = kit_repo(tmp)
         rk_run(repo, "add", "decision", "go", "--owner", "user")
@@ -304,10 +315,10 @@ def test_ui_uses_public_core_names() -> None:
         rk_run(repo, "add", "stage", "paper-b")  # S-2 planned
         rk_run(repo, "add", "stage", "paper-c", "--before", "S-2")  # S-3 ahead
         _events, state = ui._read(repo)
-    assert [e.id for e in ui.ledger.plan_queue(state)] == ["S-3", "S-2"]
-    assert ui.ledger.plan_forecast(state) == {"S-3": "~02", "S-2": "~03"}
-    assert ui.ledger.plan_queue(state) == ui.ledger._queue(state)
-    assert ui.ledger.plan_forecast(state) == ui.ledger._forecast(state)
+    assert [e.id for e in ledger_status.plan_queue(state)] == ["S-3", "S-2"]
+    assert ledger_status.plan_forecast(state) == {"S-3": "~02", "S-2": "~03"}
+    assert ledger_status.plan_queue(state) == ledger_status._queue(state)
+    assert ledger_status.plan_forecast(state) == ledger_status._forecast(state)
 
 
 def test_real_ledger_title_events() -> None:
@@ -367,7 +378,7 @@ def test_ts_statuses_match_core() -> None:
     assert m is not None, "no `export const STATUSES = [...]` in ledger.ts"
     ts: list[str] = re.findall(r'"([^"]*)"', m.group(1))
     assert len(ts) == len(set(ts)), ts
-    assert set(ts) == set(ui.ledger.STATUSES), (sorted(ts), ui.ledger.STATUSES)
+    assert set(ts) == set(model.STATUSES), (sorted(ts), model.STATUSES)
 
 
 def test_payload_shown_equals_status() -> None:  # D-56: nothing inherited here
@@ -410,17 +421,17 @@ def test_payload_claimed_stage() -> None:
 
 
 def test_api_entries_are_ledger_entry_json() -> None:
-    """DB-119: each `entries[]` object of /api/ledger is what `ledger.entry_json`
+    """DB-119: each `entries[]` object of /api/ledger is what `ledger_views.entry_json`
     gives for that entry (one shape for `rk list --json` and the viewer). CLAIMED
     has `shown` != `status` (S-1: open, shown running), so a `shown` that the
     viewer computed by itself would be caught too."""
     with running(CLAIMED) as (repo, _dist, base):
         status, _h, body = req(base, "/api/ledger")
         assert status == 200, status
-        state: dict[str, Any] = ui.ledger.load(repo)  # Any: ledger.Entry values
+        state: dict[str, Any] = store.load(repo)  # Any: ledger_model.Entry values
     got: list[dict[str, Any]] = json.loads(body)["entries"]
     want: list[dict[str, Any]] = [
-        json.loads(json.dumps(ui.ledger.entry_json(state, e))) for e in state.values()
+        json.loads(json.dumps(views.entry_json(state, e))) for e in state.values()
     ]
     assert got == want, (got, want)
     assert [e["shown"] for e in got] == ["running", "open"], got
@@ -437,7 +448,7 @@ def test_ts_events_match_core() -> None:
     m: re.Match[str] | None = re.search(r"\bev:\s*([^;]+);", t.group(1))
     assert m is not None, "no `ev: ...;` field in type Ev"
     ts: list[str] = re.findall(r'"([^"]*)"', m.group(1))
-    assert set(ts) == set(ui.ledger.EVENTS), (sorted(ts), ui.ledger.EVENTS)
+    assert set(ts) == set(model.EVENTS), (sorted(ts), model.EVENTS)
 
 
 def test_plan_empty_without_planned_stage() -> None:
@@ -715,7 +726,7 @@ def test_withdraw_route() -> None:
         assert last["f"]["note"] == "withdrawn by user" and last["f"]["desc"], last
         assert got["inbox"][1]["status"] == "pending", got
         ui.notes.add_item(repo, "user", "debt", "t3", "x", [])  # I-3
-        line: str = json.dumps(ui.ledger.make_event(
+        line: str = json.dumps(model.make_event(
             "lead", "take", "I-3", {"entry": "T-1"}
         ))
         with (repo / "pm" / "inbox.jsonl").open("a") as fh:
@@ -1006,7 +1017,7 @@ def entry_line(id_: str, **f: object) -> str:
 
 
 def fchange(path: str, commit_: str) -> dict[str, object]:
-    """One item of an entry's `files` (exactly ledger.FILE_KEYS)."""
+    """One item of an entry's `files` (exactly ledger_model.FILE_KEYS)."""
     return {"path": path, "old": "", "status": "M", "add": 1, "del": 0,
             "commit": commit_}
 
@@ -1215,13 +1226,13 @@ def test_api_diff_ignores_client_git_args() -> None:
 
 
 def test_api_diff_git_unusable_note() -> None:
-    """Not a git work tree: 200, no blocks, note = ledger._git_skip's reason."""
+    """Not a git work tree: 200, no blocks, note = ledger_git._git_skip's reason."""
     line: str = entry_line(
         "T-1", commits=["abc1234"], files=[fchange("a.txt", "abc1234")]
     )
     with running([line]) as (repo, _dist, base):
         status, got = get_diff(base, "/api/diff?id=T-1")
-        reason: str = ui.ledger._git_skip(repo)
+        reason: str = ledger_git._git_skip(repo)
     assert reason != "", "the temp repo is inside a git work tree"
     assert status == 200, (status, got)
     assert diff_ok(got, "T-1", None) == [], got
@@ -1756,19 +1767,17 @@ def test_api_diff_asks_git_once_per_pair() -> None:
             for i in range(14)
         ]
         calls: list[list[str]] = []
-        # ui.py takes `_git` from the front door, the parts from ledger_git
-        ledger_git: ModuleType = importlib.import_module("research_kit.scripts.ledger_git")
-        real: Callable[..., Any] = ui.ledger._git
+        real: Callable[..., Any] = ledger_git._git
 
         def counted(at: Path, args: list[str], stdin: bytes = b"") -> Any:
             calls.append(args)
             return real(at, args, stdin)
 
-        ui.ledger._git = ledger_git._git = counted
+        ledger_git._git = counted
         try:
             blocks, note = shown(repo, *hashes)
         finally:
-            ui.ledger._git = ledger_git._git = real
+            ledger_git._git = real
         assert len(blocks) == 28 and note == "", (len(blocks), note)
         assert len(calls) <= 2 * len(hashes) + 1, len(calls)
 
@@ -3298,8 +3307,8 @@ def test_ts_stage_pattern_matches_core() -> None:
     )
     m: re.Match[str] | None = re.search(r"const STAGE_RE\s*=\s*/(.*)/;", src)
     assert m is not None, "no `const STAGE_RE = /.../;` in ledger.ts"
-    assert m.group(1) == ui.ledger.STAGE_RE.pattern, (
-        m.group(1), ui.ledger.STAGE_RE.pattern,
+    assert m.group(1) == model.STAGE_RE.pattern, (
+        m.group(1), model.STAGE_RE.pattern,
     )
 
 
