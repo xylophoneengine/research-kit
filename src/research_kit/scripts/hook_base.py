@@ -275,12 +275,19 @@ def _file_path(data: dict[str, object]) -> str:
     return ""
 
 
+def _drive(path: str) -> str:
+    """On Windows C:/a for the /c/a of Git Bash: Python would join it to C:\\c\\a."""
+    if WINDOWS and re.match(r"/[A-Za-z](?:/|\Z)", path):
+        return f"{path[1].upper()}:/{path[3:]}"
+    return path
+
+
 def _shell_cwd(data: dict[str, object]) -> str:
     """The folder a shell call runs in: stdin cwd (else the current folder), joined
     with tool_input.workdir when it is a string (Codex, opencode; K3)."""
     cwd: str = _field(data, "cwd") or os.getcwd()
     wd: str = _field(data, "tool_input", "workdir")
-    return os.path.join(cwd, wd) if wd else cwd
+    return os.path.join(cwd, _drive(wd)) if wd else cwd
 
 
 def _run(args: list[str], cwd: str, stdin: str = "", merge: bool = True,

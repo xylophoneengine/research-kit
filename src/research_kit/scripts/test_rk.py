@@ -3767,6 +3767,44 @@ def test_guard_reads_a_git_bash_drive() -> None:  # T-652
     assert h.hook_shell._git_split(["-C", "/c/a", "status"], "/x")[2] == "/c/a"
 
 
+def test_guard_reads_a_git_bash_drive_in_every_place() -> None:  # T-655
+    """/c/a gets the answer of C:/a too: for a teammate's git -C, for the folder a
+    tool names beside its line, and for a note that is a link to a git hook."""
+    import ntpath
+    from unittest import mock
+
+    h: ModuleType = _hook_module()
+    h.base.WINDOWS = True
+
+    def real(path: str) -> str:
+        """Windows' realpath, where C:/repo/n.md is a link to a git hook."""
+        path = ntpath.normpath(path)
+        return "C:\\repo\\.git\\hooks\\x" if path == "C:\\repo\\n.md" else path
+
+    with mock.patch.object(os, "path", ntpath), mock.patch.object(
+        os, "sep", "\\"
+    ), mock.patch.object(ntpath, "realpath", real), mock.patch.dict(
+        os.environ, {"TEMP": "C:\\T"}
+    ):
+        rows: list[tuple[str, object, object]] = []
+        for c in ("/c", "C:"):
+            for to, want in (("T/r", False), ("other", True)):
+                git: list[str] = ["-C", f"{c}/{to}", "diff"]
+                got: object = h.delete.team._team_git(git, "D:\\repo", "D:\\repo")
+                rows.append((git[1], got, want))
+            call: dict[str, object] = {
+                "cwd": "D:\\repo", "tool_input": {"workdir": f"{c}/repo/docs"}
+            }
+            rows.append((f"workdir {c}", h.base._shell_cwd(call), "C:/repo/docs"))
+            for name, kind in (("n.md", "deny"), ("b.md", "")):
+                line: str = (
+                    f"cat > {c}/repo/{name} <<'E'\nrm f\nE\nrk set T-1 --commit HEAD"
+                )
+                rows.append((line, h.verdict(line, cwd="D:\\repo")[0], kind))
+    wrong: list[tuple[str, object, object]] = [r for r in rows if r[1] != r[2]]
+    assert not wrong, wrong
+
+
 def _py(code: str, head: str = "python3 - <<'EOF'") -> str:
     """A line that hands `code` to a command as its heredoc."""
     return f"{head}\n{code}\nEOF"

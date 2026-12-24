@@ -9,6 +9,7 @@ import fnmatch
 import os
 import re
 
+from research_kit.scripts import hook_base as base
 from research_kit.scripts import hook_shell
 
 # the waste.sh read rule (P9, DB-159): commands that only read, with any options
@@ -387,7 +388,8 @@ def _team_git(a: list[str], repo: str, cwd: str) -> bool:
     i: int = 0
     dirs: list[str] = [cwd]
     while a[i:i + 1] in (["-C"], ["--no-pager"]):
-        dirs += [os.path.join(dirs[-1], a[i + 1])] if a[i] == "-C" and a[i + 1:] else []
+        if a[i] == "-C" and a[i + 1:]:
+            dirs.append(os.path.join(dirs[-1], base._drive(a[i + 1])))
         i += 2 if a[i] == "-C" else 1
     if i >= len(a) or not all(_inside(d, repo) or not _in_temp(d) for d in dirs):
         return False

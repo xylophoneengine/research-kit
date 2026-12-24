@@ -325,7 +325,7 @@ def _writes(cmds: list[hook_shell._Cmd], win: bool, cwd: str) -> tuple[bool, boo
             if not (hook_shell.SHELL_WORD.search(f) or GLOB_WORD.search(f)) and (
                 hook_shell._absolute(f) or "" not in at
             ):
-                ends = [os.path.realpath(os.path.join(d, f)) for d in at]
+                ends = [os.path.realpath(os.path.join(d, base._drive(f))) for d in at]
             own = own or _may_call(f, calls) or any(
                 os.path.basename(p).lower() in calls for p in ends
             )
@@ -1448,7 +1448,7 @@ def _cd_to(words: list[str], cwd: str) -> str:
         or not (cwd or hook_shell._absolute(to))
     ):
         return ""
-    return os.path.normpath(os.path.join(cwd, hook_shell._drive(to)))
+    return os.path.normpath(os.path.join(cwd, base._drive(to)))
 
 
 def _overwritten(

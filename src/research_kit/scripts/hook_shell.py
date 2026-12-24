@@ -777,13 +777,6 @@ def _absolute(path: str) -> bool:
     return os.path.isabs(path)
 
 
-def _drive(path: str) -> str:
-    """On Windows C:/a for the /c/a of Git Bash: Python would join it to C:\\c\\a."""
-    if base.WINDOWS and re.match(r"/[A-Za-z](?:/|\Z)", path):
-        return f"{path[1].upper()}:/{path[3:]}"
-    return path
-
-
 def _git_split(
     args: list[str], cwd: str = ""
 ) -> tuple[list[tuple[str, str]], list[str], str]:
@@ -800,7 +793,7 @@ def _git_split(
                 key, _, val = args[i + 1].partition("=")
                 vals.append((key.lower(), val))
             elif args[i] == "-C":
-                to: str = _drive(os.path.expanduser(args[i + 1]))
+                to: str = base._drive(os.path.expanduser(args[i + 1]))
                 known: bool = bool(cwd) or _absolute(to)
                 cwd = (
                     os.path.join(cwd, to) if known and not SHELL_WORD.search(to) else ""
