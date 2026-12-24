@@ -29,12 +29,82 @@
   way to the code under test, always this clone's. Run a suite from any folder:
   `python3 -I tests/test_ledger.py`, `bash tests/hooks/test-rk-hook.sh`.
 
+[Rules for code](#rules-for-code) says how the code in these folders is written.
+
 Try a local change without installing: Claude Code
 `claude --plugin-dir adapters/plugin`; Codex `codex plugin marketplace add <path
 of the clone>`, then `codex plugin add research-kit@research-kit`. opencode and
 Mistral Vibe link to a clone anyway: point the link at yours ([install](install.md)).
 The viewer needs only Python to run; npm is needed only to rebuild it from
 `src/research_kit/ui/`.
+
+## Rules for code
+
+rk was once one file of nearly 9,000 lines. Cutting it into twenty files made twenty large
+files: the functions inside were as long as before. These rules are what helped. They
+hold for people and for agents; an order to an agent that writes code names them.
+
+**A function is a few steps with names.** It checks, builds, stores and prints, and each
+step is a function of its own. At most 10 branches and about 60 lines; only a list of
+options or a table may be longer. `rk add`, shortened:
+
+```python
+clean, kind = check(new, types)         # refuses what is no entry
+event = build(clean, kind, state)       # the line for the ledger
+state = core.store.append(repo, event)  # writes it
+say_receipt(state, event)               # what was logged, and what may follow
+```
+
+**Many cases are a table, not a chain of `if`.** The delete guard knows some thirty
+programs. Each is one line that names the function which judges it, so a new program is
+a line and a function, and nobody reads the other twenty-nine:
+
+```python
+GIT: dict[str, Callable[..., None]] = {
+    "clean": Judge.git_delete,
+    "worktree": Judge.git_worktree,
+}
+```
+
+Where the cases differ in several places, each is a small class with the same steps:
+`rk start`, `rk close` and `rk land` are three classes that share check, events and
+receipt.
+
+**Values that belong together travel as one object.** A nested function that needs half of
+the outer one's variables, or five arguments that always go together, ask for a class or
+a `NamedTuple`. No name of a module changes while rk runs: what one call knows is
+handed on. A function stays a function where no state is kept.
+
+**A file holds one subject, a folder one kind of work.** Files that change the ledger stand
+in `entry_ops` and `stage_ops`; `show`, `search` and `story` only read it; `core` uses
+none of them. A file past about 900 lines most often holds two subjects: cut it where
+its own headings already part it. A name with an underscore is used in its own file only.
+
+**An import names the place, the call names the way.** Imports stand at the top. The last
+name of an import line is one layer above what is used, as in `np.linalg.norm`. No `as`,
+no list of functions:
+
+```python
+from research_kit.scripts.ledger import core
+
+state = core.model.fold(events)
+```
+
+**Every parameter and result has a real type.** `Any` is none: use the type, or `object` for
+a value that is checked first. No `# type: ignore` for a fault of ours.
+
+**A docstring says what the name does not:** what comes back and what is refused, in a
+sentence. A comment gives a reason; the number of an entry alone is no reason. In a long
+file, bars `# ---- name ----` part it.
+
+**One change does one thing.** Rewriting code and changing what it does are two commits: the
+first can then be proven by comparing old and new (`scripts/same_rk.py`), the second by a
+test that was red before. A shell line is only judged in a test of the guard, never run.
+
+The gate checks what a tool can check: branches, length, types, missing docstrings of
+public names and names that change while rk runs. The settings are in `pyproject.toml`,
+with the list of older files that do not hold the rules yet. A file that is
+rewritten leaves that list; no file is added to it. The rest is what a reviewer looks for.
 
 ## A dev rk under Codex, opencode and Vibe
 

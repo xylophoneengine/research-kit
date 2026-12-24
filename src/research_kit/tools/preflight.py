@@ -46,6 +46,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         headers: object,
         newurl: str,
     ) -> None:
+        """No new request: the answer that names another address is the result."""
         return None
 
 
@@ -318,6 +319,7 @@ def file_check(att: str) -> int:
 
 
 def main() -> int:
+    """Prints every check and the verdict; with --file-check the state of one file."""
     ap: argparse.ArgumentParser = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--file-check", metavar="ATTKEY", help="Web API /file check")
     a: argparse.Namespace = ap.parse_args()

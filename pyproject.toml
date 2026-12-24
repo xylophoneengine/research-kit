@@ -66,11 +66,24 @@ line-length = 88
 target-version = "py39"
 extend-exclude = ["test_*.py", "test-*.py"]
 
+# the rules for code (guide/development.md) as far as a tool can check them: C901 and
+# PLR0915 short functions, ANN real types (Any is none), D a docstring for every public
+# name, PLW0603 no name of a module that a function changes
 [tool.ruff.lint]
-select = ["E", "F", "W", "I", "B", "UP"]
+select = [
+    "E", "F", "W", "I", "B", "UP", "ANN", "C901", "PLR0915", "PLW0603",
+    "D100", "D101", "D102", "D103", "D104", "D105", "D106", "D107", "D419",
+]
+mccabe.max-complexity = 10
 
 [tool.ruff.lint.per-file-ignores]
 "__init__.py" = ["F401"]  # the names of the parts, for the type checker
+# written before these rules. A file that is rewritten leaves this list; none is added
+"scripts/anon_check.py" = ["C901", "D", "PLR0915"]
+"scripts/same_rk.py" = ["C901", "D"]
+"scripts/same_tests.py" = ["C901", "D", "PLR0915"]
+"tests/scenarios/runner.py" = ["ANN401", "C901", "D"]
+"tests/scenarios/**/*.py" = ["D100"]  # each says in its first comment what it shows
 
 [tool.pyrefly]
 project-includes = ["src", "scripts", "tests"]

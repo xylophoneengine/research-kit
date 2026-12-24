@@ -231,6 +231,7 @@ PARTS: dict[str, Callable[[Path], list[str]]] = {
 
 
 def main(argv: list[str]) -> int:
+    """Runs one part of the proof and prints what is wrong; 1 when something is."""
     if len(argv) != 1 or argv[0] not in PARTS:
         print(f"usage: plainshell.py {' | '.join(PARTS)}", file=sys.stderr)
         return 2

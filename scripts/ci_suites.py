@@ -164,6 +164,7 @@ def mxc() -> str:
 
 
 def main(argv: list[str]) -> int:
+    """Runs the suites named, or all; prints the table; 1 when one failed."""
     if argv and argv[0].startswith("-"):
         print(__doc__)
         return 2
