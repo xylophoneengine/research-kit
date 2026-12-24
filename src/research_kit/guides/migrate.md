@@ -1,6 +1,6 @@
 # Migrate: bring a ledger that an older rk (0.2.x) wrote up to date
 
-An old ledger works as it is. It only lacks what the newer search and overview use. This guide looks
+An old ledger works as it is. It only lacks what the newer search and status page use. This guide looks
 first and shows the user what is missing. Then it fills in what the records hold, one part at a time
 and each only with the user's yes. Nothing is guessed: what nobody wrote down stays
 `not recorded then`. `rk` = the installed command (not on PATH: the line the session start block prints).

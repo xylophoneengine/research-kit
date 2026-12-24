@@ -230,7 +230,7 @@ Then, in each repo, from a clean `git status`:
 
 A project begun with rk 0.2.x: say "bring the old ledger up to date" (command
 `rk-migrate`) instead. It includes these steps, shows what the ledger lacks for the
-overview and the search, and fills in the parts you pick from what the records hold.
+status page and the search, and fills in the parts you pick from what the records hold.
 
 ## Meaning-based search (optional)
 

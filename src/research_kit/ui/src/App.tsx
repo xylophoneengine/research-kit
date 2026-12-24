@@ -85,6 +85,9 @@ function CloseDetail({ back, forward, onClick }: { back?: Arrow; forward?: Arrow
   );
 }
 
+// a tab's word where it is not its name: the address and the code keep `overview` (D-727)
+const TAB_WORD: Partial<Record<Tab, string>> = { overview: "status" };
+
 export default function App() {
   const { ledger, error, reload } = useLedger();
   const { notes, error: notesError, reload: reloadNotes, set: setNotes } = useNotes();
@@ -348,7 +351,7 @@ export default function App() {
           <TabsList>
             {TABS.map((t) => (
               <TabsTrigger key={t} value={t}>
-                {t}
+                {TAB_WORD[t] ?? t}
               </TabsTrigger>
             ))}
             {route.tab === "trace" && <TabsTrigger value="trace">trace</TabsTrigger>}

@@ -878,13 +878,17 @@ function Stages({ data, ledger, ids }: { data: Story; ledger: Ledger; ids: Set<s
 type Place = { el: Element; top: number };
 const topOf = (el: Element): number => el.getBoundingClientRect().top;
 const barEnd = (page: Element): number => page.querySelector("[data-bar]")?.getBoundingClientRect().bottom ?? 0;
+// the entry that a link opens in the pane; other links only carry the open one along
+const opens = (a: Element): string | null => {
+  const to = parseRoute(a.getAttribute("href") ?? "");
+  return to.tab === "overview" && !to.trace ? to.e : null;
+};
 function showOpen(page: Element, scroller: Element): void {
   const id = parseRoute(location.hash).e;
   if (!id) return;
-  const lines = [...page.querySelectorAll("a[href^='#']")].filter((a) => {
-    const to = parseRoute(a.getAttribute("href") ?? ""); // other links only carry the open entry along
-    return to.e === id && to.tab === "overview" && !to.trace;
-  });
+  const lines = [...page.querySelectorAll("a[href^='#']")].filter(
+    (a) => opens(a) === id && (a.checkVisibility?.() ?? true), // not in a closed fold; jsdom has none
+  );
   const { top, bottom } = scroller.getBoundingClientRect();
   const inView = (a: Element): boolean =>
     topOf(a) >= (a.closest("[data-stages]") ? barEnd(page) : top) && a.getBoundingClientRect().bottom <= bottom;
@@ -910,8 +914,8 @@ function keepPlace(page: HTMLDivElement): () => void {
     seen = el && { el, top: topOf(el) };
   };
   const click = (ev: Event): void => {
-    const el = ev.target as Element;
-    clicked = { el, top: topOf(el) };
+    const el = (ev.target as Element).closest("a[href^='#']");
+    if (el && opens(el)) clicked = { el, top: topOf(el) };
   };
   const sized = new ResizeObserver(() => {
     // in two columns the strip does not move with the page: no line of it can be held there
@@ -941,7 +945,7 @@ function keepPlace(page: HTMLDivElement): () => void {
 // stands above the grid, or it would get a part of that height.
 export function Overview({ ledger, ids }: { ledger: Ledger; ids: Set<string> }) {
   const { data, error, reload } = useStory(ledger);
-  const failed = error && <LoadError what="the overview" error={error} retry={() => void reload()} />;
+  const failed = error && <LoadError what="the status page" error={error} retry={() => void reload()} />;
   if (!data) {
     return (
       <div className="p-4 text-sm text-muted-foreground">

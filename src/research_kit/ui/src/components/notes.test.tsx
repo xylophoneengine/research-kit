@@ -175,7 +175,7 @@ test("T-193 tabs: `notes` and `inbox` are the last two tabs, #/notes and #/inbox
   vi.stubGlobal("location", { hash: "#/notes" });
   const html = renderToStaticMarkup(<App />);
   const tabs = [...html.matchAll(/<button[^>]*role="tab"[^>]*>([^<]*)<\/button>/g)].map((m) => m[1]);
-  expect(tabs).toEqual(["overview", "list", "board", "stages", "timeline", "notes", "inbox"]);
+  expect(tabs).toEqual(["status", "list", "board", "stages", "timeline", "notes", "inbox"]);
 });
 
 test("T-193 route: the notes and inbox filters have their own keys and round-trip", () => {

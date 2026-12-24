@@ -101,14 +101,14 @@ describe("one column or two (T-688)", () => {
     const get = (sel: string): HTMLElement => v.container.querySelector<HTMLElement>(sel) ?? expect.fail(sel);
     const scroller = get("[data-overview]").parentElement as HTMLElement;
     let shift = 0; // how far the strip above pushes the stages down
-    const at = (el: Element, y: number): void => {
-      el.getBoundingClientRect = () => new DOMRect(0, y + shift - scroller.scrollTop, 100, 20);
+    const at = (el: Element, y: number, more = 0): void => { // `more`: the text above it wraps too
+      el.getBoundingClientRect = () => new DOMRect(0, y + shift + (shift && more) - scroller.scrollTop, 100, 20);
     };
     scroller.getBoundingClientRect = () => new DOMRect(0, 0, 100, 1000);
     at(get('[data-chapter="S-11"] h3'), 950);
     at(get('[data-chapter="S-10"] h3'), 1400);
     const link = get('[data-chapter="S-10"] a');
-    at(link, 1450);
+    at(link, 1450, 50);
     const shown: Element[] = [];
     Element.prototype.scrollIntoView = function (this: Element): void {
       shown.push(this);
@@ -137,15 +137,23 @@ describe("one column or two (T-688)", () => {
     expect(scroller.scrollTop).toBe(1600);
     layout(2);
     expect(scroller.scrollTop).toBe(900);
+    await click(get("[data-columns]")); // no link: the topmost line counts
+    layout(1);
+    expect(scroller.scrollTop).toBe(1700);
+    layout(2);
     scroll(600);
     await click(link); // it opens in the pane
     layout(1);
-    expect(scroller.scrollTop).toBe(1400);
+    expect(scroller.scrollTop).toBe(1450);
     expect(shown).toEqual([]); // it stayed in view
     scroll(9000); // read on far away from it, then the divider is dragged
     layout(1, 1100);
     expect(shown).toEqual([]); // the same columns: nothing moves
+    link.checkVisibility = () => false; // in a closed fold
     layout(2);
+    expect(shown).toEqual([]);
+    link.checkVisibility = () => true;
+    layout(1);
     expect(shown).toEqual([link]);
   });
 });
@@ -166,7 +174,7 @@ describe("the strip", () => {
       }),
     });
     const v = await open();
-    expect(v.getByRole("tab", { name: "overview" }).getAttribute("aria-selected")).toBe("true");
+    expect(v.getByRole("tab", { name: "status" }).getAttribute("aria-selected")).toBe("true");
     expect(v.getByRole("heading", { name: /Since your last visit/ }).textContent).toContain("2026-12-21 18:40");
     const s = text(v, "[data-strip]");
     for (const want of ["closing the gaps in the trail", "approve the spec", "read nine texts", "task for you, open",
@@ -852,7 +860,7 @@ describe("the visit", () => {
       });
     };
     await tab("list");
-    await tab("overview");
+    await tab("status");
     expect(stories().at(-1)).toBe("/api/story");
     expect(posts()).toBe(2);
   });

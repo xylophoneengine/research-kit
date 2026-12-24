@@ -25,7 +25,7 @@ License: MIT (see `LICENSE`).
   them and what follows, commits name their task, and `rk trail` lists the commits
   without a task and the decisions not carried out yet, so you can go from any of
   them to its reason and its result.
-- **A viewer.** A local web page opens on an overview of the project, shows the
+- **A viewer.** A local web page opens on the project's status, shows the
   ledger as a board, a list, stages and a timeline, and lets you leave notes the
   agents read.
 - **Memory and safety.** Hooks bring your earlier decisions back to the agent
@@ -226,7 +226,7 @@ the ledger live.
 
 ![The list with the pane of a running task: its description, commit, changed file, your note and the agent's answer](assets/entry-detail.png)
 
-- **Catch up on the overview.** The viewer opens on it: what waits for you, what
+- **Catch up on the status page.** The viewer opens on it: what waits for you, what
   happened since your last visit, the next step, and a time line of the stages with
   why each was opened and what it brought.
 - **See what runs and what waits for you** (questions only you can answer,
@@ -241,7 +241,7 @@ the ledger live.
 - **Suggest work.** The inbox tab takes a suggestion; the lead turns it into a
   ledger entry.
 
-![The overview's time line of stages: one opened with why it was opened and what it brought, the others folded](assets/stages.png)
+![The status page's time line of stages: one opened with why it was opened and what it brought, the others folded](assets/stages.png)
 
 ![The trace of a decision: the debt and the older decision behind it, and the tasks, checks and later decision that came of it](assets/trace.png)
 

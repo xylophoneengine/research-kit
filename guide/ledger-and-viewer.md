@@ -81,10 +81,10 @@ Four things keep the record complete:
 
 - **A decision says what follows from it**: the tasks that carry it out, where it
   goes on later, or "nothing" with a reason. The receipt lists it, so you notice a
-  missing part at once. While one of its tasks is open, `rk show` and the viewer's overview
-  call the decision "to do", and `rk trail` lists it.
+  missing part at once. While one of its tasks is open, `rk show` and the viewer's status
+  page call the decision "to do", and `rk trail` lists it.
 - **A finished task says how we know it worked**: a test, a run, or that you looked
-  at it. Without that `rk show` and the overview say "done, not checked".
+  at it. Without that `rk show` and the status page say "done, not checked".
 - **A commit names its task**, in a line `Task: T-5` at the end of its message.
   `rk init` and `rk sync --write` set up a small git script that adds the line, also
   to commits you make yourself, when the branch or the first line of the message
@@ -160,7 +160,7 @@ listen on a port. In opencode it may go on after the session. A Mistral Vibe ses
 that cannot start background processes gives you the line for your own terminal. The
 viewer reads the ledger fresh on every request.
 
-- **Overview.** The viewer opens here. On top: what waits for you and how many
+- **Status.** The viewer opens here. On top: what waits for you and how many
   questions you put off, what you were on, what happened since your last visit, and the
   next step.
   Below, or on a wide page to the left of it: the stages on a time line, newest first,
