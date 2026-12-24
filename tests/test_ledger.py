@@ -5009,6 +5009,15 @@ def test_commit_fallback_and_reuse_warning() -> None:  # D2
         out = refused(repo, "staged", "T-5", "T-6", "--note", "b", "--desc", "x",
                       "--branch", "t/T-1")
         assert "give one ID" in out, out
+        # more entries on the branch: still one line, three of them by name (DB-349)
+        for n, others in ((5, "T-3, T-4:"), (6, "T-3, T-4, T-5:"),
+                          (7, "T-3, T-4, T-5 and 1 more:")):
+            if n == 7:
+                lrun(repo, "add", "task", "x3", "--note", "n")
+            code, out, err = raw_err(repo, "staged", f"T-{n}", "--note", "b",
+                                     "--desc", "x", "--branch", "t/T-1")
+            assert code == 0 and err.count("already recorded on") == 1, err
+            assert f"t/T-1 is already recorded on {others}" in err, err
 
 
 def test_merge_commit_files_and_unmerged_close_warning() -> None:  # B2

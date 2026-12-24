@@ -486,16 +486,21 @@ def _warn_reused(
     e: core.model.Entry,
     trace: dict[str, object],
 ) -> None:
-    """stderr warning when the branch of `trace` is on another entry (a commit may
-    name several tasks: S-11)."""
+    """stderr warning, one line, when the branch of `trace` is on other entries (a
+    commit may name several tasks: S-11)."""
     br: object = trace.get("branch")
-    for x in state.values():
-        if br and x.id != e.id and x.branch == br:
-            print(
-                f"warning: branch {br} is already recorded on {x.id}: two entries "
-                "share one piece of work",
-                file=sys.stderr,
-            )
+    if not br:
+        return
+    others: list[str] = [
+        x.id for x in state.values() if x.id != e.id and x.branch == br
+    ]
+    if others:
+        more: str = f" and {len(others) - 3} more" if len(others) > 3 else ""
+        print(
+            f"warning: branch {br} is already recorded on {', '.join(others[:3])}"
+            f"{more}: they share one piece of work with {e.id}",
+            file=sys.stderr,
+        )
 
 
 def trace_fields(
