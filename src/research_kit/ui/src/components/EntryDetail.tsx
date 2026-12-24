@@ -541,6 +541,7 @@ export function EntryDetail({
   const from = back.get(e.id) ?? [];
   const events = ledger.events.filter((v) => v.id === e.id);
   const stored = storedLine(e, stage); // "" when stored and shown status agree
+  const isOrigin = (over ? route.trace : route.root) === e.id; // of the trace on screen
 
   const detail = (
     <>
@@ -550,19 +551,20 @@ export function EntryDetail({
         <StatusBadge status={shownStatus(e)}>{shownLabel(e)}</StatusBadge>
         {e.extra.imported === true && <Badge variant="outline">imported</Badge>}
         {/* this browser tab, so Back works: the pane stays as it is, with a typed draft (T-546) */}
-        {(over ? route.trace : route.root) === e.id ? (
-          <Button size="sm" disabled>
+        {/* off for the origin by leaving the href out of a link that can have the focus: the
+            keyboard stays on the button (A11) */}
+        <Button asChild size="sm" className="aria-disabled:pointer-events-none aria-disabled:opacity-50">
+          <a
+            href={isOrigin ? undefined : traceHref(e.id)}
+            role="link"
+            tabIndex={0}
+            aria-disabled={isOrigin}
+            title={isOrigin ? undefined : "what this came from and what followed from it, as a chart"}
+          >
             <SearchIcon />
             trace
-          </Button>
-        ) : (
-          <Button asChild size="sm">
-            <a href={traceHref(e.id)} title="what this came from and what followed from it, as a chart">
-              <SearchIcon />
-              trace
-            </a>
-          </Button>
-        )}
+          </a>
+        </Button>
       </div>
       {stored && <p className="mt-1 text-xs text-muted-foreground">{stored}</p>}
       {e.about && (

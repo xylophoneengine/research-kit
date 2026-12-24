@@ -143,19 +143,55 @@ test("a chart grows by what is missing of a path, from its last card that is dra
   expect(t.nodes).toHaveLength(2); // the kit's own list stays as it came
 });
 
+test("a way with a link taken back, or an entry that is gone, is not drawn (crit63 2)", () => {
+  const es = book("T-1", "T-2 T-1", "T-3 T-2");
+  const t = traced("T-3");
+  const way = [["T-2", "T-1"]];
+  expect(extend(t, es, way).nodes).toHaveLength(2);
+  expect(extend(t, book("T-1", "T-2", "T-3 T-2"), way)).toBe(t); // the link
+  expect(extend(t, es.slice(1), way)).toBe(t); // the entry: T-1
+});
+
 test("the labels of what came of it are the kit's (story.py `_label`)", () => {
-  const es = book("D-1", "T-1 D-1", "T-2 T-1", "T-3 T-1", "T-4 T-1", "DB-1 T-1", "D-2 T-1", "F-1 T-1", "T-5 D-1");
+  const es = book(
+    "D-1", "T-1 D-1", "T-2 T-1", "T-3 T-1", "T-4 T-1", "DB-1 T-1", "D-2 T-1", "F-1 T-1", "T-5 D-1",
+    "T-6 T-1", "T-7 T-1", "T-8 T-1", "F-2 T-1",
+  );
   es[3].title = "Review of T-1";
   es[4].owner = "crit12";
   es[7].type = "event";
   es[8] = { ...es[8], title: "the guard", written: "Review T-1: the guard" }; // the title as it was written counts
-  const kids = ["T-2", "T-3", "T-4", "DB-1", "D-2", "F-1"].map((id) => ["T-1", id]);
+  es[9].owner = "blind2";
+  es[10].owner = "critic"; // a critic's name is the whole owner
+  es[11].owner = "subcrit1";
+  es[12].type = "deferred";
+  const kids = ["T-2", "T-3", "T-4", "DB-1", "D-2", "F-1", "T-6", "T-7", "T-8", "F-2"].map((id) => ["T-1", id]);
   const t = extend(traced("D-1"), es, [["T-1"], ["T-5"], ...kids]);
   expect(Object.fromEntries(t.nodes.map((n) => [n.id, n.label]))).toEqual({
     "T-1": "BUILT BY", "T-2": "THEN", "T-3": "CHECKED BY", "T-4": "CHECKED BY", "DB-1": "RAISED",
-    "D-2": "DECIDED AFTER", "F-1": "LATER", "T-5": "CHECKED BY",
+    "D-2": "DECIDED AFTER", "F-1": "LATER", "T-5": "CHECKED BY", "T-6": "CHECKED BY", "T-7": "THEN",
+    "T-8": "THEN", "F-2": "RAISED",
   });
   expect(t.nodes.every((n) => n.side === "down")).toBe(true);
+});
+
+test("a deferred that led to the origin is its BECAUSE OF", () => {
+  const es = book("F-1", "T-1 F-1");
+  es[0].type = "deferred";
+  expect(extend(traced("T-1"), es, [["F-1"]]).nodes[0].label).toBe("BECAUSE OF");
+});
+
+test("only a card nearer the origin, on the same side, counted an added entry as left out", () => {
+  const es = book("T-1", "T-2 T-1", "T-3 T-2", "T-4 T-3", "T-5 T-4 T-2"); // T-2 is added, to the left of T-4
+  const t = traced("T-4", {
+    nodes: [
+      tnode("T-3", "up", "T-4", "FOLLOWS", { more: 1 }),
+      tnode("T-1", "up", "T-3", "FOLLOWS", { depth: 2, more: 1 }), // older than T-2: not on the way out
+      tnode("T-5", "down", "T-4", "THEN", { more: 1 }), // the other side
+    ],
+  });
+  const more = extend(t, es, [["T-3", "T-2"]]);
+  expect(Object.fromEntries(more.nodes.map((n) => [n.id, n.more]))).toEqual({ "T-1": 1, "T-2": 0, "T-3": 0, "T-5": 1 });
 });
 
 test("an added entry no longer counts as left out, and stands in the order of time", () => {

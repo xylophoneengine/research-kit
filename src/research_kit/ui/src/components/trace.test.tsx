@@ -600,6 +600,12 @@ describe("the trace over the page", () => {
     expect(v.getByRole("link", { name: "open in its own tab" }).getAttribute("target")).toBe("_blank");
   });
 
+  test("in it the trace button is off for the origin of the layer, not of the page", async () => {
+    const v = await open(over + "&te=DB-293");
+    const button = within(dialog(v) as HTMLElement).getByRole("link", { name: "trace" });
+    expect(button.getAttribute("aria-disabled")).toBe("true");
+  });
+
   test("loaded with it (reload), x takes it off the address", async () => {
     const v = await open(over);
     await click(within(dialog(v) as HTMLElement).getByRole("button", { name: "Close" }));
@@ -749,6 +755,50 @@ describe("one selection for chart and time line, one origin (D-712)", () => {
     expect(drawn(v)).toEqual(["D-1", "T-3", "T-4", "DB-293", "T-6"]);
   });
 
+  test("a way whose link is taken back goes away (crit63 2)", async () => {
+    const v = await open("#/trace?root=DB-293&e=D-1");
+    expect(drawn(v)).toEqual(["D-1", "T-3", "T-4", "DB-293", "T-6"]);
+    server.ledger = { ...server.ledger, entries: server.ledger.entries.map((e) => (e.id === "T-3" ? row("T-3") : e)) };
+    server.head = { ledger: "2", notes: "1" };
+    await advance(POLL_MS);
+    expect(drawn(v)).toEqual(["T-4", "DB-293", "T-6"]);
+    expect(view(v)).toContain("+ 1 more");
+  });
+
+  test("a late answer about an added card, for an older ledger, is left alone", async () => {
+    const real = fetch;
+    let release = (): void => {};
+    const held = new Promise<void>((done) => { release = done; });
+    let first = true;
+    vi.stubGlobal("fetch", async (path: string, init?: RequestInit): Promise<Response> => {
+      const res = await real(path, init); // the answer is as of the request
+      if (path === "/api/trace?root=T-3" && first) {
+        first = false;
+        await held;
+      }
+      return res;
+    });
+    const v = await open("#/trace?root=DB-293&e=D-1");
+    server.traces["T-3"] = traced("T-3", { head: { built: "exp7", checks: [], checked: "" } });
+    server.head = { ledger: "2", notes: "1" };
+    await advance(POLL_MS);
+    expect(box(v, "T-3").textContent).toContain("built by exp7");
+    release();
+    await advance();
+    expect(box(v, "T-3").textContent).toContain("built by exp7");
+  });
+
+  test("in the layer another origin does not take over the ways of the one before", async () => {
+    server.ledger.entries = [...server.ledger.entries, row("T-7", ["T-4"])]; // the way to D-1 fits T-7 too
+    server.traces["T-7"] = traced("T-7", { nodes: [tnode("T-4", "up", "T-7", "FOLLOWS")] });
+    const v = await open("#/list?trace=DB-293&te=D-1");
+    const inLayer = (): (string | null)[] =>
+      [...v.getByRole("dialog").querySelectorAll("[data-card]")].map((c) => c.getAttribute("data-card"));
+    expect(inLayer()).toContain("D-1");
+    await go("#/list?trace=T-7");
+    expect(inLayer()).toEqual(["T-4", "T-7"]);
+  });
+
   test("an entry without a path: the time line and the pane show it, the chart stays", async () => {
     const v = await open("#/trace?root=DB-293");
     await follow(inStrip(v, "T-9"));
@@ -765,6 +815,9 @@ describe("one selection for chart and time line, one origin (D-712)", () => {
     expect(drawn(v)).toEqual(["T-4", "src/a.py"]);
     expect(current(v)).toEqual(["T-3"]);
     expect(card(v, "src/a.py").querySelector("[data-origin]")).toBeTruthy();
+    // no way through the links starts at a file: what the chart holds is not pale all the same
+    expect(inStrip(v, "T-4").className).not.toContain("border-dashed");
+    expect(inStrip(v, "T-3").className).toContain("border-dashed");
   });
 
   test("the origin says so in chart and time line, also while it is the selected one", async () => {
@@ -788,8 +841,18 @@ describe("one selection for chart and time line, one origin (D-712)", () => {
     expect(link.getAttribute("data-variant")).toBe("default");
     expect(link.querySelector("svg.lucide-search")).toBeTruthy();
     await follow(card(v, "DB-293"));
-    expect(v.queryByRole("link", { name: "trace" })).toBeNull();
-    expect((v.getByRole("button", { name: "trace" }) as HTMLButtonElement).disabled).toBe(true);
+    const off = v.getByRole("link", { name: "trace" });
+    expect(off.getAttribute("aria-disabled")).toBe("true");
+    expect(off.getAttribute("href")).toBeNull();
+  });
+
+  test("the keyboard stays on the trace button after it was used (crit63 3)", async () => {
+    const v = await open("#/trace?root=DB-293&e=T-4");
+    const button = v.getByRole("link", { name: "trace" });
+    button.focus();
+    await follow(button);
+    expect(document.activeElement).toBe(button);
+    expect(button.getAttribute("aria-disabled")).toBe("true");
   });
 });
 

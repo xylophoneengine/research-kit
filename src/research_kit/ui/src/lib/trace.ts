@@ -162,13 +162,15 @@ export function extend(t: EntryTrace, entries: Entry[], paths: string[][]): Entr
   const nodes = new Map(t.nodes.map((n) => [n.id, n]));
   const added = new Set<string>();
   for (const path of paths) {
+    // a way with a link taken back (or an entry gone) is not drawn; a hub that only closes it
+    // leaves it
+    if (!path.every((id, i) => links(path[i - 1] ?? t.root).has(id))) continue;
     const last = path.reduce((l, id, i) => (nodes.has(id) ? i : l), -1);
     for (let i = last + 1; i < path.length; i++) {
       const id = path[i];
       const parent = path[i - 1] ?? t.root;
       const e = entries[place(id)];
       const p = entries[place(parent)];
-      if (!e || !p) break; // no longer in the ledger
       const up = place(id) < place(t.root);
       const side = up ? "up" : "down";
       // every card that counted it among its "+ n more"
