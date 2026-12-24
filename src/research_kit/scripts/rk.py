@@ -339,6 +339,7 @@ import json
 import os
 import re
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
 
@@ -1523,6 +1524,110 @@ def _tell(repo: Path | None, argv: list[str]) -> None:
         ledger.told(repo, said.values())
 
 
+# The commands rk hands to another module, one function each: `argv` starts with the
+# command's name, and each imports what it needs (a hook loads no ledger).
+
+
+def _ledger_or_notes(argv: list[str]) -> int:
+    from research_kit.scripts import notes
+
+    rc: int = notes.main(argv) if argv[0] in NOTES_COMMANDS else ledger.main(argv)
+    if argv[0] != "brief-check":  # its output is the hook's refusal text
+        _inbox_notice(notes, argv[1:])
+    return rc
+
+
+def _trail(argv: list[str]) -> int:
+    from research_kit.scripts import notes, trail
+
+    rc: int = trail.main(argv[1:])
+    _inbox_notice(notes, argv[1:])
+    return rc
+
+
+def _caps(argv: list[str]) -> int:  # W6: the capability files
+    from research_kit.scripts import caps
+
+    return caps.main(argv[1:], ledger.sandbox_off(Path.cwd()))
+
+
+def _handoff(argv: list[str]) -> int:  # W3: the PreCompact body
+    if argv[1:] in HANDOFF_HELP_CALLS:  # DB-269: help exits 0, as elsewhere
+        print(HANDOFF_HELP)
+        return 0
+    from research_kit.scripts import hook
+
+    return hook.snapshot_main(argv[1:])
+
+
+def _task_brief(argv: list[str]) -> int:  # W8 (D-417)
+    from research_kit.scripts import taskbrief
+
+    return taskbrief.main(argv[1:], repo_tier)
+
+
+def _guide(argv: list[str]) -> int:  # W5: the guide topics
+    from research_kit.scripts import guide
+
+    return guide.main(argv[1:])
+
+
+def _ui(argv: list[str]) -> int:
+    from research_kit.scripts import ui
+
+    return ui.main(argv[1:])
+
+
+def _sandbox(argv: list[str]) -> int:  # DB-254: one sandboxed command
+    from research_kit.scripts import sandbox
+
+    return sandbox.main(argv[1:], ledger.sandbox_off)
+
+
+def _semantic(argv: list[str]) -> int:  # no hook loads it (D-303)
+    from research_kit.scripts import semantic
+
+    return semantic.main(argv[1:])
+
+
+def _hook(argv: list[str]) -> int:
+    from research_kit.scripts import hook
+
+    return hook.main(argv[1:])
+
+
+def _session(argv: list[str]) -> int:  # I4, I5: the hooks'
+    from research_kit.scripts import session
+
+    return session.main(argv, _inproc)
+
+
+def _ledger_names() -> list[str]:
+    """ledger's and notes' commands; none for a hook, which has ledger.py not loaded
+    (above) and needs only the "hook" entry of RUN."""
+    if sys.argv[1:2] == ["hook"]:
+        return []
+    return sorted({*ledger.COMMANDS, *NOTES_COMMANDS})
+
+
+# `rk <name>` starts RUN[name], and `rk --help` lists the names in this order, after
+# the commands whose options argparse reads in `_main`
+RUN: dict[str, Callable[[list[str]], int]] = {
+    **dict.fromkeys(_ledger_names(), _ledger_or_notes),
+    **dict.fromkeys(RECALL_COMMANDS + STORY_COMMANDS, _lookup),
+    "trail": _trail,
+    "caps": _caps,
+    "handoff": _handoff,
+    "task-brief": _task_brief,
+    "guide": _guide,
+    "ui": _ui,
+    "run": _sandbox,
+    "semantic": _semantic,
+    "hook": _hook,  # `main` starts it, before anything else
+    **dict.fromkeys(SESSION_COMMANDS, _session),
+}
+
+
 def main() -> int:
     """One rk command. A second ledger file that a cloud service left is joined first
     (D-646, ledger.join_copies). A number that two computers used for different
@@ -1530,9 +1635,7 @@ def main() -> int:
     has its own session id in its input and goes to hook.py at once."""
     argv: list[str] = sys.argv[1:]
     if argv[:1] == ["hook"]:
-        from research_kit.scripts import hook
-
-        return hook.main(_drop_who(argv)[1:])
+        return RUN["hook"](_drop_who(argv))
     outer: bool = not ledger_store.REPAIR  # not a command that runs within another
     repo: Path | None = None
     if outer and argv and argv[0] not in UNTOLD_BY:
@@ -1556,60 +1659,8 @@ def _main(joins: Path | None) -> int:
     _vibe_session_env()
     if joins is not None:
         ledger.MENDED.extend(ledger.join_copies(joins))
-    if len(sys.argv) > 1 and sys.argv[1] in SESSION_COMMANDS:  # I4, I5: the hooks'
-        from research_kit.scripts import session
-
-        return session.main(sys.argv[1:], _inproc)
-    if len(sys.argv) > 1 and sys.argv[1] == "caps":  # W6: the capability files
-        from research_kit.scripts import caps
-
-        return caps.main(sys.argv[2:], ledger.sandbox_off(Path.cwd()))
-    if len(sys.argv) > 1 and sys.argv[1] == "task-brief":  # W8 (D-417)
-        from research_kit.scripts import taskbrief
-
-        return taskbrief.main(sys.argv[2:], repo_tier)
-    if len(sys.argv) > 1 and sys.argv[1] == "handoff":  # W3: the PreCompact body
-        if sys.argv[2:] in HANDOFF_HELP_CALLS:  # DB-269: help exits 0, as elsewhere
-            print(HANDOFF_HELP)
-            return 0
-        from research_kit.scripts import hook
-
-        return hook.snapshot_main(sys.argv[2:])
-    if len(sys.argv) > 1 and sys.argv[1] == "guide":  # W5: the guide topics
-        from research_kit.scripts import guide
-
-        return guide.main(sys.argv[2:])
-    if len(sys.argv) > 1 and sys.argv[1] == "ui":
-        from research_kit.scripts import ui
-
-        return ui.main(sys.argv[2:])
-    if len(sys.argv) > 1 and sys.argv[1] == "run":  # DB-254: one sandboxed command
-        from research_kit.scripts import sandbox
-
-        return sandbox.main(sys.argv[2:], ledger.sandbox_off)
-    if len(sys.argv) > 1 and sys.argv[1] == "semantic":  # no hook loads it (D-303)
-        from research_kit.scripts import semantic
-
-        return semantic.main(sys.argv[2:])
-    if len(sys.argv) > 1 and sys.argv[1] in (*RECALL_COMMANDS, *STORY_COMMANDS):
-        return _lookup(sys.argv[1:])
-    rc: int
-    if len(sys.argv) > 1 and sys.argv[1] == "trail":
-        from research_kit.scripts import notes, trail
-
-        rc = trail.main(sys.argv[2:])
-        _inbox_notice(notes, sys.argv[2:])
-        return rc
-    if len(sys.argv) > 1 and sys.argv[1] in (*ledger.COMMANDS, *NOTES_COMMANDS):
-        from research_kit.scripts import notes
-
-        rc = (
-            notes.main(sys.argv[1:]) if sys.argv[1] in NOTES_COMMANDS
-            else ledger.main(sys.argv[1:])
-        )
-        if sys.argv[1] != "brief-check":  # its output is the hook's refusal text
-            _inbox_notice(notes, sys.argv[2:])
-        return rc
+    if len(sys.argv) > 1 and sys.argv[1] in RUN:
+        return RUN[sys.argv[1]](sys.argv[1:])
     p: argparse.ArgumentParser = argparse.ArgumentParser(
         prog="rk", description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -1635,20 +1686,7 @@ def _main(joins: Path | None) -> int:
     pg: argparse.ArgumentParser = sub.add_parser("global-rules")
     pg.add_argument("--claude-md", type=Path, default=Path("~/.claude/CLAUDE.md"))
     pg.add_argument("--write", action="store_true")
-    for name in sorted({*ledger.COMMANDS, *NOTES_COMMANDS}):  # main() dispatches
-        sub.add_parser(name, add_help=False)
-    for name in (*RECALL_COMMANDS, *STORY_COMMANDS):  # main() dispatches
-        sub.add_parser(name, add_help=False)
-    sub.add_parser("trail", add_help=False)  # dispatched in main() to trail.py
-    sub.add_parser("caps", add_help=False)  # dispatched in main() to caps.py
-    sub.add_parser("handoff", add_help=False)  # dispatched in main() to hook.py
-    sub.add_parser("task-brief", add_help=False)  # dispatched to taskbrief.py
-    sub.add_parser("guide", add_help=False)  # dispatched in main() to guide.py
-    sub.add_parser("ui", add_help=False)  # dispatched in main() to ui.py
-    sub.add_parser("run", add_help=False)  # dispatched in main() to sandbox.py
-    sub.add_parser("semantic", add_help=False)  # dispatched in main() to semantic.py
-    sub.add_parser("hook", add_help=False)  # dispatched in main() to hook.py
-    for name in SESSION_COMMANDS:  # main() dispatches them to session.py
+    for name in RUN:  # started above, listed here for the help
         sub.add_parser(name, add_help=False)
     a: argparse.Namespace = p.parse_args()
     if a.cmd == "init":
