@@ -14421,7 +14421,8 @@ def test_wait_for_the_lock_speaks_and_ends() -> None:
                     L._lock(fh)
                     with contextlib.redirect_stderr(err):
                         waiter.start()
-                        while not hook and waiter.is_alive():
+                        end: float = time.monotonic() + 60  # an rk that hangs is mute
+                        while not hook and waiter.is_alive() and time.monotonic() < end:
                             if "\n" in err.getvalue():
                                 break  # rk has said that it waits
                             time.sleep(0.01)
