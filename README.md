@@ -241,7 +241,7 @@ the ledger live.
 - **Suggest work.** The inbox tab takes a suggestion; the lead turns it into a
   ledger entry.
 
-![The status page's time line of stages: one opened with why it was opened and what it brought, the others folded](assets/stages.png)
+![The status page: left the time line of stages, one opened with why it was opened and what it brought; right what waits for you and what happened since your last visit](assets/stages.png)
 
 ![The trace of a decision: the debt and the older decision behind it, and the tasks, checks and later decision that came of it](assets/trace.png)
 
