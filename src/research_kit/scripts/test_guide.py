@@ -81,7 +81,9 @@ def test_every_topic_prints_for_every_harness() -> None:
     none and codex no denylist hit (G1, G4)."""
     topics: list[str] = guide.topics()
     assert {"setup", "sync", "close", "import", "ledger", "team", "brief", "architect",
-            "compaction", "waste", "zotero", "harness"} <= set(topics), topics
+            "compaction", "waste", "zotero", "browser", "harness"} <= set(topics), topics
+    card: str = (guide.GUIDES / "browser.md").read_text(encoding="utf-8")
+    assert len(card.splitlines()) <= 25, "a card: agents read it each time (DB-342)"
     for t in topics:
         for h in caps.known():
             rc, out, err = rk(["guide", t, "--for", h])

@@ -24,10 +24,10 @@ Usage:
       then prints the line to add to it)
 
 Every command takes --who NAME after its name (note add, inbox take and inbox
-dismiss: after that word); one that logs nothing ignores it.
+dismiss: after that word); one that logs nothing ignores it, but rk browser goes by it.
 
-Ledger store (pm/ledger.jsonl, see ledger.py; every command of this part but caps,
-guide, handoff and run takes --repo DIR; every ID argument also takes a label
+Ledger store (pm/ledger.jsonl, see ledger.py; every command of this part but browser,
+caps, guide, handoff and run takes --repo DIR; every ID argument also takes a label
 (form <stage code>/<item>, e.g. 03b/W4, the / is required) or a stage code such as
 03b; receipts print the real ID; an add receipt ends with "(stage S-n)" or
 "(no stage)". Every event records the kit version and, when set, the session id;
@@ -310,6 +310,12 @@ each command prints its options with --help):
       pm/config.json: it starts nothing (exit 126, one line), the guard lets a
       teammate's lines through to the agent tool's own permission check, and every
       other guard rule holds (D-692))
+  rk browser VERB [...] [--who NAME]   (browser.py, D-711: pages in Orca's browser,
+      signed in as the user; rk browser --help lists the verbs, rk guide browser says
+      how. NAME works only in tabs it opened, and needs a running task of its own with
+      `BROWSER: yes` in the note; without --who it is the lead. Files go only into temp
+      folders. On github.com and the hosts of "browser_read_only": [...] in
+      pm/config.json it only reads. Exit 1 with one line when refused)
 
 Hooks (the plugin's hooks run these; exit 0, nothing outside a ledger repo):
   rk session-start [--mode start|post] [--clear] [--budget N] [--repo DIR]
@@ -1482,13 +1488,13 @@ def _vibe_session_env() -> None:
 def _drop_who(argv: list[str]) -> list[str]:
     """`argv` without `--who NAME` for a command that does not read it (DB-287:
     teammates add it to every rk command). The ledger and recall commands, trail,
-    task-brief and the note and inbox writes parse it themselves. Kept, so an error
-    as before: a --who before the command, one without a name, and all after `--`
+    task-brief, browser and the note and inbox writes parse it themselves. Kept, so an
+    error as before: a --who before the command, one without a name, and all after `--`
     (`rk run`'s command)."""
     if not argv or argv[0].startswith("-"):
         return argv
     if argv[0] != "hook" and argv[0] in (  # for a hook ledger.py is not loaded
-        *ledger.COMMANDS, *RECALL_COMMANDS, "task-brief", "trail"
+        *ledger.COMMANDS, *RECALL_COMMANDS, "task-brief", "trail", "browser"
     ):
         return argv
     end: int = argv.index("--") if "--" in argv else len(argv)
@@ -1584,6 +1590,12 @@ def _sandbox(argv: list[str]) -> int:  # DB-254: one sandboxed command
     return sandbox.main(argv[1:], ledger.sandbox_off)
 
 
+def _browser(argv: list[str]) -> int:  # D-711: Orca's browser
+    from research_kit.scripts import browser
+
+    return browser.main(argv[1:])
+
+
 def _semantic(argv: list[str]) -> int:  # no hook loads it (D-303)
     from research_kit.scripts import semantic
 
@@ -1622,6 +1634,7 @@ RUN: dict[str, Callable[[list[str]], int]] = {
     "guide": _guide,
     "ui": _ui,
     "run": _sandbox,
+    "browser": _browser,
     "semantic": _semantic,
     "hook": _hook,  # `main` starts it, before anything else
     **dict.fromkeys(SESSION_COMMANDS, _session),

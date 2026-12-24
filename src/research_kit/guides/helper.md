@@ -41,7 +41,9 @@ worktree too.
 As plain lines with absolute paths in a file; send its path and go on with what does
 not wait:
 
-- `curl` lines, keys, daily quotas, the browser;
+- `curl` lines, keys, daily quotas;
+- the browser, unless your brief says `BROWSER: yes`: then `rk guide browser`, and
+  `rk browser ... --who <your name>` yourself;
 - scripts in the project folder that `rk run` cannot run;
 - moving files into the project (a paper's `paper/library/pdfs/`);
 - installs, commits, deletes, and whatever the guard refused. Never reword a refused

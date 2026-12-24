@@ -723,7 +723,9 @@ def _team_fail(cmd: str, repo: str, cwd: str, toks: list[tuple[bool, str]],
         elif not _team_b(w, repo, cwd):
             return _team_cut(w) + (
                 " (a test run or rk command passes only as the line's first command)"
-                if _team_pass(m, repo) else ""
+                if _team_pass(m, repo)
+                else " (rk browser needs --who <your own name>)"
+                if w[:2] == ["rk", "browser"] else ""
             )
         # F4: one cp / mv a line; any other write runs in a pipeline before it and
         # outside a loop (a pipeline's commands run at the same time)
@@ -751,13 +753,33 @@ def _team_xargs(w: list[str], m: list[str]) -> bool:
                            and _team_a(w[i:], m[i:]))
 
 
+def _split_who(words: list[str]) -> tuple[list[str], list[str]]:
+    """(the names after --who, the other words) of an `rk browser` line; '' for a --who
+    without a name. browser.py reads its line with this too, so that the guard and the
+    command never see two different callers."""
+    names: list[str] = []
+    rest: list[str] = []
+    i: int = 0
+    while i < len(words):
+        if words[i] == "--who":
+            names += words[i + 1:i + 2] or [""]
+            i += 1
+        elif words[i].startswith("--who="):
+            names.append(words[i][6:])
+        else:
+            rest.append(words[i])
+        i += 1
+    return names, rest
+
+
 def _team_pass(m: list[str], repo: str) -> bool:
     """D-292 forms (one simple command, masked words): bash|sh <path>/test-*.sh,
     python3 [-I] [-B] <path>/test_*.py, pytest, python3 -m pytest|unittest, npm test,
     any rk command, python3 / bash / sh / node on a script under a temp folder. rk run
     only without VAR= words (crit1 M3: the unsandboxed rk would read them, PYTHONPATH,
     LD_PRELOAD), and every word before its -- (-C: DB-277, --who: DB-287) one the
-    shell does not expand."""
+    shell does not expand. rk browser only with one --who that is not the lead's, no
+    word expanded: without it the command takes the caller for the lead (D-711)."""
     assigned: bool = False
     while m and hook_shell.ASSIGN.match(m[0]):
         m = m[1:]
@@ -769,6 +791,11 @@ def _team_pass(m: list[str], repo: str) -> bool:
     if n == "rk" and a[:1] == ["run"]:
         end: int = a.index("--") if "--" in a else len(a)
         return not assigned and not any(_wild(x) for x in a[1:end])
+    if n == "rk" and a and (a[0] == "browser" or _wild(a[0])):
+        who: list[str] = _split_who(a)[0]
+        return not any(_wild(x) for x in a) and len(who) == 1 and (
+            who[0] not in ("", "lead")
+        )
     if n in ("rk", "pytest"):
         return True
     if n == "npm":

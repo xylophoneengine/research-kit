@@ -295,6 +295,7 @@ the team and the harness:
 | `rk handoff snapshot` | Writes the compaction state file by hand. |
 | `rk task-brief T-3 --to jr1` | Writes one task's brief for a teammate into the team report folder. |
 | `rk run -C wt -- python3 plot.py` | Runs a command that a teammate is refused, under an OS sandbox that limits writes and allows no network (macOS, Linux; [safety](guide/safety.md)). |
+| `rk browser open <address>` | Opens and works on web pages in the Orca app's browser, with your logins and with limits for agents ([safety](guide/safety.md)). |
 
 The agents log and close entries with the rest; every command has `--help`.
 All of them: [guide/ledger-and-viewer.md](guide/ledger-and-viewer.md) and

@@ -239,9 +239,9 @@ def _try_lock(fh: BinaryIO) -> bool:
     return True
 
 
-def _lock(fh: BinaryIO) -> None:
-    """`_try_lock` until it has the lock. After LOCK_SAY_S one line says that rk
-    waits (not under a hook, which reads this output and has its own time limit);
+def _lock(fh: BinaryIO, name: str = model.LEDGER_REL) -> None:
+    """`_try_lock` until it has the lock of `name`. After LOCK_SAY_S one line says that
+    rk waits (not under a hook, which reads this output and has its own time limit);
     after LOCK_MAX_S a LedgerError."""
     start: float = time.monotonic()
     silent: bool = bool(os.environ.get("RK_HOOK_CALL"))
@@ -249,7 +249,7 @@ def _lock(fh: BinaryIO) -> None:
         waited: float = time.monotonic() - start
         if waited >= LOCK_MAX_S:
             raise model.LedgerError(
-                f"another rk has held the lock of {model.LEDGER_REL} for "
+                f"another rk has held the lock of {name} for "
                 f"{LOCK_MAX_S:g} s: "
                 "nothing was written; end that rk (it may be a stopped one), then run "
                 "the command again"
@@ -257,7 +257,7 @@ def _lock(fh: BinaryIO) -> None:
         if waited >= LOCK_SAY_S and not silent:
             silent = True
             print(
-                f"rk waits for another rk that is writing to {model.LEDGER_REL} "
+                f"rk waits for another rk that is writing to {name} "
                 f"({LOCK_MAX_S:g} s at most)",
                 file=sys.stderr, flush=True,
             )

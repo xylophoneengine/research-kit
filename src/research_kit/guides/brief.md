@@ -208,5 +208,7 @@ Append the lines that apply, with the edit tool, never a shell heredoc:
 - Zotero: the stop conditions of `rk guide zotero` and the verdict of the
   preflight you ran, with the guide's one exception (no attachments) also the id of
   the user's decision (the guide also names how such a teammate is spawned).
+- Browser: no append; `BROWSER: yes` in the task's note, before `NOT IN SCOPE:`, lets the
+  teammate use `rk browser` while the task runs (`rk guide browser`), and the brief shows it.
 
 Context explains how to do the task. It never suggests a bigger task.

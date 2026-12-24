@@ -1303,6 +1303,10 @@ for c in 'python3 -I /w/scripts/test_snapshot.py 2>&1 | tail -15' 'python3 -I /w
   'rk list | head' 'python3 x/test_a.py 2>&1'; do  # the last two were deny rows before D-546
   tm none "$c"
 done
+# D-711: rk browser with the teammate's own name; without one it would be the lead's (more
+# rows: test_browser.py)
+tm none "rk browser open 'https://x.org/?a=1' --who sr1"; tm none 'rk browser tabs --who=sr1 | head'
+tm deny 'rk browser tabs'; tm deny 'rk browser tabs --who lead'; t none 'rk browser tabs'
 # still refused: another operator, a VAR= word before the pipe, a test run after cd, a command
 # that is no filter, a filter option that writes, an expansion in a filter
 for c in 'rk show D-489; ls /w/pm/worktrees/' 'python3 -I /w/scripts/test_opencode_hook.py | tail -3; sed -n 185,206p /w/x.py' \

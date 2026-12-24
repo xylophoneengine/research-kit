@@ -53,8 +53,28 @@ started as one plain line (`python3 <temp folder>/search.py`, may pipe into
 `grep`, `head`, `tail`, `wc`): the script writes its results and files into the
 temp folder itself (no `>` on the line, no `cd ... &&` before it). Your tool's own
 permission check may still ask. The lead reads such a script once before its first
-run, and keeps keys, daily quotas, `curl` lines, the browser, scripts in the
+run, and keeps keys, daily quotas, `curl` lines, scripts in the
 project folder and moving files into the project.
+
+The browser stays with the lead too, unless the lead writes `BROWSER: yes` into the
+note of a teammate's task. Then the teammate may use `rk browser`, which works in the
+browser of the Orca app, with your logins: `rk browser --help` lists what it can do. A
+teammate reaches only tabs it opened itself and only `http` and `https` addresses.
+`rk browser save` writes only into temp folders; a click on a download link, or opening the
+address of a file, does not go through it: that file lands in your Downloads folder. After a
+click rk tells the agent to report it, after `open` it does not see it. Cookies, passwords,
+scripts and uploads are out of reach. There is no command for your clipboard either, but a
+click on a page's own "Copy" button replaces what is in it. On github.com, github.dev and
+vscode.dev agents can read but not click, type or save from a link, the lead included. For
+more such sites, such as a web tool that you connected to your GitHub account, name them in
+`pm/config.json` of your main checkout:
+
+```json
+{"browser_read_only": ["gitlab.com"]}
+```
+
+These rules bind `rk browser`. A page inside another page (a frame) counts as the outer
+one, and an agent still sees whatever your logins show.
 
 A teammate may also run any
 refused line, reads included, as `rk run -- sh -c '<line>'`: on macOS and Linux an

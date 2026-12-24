@@ -3120,6 +3120,7 @@ WHO_CALLS: dict[str, list[str]] = {
     "caps": [],
     "handoff": ["snapshot"], "task-brief": ["T-9", "--to", "jr1"], "guide": [],
     "ui": ["--statusline"], "run": ["--", "true"], "semantic": ["status"],
+    "browser": ["tabs"],  # a refusal: zed has no task (test_browser.py)
     "session-start": [], "pointers": ["--kind", "file"], "hook": ["start"],
 }
 WHO_SAME: tuple[str, ...] = (  # read-only: --who changes nothing
