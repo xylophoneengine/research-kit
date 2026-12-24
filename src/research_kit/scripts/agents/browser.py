@@ -178,7 +178,7 @@ def _change_tabs(repo: Path) -> Iterator[Tabs]:
     path: Path = repo / TABS_REL
     path.parent.mkdir(exist_ok=True)
     ignore: Path = path.parent / ".gitignore"
-    if not ignore.is_file():  # as hook.session._note_session: never in git
+    if not ignore.is_file():  # as hook.records._note_session: never in git
         ignore.write_text("*\n", encoding="utf-8")
     with open(path.with_suffix(".lock"), "ab+") as fh:
         core.store._lock(fh, TABS_REL)

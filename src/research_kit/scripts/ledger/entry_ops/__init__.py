@@ -1,8 +1,11 @@
 """The commands that write entries.
   add: rk add, a new entry; one class for each kind
-  changes: start, close, drop, reopen, staged, land, set, supersede
+  changes: start, close, drop, shelve, reopen, staged, land, supersede
   decisions: what follows from a decision
   importing: rk import, entries from files
+  pins: rk pin, unpin
+  setting: rk set
+  steps: the steps of a command that changes entries
 """
 
 from __future__ import annotations
@@ -17,6 +20,9 @@ if TYPE_CHECKING:  # for the type checker and the editor; Python itself skips it
         changes,
         decisions,
         importing,
+        pins,
+        setting,
+        steps,
     )
 
 

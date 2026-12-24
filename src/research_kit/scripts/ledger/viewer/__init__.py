@@ -1,5 +1,8 @@
 """The viewer in the browser.
+  answers: what the viewer asks for, as data
+  diff: what git shows of an entry
   notes: the viewer's notes and the inbox
+  running: the running viewers: who holds a port, their files, --status
   server: the server of the viewer, rk ui
 """
 
@@ -11,7 +14,10 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:  # for the type checker and the editor; Python itself skips it
     from research_kit.scripts.ledger.viewer import (
+        answers,
+        diff,
         notes,
+        running,
         server,
     )
 

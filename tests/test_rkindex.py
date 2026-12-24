@@ -65,6 +65,9 @@ ledger_store: ModuleType = importlib.import_module(
 rkindex: ModuleType = importlib.import_module(
     "research_kit.scripts.ledger.search.index"
 )
+search_query: ModuleType = importlib.import_module(
+    "research_kit.scripts.ledger.search.query"
+)
 
 S1: str = "sess-one"
 S2: str = "sess-two"
@@ -466,7 +469,7 @@ def test_sync_states() -> None:
             put(repo, [add(20, "D-6", "decision", "one more ruling", "done")])
             assert rkindex.sync(con, repo) == "tail"
             assert rkindex.entry(con, "D-6") is not None
-            assert ids(rkindex.search(con, "ruling")) == ["D-6"]
+            assert ids(search_query.search(con, "ruling")) == ["D-6"]
             assert rkindex.sync(con, repo) == "fresh"
             assert dump(con) == fresh_dump(repo)
         finally:
@@ -558,7 +561,7 @@ def test_tail_equals_rebuild_on_given_ledger() -> None:
                 con.close()
         t0 = time.perf_counter()
         con = rkindex.open_index(repo)
-        hits: list[Any] = rkindex.search(con, "storage index search decisions")
+        hits: list[Any] = search_query.search(con, "storage index search decisions")
         t_fresh: float = time.perf_counter() - t0
         con.close()
         print(
@@ -897,7 +900,7 @@ def test_a_mention_is_cut_out_as_a_whole_word_only() -> None:
         ])
         con: sqlite3.Connection = rkindex.open_index(repo)
         try:
-            got: list[str] = ids(rkindex.search(con, "plot and plotting"))
+            got: list[str] = ids(search_query.search(con, "plot and plotting"))
         finally:
             con.close()
     assert sorted(got) == ["D-1", "D-2"], got
@@ -908,23 +911,25 @@ def near(a: float, b: float) -> bool:
 
 
 def test_terms() -> None:
-    got: list[str] = rkindex.terms("The Ledger, the ledger and Storage of 2026 xy!")
+    got: list[str] = search_query.terms(
+        "The Ledger, the ledger and Storage of 2026 xy!"
+    )
     assert got == ["ledger", "storage", "2026"], got
     many: str = " ".join(f"word{k}" for k in range(60))
-    assert rkindex.terms(many) == [f"word{k}" for k in range(40)]
-    assert rkindex.terms("") == [] and rkindex.terms("a an of to") == []
+    assert search_query.terms(many) == [f"word{k}" for k in range(40)]
+    assert search_query.terms("") == [] and search_query.terms("a an of to") == []
     # a slash command is text like any other
-    assert rkindex.terms("/research-kit:rk-sync") == ["research", "kit", "sync"]
+    assert search_query.terms("/research-kit:rk-sync") == ["research", "kit", "sync"]
 
 
 def test_find_stems() -> None:
     """R6: the fixture says "ledger storage is split per stage"; the query
     says "splitting the ledgers"."""
     with index() as con:
-        hits: list[Any] = rkindex.search(con, "splitting the ledgers")
+        hits: list[Any] = search_query.search(con, "splitting the ledgers")
         assert ids(hits) == ["D-2", "D-4"], ids(hits)
         top, second = hits
-        assert isinstance(top, rkindex.Hit)
+        assert isinstance(top, search_query.Hit)
         assert (top.type, top.status, top.owner, top.stage) == (
             "decision", "done", "user", "S-1"
         )
@@ -953,13 +958,13 @@ def test_scan_backend_same_top() -> None:
     with index() as con:
         first: str = rkindex.backend(con)
         with_fts: list[list[tuple[str, float]]] = [
-            [(h.id, round(h.rel, 6)) for h in rkindex.search(con, q)]
+            [(h.id, round(h.rel, 6)) for h in search_query.search(con, q)]
             for q in queries
         ]
         os.environ["RK_INDEX_FTS"] = "0"
         assert rkindex.backend(con) == "scan"
         scan: list[list[tuple[str, float]]] = [
-            [(h.id, round(h.rel, 6)) for h in rkindex.search(con, q)]
+            [(h.id, round(h.rel, 6)) for h in search_query.search(con, q)]
             for q in queries
         ]
         assert scan[0][0][0] == "D-2", scan[0]
@@ -972,52 +977,56 @@ def test_scan_backend_same_top() -> None:
 
 def test_search_filters_and_order() -> None:
     with index() as con:
-        all3: list[Any] = rkindex.search(con, "splitter")
+        all3: list[Any] = search_query.search(con, "splitter")
         # T-1 is cited once; equal score: newest update first
         assert ids(all3) == ["T-1", "T-2", "DB-1"], ids(all3)
         assert all(near(h.rel, 1.0) for h in all3)
         assert [round(h.score, 6) for h in all3] == [1.1, 1.0, 1.0]
-        assert ids(rkindex.search(con, "splitter", types=("task",))) == ["T-1", "T-2"]
-        assert ids(rkindex.search(con, "splitter", types=("debt", "stage"))) == [
+        assert ids(
+            search_query.search(con, "splitter", types=("task",))
+        ) == ["T-1", "T-2"]
+        assert ids(search_query.search(con, "splitter", types=("debt", "stage"))) == [
             "DB-1"
         ]
-        assert ids(rkindex.search(con, "splitter", limit=1)) == ["T-1"]
-        staged: list[Any] = rkindex.search(con, "splitter", ctx_stage="S-1")
+        assert ids(search_query.search(con, "splitter", limit=1)) == ["T-1"]
+        staged: list[Any] = search_query.search(con, "splitter", ctx_stage="S-1")
         assert [round(h.score, 6) for h in staged] == [1.6, 1.5, 1.5], staged
-        assert ids(rkindex.search(con, "storage")) == ["D-2", "D-4", "D-3"]
-        assert ids(rkindex.search(con, "storage", inforce=True)) == ["D-2", "D-4"]
-        assert ids(rkindex.search(con, "viewer colour")) == ["D-5"]
-        assert rkindex.search(con, "viewer colour", stage="S-1") == []
-        blank: list[Any] = rkindex.search(con, "viewer colour", ctx_stage="")
+        assert ids(search_query.search(con, "storage")) == ["D-2", "D-4", "D-3"]
+        assert ids(search_query.search(con, "storage", inforce=True)) == ["D-2", "D-4"]
+        assert ids(search_query.search(con, "viewer colour")) == ["D-5"]
+        assert search_query.search(con, "viewer colour", stage="S-1") == []
+        blank: list[Any] = search_query.search(con, "viewer colour", ctx_stage="")
         assert near(blank[0].score, 1.25), blank  # '' is no stage to share
-        assert rkindex.search(con, "") == [] and rkindex.search(con, "of the") == []
+        assert search_query.search(con, "") == [] and search_query.search(
+            con, "of the"
+        ) == []
 
 
 def test_gate_inputs() -> None:
     """What the prompt hook's gate reads off a Hit: rel against GATE_REL, the
     matched terms, an exact mention (MENTION prefix), pin and inforce."""
-    assert rkindex.GATE_REL == 0.34 and rkindex.MENTION == "="
+    assert search_query.GATE_REL == 0.34 and search_query.MENTION == "="
     with index() as con:
-        one: list[Any] = rkindex.search(con, "storage")
+        one: list[Any] = search_query.search(con, "storage")
         assert all(h.terms == ("storage",) for h in one), one  # 1 term: no pointer
-        by_id: list[Any] = rkindex.search(con, "what about D-3 and D-99?")
+        by_id: list[Any] = search_query.search(con, "what about D-3 and D-99?")
         assert ids(by_id) == ["D-3"] and by_id[0].terms == ("=D-3",), by_id
         assert near(by_id[0].rel, 1.0)
         assert by_id[0].inforce is False and by_id[0].pin is False
-        by_label: list[Any] = rkindex.search(con, "status of 01/W1, please")
+        by_label: list[Any] = search_query.search(con, "status of 01/W1, please")
         assert ids(by_label) == ["T-1"] and by_label[0].terms == ("=01/W1",)
-        by_path: list[Any] = rkindex.search(con, "please fix src/a.py.")
+        by_path: list[Any] = search_query.search(con, "please fix src/a.py.")
         assert sorted(ids(by_path)) == ["D-3", "D-4", "T-1", "T-2"], ids(by_path)
         assert all(h.terms == ("=src/a.py",) and near(h.rel, 1.0) for h in by_path)
         assert ids(by_path)[0] == "D-4"  # in force outranks the rest
-        both: list[Any] = rkindex.search(con, "D-4 storage splitting ledgers")
+        both: list[Any] = search_query.search(con, "D-4 storage splitting ledgers")
         d4: Any = next(h for h in both if h.id == "D-4")
         assert d4.terms == ("=D-4", "storage", "ledgers"), d4.terms
         assert near(d4.rel, 1.0)
-        weak: list[Any] = rkindex.search(con, "splitting the ledgers")
-        assert weak[1].rel < rkindex.GATE_REL <= weak[0].rel
+        weak: list[Any] = search_query.search(con, "splitting the ledgers")
+        assert weak[1].rel < search_query.GATE_REL <= weak[0].rel
         # a word no entry holds weighs like one that a single entry holds
-        half: list[Any] = rkindex.search(con, "splitting zebra")
+        half: list[Any] = search_query.search(con, "splitting zebra")
         assert ids(half) == ["D-2"] and near(half[0].rel, 0.5), half
 
 
@@ -1043,7 +1052,7 @@ def test_semantic_fusion() -> None:
     def empty(query: str, docs: list[tuple[str, str]]) -> list[tuple[str, float]]:
         return []
 
-    k: int = rkindex.RRF_K
+    k: int = search_query.RRF_K
     assert k == 60
     with index() as con:
         # a mention inside a longer question (retest2 R03); idf blue ln 10,
@@ -1051,10 +1060,12 @@ def test_semantic_fusion() -> None:
         # D-4 0.744, D-5 0.718, D-3 0.681; without it: D-1 1.35, D-5 0.718,
         # D-4 0.532, D-3 0.468
         q: str = "what is D-1 about? blue format"
-        lexical: list[Any] = rkindex.search(con, q, ctx_stage="S-1")
+        lexical: list[Any] = search_query.search(con, q, ctx_stage="S-1")
         assert ids(lexical) == ["D-1", "D-4", "D-5", "D-3"], ids(lexical)
-        assert ids(rkindex.search(con, q)) == ["D-1", "D-5", "D-4", "D-3"]
-        hits: list[Any] = rkindex.search(con, q, ctx_stage="S-1", semantic=provider)
+        assert ids(search_query.search(con, q)) == ["D-1", "D-5", "D-4", "D-3"]
+        hits: list[Any] = search_query.search(
+            con, q, ctx_stage="S-1", semantic=provider
+        )
         # word list D-1 D-5 D-4 D-3, meaning list T-2 D-4 D-5 D-3: D-5 1/62+1/63
         # ties D-4 1/63+1/62 (word order wins: D-4's stage weight must not lift
         # it), D-3 2/64, D-1 1/61 ties the vector-only T-2; D-1 is mentioned
@@ -1074,16 +1085,16 @@ def test_semantic_fusion() -> None:
         assert len(docs) == 9 and docs["D-4"] == (
             "storage format is one file per stage The ledger is cut into files."
         ), docs
-        only: list[Any] = rkindex.search(
+        only: list[Any] = search_query.search(
             con, q, types=("decision",), inforce=True, semantic=provider
         )
         assert [i for i, _ in seen[1][1]] == ["D-1", "D-2", "D-4", "D-5"]
         # word D-1 D-5 D-4, meaning D-4 D-5: D-4 1/63+1/61 > D-5 2/62
         assert ids(only) == ["D-1", "D-4", "D-5"], ids(only)
         # R6: today's lexical answer, stage weight included
-        assert rkindex.search(con, q, ctx_stage="S-1", semantic=broken) == lexical
-        assert rkindex.search(con, q, ctx_stage="S-1", semantic=empty) == lexical
-        assert rkindex.search(con, q, types=("debt",), semantic=provider) == []
+        assert search_query.search(con, q, ctx_stage="S-1", semantic=broken) == lexical
+        assert search_query.search(con, q, ctx_stage="S-1", semantic=empty) == lexical
+        assert search_query.search(con, q, types=("debt",), semantic=provider) == []
 
 
 def test_search_skips_events() -> None:  # D-641
@@ -1107,21 +1118,25 @@ def test_search_skips_events() -> None:  # D-641
             fixture(repo)
             con: sqlite3.Connection = rkindex.open_index(repo)
             try:
-                before: list[Any] = rkindex.search(con, "storage src/a.py")
+                before: list[Any] = search_query.search(con, "storage src/a.py")
                 put(repo, more)
                 rkindex.sync(con, repo)
-                assert rkindex.search(con, "storage src/a.py") == before, fts
-                assert rkindex.search(con, "what is E-1?") == []
-                near_by: list[Any] = rkindex.search(con, "storage", semantic=provider)
+                assert search_query.search(con, "storage src/a.py") == before, fts
+                assert search_query.search(con, "what is E-1?") == []
+                near_by: list[Any] = search_query.search(
+                    con, "storage", semantic=provider
+                )
                 assert "D-5" in ids(near_by) and not found & set(ids(near_by)), near_by
                 for hits in (
-                    rkindex.search(con, "storage", types=("event",)),
-                    rkindex.search(con, "storage", types=("event",), semantic=provider),
+                    search_query.search(con, "storage", types=("event",)),
+                    search_query.search(
+                        con, "storage", types=("event",), semantic=provider
+                    ),
                 ):
                     assert set(ids(hits)) == found, hits
-                every: list[str] = ids(rkindex.search(con, "storage", events=True))
+                every: list[str] = ids(search_query.search(con, "storage", events=True))
                 assert found < set(every) and "D-4" in every, every
-                force: list[Any] = rkindex.search(con, "storage", inforce=True)
+                force: list[Any] = search_query.search(con, "storage", inforce=True)
                 assert "D-4" in ids(force) and "D-6" not in ids(force), force
             finally:
                 con.close()
@@ -1141,8 +1156,8 @@ def test_search_reads_because_and_rejected() -> None:
             put(repo, [said])
             con: sqlite3.Connection = rkindex.open_index(repo)
             try:
-                assert ids(rkindex.search(con, "harbour")) == ["D-6"], fts
-                assert ids(rkindex.search(con, "ferry")) == ["D-6"], fts
+                assert ids(search_query.search(con, "harbour")) == ["D-6"], fts
+                assert ids(search_query.search(con, "ferry")) == ["D-6"], fts
                 if rkindex.backend(con) == "fts5":  # as rk 0.3.8 left it
                     con.execute("DELETE FROM fts")
                 con.execute("PRAGMA user_version = 11")
@@ -1150,7 +1165,7 @@ def test_search_reads_because_and_rejected() -> None:
                 con.close()
             con = rkindex.open_index(repo)
             try:
-                assert ids(rkindex.search(con, "harbour")) == ["D-6"], fts
+                assert ids(search_query.search(con, "harbour")) == ["D-6"], fts
                 assert con.execute("PRAGMA user_version").fetchone()[0] == 14
             finally:
                 con.close()
@@ -1166,7 +1181,7 @@ def test_about_file_inforce() -> None:
         fixture(repo)
         con: sqlite3.Connection = rkindex.open_index(repo)
         try:
-            hits: list[Any] = rkindex.about_file(con, "src/a.py")
+            hits: list[Any] = search_query.about_file(con, "src/a.py")
             # pinned D-2 (via a task) outranks D-4, which names the file itself
             assert ids(hits) == ["D-2", "D-4", "D-1"], ids(hits)
             assert all(h.type == "decision" and h.status == "done" for h in hits)
@@ -1174,27 +1189,27 @@ def test_about_file_inforce() -> None:
             assert [h.why for h in hits] == ["via T-1", "ref", "via T-2"]
             assert near(hits[1].rel, 1.0) and near(hits[1].score, 1.25)
             assert near(hits[0].rel, 0.6) and near(hits[0].score, 0.6 * 2.35)
-            every: list[Any] = rkindex.about_file(con, "src/a.py", inforce=False)
+            every: list[Any] = search_query.about_file(con, "src/a.py", inforce=False)
             assert ids(every) == ["D-2", "D-4", "D-3", "T-1", "T-2", "D-1"], ids(every)
             # the old name of a renamed file, a ref with a :line suffix
-            assert ids(rkindex.about_file(con, "src/old.py")) == ["D-2"]
-            assert ids(rkindex.about_file(con, "src/old.py", inforce=False)) == [
+            assert ids(search_query.about_file(con, "src/old.py")) == ["D-2"]
+            assert ids(search_query.about_file(con, "src/old.py", inforce=False)) == [
                 "D-2", "T-1"
             ]
-            assert ids(rkindex.about_file(con, "docs/spec.md", inforce=False)) == [
+            assert ids(search_query.about_file(con, "docs/spec.md", inforce=False)) == [
                 "D-2", "T-1"
             ]
             # the same file said in other ways: ./, backslashes, absolute in the
             # repo, absolute in another checkout (a worktree)
             want: list[str] = ["D-2", "D-4", "D-1"]
-            assert ids(rkindex.about_file(con, "./src/a.py")) == want
-            assert ids(rkindex.about_file(con, "src\\a.py")) == want
-            assert ids(rkindex.about_file(con, str(repo / "src" / "a.py"))) == want
-            got: list[Any] = rkindex.about_file(con, "/elsewhere/wt/src/a.py")
+            assert ids(search_query.about_file(con, "./src/a.py")) == want
+            assert ids(search_query.about_file(con, "src\\a.py")) == want
+            assert ids(search_query.about_file(con, str(repo / "src" / "a.py"))) == want
+            got: list[Any] = search_query.about_file(con, "/elsewhere/wt/src/a.py")
             assert ids(got) == want and got[0].terms == ("=src/a.py",)
-            assert rkindex.about_file(con, "src/none.py") == []
-            assert rkindex.about_file(con, "/elsewhere/a.py") == []  # a bare name
-            assert rkindex.about_file(con, "") == []
+            assert search_query.about_file(con, "src/none.py") == []
+            assert search_query.about_file(con, "/elsewhere/a.py") == []  # a bare name
+            assert search_query.about_file(con, "") == []
         finally:
             con.close()
 
@@ -1215,7 +1230,7 @@ def test_suspects() -> None:
         fixture(repo)
         con: sqlite3.Connection = rkindex.open_index(repo)
         try:
-            assert rkindex.suspects(con) == [] and says(con) == set()
+            assert search_query.suspects(con) == [] and says(con) == set()
             put(repo, [
                 add(20, "D-6", "decision", "indent with two spaces; replaces D-1",
                     "done", owner="user"),
@@ -1231,14 +1246,14 @@ def test_suspects() -> None:
             assert rkindex.sync(con, repo) == "tail"
             assert says(con) == {("D-6", "D-1"), ("D-7", "D-5"), ("D-8", "D-3")}
             # (still in force, says it replaces it), the oldest old one first
-            assert rkindex.suspects(con) == [("D-1", "D-6"), ("D-5", "D-7")]
+            assert search_query.suspects(con) == [("D-1", "D-6"), ("D-5", "D-7")]
             assert dump(con) == fresh_dump(repo)
             put(repo, [  # the lead settles the first pair, drops the second claim
                 ev(25, "set", "D-1", {"status": "superseded", "superseded_by": "D-6"}),
                 ev(26, "set", "D-7", {"desc": "The viewer is green."}),
             ])
             assert rkindex.sync(con, repo) == "tail"
-            assert rkindex.suspects(con) == []
+            assert search_query.suspects(con) == []
             assert says(con) == {("D-6", "D-1"), ("D-8", "D-3")}
             assert dump(con) == fresh_dump(repo)
         finally:
@@ -1268,10 +1283,10 @@ def test_suspects_wording() -> None:
         ])
         con: sqlite3.Connection = rkindex.open_index(repo)
         try:
-            assert rkindex.suspects(con) == [
+            assert search_query.suspects(con) == [
                 ("D-1", "D-6"), ("D-2", "D-8"), ("D-2", "D-9"), ("D-4", "D-9"),
                 ("D-4", "D-13"), ("D-5", "D-7"),
-            ], rkindex.suspects(con)
+            ], search_query.suspects(con)
         finally:
             con.close()
 
@@ -1299,8 +1314,8 @@ def test_suspects_not_for_a_denied_claim() -> None:
         ])
         con: sqlite3.Connection = rkindex.open_index(repo)
         try:
-            assert rkindex.suspects(con) == [("D-1", "D-11"), ("D-2", "D-12")], (
-                rkindex.suspects(con))
+            assert search_query.suspects(con) == [("D-1", "D-11"), ("D-2", "D-12")], (
+                search_query.suspects(con))
         finally:
             con.close()
 
@@ -1341,10 +1356,10 @@ def test_suspects_need_explicit_wording() -> None:
         ])
         con: sqlite3.Connection = rkindex.open_index(repo)
         try:
-            assert rkindex.suspects(con) == [
+            assert search_query.suspects(con) == [
                 ("D-1", "D-12"), ("D-1", "D-16"), ("D-2", "D-13"), ("D-4", "D-14"),
                 ("D-5", "D-15"),
-            ], rkindex.suspects(con)
+            ], search_query.suspects(con)
         finally:
             con.close()
 
@@ -1379,9 +1394,9 @@ def test_suspects_not_for_unclear_or_quoted_wording() -> None:
         ])
         con: sqlite3.Connection = rkindex.open_index(repo)
         try:
-            assert rkindex.suspects(con) == [
+            assert search_query.suspects(con) == [
                 ("D-1", "D-12"), ("D-2", "D-13"), ("D-4", "D-14"), ("D-5", "D-15"),
-            ], rkindex.suspects(con)
+            ], search_query.suspects(con)
         finally:
             con.close()
 
@@ -1404,8 +1419,8 @@ def test_suspects_not_across_fields() -> None:
         ])
         con: sqlite3.Connection = rkindex.open_index(repo)
         try:
-            assert rkindex.suspects(con) == [("D-1", "D-8"), ("D-2", "D-9")], (
-                rkindex.suspects(con))
+            assert search_query.suspects(con) == [("D-1", "D-8"), ("D-2", "D-9")], (
+                search_query.suspects(con))
         finally:
             con.close()
 
@@ -1427,7 +1442,7 @@ def test_suspects_may_quote_passive() -> None:
         ])
         con: sqlite3.Connection = rkindex.open_index(repo)
         try:
-            assert rkindex.suspects(con) == [], rkindex.suspects(con)
+            assert search_query.suspects(con) == [], search_query.suspects(con)
         finally:
             con.close()
 
@@ -1477,11 +1492,11 @@ def test_chains() -> None:
                 }
 
             # (older one in force, the newest of its subject), oldest first
-            assert rkindex.chains(con) == [("D-20", "D-22"), ("D-21", "D-22")], (
-                rkindex.chains(con)
+            assert search_query.chains(con) == [("D-20", "D-22"), ("D-21", "D-22")], (
+                search_query.chains(con)
             )
             assert stored() == {("D-22", "D-20"), ("D-22", "D-21")}
-            assert rkindex.suspects(con) == []  # wording is the other list
+            assert search_query.suspects(con) == []  # wording is the other list
             assert con.execute(
                 "SELECT cited FROM entries WHERE id = 'D-20'"
             ).fetchone()[0] == 0  # a chain is no citation
@@ -1490,7 +1505,7 @@ def test_chains() -> None:
                     "done"),
             ])
             assert rkindex.sync(con, repo) == "tail"
-            assert rkindex.chains(con) == [
+            assert search_query.chains(con) == [
                 ("D-20", "D-32"), ("D-21", "D-32"), ("D-22", "D-32")
             ]
             assert dump(con) == fresh_dump(repo)
@@ -1499,7 +1514,7 @@ def test_chains() -> None:
                 ev(42, "set", "D-21", {"status": "superseded"}),
             ])
             assert rkindex.sync(con, repo) == "tail"
-            assert rkindex.chains(con) == [("D-22", "D-32")]
+            assert search_query.chains(con) == [("D-22", "D-32")]
             assert dump(con) == fresh_dump(repo)
         finally:
             con.close()
@@ -1522,8 +1537,8 @@ def test_suspects_on_given_ledger() -> None:
                 return str(got["title"])[:60] if got else "?"
 
             for name, pairs in (
-                ("says-replaces", rkindex.suspects(con)),
-                ("chain", rkindex.chains(con)),
+                ("says-replaces", search_query.suspects(con)),
+                ("chain", search_query.chains(con)),
             ):
                 print(f"  {name}: {len(pairs)} pairs (old in force <- new)")
                 for old, new in pairs[:show]:
@@ -1552,7 +1567,7 @@ def test_cited_counts_and_weight() -> None:
             ])
             assert rkindex.sync(con, repo) == "tail"
             assert cited()["D-5"] == 7 and cited()["D-2"] == 1
-            top: Any = rkindex.search(con, "viewer colour")[0]
+            top: Any = search_query.search(con, "viewer colour")[0]
             assert top.id == "D-5" and near(top.score, 1.0 + 0.25 + 0.5), top
             put(repo, [ev(30, "set", "T-10", {"links": ["D-2"]})])  # moves a link
             assert rkindex.sync(con, repo) == "tail"
@@ -1564,7 +1579,7 @@ def test_cited_counts_and_weight() -> None:
 
 def test_session_reads() -> None:
     with index() as con:
-        rows: list[sqlite3.Row] = rkindex.session_events(con, S2)
+        rows: list[sqlite3.Row] = search_query.session_events(con, S2)
         assert [r["line"] for r in rows] == [14, 13, 12, 11, 10], [
             r["line"] for r in rows
         ]
@@ -1574,14 +1589,14 @@ def test_session_reads() -> None:
         )
         assert (top["title"], top["type"]) == ("document the splitter", "task")
         assert rows[2]["keys"] == "pin" and rows[2]["id"] == "D-2"
-        assert [r["line"] for r in rkindex.session_events(con, S2, limit=2)] == [
+        assert [r["line"] for r in search_query.session_events(con, S2, limit=2)] == [
             14, 13
         ]
-        assert rkindex.session_events(con, "sess-none") == []
-        assert rkindex.session_events(con, "") == []  # lines without a session
-        assert rkindex.claimed_stage(con, S1) == "S-1"
-        assert rkindex.claimed_stage(con, S2) == ""
-        assert rkindex.claimed_stage(con, "") == ""
+        assert search_query.session_events(con, "sess-none") == []
+        assert search_query.session_events(con, "") == []  # lines without a session
+        assert search_query.claimed_stage(con, S1) == "S-1"
+        assert search_query.claimed_stage(con, S2) == ""
+        assert search_query.claimed_stage(con, "") == ""
 
 
 # ---- item 5: shown, the cheap fresh path, locks, concurrent sessions ----------
@@ -1638,7 +1653,7 @@ import builtins, io, os, sys
 from pathlib import Path
 repo = Path(sys.argv[1])
 sys.path.insert(0, str(Path(sys.argv[2]).parents[4]))
-from research_kit.scripts.ledger.search import index as mod
+from research_kit.scripts.ledger.search import index as mod, query
 target = os.path.realpath(repo / "pm" / "ledger.jsonl")
 def guarded(real):
     def call(file, *a, **k):
@@ -1650,12 +1665,12 @@ def guarded(real):
 builtins.open = io.open = guarded(io.open)
 os.open = guarded(os.open)
 con = mod.open_index(repo)
-assert [h.id for h in mod.search(con, "splitting the ledgers")][:1] == ["D-2"]
-assert [h.id for h in mod.about_file(con, "src/a.py")][:1] == ["D-2"]
+assert [h.id for h in query.search(con, "splitting the ledgers")][:1] == ["D-2"]
+assert [h.id for h in query.about_file(con, "src/a.py")][:1] == ["D-2"]
 assert mod.sync(con, repo) == "fresh"
 assert not mod.is_memory(con)
 loaded = [  # a folder may be there, a file of it not
-    n for n, m in sys.modules.items() if m is not mod
+    n for n, m in sys.modules.items() if m not in (mod, query)
     and n.startswith("research_kit.scripts.ledger.") and not hasattr(m, "__path__")
 ]
 assert not loaded, loaded
@@ -1695,7 +1710,7 @@ def test_locked_index_goes_stale() -> None:
             put(repo, [add(20, "D-6", "decision", "one more ruling", "done")])
             other.execute("BEGIN IMMEDIATE")
             assert rkindex.sync(con, repo) == "stale"
-            assert ids(rkindex.search(con, "splitting the ledgers"))[0] == "D-2"
+            assert ids(search_query.search(con, "splitting the ledgers"))[0] == "D-2"
             assert rkindex.entry(con, "D-6") is None
             late: sqlite3.Connection = rkindex.open_index(repo)
             try:
@@ -1734,10 +1749,10 @@ def worker(repo: Path, k: int) -> int:
         ledger_store.LOCK_SAY_S = usual_s  # only the first wait is the sign
         con: sqlite3.Connection = rkindex.open_index(repo)
         try:
-            rkindex.search(con, "splitting the ledgers of the plan")
-            rkindex.about_file(con, "src/a.py")
-            rkindex.suspects(con)
-            rkindex.session_events(con, f"w{k}")
+            search_query.search(con, "splitting the ledgers of the plan")
+            search_query.about_file(con, "src/a.py")
+            search_query.suspects(con)
+            search_query.session_events(con, f"w{k}")
             rkindex.mark_shown(con, f"w{k}", [f"e:T-{i}"])
             memory += rkindex.is_memory(con)
         finally:
@@ -1844,7 +1859,9 @@ def test_damaged_table_is_built_anew() -> None:
                 rkindex.mark_shown(con, S1, ["e:D-2"])
                 if (
                     rkindex.is_memory(con) or dump(con) != want
-                    or ids(rkindex.search(con, "splitting the ledgers"))[:1] != ["D-2"]
+                    or ids(
+                        search_query.search(con, "splitting the ledgers")
+                    )[:1] != ["D-2"]
                     or rkindex.shown(con, S1, ["e:D-2"]) != {"e:D-2"}
                 ):
                     bad.append(table)
@@ -1972,11 +1989,15 @@ def test_hash_in_a_path() -> None:
             assert refs == ["src/C#/b.cs", "src/C#/main.cs", "src/C#/notes.md"], refs
             for path in ("src/C#/main.cs", "src/C#/main.cs#L3", "src/C#/main.cs:3",
                          str(repo / "src/C#/main.cs")):
-                got: list[str] = ids(rkindex.about_file(con, path))
+                got: list[str] = ids(search_query.about_file(con, path))
                 assert sorted(got) == ["D-1", "D-2"], (path, got)
-            assert ids(rkindex.about_file(con, "docs/F#.md")) == ["D-2"]
-            assert ids(rkindex.search(con, "look at docs/F#.md now"))[:1] == ["T-1"]
-            assert ids(rkindex.search(con, "look at src/C#/b.cs#top"))[:1] == ["D-3"]
+            assert ids(search_query.about_file(con, "docs/F#.md")) == ["D-2"]
+            assert ids(
+                search_query.search(con, "look at docs/F#.md now")
+            )[:1] == ["T-1"]
+            assert ids(
+                search_query.search(con, "look at src/C#/b.cs#top")
+            )[:1] == ["D-3"]
         finally:
             con.close()
 

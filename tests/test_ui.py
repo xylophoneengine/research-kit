@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for viewer/server.py. Run: python3 -I test_ui.py (prints PASS/FAIL per
-test)."""
+"""Tests for ledger/viewer, but for its notes.
+Run: python3 -I test_ui.py (prints PASS/FAIL per test)."""
 
 from __future__ import annotations
 
@@ -46,6 +46,15 @@ _spec: ModuleSpec | None = importlib.util.spec_from_file_location(
 assert _spec is not None and _spec.loader is not None
 ui: ModuleType = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(ui)
+viewer_answers: ModuleType = importlib.import_module(
+    "research_kit.scripts.ledger.viewer.answers"
+)
+viewer_diff: ModuleType = importlib.import_module(
+    "research_kit.scripts.ledger.viewer.diff"
+)
+viewer_running: ModuleType = importlib.import_module(
+    "research_kit.scripts.ledger.viewer.running"
+)
 ledger_git: ModuleType = importlib.import_module(
     "research_kit.scripts.ledger.git.reading"
 )
@@ -76,7 +85,7 @@ os.environ["XDG_CACHE_HOME"] = _CACHE.name
 # main() writes a state file: never into the real ~/.cache, whatever a test does.
 _STATE_ROOT: str = tempfile.mkdtemp(prefix="rk-ui-state-")
 atexit.register(shutil.rmtree, _STATE_ROOT, ignore_errors=True)
-ui.STATE_DIR = Path(_STATE_ROOT) / "ui"
+viewer_running.STATE_DIR = Path(_STATE_ROOT) / "ui"
 
 TWO: list[str] = [
     '{"ts":"2026-11-13T12:00:00+01:00","who":"lead","ev":"add","id":"T-1","f":'
@@ -174,7 +183,7 @@ def call_main(argv: list[str]) -> tuple[int, str]:
 def test_payload_shape() -> None:
     with tmpdir() as tmp:
         repo: Path = mk_repo(tmp, TWO)
-        p: dict[str, Any] = ui.payload(repo)  # Any: JSON-shaped nesting
+        p: dict[str, Any] = viewer_answers.payload(repo)  # Any: JSON-shaped nesting
     assert set(p) == {"repo", "entries", "events", "types", "plan"}
     assert p["repo"] == str(repo)
     entries: list[dict[str, Any]] = p["entries"]
@@ -252,7 +261,7 @@ def test_real_ledger_planned_stages() -> None:
         rk("stage", "paper-c", "--before", "S-2")  # S-3 planned, ahead of S-2
         rk("stage", "paper-d", "--follows", "S-1")  # S-4 planned follow-up of S-1
         rk("debt", "dd", "--stage", "S-2")  # DB-1 in a planned stage
-        p: dict[str, Any] = ui.payload(repo)
+        p: dict[str, Any] = viewer_answers.payload(repo)
     json.dumps(p)
     by_id: dict[str, dict[str, Any]] = {e["id"]: e for e in p["entries"]}
     assert [by_id[s]["status"] for s in ("S-1", "S-2", "S-3", "S-4")] == [
@@ -303,14 +312,15 @@ def rk_run(repo: Path, *argv: str) -> None:
 
 def test_ui_uses_public_core_names() -> None:
     """R13a: ledger/core/status.py has plan_queue and plan_forecast (the results of the
-    private _queue and _forecast); viewer/server.py names no underscore name of the
+    private _queue and _forecast); the viewer names no underscore name of the
     core, except the git runners the diff route reuses (D-159; public names: DB-105)."""
-    src: str = Path(ui.__file__).read_text(encoding="utf-8")
+    parts: tuple[ModuleType, ...] = (ui, viewer_running, viewer_answers, viewer_diff)
+    src: str = "".join(Path(m.__file__ or "").read_text("utf-8") for m in parts)
     allowed: set[str] = {"git.reading._git", "git.reading._git_skip"}
-    kit: str = "|".join(  # the names viewer/server.py has for modules of the core
-        n for n, m in vars(ui).items()
+    kit: str = "|".join(sorted({  # the names they have for modules of the core
+        n for part in parts for n, m in vars(part).items()
         if isinstance(m, ModuleType) and m.__name__.startswith("research_kit.")
-    )
+    } - {"viewer"}))
     used: list[str] = re.findall(rf"\b(?:{kit})\.(?:\w+\.)?_\w+", src)
     assert used, "control: the pattern finds the two git runners"
     private: list[str] = [n for n in used if n not in allowed]
@@ -323,7 +333,7 @@ def test_ui_uses_public_core_names() -> None:
         rk_run(repo, "add", "stage", "software-a", "--open", *WHY)  # S-1
         rk_run(repo, "add", "stage", "paper-b")  # S-2 planned
         rk_run(repo, "add", "stage", "paper-c", "--before", "S-2")  # S-3 ahead
-        _events, state = ui._read(repo)
+        _events, state = viewer_answers._read(repo)
     assert [e.id for e in ledger_status.plan_queue(state)] == ["S-3", "S-2"]
     assert ledger_status.plan_forecast(state) == {"S-3": "~02", "S-2": "~03"}
     assert ledger_status.plan_queue(state) == ledger_status._queue(state)
@@ -340,7 +350,7 @@ def test_real_ledger_title_events() -> None:
         rk_run(repo, "stage-rename", "S-1", "paper-bb")
         rk_run(repo, "add", "decision", "go", "--owner", "user")
         rk_run(repo, "stage-open", "S-1", *WHY)  # 01-paper-bb
-        p: dict[str, Any] = ui.payload(repo)
+        p: dict[str, Any] = viewer_answers.payload(repo)
         raw: list[dict[str, Any]] = [
             json.loads(ln)
             for ln in (repo / "pm" / "ledger.jsonl").read_text().splitlines()
@@ -366,7 +376,7 @@ def test_real_ledger_staged_entry() -> None:
         rk_run(repo, "add", "task", "tt", "--owner", "lead", "--note", "a task",
                "--desc", "Built.")  # DB-106: the add's desc stays through staged
         rk_run(repo, "staged", "T-1", "--note", "built, not landed")
-        p: dict[str, Any] = ui.payload(repo)
+        p: dict[str, Any] = viewer_answers.payload(repo)
     json.dumps(p)
     t1: dict[str, Any] = {e["id"]: e for e in p["entries"]}["T-1"]
     assert (t1["status"], t1["shown"]) == ("staged", "staged"), t1
@@ -392,7 +402,7 @@ def test_ts_statuses_match_core() -> None:
 
 def test_payload_shown_equals_status() -> None:  # D-56: nothing inherited here
     with tmpdir() as tmp:
-        p: dict[str, Any] = ui.payload(mk_repo(tmp, TWO))
+        p: dict[str, Any] = viewer_answers.payload(mk_repo(tmp, TWO))
     assert [(e["id"], e["shown"]) for e in p["entries"]] == [
         ("T-1", "running"),
         ("D-1", "done"),
@@ -417,7 +427,7 @@ def test_payload_claimed_stage() -> None:
     as entry `claim` and shows `running`; the claim event is passed unchanged;
     an unclaimed open stage has an empty claim and shows `open`."""
     with tmpdir() as tmp:
-        p: dict[str, Any] = ui.payload(mk_repo(tmp, CLAIMED))
+        p: dict[str, Any] = viewer_answers.payload(mk_repo(tmp, CLAIMED))
     es: dict[str, dict[str, Any]] = {e["id"]: e for e in p["entries"]}
     assert es["S-1"]["claim"] == "aaaaaaaa-session-a", es["S-1"]
     assert (es["S-1"]["status"], es["S-1"]["shown"]) == ("open", "running")
@@ -462,7 +472,7 @@ def test_ts_events_match_core() -> None:
 
 def test_plan_empty_without_planned_stage() -> None:
     with tmpdir() as tmp:
-        p: dict[str, Any] = ui.payload(mk_repo(tmp, TWO))
+        p: dict[str, Any] = viewer_answers.payload(mk_repo(tmp, TWO))
     assert p["plan"] == {"queue": [], "forecast": {}}
 
 
@@ -472,7 +482,7 @@ def test_api_ledger_200() -> None:
         assert status == 200, status
         assert headers["content-type"].startswith("application/json"), headers
         assert headers["cache-control"] == "no-store", headers
-        assert json.loads(body) == json.loads(json.dumps(ui.payload(repo)))
+        assert json.loads(body) == json.loads(json.dumps(viewer_answers.payload(repo)))
         status, _h, _b = req(base, "/api/ledger?x=1")
         assert status == 200, status
 
@@ -692,7 +702,8 @@ def test_notes_viewer_writes_as_user() -> None:
             base, "/api/notes/add", {"text": "a", "links": [], "who": "sr1"}
         )
         assert status == 400 and set(got) == {"error"}, got
-        ui.ledger.viewer.notes.add_note(repo, "sr1", "agent note", [])  # N-2
+        # N-2
+        viewer_answers.ledger.viewer.notes.add_note(repo, "sr1", "agent note", [])
         before = pm_snapshot(repo)
         status, got = post_json(base, "/api/notes/edit", {"id": "N-2", "text": "x"})
         assert status == 400 and set(got) == {"error"}, got
@@ -734,7 +745,8 @@ def test_withdraw_route() -> None:
         assert (last["who"], last["ev"]) == ("user", "dismiss"), last
         assert last["f"]["note"] == "withdrawn by user" and last["f"]["desc"], last
         assert got["inbox"][1]["status"] == "pending", got
-        ui.ledger.viewer.notes.add_item(repo, "user", "debt", "t3", "x", [])  # I-3
+        # I-3
+        viewer_answers.ledger.viewer.notes.add_item(repo, "user", "debt", "t3", "x", [])
         line: str = json.dumps(model.make_event(
             "lead", "take", "I-3", {"entry": "T-1"}
         ))
@@ -808,7 +820,7 @@ def test_write_guard() -> None:
     """R9: WRITE-GUARD (a)-(f) on each route, the status named there; a refusal
     opens no file under pm/ (listing and bytes unchanged)."""
     with running(TWO) as (repo, _dist, base):
-        ui.ledger.viewer.notes.add_note(
+        viewer_answers.ledger.viewer.notes.add_note(
             repo, "user", "seed", []
         )  # N-1 for edit and remove
         port: int | None = urlsplit(base).port
@@ -1441,7 +1453,7 @@ def test_diff_blocks_cut_at_a_character_boundary() -> None:
     UTF-8 bytes, also when the text holds bytes that are no UTF-8."""
     head: bytes = b"diff --git a/x b/x\n"  # 19 bytes: the cut falls inside an e-acute
     for body in (b"\xc3\xa9" * 60000, b"\xff" + b"\xc3\xa9" * 60000):
-        got: list[dict[str, object]] = ui._diff_blocks(head + body, "abc1234")
+        got: list[dict[str, object]] = viewer_diff._diff_blocks(head + body, "abc1234")
         assert len(got) == 1 and got[0]["truncated"] is True, got[0]["header"]
         patch: object = got[0]["patch"]
         assert isinstance(patch, str)
@@ -1502,7 +1514,7 @@ def test_diff_blocks_undo_every_quoting_of_git() -> None:
     )
     old: str = 'q"u\\o\tte\\n.py'
     new: str = "\u00fc ber.py"
-    got: list[dict[str, object]] = ui._diff_blocks(raw, "abc1234")
+    got: list[dict[str, object]] = viewer_diff._diff_blocks(raw, "abc1234")
     assert [b["patch"] for b in got] == [
         f"diff --git a/{old} b/{new}\nsimilarity index 90%\n"
         f"rename from {old}\nrename to {new}\n--- a/{old}\n+++ b/{new}\t\n"
@@ -1572,13 +1584,13 @@ def test_api_diff_total_cap() -> None:
         text: str = "".join(f"row {i:04d}\n" for i in range(100))  # 900 bytes
         h3: str = commit(repo, {"p.txt": text, "q.txt": text, "r.txt": text}, "3")
         led: list[str] = [entry_line("T-1", commits=[h3, h2])]
-        real: int = ui.DIFF_TOTAL_BYTES
-        ui.DIFF_TOTAL_BYTES = 2500  # two blocks of about 1100 bytes fit
+        real: int = viewer_diff.DIFF_TOTAL_BYTES
+        viewer_diff.DIFF_TOTAL_BYTES = 2500  # two blocks of about 1100 bytes fit
         try:
             with serving(repo, led) as base:
                 status, got = get_diff(base, "/api/diff?id=T-1")
         finally:
-            ui.DIFF_TOTAL_BYTES = real
+            viewer_diff.DIFF_TOTAL_BYTES = real
     assert real >= 10 * DIFF_CAP, real
     assert status == 200, (status, got)
     files: list[dict[str, Any]] = diff_ok(got, "T-1", "commits")
@@ -1601,7 +1613,7 @@ def shown(repo: Path, *hashes: str, **more: object) -> tuple[list[str], str]:
     (repo / "pm" / "ledger.jsonl").write_text(
         entry_line("T-1", commits=list(hashes), **more) + "\n"
     )
-    code, got = ui._diff_payload(repo, "id=T-1")
+    code, got = viewer_diff._diff_payload(repo, "id=T-1")
     assert code == 200, (code, got)
     return [
         f"{f['commit']} {f['header'].rpartition(' b/')[2]}"
@@ -1710,12 +1722,12 @@ def test_api_diff_cut_answer_leaves_nothing_out() -> None:
         git(repo, "checkout", "-q", "t/T-1")
         new: str = rebased(repo, "main")
         big: str = commit(repo, {"big.txt": "y\n" * 1200}, "big")
-        real: int = ui.DIFF_TOTAL_BYTES
+        real: int = viewer_diff.DIFF_TOTAL_BYTES
         try:
-            ui.DIFF_TOTAL_BYTES = 2500
+            viewer_diff.DIFF_TOTAL_BYTES = 2500
             blocks, note = shown(repo, old, big, new)
         finally:
-            ui.DIFF_TOTAL_BYTES = real
+            viewer_diff.DIFF_TOTAL_BYTES = real
         assert blocks == [f"{old} n.txt"], blocks
         assert note == "diff cut: more changes than 2500 bytes; 1 files shown", note
 
@@ -1829,15 +1841,15 @@ def test_api_diff_exception_is_json_500() -> None:
     def boom(repo: Path, query: str) -> tuple[int, dict[str, object]]:
         raise RuntimeError("bad state")
 
-    real: Callable[..., tuple[int, dict[str, object]]] = ui._diff_payload
-    setattr(ui, "_diff_payload", boom)
+    real: Callable[..., tuple[int, dict[str, object]]] = viewer_diff._diff_payload
+    setattr(viewer_diff, "_diff_payload", boom)
     try:
         err: io.StringIO = io.StringIO()
         with running(TWO) as (_repo, _dist, base), contextlib.redirect_stderr(err):
             status, got = get_diff(base, "/api/diff?id=T-1")
             assert req(base, "/api/ledger")[0] == 200
     finally:
-        setattr(ui, "_diff_payload", real)
+        setattr(viewer_diff, "_diff_payload", real)
     assert status == 500 and got == {"error": "RuntimeError: bad state"}, got
     assert "Traceback" not in err.getvalue(), err.getvalue()
 
@@ -1928,7 +1940,7 @@ def test_port_taken_by_viewer() -> None:
 
 def test_port_taken_by_viewer_slow_to_answer() -> None:
     """The first byte comes after 1.3 s: PROBE_SECONDS alone says how long we wait."""
-    real: Callable[[Path], dict[str, object]] = ui.payload
+    real: Callable[[Path], dict[str, object]] = viewer_answers.payload
 
     def late(repo: Path) -> dict[str, object]:
         time.sleep(1.3)
@@ -1981,7 +1993,7 @@ def test_port_taken_by_viewer_big_ledger() -> None:
         server, base = serve(repo, dist)
         server.daemon_threads = False  # so server_close() joins the handler threads
         try:
-            assert len(req(base, "/api/ledger")[2]) > ui.PROBE_BYTES
+            assert len(req(base, "/api/ledger")[2]) > viewer_running.PROBE_BYTES
             port: int | None = urlsplit(base).port
             ui.DIST = dist
             argv: list[str] = ["--repo", str(repo), "--port", str(port), "--no-open"]
@@ -2023,17 +2035,24 @@ def test_start_asks_nobody_for_the_computers_name() -> None:
         server.server_close()
 
 
+def home(name: str) -> ModuleType:
+    """The viewer's file that defines `name`; running.py for __file__ (each has it)."""
+    parts: tuple[ModuleType, ...] = (viewer_running, viewer_answers, viewer_diff)
+    return next((m for m in parts if name in vars(m)), ui)
+
+
 @contextlib.contextmanager
 def patched(**values: Any) -> Iterator[None]:
-    """Set module values of ui for the block (start port, tries, deadline...)."""
-    old: dict[str, Any] = {k: getattr(ui, k) for k in values}
+    """Set values of the viewer's modules for the block (start port, tries,
+    deadline...)."""
+    old: dict[str, Any] = {k: getattr(home(k), k) for k in values}
     for k, v in values.items():
-        setattr(ui, k, v)
+        setattr(home(k), k, v)
     try:
         yield
     finally:
         for k, v in old.items():
-            setattr(ui, k, v)
+            setattr(home(k), k, v)
 
 
 @contextlib.contextmanager
@@ -2214,10 +2233,10 @@ def test_walk_sees_viewer_above_free_port() -> None:
 
 
 def side_by_side(name: str, calls: int) -> Callable[..., Any]:
-    """ui's function `name`, whose calls go on only once `calls` of them have begun.
-    Made one after the other, the first waits for the rest in vain: BrokenBarrierError
-    after 30 s, on a slow machine too."""
-    real: Callable[..., Any] = getattr(ui, name)
+    """The viewer's function `name`, whose calls go on only once `calls` of them
+    have begun. Made one after the other, the first waits for the rest in vain:
+    BrokenBarrierError after 30 s, on a slow machine too."""
+    real: Callable[..., Any] = getattr(home(name), name)
     gate: threading.Barrier = threading.Barrier(calls, timeout=30)
 
     def together(*args: Any) -> Any:
@@ -2279,9 +2298,10 @@ def test_walk_taken_check_in_parallel() -> None:
 
 
 def put_state(state: Path, port: int, pid: int, repo: str) -> Path:
-    """A viewer state file as viewer/server.py writes it (or a faked one)."""
+    """A viewer state file as viewer/running.py writes it (or a faked one)."""
     state.mkdir(parents=True, exist_ok=True)
-    state.chmod(0o700)  # viewer/server.py only trusts a private dir, whatever the umask
+    # viewer/running.py only trusts a private dir, whatever the umask
+    state.chmod(0o700)
     f: Path = state / f"{port}.json"
     f.write_text(json.dumps({"pid": pid, "port": port, "repo": repo}))
     return f
@@ -2299,7 +2319,7 @@ def test_state_file_while_serving() -> None:
 
     class Watching(QuickServer):
         def serve_forever(self, poll_interval: float = 0.5) -> None:
-            for f in ui.STATE_DIR.glob("*.json"):
+            for f in viewer_running.STATE_DIR.glob("*.json"):
                 seen.append(dict(json.loads(f.read_text()), file=f.name))
 
     with tmpdir() as tmp, port_run(1) as (socks, ports):
@@ -2366,7 +2386,7 @@ def state_file_removed_on_signal_while_written(sig: int) -> None:
     main() holds its path waits until it does, so the file is still removed. The
     window is forced: the writer sends `sig` to this thread (main() is the only
     thread of a real viewer) right after <port>.json."""
-    real: Callable[[str, str], Path | None] = ui._write_in_state_dir
+    real: Callable[[str, str], Path | None] = viewer_running._write_in_state_dir
 
     def write_then_term(name: str, text: str) -> Path | None:
         got: Path | None = real(name, text)
@@ -2483,13 +2503,13 @@ def test_rk_path_rewritten_and_ignored() -> None:
         target.write_text("untouched")
         (state / "rk_path").symlink_to(target)
         with patched(STATE_DIR=state):
-            f: Path | None = ui._write_state(51400, repo)
+            f: Path | None = viewer_running._write_state(51400, repo)
             assert f == state / "51400.json"
             rk: Path = state / "rk_path"
             assert not rk.is_symlink() and rk.read_text() == f"{RK_PY.resolve()}\n"
             assert target.read_text() == "untouched"
             rk.write_text("/stale/rk.py\n")  # the next start rewrites it
-            ui._write_state(51400, repo)
+            viewer_running._write_state(51400, repo)
             assert rk.read_text() == f"{RK_PY.resolve()}\n"
             f.unlink()
             assert call_main_io(["--status"]) == (0, "no viewer runs\n", "")
@@ -2509,12 +2529,12 @@ def test_state_dirs_and_files_private_under_umask_002() -> None:
         old_mask: int = os.umask(0o002)
         try:
             with patched(STATE_DIR=state):
-                assert ui._write_state(51500, repo) == state / "51500.json"
+                assert viewer_running._write_state(51500, repo) == state / "51500.json"
             keep: Path = tmp / "kept"  # an existing ~/.cache: not changed, not judged
             keep.mkdir()
             keep.chmod(0o755)
             with patched(STATE_DIR=keep / "research-kit" / "ui"):
-                assert ui._write_state(51500, repo) is not None
+                assert viewer_running._write_state(51500, repo) is not None
         finally:
             os.umask(old_mask)
         if WINDOWS:
@@ -2544,7 +2564,7 @@ def test_state_dir_parent_must_be_ours_and_private() -> None:
             parent.chmod(mode)
             try:
                 with patched(STATE_DIR=state):
-                    assert ui._write_state(51502, repo) is None, oct(mode)
+                    assert viewer_running._write_state(51502, repo) is None, oct(mode)
                     assert call_main_io(["--status"]) == (0, "no viewer runs\n", "")
                     argv: list[str] = ["--statusline", "--repo", str(repo)]
                     assert call_main_io(argv) == (0, "", ""), oct(mode)
@@ -2552,7 +2572,7 @@ def test_state_dir_parent_must_be_ours_and_private() -> None:
             finally:
                 parent.chmod(0o700)
             with patched(STATE_DIR=state):  # the same tree, parent private again
-                assert ui._write_state(51502, repo) == state / "51502.json"
+                assert viewer_running._write_state(51502, repo) == state / "51502.json"
 
 
 def test_state_temp_name_is_not_followed() -> None:
@@ -2576,7 +2596,9 @@ def test_state_temp_name_is_not_followed() -> None:
                 else:
                     t.write_text("leftover")
             with patched(STATE_DIR=state):
-                assert ui._write_state(51504, repo) == state / "51504.json", plant
+                assert viewer_running._write_state(
+                    51504, repo
+                ) == state / "51504.json", plant
             assert victim.read_text() == "untouched", plant
             assert not gone.exists(), plant
             assert not any(p.name.endswith(".tmp") for p in state.iterdir()), plant
@@ -2601,7 +2623,7 @@ def test_state_temp_name_is_not_followed_on_windows() -> None:
         gone: Path = tmp / "not-there"
         (state / f".51504.json.{os.getpid()}.tmp").symlink_to(gone)
         with patched(STATE_DIR=state), mock.patch.object(os, "open", windows_open):
-            assert ui._write_state(51504, repo) == state / "51504.json"
+            assert viewer_running._write_state(51504, repo) == state / "51504.json"
         assert not gone.exists() and not (state / "51504.json").is_symlink()
 
 
@@ -2618,7 +2640,7 @@ def test_state_write_unencodable_path() -> None:
         repo: Path = mk_repo(tmp, TWO)
         state: Path = tmp / "research-kit" / "ui"
         with patched(STATE_DIR=state, __file__=bad):  # rk_path = <bad dir>/rk.py
-            f: Path | None = ui._write_state(51600, repo)
+            f: Path | None = viewer_running._write_state(51600, repo)
         assert f == state / "51600.json", f
         if WINDOWS:
             print("SKIP on Windows: names that are not text, none exist there")
@@ -2634,7 +2656,7 @@ def test_state_write_unencodable_path() -> None:
             print("left out: a surrogate no encoding takes (Windows names take it)")
         else:
             with patched(STATE_DIR=state):
-                assert ui._write_in_state_dir("odd", "\ud800") is None
+                assert viewer_running._write_in_state_dir("odd", "\ud800") is None
         assert sorted(p.name for p in state.iterdir()) == ["51600.json", "rk_path"]
 
         # a failure after the temp file exists (the replace): None, no temp file
@@ -2646,7 +2668,7 @@ def test_state_write_unencodable_path() -> None:
         os.replace = no_replace
         try:
             with patched(STATE_DIR=state):
-                assert ui._write_in_state_dir("odd", "text") is None
+                assert viewer_running._write_in_state_dir("odd", "text") is None
         finally:
             os.replace = real_replace
         assert sorted(p.name for p in state.iterdir()) == ["51600.json", "rk_path"]
@@ -2783,7 +2805,9 @@ def test_state_files_regular_and_small_only() -> None:
         elsewhere: Path = put_state(tmp2 / "real", 51201, me, str(repo))
         (state / "51201.json").symlink_to(elsewhere)
         big: dict[str, Any] = {"pid": me, "port": 51202, "repo": str(repo)}
-        (state / "51202.json").write_text(json.dumps(big) + " " * ui.STATE_BYTES)
+        (state / "51202.json").write_text(
+            json.dumps(big) + " " * viewer_running.STATE_BYTES
+        )
         with patched(STATE_DIR=state):
             rc, out, err = call_main_io(["--statusline", "--repo", str(repo)])
     assert (rc, err) == (0, ""), (rc, err)
@@ -2827,10 +2851,10 @@ def test_state_dir_must_be_ours_and_private() -> None:
 
         real_uid: Callable[[], int] = os.getuid
         with patched(STATE_DIR=state):
-            assert ui._state_dir_ok()
+            assert viewer_running._state_dir_ok()
             setattr(os, "getuid", other_uid)
             try:
-                assert not ui._state_dir_ok()
+                assert not viewer_running._state_dir_ok()
             finally:
                 setattr(os, "getuid", real_uid)
 
@@ -2840,12 +2864,12 @@ def test_state_dir_must_be_there_and_no_symlink() -> None:
         state: Path = tmp / "state"
         put_state(state, 51300, os.getpid(), "/r")
         with patched(STATE_DIR=state):
-            assert ui._state_dir_ok()
+            assert viewer_running._state_dir_ok()
         link: Path = tmp / "link"
         link.symlink_to(state)
         for bad in (link, tmp / "missing"):
             with patched(STATE_DIR=bad):
-                assert not ui._state_dir_ok(), bad
+                assert not viewer_running._state_dir_ok(), bad
 
 
 def run_bounded(fn: Callable[[], Any], seconds: float = 60) -> Any:
@@ -2881,9 +2905,10 @@ def test_stdin_dir_does_not_wait_for_eof() -> None:
             os.write(w, json.dumps({"cwd": "/some/dir"}).encode())  # w stays open
             with mock.patch.object(sys, "platform", system):
                 with mock.patch.object(threading.Thread, "join", patient):
-                    got: Path | None = run_bounded(ui._stdin_dir)
+                    got: Path | None = run_bounded(viewer_running._stdin_dir)
                 assert got == Path("/some/dir"), (system, got)
-                assert run_bounded(ui._stdin_dir) is None  # open, silent: gives up
+                # open, silent: gives up
+                assert run_bounded(viewer_running._stdin_dir) is None
         finally:
             sys.stdin = old_stdin
             os.close(w)  # also unblocks a reader that is stuck
@@ -2981,7 +3006,9 @@ def test_probe_status_exact() -> None:
         server, _seen = squatter(code, body)
         try:
             with patched(PROBE_SECONDS=20):
-                assert ui._is_viewer_of(server.server_port, repo) is want, code
+                assert viewer_running._is_viewer_of(
+                    server.server_port, repo
+                ) is want, code
         finally:
             server.shutdown()
             server.server_close()
@@ -3172,7 +3199,7 @@ def test_event_meta_passthrough() -> None:
         '"f":{"status":"running"}}',
     ]
     with tmpdir() as tmp:
-        data: dict[str, Any] = ui.payload(mk_repo(tmp, lines))
+        data: dict[str, Any] = viewer_answers.payload(mk_repo(tmp, lines))
     json.dumps(data)
     keys: tuple[str, ...] = ("kit", "sid", "rules")
     got: list[dict[str, Any]] = [
@@ -3414,7 +3441,7 @@ def test_status_line_unencodable_repo() -> None:
 
     with contextlib.redirect_stdout(out):
         with patched(_read_states=states, _is_viewer_of=is_viewer):
-            rc: int = ui._status()
+            rc: int = viewer_running._status()
     assert rc == 0, rc
     assert raw.getvalue().decode("ascii") == "8765  /tmp/r?p?\n", raw.getvalue()
 
@@ -3449,7 +3476,7 @@ def get_json(base: str, path: str) -> tuple[int, dict[str, Any]]:
 
 
 def test_api_story_200() -> None:
-    """T-221: GET /api/story is the story of the ledger as JSON (story.build)."""
+    """T-221: GET /api/story is the story of the ledger as JSON (data.build)."""
     with story_running(STORY) as (repo, base):
         put_visit(repo, json.dumps({"before": VISIT_AT, "last": VISIT_AT}))
         status, headers, body = req(base, "/api/story")
@@ -3457,7 +3484,7 @@ def test_api_story_200() -> None:
         assert headers["content-type"].startswith("application/json"), headers
         assert headers["cache-control"] == "no-store", headers
         got: dict[str, Any] = json.loads(body)
-        story: Any = importlib.import_module("research_kit.scripts.ledger.story.story")
+        story: Any = importlib.import_module("research_kit.scripts.ledger.story.data")
         rkindex: Any = importlib.import_module(
             "research_kit.scripts.ledger.search.index"
         )
@@ -3492,27 +3519,29 @@ def test_api_story_query() -> None:
 
 @contextlib.contextmanager
 def story_with(**fns: Any) -> Iterator[None]:
-    """story.py with `fns` in place of its own functions, for the block."""
-    story: Any = importlib.import_module("research_kit.scripts.ledger.story.story")
-    gone: object = object()
-    old: dict[str, Any] = {k: getattr(story, k, gone) for k in fns}
+    """The story with `fns` in place of its own functions, each in the file that
+    defines it, for the block."""
+    parts: list[ModuleType] = [
+        importlib.import_module(f"research_kit.scripts.ledger.story.{n}")
+        for n in ("data", "overview", "thread")
+    ]
+    old: dict[str, tuple[ModuleType, Any]] = {
+        k: next((m, getattr(m, k)) for m in parts if k in vars(m)) for k in fns
+    }
     for k, v in fns.items():
-        setattr(story, k, v)
+        setattr(old[k][0], k, v)
     try:
         yield
     finally:
-        for k, v in old.items():
-            if v is gone:
-                delattr(story, k)
-            else:
-                setattr(story, k, v)
+        for k, (module, v) in old.items():
+            setattr(module, k, v)
 
 
 VISIT_AT: str = "2026-12-21T18:40:00+01:00"
 
 
 def test_api_story_gets_repo_and_visit() -> None:
-    """T-522: the route hands `repo` and the stored visit to story.build; a page that
+    """T-522: the route hands `repo` and the stored visit to data.build; a page that
     stays open names the visit it was loaded with (`visit=`, also an empty one)."""
     seen: list[tuple[Any, ...]] = []
 
@@ -3525,11 +3554,11 @@ def test_api_story_gets_repo_and_visit() -> None:
         return {"stages": [{"id": stage}]}
 
     def last_visit(repo: Path, folder: Path) -> str:
-        assert folder == ui.STATE_DIR, folder
+        assert folder == viewer_running.STATE_DIR, folder
         return VISIT_AT
 
     def lines_then(repo: Path, folder: Path, visit: str) -> str:
-        assert folder == ui.STATE_DIR, folder
+        assert folder == viewer_running.STATE_DIR, folder
         return f"lines at {visit}"
 
     with story_with(build=build, last_visit=last_visit, lines_then=lines_then):
@@ -3577,7 +3606,7 @@ def test_api_thread_route() -> None:
 
 
 def test_api_thread_real() -> None:
-    """The route and story.py together: a stage, and what stands outside one."""
+    """The route and the story together: a stage, and what stands outside one."""
     with story_running(LINEAGE) as (_repo, base):
         for sid in ("S-1", ""):
             status, got = get_json(base, f"/api/thread?stage={sid}")
@@ -3600,12 +3629,12 @@ def ago(minutes: float) -> str:
 
 
 def visit_file(repo: Path) -> Path:
-    story: Any = importlib.import_module("research_kit.scripts.ledger.story.story")
-    return ui.STATE_DIR / story.visit_name(repo)
+    story: Any = importlib.import_module("research_kit.scripts.ledger.story.overview")
+    return viewer_running.STATE_DIR / story.visit_name(repo)
 
 
 def put_visit(repo: Path, text: str) -> None:
-    assert ui._write_in_state_dir(visit_file(repo).name, text) is not None
+    assert viewer_running._write_in_state_dir(visit_file(repo).name, text) is not None
 
 
 def is_now(ts: object) -> bool:
@@ -3630,10 +3659,14 @@ def test_visit_moves_only_after_30_minutes() -> None:
             assert post_json(base, "/api/visit", {}) == (200, {"stored": True})
             d = json.loads(visit_file(repo).read_text())
             assert d["before"] == (before or last) and is_now(d["last"]), (last, d)
-        story: Any = importlib.import_module("research_kit.scripts.ledger.story.story")
-        assert story.last_visit(repo, ui.STATE_DIR) == VISIT_AT
+        story: Any = importlib.import_module(
+            "research_kit.scripts.ledger.story.overview"
+        )
+        assert story.last_visit(repo, viewer_running.STATE_DIR) == VISIT_AT
         # one computer, many projects: the file is no viewer's state file
-        assert ui._read_states(prune=True) == [] and visit_file(repo).is_file()
+        assert viewer_running._read_states(prune=True) == [] and visit_file(
+            repo
+        ).is_file()
         assert pm_snapshot(repo) == pm
 
 
@@ -3755,7 +3788,9 @@ def test_visit_keeps_the_lines() -> None:
     were at a visit, and visits enough for a page that stays open."""
     with story_running(STORY[:2]) as (repo, base):
         ledger_file: Path = repo / "pm" / "ledger.jsonl"
-        story: Any = importlib.import_module("research_kit.scripts.ledger.story.story")
+        story: Any = importlib.import_module(
+            "research_kit.scripts.ledger.story.overview"
+        )
 
         def visit() -> dict[str, Any]:
             assert post_json(base, "/api/visit", {}) == (200, {"stored": True})
@@ -3770,26 +3805,26 @@ def test_visit_keeps_the_lines() -> None:
         d = visit()
         assert len(d["had"]) == 1 and d["had"][d["last"]] == 4, "no visit of its own"
         assert set(story.line_keys(repo)) == story.lines_then(
-            repo, ui.STATE_DIR, d["last"]), d
+            repo, viewer_running.STATE_DIR, d["last"]), d
         assert len(d["lines"]) == 4 * kit_const.LINE_KEY, d
-        for _ in range(ui.VISITS_KEPT + 5):
+        for _ in range(viewer_answers.VISITS_KEPT + 5):
             shift_visits(repo, 1)
             d = visit()
-        assert len(d["had"]) == ui.VISITS_KEPT, len(d["had"])
+        assert len(d["had"]) == viewer_answers.VISITS_KEPT, len(d["had"])
         assert {d["before"], d["last"]} <= set(d["had"]), d
         # an older file: the visit counts by its time, from now on the lines are there
         old: str = ago(120)
         put_visit(repo, json.dumps({"before": "", "last": old}))
         d = visit()
         assert d["before"] == old and list(d["had"]) == [d["last"]], d
-        assert story.lines_then(repo, ui.STATE_DIR, old) is None
+        assert story.lines_then(repo, viewer_running.STATE_DIR, old) is None
         # more than the viewer's small state files may hold is no broken file
         ledger_file.write_text("".join(
             json.dumps({**json.loads(STORY[0]), "id": f"S-{k}"}) + "\n"
             for k in range(1, 12_001)))
         shift_visits(repo, 1)
         before: str = visit()["before"]
-        assert visit_file(repo).stat().st_size > ui.STATE_BYTES, "control"
+        assert visit_file(repo).stat().st_size > viewer_running.STATE_BYTES, "control"
         assert before and visit()["before"] == before, "a reload finds it again"
         with patched(VISIT_BYTES=50_000):  # too much for one file: the times alone
             put_visit(repo, json.dumps({"before": old, "last": ago(1)}))
@@ -4005,7 +4040,7 @@ def test_api_trace() -> None:
 
 
 def test_api_find() -> None:
-    """T-226: GET /api/find is what `rk find --json` prints (lookup.py)."""
+    """T-226: GET /api/find is what `rk find --json` prints (search/find.py)."""
     with story_running(LINEAGE) as (repo, base):
         status, got = get_json(base, "/api/find?q=plain+text+files")
         assert status == 200, (status, got)
@@ -4035,13 +4070,13 @@ def test_api_find() -> None:
 
 @contextlib.contextmanager
 def story_loads_anew(before: Callable[[], object]) -> Iterator[None]:
-    """story.py counts as not loaded inside the block; each load of it calls `before`
-    first, when Python has put the still empty module into sys.modules."""
+    """story/overview.py counts as not loaded inside the block; each load of it calls
+    `before` first, when Python has put the still empty module into sys.modules."""
     real: Callable[..., None] = SourceFileLoader.exec_module
-    old: ModuleType | None = stand.forget("ledger.story.story")
+    old: ModuleType | None = stand.forget("ledger.story.overview")
 
     def exec_module(self: SourceFileLoader, module: ModuleType) -> None:
-        if module.__name__ == "research_kit.scripts.ledger.story.story":
+        if module.__name__ == "research_kit.scripts.ledger.story.overview":
             before()
         real(self, module)
 
@@ -4049,9 +4084,9 @@ def story_loads_anew(before: Callable[[], object]) -> Iterator[None]:
         with mock.patch.object(SourceFileLoader, "exec_module", exec_module):
             yield
     finally:
-        stand.forget("ledger.story.story")
+        stand.forget("ledger.story.overview")
         if old is not None:
-            stand.put("ledger.story.story", old)
+            stand.put("ledger.story.overview", old)
 
 
 def test_two_requests_at_once_get_a_whole_module() -> None:
@@ -4082,7 +4117,7 @@ def test_a_failed_load_is_not_kept() -> None:
     with story_loads_anew(lambda: 1 / 0):
         for _ in range(2):
             try:
-                ui._story_data(Path("nowhere"), "")
+                viewer_answers._story_data(Path("nowhere"), "")
             except ZeroDivisionError:
                 continue
             raise AssertionError("a half module was handed out")
@@ -4096,7 +4131,7 @@ def test_api_find_leaves_stdout_alone() -> None:
         real: Any = sys.stdout
         seen: list[bool] = []
         patched: list[tuple[ModuleType, Any]] = []
-        for name in ("research_kit.scripts.ledger.search.index",):
+        for name in ("research_kit.scripts.ledger.search.query",):
             mod: ModuleType | None = sys.modules.get(name)
             if mod is None:
                 continue

@@ -47,7 +47,8 @@ def _load_rk() -> ModuleType:
 
 
 rkmod: ModuleType = _load_rk()
-kit_sync: ModuleType = importlib.import_module("research_kit.scripts.kit.sync")
+kit_files: ModuleType = importlib.import_module("research_kit.scripts.kit.files")
+kit_tiers: ModuleType = importlib.import_module("research_kit.scripts.kit.tiers")
 guide: ModuleType = importlib.import_module("research_kit.scripts.agents.guide")
 caps: ModuleType = importlib.import_module("research_kit.scripts.harness")
 base: ModuleType = importlib.import_module("research_kit.scripts.hook.base")
@@ -472,7 +473,7 @@ def test_setup_shows_the_vibe_roster() -> None:  # W7, D-517
     assert len(lines) == 5, lines
     app: str = "Mode: full\nGit policy: user commits\n" + "\n".join(lines) + "\n"
     for role, fname in TIER_FILE.items():
-        got, warn = kit_sync.tier_of(app, role, "vibe")
+        got, warn = kit_tiers.tier_of(app, role, "vibe")
         assert warn == "", (role, warn)
         assert got == ("vibe", fname[:-5], ROSTER[fname][2]), (role, got)
     flat: str = _flat(out)
@@ -543,7 +544,7 @@ def test_template_line_32_holds_without_an_expert_tier_line() -> None:  # DB-245
     line: str = next(x for x in text.splitlines() if x.startswith("- **Teamlead**"))
     assert "expert tier line for this tool (no such line: skip this)" in line, line
     assert "this tool's expert tier line" not in line and "Tier " not in line, line
-    for setup, written in kit_sync.core_variants().items():
+    for setup, written in kit_files.core_variants().items():
         assert line in written.splitlines(), setup
         n: int = len(written.encode("utf-8"))
         assert n <= 24_576, (setup, n)

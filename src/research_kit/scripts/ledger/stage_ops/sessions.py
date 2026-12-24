@@ -32,7 +32,7 @@ Record = dict[str, object]  # a session or teammate, as the hooks write it
 
 def session_records(repo: Path) -> list[Record]:
     """The records of pm/sessions/records.jsonl (the hooks append one per session and
-    teammate at its start, hook/session.py `_note_session`), in file order; [] for no
+    teammate at its start, hook/records.py `_note_session`), in file order; [] for no
     file. A line that is no JSON object is skipped."""
     try:
         raw: bytes = (repo / constants.SESSIONS_REL).read_bytes()

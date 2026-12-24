@@ -77,7 +77,7 @@ hook_mod: ModuleType = load("hook_t", "hook/main.py")
 delete: ModuleType = importlib.import_module("research_kit.scripts.hook.guard.delete")
 files: ModuleType = importlib.import_module("research_kit.scripts.hook.guard.calls")
 hook_base: ModuleType = importlib.import_module("research_kit.scripts.hook.base")
-hook_session: ModuleType = importlib.import_module("research_kit.scripts.hook.session")
+hook_compact: ModuleType = importlib.import_module("research_kit.scripts.hook.compact")
 team: ModuleType = importlib.import_module("research_kit.scripts.hook.guard.team")
 hook_const: ModuleType = importlib.import_module("research_kit.scripts.hook.constants")
 BASH: str = stand.BASH
@@ -167,7 +167,7 @@ def last_event(r: Path) -> dict[str, Any]:
 
 
 def compact_dir(r: Path) -> Path:
-    return hook_session._compact_dir(str(r))
+    return hook_compact._compact_dir(str(r))
 
 
 def rec(name: str, cwd: Path) -> dict[str, Any]:

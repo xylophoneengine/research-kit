@@ -60,7 +60,9 @@ def load(name: str, file: str) -> ModuleType:
 
 sb: ModuleType = load("sandbox_t", "agents/sandbox.py")
 load("hook_t", "hook/main.py")  # it makes the package research_kit known
-delete: ModuleType = importlib.import_module("research_kit.scripts.hook.guard.delete")
+guard_commit: ModuleType = importlib.import_module(
+    "research_kit.scripts.hook.guard.commit"
+)
 team: ModuleType = importlib.import_module("research_kit.scripts.hook.guard.team")
 
 
@@ -1188,7 +1190,7 @@ def test_switched_off_every_other_rule_holds() -> None:
     (main / "pm" / "ledger.jsonl").write_text("\n")  # a commit of the ledger alone
     assert git(["add", "pm/ledger.jsonl"], main).returncode == 0
     one = guard(main, "Bash", {"command": "git commit -m x"})
-    assert one == f"deny: {delete.COMMIT_DENY}", one
+    assert one == f"deny: {guard_commit.COMMIT_DENY}", one
 
 
 def test_a_teammate_never_writes_the_config() -> None:

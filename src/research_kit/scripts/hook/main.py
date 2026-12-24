@@ -94,11 +94,11 @@ def _dispatch(call: hook.base.Call, event: str) -> int:
     if event == "pre-tool":
         return _tool_call(call, call.stdin_json())
     if event in HANDOFF_EVENTS:
-        return hook.session.handoff(call, HANDOFF_EVENTS[event])
+        return hook.compact.handoff(call, HANDOFF_EVENTS[event])
     if event == "prompt":
         return hook.session.prompt(call)
     if event in TEAMMATE_EVENTS:  # no output: the record only
-        hook.session._note_session(call.hook_input(), teammate=True)
+        hook.records._note_session(call.hook_input(), teammate=True)
         return 0
     print("usage: rk hook " + "|".join(EVENTS) + " [vibe]", file=sys.stderr)
     return 2
@@ -130,7 +130,7 @@ def _pre_tool(call: hook.base.Call, data: dict[str, object] | None) -> int:
     opencode, vibe = hook.base._opencode(), hook.base._vibe()
     if (opencode or vibe) and hook.base._field(data, "agent_id"):
         # a child's first call
-        hook.session._note_session(data, teammate=True, once=True)
+        hook.records._note_session(data, teammate=True, once=True)
     tool: str = hook.base._field(data, "tool_name")
     # C16: no prompt inside opencode's Code Mode, so every ask there is a deny
     call.no_prompt = opencode and data.get("codemode") is True

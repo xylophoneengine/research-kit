@@ -31,7 +31,7 @@ if TYPE_CHECKING:  # Python itself skips it: only load() imports them
 
 # (texts, is_query) -> one 4*dim-byte little-endian float32 L2-normalised vector each
 Embed = Callable[[list[str], bool], list[bytes]]
-# search.index.SemanticProvider: (query, [(id, text)]) -> [(id, similarity)]
+# search.query.SemanticProvider: (query, [(id, text)]) -> [(id, similarity)]
 Provider = Callable[[str, list[tuple[str, str]]], list[tuple[str, float]]]
 CAP: int = 64  # vectors one `rk find` writes at most
 BATCH: int = 8

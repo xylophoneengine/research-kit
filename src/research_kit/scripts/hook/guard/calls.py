@@ -89,7 +89,7 @@ def guard_delete(call: hook.base.Call, data: dict[str, object] | None) -> int:
     # words bash hands over, is not running it: _waste_read_only, DB-159. That reading
     # uses bash quoting, so not for PowerShell: crit1 m1.)
     if guard.shell._hit(WASTE_SH, cmd) and (
-        powershell or not guard.delete._waste_read_only(cmd)
+        powershell or not guard.harmless._waste_read_only(cmd)
     ):
         if agent:
             return call.deny(
@@ -229,11 +229,11 @@ def _patch_guarded(
     `_patch_bases` names; when it cannot read one (`unread`), a relative path whose file
     name is one only rk writes counts as that file (fails closed)."""
     for base in bases:
-        what: str | None = guard.delete._guarded_at(os.path.join(base, path), team)
+        what: str | None = guard.effects._guarded_at(os.path.join(base, path), team)
         if what:
             return what
     if unread and not guard.shell._absolute(path):
-        return guard.delete._guarded_name(path, team)
+        return guard.effects._guarded_name(path, team)
     return None
 
 
@@ -298,7 +298,7 @@ def opencode_codemode_guard(
     if tool == "opencode_worktree_remove":
         where: list[str] = hook.base._strings(data.get("tool_input"))
         return call.deny(
-            guard.delete._worktree_ask(where[0] if where else "?") + ".", "ask"
+            guard.effects._worktree_ask(where[0] if where else "?") + ".", "ask"
         )
     # ponytail: C17 holds in a ledger repo only; outside one an automation's later
     # prompt or command passes unchecked (a deny everywhere if that ever matters)
@@ -343,9 +343,9 @@ def _file_guard(call: hook.base.Call, data: dict[str, object], root: str) -> int
     settings; any other file gets recall's pointers."""
     path: str = hook.base._file_path(data)
     # a symlink to a guarded file or a linked folder (hunt finding 10)
-    what: str | None = guard.delete._guarded_at(path) if path else None
+    what: str | None = guard.effects._guarded_at(path) if path else None
     if what is None and path:
-        own: str | None = guard.delete._guarded_at(path, True)
+        own: str | None = guard.effects._guarded_at(path, True)
         what = own if own and call.teammate(data) else None
     if what:
         return call.deny(hook.base._guarded_reason(what))
@@ -386,7 +386,7 @@ def _repo_rel(root: str, base: str, path: str) -> str:
 
 def _question_stop(call: hook.base.Call, data: dict[str, object], root: str) -> int:
     """PreToolUse AskUserQuestion (D-640): refused once per turn while the session ran
-    no ledger search since the user wrote (search.lookup.may_ask); asked again, it
+    no ledger search since the user wrote (search.hook_texts.may_ask); asked again, it
     passes. Whatever cannot be known lets it pass."""
     sid: str = hook.base._hook_sid(data)
     if (

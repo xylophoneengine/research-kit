@@ -365,7 +365,7 @@ RECALL_COMMANDS: tuple[str, ...] = (
 )
 STORY_COMMANDS: tuple[str, ...] = ("story", "trace")
 SESSION_COMMANDS: tuple[str, ...] = ("session-start", "pointers")  # hook/start_text.py
-# DB-269: `rk handoff [snapshot] --help` prints this and exits 0 (hook/session.py's
+# DB-269: `rk handoff [snapshot] --help` prints this and exits 0 (hook/compact.py's
 # snapshot_main exits 2 for every other call it does not know)
 HANDOFF_HELP_CALLS: tuple[list[str], ...] = (
     ["-h"], ["--help"], ["snapshot", "-h"], ["snapshot", "--help"]
@@ -462,7 +462,7 @@ def _ledger_or_notes(argv: list[str]) -> int:
 
 def _trail(argv: list[str]) -> int:
     """rk trail."""
-    rc: int = git.commits.main(argv[1:])
+    rc: int = git.trail.main(argv[1:])
     _inbox_notice(argv[1:])
     return rc
 
@@ -477,12 +477,12 @@ def _handoff(argv: list[str]) -> int:
     if argv[1:] in HANDOFF_HELP_CALLS:  # DB-269: help exits 0, as elsewhere
         print(HANDOFF_HELP)
         return 0
-    return hook.session.snapshot_main(argv[1:])
+    return hook.compact.snapshot_main(argv[1:])
 
 
 def _task_brief(argv: list[str]) -> int:
     """rk task-brief: a teammate's brief (W8, D-417)."""
-    return agents.brief.main(argv[1:], kit.sync.repo_tier)
+    return agents.brief.main(argv[1:], kit.tiers.repo_tier)
 
 
 def _guide(argv: list[str]) -> int:
@@ -635,7 +635,7 @@ def _drop_who(argv: list[str]) -> list[str]:
 def _init(a: argparse.Namespace) -> int:
     """rk init: the kit's files in a new repo."""
     kinds: list[str] = [k.strip() for k in a.kinds.split(",") if k.strip()]
-    return kit.sync.cmd_init(a.repo_dir, kinds, a.mode, a.git, a.pm)
+    return kit.setup.cmd_init(a.repo_dir, kinds, a.mode, a.git, a.pm)
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -649,25 +649,25 @@ def _parser() -> argparse.ArgumentParser:
     c: argparse.ArgumentParser = sub.add_parser("init")
     c.add_argument("repo_dir", nargs="?", type=Path, default=Path.cwd())
     c.add_argument(
-        "--kinds", required=True, help="comma list: " + ",".join(kit.sync.KINDS)
+        "--kinds", required=True, help="comma list: " + ",".join(kit.files.KINDS)
     )
-    c.add_argument("--mode", required=True, choices=kit.sync.MODES)
-    c.add_argument("--git", default="user", choices=tuple(kit.sync.GIT_POLICIES))
-    c.add_argument("--pm", choices=kit.sync._PM_MODES)
+    c.add_argument("--mode", required=True, choices=kit.setup.MODES)
+    c.add_argument("--git", default="user", choices=tuple(kit.files.GIT_POLICIES))
+    c.add_argument("--pm", choices=kit.setup._PM_MODES)
     c.set_defaults(start=_init)
     c = sub.add_parser("add-kind")
     c.add_argument("repo_dir", type=Path)
     c.add_argument("kind")
-    c.set_defaults(start=lambda a: kit.sync.cmd_add_kind(a.repo_dir, a.kind))
+    c.set_defaults(start=lambda a: kit.setup.cmd_add_kind(a.repo_dir, a.kind))
     c = sub.add_parser("upgrade")
     c.add_argument("repo_dir", nargs="?", type=Path, default=Path.cwd())
-    c.set_defaults(start=lambda a: kit.sync.cmd_upgrade(a.repo_dir))
+    c.set_defaults(start=lambda a: kit.setup.cmd_upgrade(a.repo_dir))
     c = sub.add_parser("sync")
     c.add_argument("repo_dir", nargs="?", type=Path, default=Path.cwd())
     c.add_argument("--write", action="store_true")
     c.add_argument("--accept-drop", action="store_true")
-    c.add_argument("--pm", choices=kit.sync._PM_MODES)
-    c.add_argument("--git", default=None, choices=tuple(kit.sync.GIT_POLICIES))
+    c.add_argument("--pm", choices=kit.setup._PM_MODES)
+    c.add_argument("--git", default=None, choices=tuple(kit.files.GIT_POLICIES))
     c.set_defaults(start=lambda a: kit.sync.cmd_sync(
         a.repo_dir, a.write, a.accept_drop, a.pm, a.git
     ))

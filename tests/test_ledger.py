@@ -33,12 +33,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))  # -I drops it
 import test_stand_in as stand  # noqa: E402
 
 RK_PY: Path = stand.SCRIPTS / "rk.py"
-SYNC_PY: Path = stand.SCRIPTS / "kit/sync.py"
+KIT_PY: list[Path] = sorted((stand.SCRIPTS / "kit").glob("*.py"))
 _spec: ModuleSpec | None = importlib.util.spec_from_file_location("rk", RK_PY)
 assert _spec is not None and _spec.loader is not None
 rk: ModuleType = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(rk)
-kit_sync: ModuleType = importlib.import_module("research_kit.scripts.kit.sync")
+kit_files: ModuleType = importlib.import_module("research_kit.scripts.kit.files")
 L: ModuleType = rk.ledger.cli
 # the parts of the ledger store: a test replaces a name in the file that defines it
 MODEL: ModuleType = importlib.import_module("research_kit.scripts.ledger.core.model")
@@ -511,11 +511,11 @@ def test_no_git_call() -> None:
         "git/reading", "git/files", "git/teardown", "show/views", "show/doctor"
     )]
     brief: Path = stand.SCRIPTS / "agents/brief.py"  # rk brief-check
-    for src in (RK_PY, SYNC_PY, brief, *parts):
+    for src in (RK_PY, *KIT_PY, brief, *parts):
         text: str = src.read_text()
         bad: tuple[str, ...] = ("os.system", "os.exec", "os.popen", "import pty")
         assert not any(w in text for w in bad), src
-    assert "subprocess" not in RK_PY.read_text() + SYNC_PY.read_text()
+    assert not any("subprocess" in p.read_text() for p in (RK_PY, *KIT_PY))
     assert "subprocess" not in brief.read_text() and "_git(" not in brief.read_text()
     # one text of all parts; those that may ask git come last, below the heading
     asks: list[Path] = [store / f"{m}.py" for m in (
@@ -4588,7 +4588,7 @@ def commit_all(repo: Path) -> None:
         git(repo, "init", "-q")
         # the commit hook as rk init leaves it (T-498)
         t: ModuleType = importlib.import_module(
-            "research_kit.scripts.ledger.git.commits"
+            "research_kit.scripts.ledger.git.commit_hook"
         )
         for rel, text in ((t.COPY, t.HOOK), ("hooks/commit-msg", t.SHIM)):
             path: Path = repo / ".git" / rel
@@ -10610,7 +10610,7 @@ def test_local_git_prefix() -> None:
 # R3: rk.py never parses the config itself (and holds no subprocess: the
 # existing test_no_git_call)
 def test_local_rk_py_does_not_parse_config() -> None:
-    assert "json.load" not in RK_PY.read_text() + SYNC_PY.read_text()
+    assert not any("json.load" in p.read_text() for p in (RK_PY, *KIT_PY))
 
 
 # R5: the notice is output line 1; a clean local repo prints it and the count
@@ -13186,7 +13186,7 @@ def test_on_without_an_add() -> None:
 def test_every_reader_repairs() -> None:
     """Whatever reads the ledger first after the pull repairs it and says so."""
     ui: ModuleType = importlib.import_module(
-        "research_kit.scripts.ledger.viewer.server"
+        "research_kit.scripts.ledger.viewer.answers"
     )
     double: tuple[dict[str, object], ...] = (
         raw_add("T-1", "10:00", "first task", "s1"),
@@ -14536,7 +14536,7 @@ def test_line_ends_of_a_windows_checkout() -> None:
     """git's usual setting on Windows (core.autocrlf=true) writes \\r\\n into the
     checkout: that is no change of the ledger. With the kit's .gitattributes git writes
     \\n there too. A line that really changed is still found."""
-    attributes: str = (kit_sync.TEMPLATE_DIR / "gitattributes").read_text(
+    attributes: str = (kit_files.TEMPLATE_DIR / "gitattributes").read_text(
         encoding="utf-8"
     )
     for text, crlf in (("pm/ledger.jsonl merge=union\n", True), (attributes, False)):

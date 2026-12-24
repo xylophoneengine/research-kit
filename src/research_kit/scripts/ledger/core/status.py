@@ -139,7 +139,7 @@ def _forecast(state: core.model.State) -> dict[str, str]:
     return out
 
 
-# public names for the viewer (viewer/server.py); the private ones stay for the tests
+# public names for the viewer (viewer/answers.py); the private ones stay for the tests
 plan_queue = _queue
 plan_forecast = _forecast
 

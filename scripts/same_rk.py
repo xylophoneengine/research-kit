@@ -197,6 +197,7 @@ MOVED: dict[str, str] = {
     "ledger/viewer/server": "ui",
     "ledger/viewer/notes": "notes",
     "ledger/git/commits": "trail",
+    "ledger/git/trail": "ledger/trail",
     "hook/start_text": "session",
     "hook/guard/calls": "hook/files",
     "hook/guard/shell": "hook/shell",

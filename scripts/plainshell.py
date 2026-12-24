@@ -217,7 +217,7 @@ def size(home: Path) -> list[str]:
     from research_kit.scripts import constants, kit
 
     sizes: dict[str, int] = {
-        k: len(text.encode("utf-8")) for k, text in kit.sync.core_variants().items()
+        k: len(text.encode("utf-8")) for k, text in kit.files.core_variants().items()
     }
     return [
         f"template/AGENTS.md for {k} is {n} bytes, over {constants.CORE_MAX}"

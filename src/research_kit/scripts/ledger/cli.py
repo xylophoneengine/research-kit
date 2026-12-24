@@ -23,7 +23,7 @@ its plan reads git and `worktree list --porcelain -z` (git < 2.36: without -z,
 DB-203), and with --run it alone
 runs `worktree remove <path>` and `branch -D <name>` (_git_teardown, after its
 checks R1 to R5). Outside rk's commands, the viewer's
-GET /api/diff (viewer/server.py) runs read-only `show`, `diff`, `rev-parse` and
+GET /api/diff (viewer/diff.py) runs read-only `show`, `diff`, `rev-parse` and
 `ls-files` through `_git` and `_git_skip`.
 
 This file has the commands, their options and `main`; the package's __init__.py

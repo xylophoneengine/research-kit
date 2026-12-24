@@ -33,7 +33,10 @@ _spec: ModuleSpec | None = importlib.util.spec_from_file_location(
 assert _spec is not None and _spec.loader is not None
 ui: ModuleType = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(ui)
-notes: ModuleType = ui.ledger.viewer.notes
+viewer_answers: ModuleType = importlib.import_module(
+    "research_kit.scripts.ledger.viewer.answers"
+)
+notes: ModuleType = viewer_answers.ledger.viewer.notes
 ledger_store: ModuleType = importlib.import_module(
     "research_kit.scripts.ledger.core.store"
 )

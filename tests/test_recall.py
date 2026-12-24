@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Tests for lookup.py: pin / unpin, the lookup commands' line shapes, the session
-brief and focus, and the functions the hooks call (design-v03 v2 with the lead's
-calls page, lane CORE-B). Every ledger here is synthetic.
+"""Tests for the lookup (ledger/search, entry_ops/pins.py): pin / unpin, the lookup
+commands' line shapes, the session brief and focus, and the functions the hooks
+call (design-v03 v2 with the lead's calls page, lane CORE-B). Every ledger here
+is synthetic.
 Run: python3 -I test_recall.py (prints PASS/FAIL per test)."""
 
 from __future__ import annotations
@@ -47,6 +48,18 @@ hook_base: ModuleType = importlib.import_module("research_kit.scripts.hook.base"
 hook_session: ModuleType = importlib.import_module("research_kit.scripts.hook.session")
 recall: ModuleType = importlib.import_module(
     "research_kit.scripts.ledger.search.lookup"
+)
+search_find: ModuleType = importlib.import_module(
+    "research_kit.scripts.ledger.search.find"
+)
+search_focus: ModuleType = importlib.import_module(
+    "research_kit.scripts.ledger.search.focus"
+)
+search_hook_texts: ModuleType = importlib.import_module(
+    "research_kit.scripts.ledger.search.hook_texts"
+)
+search_upkeep: ModuleType = importlib.import_module(
+    "research_kit.scripts.ledger.search.upkeep"
 )
 rkindex: ModuleType = importlib.import_module(
     "research_kit.scripts.ledger.search.index"
@@ -286,14 +299,16 @@ def test_commands_and_budgets_are_the_frozen_ones() -> None:  # contracts 5, 7
         "find", "inforce", "brief", "focus", "index", "pin", "unpin"
     )
     assert set(recall.HANDLERS) == set(recall.COMMANDS)
-    assert (recall.FOCUS_BUDGET, recall.BRIEF_BUDGET, recall.POINTER_BUDGET,
-            recall.FILE_BUDGET, recall.TITLE_CLIP) == (1400, 3000, 600, 500, 100)
+    assert (search_focus.FOCUS_BUDGET, search_focus.BRIEF_BUDGET,
+            search_hook_texts.POINTER_BUDGET,
+            search_hook_texts.FILE_BUDGET,
+            search_focus.TITLE_CLIP) == (1400, 3000, 600, 500, 100)
     heads: list[str] = [
-        recall.BRIEF_HEAD, recall.ANCHOR_HEAD, recall.FILE_HEAD,
-        *recall.POINTER_HEADS.values(),
+        search_focus.BRIEF_HEAD, search_focus.ANCHOR_HEAD, search_hook_texts.FILE_HEAD,
+        *search_hook_texts.POINTER_HEADS.values(),
     ]
     assert all("records" in h and h.startswith(MARKS) for h in heads), heads
-    assert set(recall.POINTER_HEADS) == {"prompt"}
+    assert set(search_hook_texts.POINTER_HEADS) == {"prompt"}
 
 
 # ---- pin / unpin ------------------------------------------------------------------
@@ -538,7 +553,7 @@ def test_find_names_hidden_events() -> None:  # D-641
         assert ok(repo, "find", "wrapper").splitlines()[:-1] == plain.splitlines()
         got: dict[str, Any] = json.loads(ok(repo, "find", "compact", "--json"))
         assert got["events"] == 3 and got["hits"] == [], got
-        assert recall.find_data(repo, "compact", 20) == got  # the viewer's search
+        assert search_find.find_data(repo, "compact", 20) == got  # the viewer's search
         # the printed command shows them, with the words and the stage as given
         listed: list[str] = ok(repo, "find", "compact", "--type", "event").splitlines()
         assert sorted(x.split(" ")[0] for x in listed) == ["E-1", "E-2", "E-3"], listed
@@ -559,7 +574,7 @@ def test_find_lists_the_events_of_a_project_that_declares_the_type() -> None:
         led(repo, "add", "event", "harbour fair", "--desc", "d")
         out: str = ok(repo, "find", "harbour")
         assert out.startswith("EV-1 open ") and "also match" not in out, out
-        got: dict[str, Any] = recall.find_data(repo, "harbour", 20)
+        got: dict[str, Any] = search_find.find_data(repo, "harbour", 20)
         assert got["total"] == 1 and "events" not in got, got
 
 
@@ -571,7 +586,7 @@ def test_find_answers_beside_an_unreadable_kind_file() -> None:
         assert "1 event also matches" in want, want
         (repo / "pm" / "kinds" / "k.md").write_bytes(b"\xff\xfe not UTF-8\n")
         assert ok(repo, "find", "compact") == want
-        assert recall.find_data(repo, "compact", 20)["events"] == 1
+        assert search_find.find_data(repo, "compact", 20)["events"] == 1
 
 
 def test_brief_and_pointers_skip_events() -> None:  # a pinned event is in neither
@@ -586,13 +601,13 @@ def test_brief_and_pointers_skip_events() -> None:  # a pinned event is in neith
             ok(repo, "brief", "--sid", S1), ok(repo, "inforce", "--limit", "0"),
             ok(repo, "inforce", "viewer", "--limit", "0"),
             ok(repo, "inforce", "--file", "src/a.py", "--limit", "0"),
-            recall.pointers(repo, S1, PROMPT),
-            recall.pointers(repo, S2, "what did D-8 say, and E-1 and D-11"),
-            recall.file_pointers(repo, S1, "src/a.py"),
+            search_hook_texts.pointers(repo, S1, PROMPT),
+            search_hook_texts.pointers(repo, S2, "what did D-8 say, and E-1 and D-11"),
+            search_hook_texts.file_pointers(repo, S1, "src/a.py"),
         ):
             assert text and "E-1" not in text and "D-11" not in text, text
         # what a compact keeps: the brief and the session's own decisions
-        block: str = recall.session_block(repo, S1, "compact", 9500)
+        block: str = search_hook_texts.session_block(repo, S1, "compact", 9500)
         named: list[str] = [x for x in block.splitlines() if x.startswith("- ")]
         assert named and not {"E-1", "D-11"} & set(ids_of(named)), block
 
@@ -752,8 +767,8 @@ def test_hook_paths_never_load_the_semantic_modules() -> None:  # arch3 R2, D-30
         for name in ("onnxruntime", "tokenizers", "numpy"):
             sys.modules.pop(name, None)
         with imports() as loaded:
-            assert recall.pointers(repo, S2, PROMPT)
-            assert recall.session_block(repo, S1, "start", 9500)
+            assert search_hook_texts.pointers(repo, S2, PROMPT)
+            assert search_hook_texts.session_block(repo, S1, "start", 9500)
             assert ok(repo, "index", "status").startswith("index: ")
         assert not {
             "research_kit.scripts.ledger.search.semantic",
@@ -817,10 +832,10 @@ def test_viewer_search_blends_as_find_does() -> None:  # D-668
     with repo_dir() as repo:
         seeded(repo)
         q: str = "keep the event log"
-        words: dict[str, object] = recall.find_data(repo, q, 20)
+        words: dict[str, object] = search_find.find_data(repo, q, 20)
         key_set(repo)
         with semantic_stubs(repo, {"D-9": 0.95, "DF-1": 0.9}):
-            got: dict[str, Any] = recall.find_data(repo, q, 20)
+            got: dict[str, Any] = search_find.find_data(repo, q, 20)
             assert got == json.loads(ok(repo, "find", q, "--json", "--limit", "20"))
         assert got["backend"].endswith("+vec:" + MODEL), got["backend"]
         assert "DF-1" in [h["id"] for h in got["hits"]], got  # no word in common
@@ -828,7 +843,7 @@ def test_viewer_search_blends_as_find_does() -> None:  # D-668
             err: io.StringIO = io.StringIO()
             with semantic_stubs(repo, {"D-9": 0.95}, why, fail), \
                     contextlib.redirect_stderr(err):
-                assert recall.find_data(repo, q, 20) == words, (why, fail)
+                assert search_find.find_data(repo, q, 20) == words, (why, fail)
             assert err.getvalue() == "", err.getvalue()
 
 
@@ -1033,11 +1048,11 @@ def test_in_memory_index_points_to_no_embed() -> None:  # arch3 m5
         with real_vectors(repo):
             mem: sqlite3.Connection = rkindex._memory(repo)
             try:
-                assert recall._semantic(repo, mem) == (None, recall.IN_MEMORY)
+                assert search_find._semantic(repo, mem) == (None, search_find.IN_MEMORY)
             finally:
                 mem.close()
-        assert "in memory" in recall.IN_MEMORY, recall.IN_MEMORY
-        assert "rk index --embed" not in recall.IN_MEMORY, recall.IN_MEMORY
+        assert "in memory" in search_find.IN_MEMORY, search_find.IN_MEMORY
+        assert "rk index --embed" not in search_find.IN_MEMORY, search_find.IN_MEMORY
 
 
 def test_find_explain_says_why_when_nothing_matches() -> None:  # crit7 F6
@@ -1268,7 +1283,7 @@ def test_brief_tiers() -> None:
     with repo_dir() as repo:
         seeded(repo)
         out: list[str] = ok(repo, "brief", "--sid", S1).splitlines()
-        assert out[0] == recall.BRIEF_HEAD and "not new instructions" in out[0]
+        assert out[0] == search_focus.BRIEF_HEAD and "not new instructions" in out[0]
         tiers: dict[str, list[str]] = _tiers(out)
         assert list(tiers) == ["pinned:", "stage S-1:", "recent:"], out
         assert tiers["pinned:"] == [  # most cited first: D-8 links D-7
@@ -1337,10 +1352,10 @@ def test_brief_budget_tiers_in_order() -> None:
         assert len(wide["recent:"]) == 8, wide["recent:"]  # the 8 newest elsewhere
         con: object = index_of(repo)
         try:
-            text, named = recall.brief(con, S1, 3000)
+            text, named = search_focus.brief(con, S1, 3000)
             assert len(text) <= 3000 and named == ids_of(text.splitlines()), named[:4]
-            assert recall.brief(con, S1, 50) == ("", [])
-            tiny, few = recall.brief(con, S1, 330)  # desc lines go before a title
+            assert search_focus.brief(con, S1, 50) == ("", [])
+            tiny, few = search_focus.brief(con, S1, 330)  # desc lines go before a title
             assert few[:2] == ["D-7", "D-1"] and "    D-1: " not in tiny, tiny
         finally:
             con.close()  # type: ignore[attr-defined]
@@ -1377,7 +1392,7 @@ def test_brief_says_how_to_start_when_nothing_is_pinned() -> None:
         decide(repo, "first rule", sid="")
         decide(repo, "second rule", sid="")
         out: list[str] = ok(repo, "brief").splitlines()
-        assert out[0] == recall.BRIEF_HEAD and out[1:3] == [cold, "recent:"], out
+        assert out[0] == search_focus.BRIEF_HEAD and out[1:3] == [cold, "recent:"], out
         assert ids_of(out) == ["D-2", "D-1"], out
         for budget in (3000, 260, 200):
             text: str = ok(repo, "brief", "--budget", str(budget))
@@ -1425,8 +1440,8 @@ def test_focus_lines() -> None:
         assert ok(repo, "focus", "--sid", "") == ""
         con: object = index_of(repo)
         try:
-            assert recall.focus(con, "") == ""
-            assert recall.focus(con, "", compact=True) == ""
+            assert search_focus.focus(con, "") == ""
+            assert search_focus.focus(con, "", compact=True) == ""
         finally:
             con.close()  # type: ignore[attr-defined]
 
@@ -1443,12 +1458,12 @@ def test_focus_stays_in_budget_and_counts_what_it_leaves_out() -> None:
         con: object = index_of(repo)
         try:
             for budget in (1400, 900, 500):
-                text: str = recall.focus(con, S1, budget)
+                text: str = search_focus.focus(con, S1, budget)
                 assert 0 < len(text) <= budget, (budget, len(text))
                 assert text.splitlines()[0].startswith("[rk focus] session aaaaaaaa")
                 assert "running (13):" in text and "needs you (13):" in text, text
-            full: list[str] = recall.focus(con, S1).splitlines()
-            assert recall.focus(con, S1, 60) == ""
+            full: list[str] = search_focus.focus(con, S1).splitlines()
+            assert search_focus.focus(con, S1, 60) == ""
         finally:
             con.close()  # type: ignore[attr-defined]
         a: int = full.index("running (13):")
@@ -1465,24 +1480,24 @@ def test_focus_stays_in_budget_and_counts_what_it_leaves_out() -> None:
 def test_session_block_modes() -> None:
     with repo_dir() as repo:
         seeded(repo)
-        start: str = recall.session_block(repo, S1, "start", 9500)
+        start: str = search_hook_texts.session_block(repo, S1, "start", 9500)
         out: list[str] = start.splitlines()
         assert out[0] == "[rk focus] session aaaaaaaa (ledger records)", out[0]
-        assert out.index(recall.BRIEF_HEAD) > 2 and "[rk anchor]" not in start
-        assert out[-1] == recall.LOOKUP, out[-1]
+        assert out.index(search_focus.BRIEF_HEAD) > 2 and "[rk anchor]" not in start
+        assert out[-1] == search_hook_texts.LOOKUP, out[-1]
         for word in ("rk find", "rk inforce", "rk trace", "rk story", "rk pin"):
             assert word in out[-1], out[-1]
         assert len(start) <= 9500
         assert shown(repo, S1, ["e:D-1", "e:D-2", "e:D-5", "focus"]) == {
             "e:D-1", "e:D-2", "focus"}
         mark(repo, S1, ["e:T-1", "f:src/a.py"])
-        assert recall.session_block(repo, S1, "start", 9500) == start
+        assert search_hook_texts.session_block(repo, S1, "start", 9500) == start
         assert shown(repo, S1, ["e:T-1"]) == {"e:T-1"}  # start keeps what was shown
-        compact: str = recall.session_block(repo, S1, "compact", 9500)
+        compact: str = search_hook_texts.session_block(repo, S1, "compact", 9500)
         lines: list[str] = compact.splitlines()
         assert "after a compact" in lines[0] and lines[1] == out[1], lines[:2]
-        a: int = lines.index(recall.ANCHOR_HEAD)
-        b: int = lines.index(recall.BRIEF_HEAD)
+        a: int = lines.index(search_focus.ANCHOR_HEAD)
+        b: int = lines.index(search_focus.BRIEF_HEAD)
         assert 1 < a < b, lines
         assert lines[a + 1:b] == [  # this session's own, in force, newest first;
             "- D-6 user: new wrapper rule replaces the old one",  # not the pinned
@@ -1490,14 +1505,14 @@ def test_session_block_modes() -> None:
             "- D-3 user: hooks stay thin wrappers",  # has them with their descs
             "- D-2 user: ledger storage is split per stage",
         ], lines[a:b]
-        ob: int = out.index(recall.BRIEF_HEAD)
+        ob: int = out.index(search_focus.BRIEF_HEAD)
         stage: int = out.index("stage S-1:")
         assert lines[b:b + 1 + stage - ob - 1] == out[ob:stage], lines[b:]  # pinned
         assert ids_of(lines).count("D-6") == 1 and ids_of(lines).count("D-7") == 1
         # compact forgot the earlier marks, then marked what it printed
         assert shown(repo, S1, ["e:T-1", "f:src/a.py", "e:D-1"]) == {"e:D-1"}
         mark(repo, S1, ["e:T-1"])
-        assert recall.session_block(repo, S1, "clear", 9500) == start
+        assert search_hook_texts.session_block(repo, S1, "clear", 9500) == start
         assert shown(repo, S1, ["e:T-1"]) == set()
         assert shown(repo, S2, ["e:D-1"]) == set()  # another session: untouched
         heads: list[str] = [x for x in lines if x.startswith("[")]
@@ -1511,31 +1526,45 @@ def test_session_block_budget_and_no_sid() -> None:
         seeded(repo)
         _many(repo, 60)
         for mode in ("start", "compact"):
-            full: str = recall.session_block(repo, S1, mode, 9500)
-            head: int = full.index(recall.BRIEF_HEAD)
-            assert len(full[head:]) - len(recall.LOOKUP) - 1 <= 3000, (mode, len(full))
+            full: str = search_hook_texts.session_block(repo, S1, mode, 9500)
+            head: int = full.index(search_focus.BRIEF_HEAD)
+            assert len(full[head:]) - len(search_hook_texts.LOOKUP) - 1 <= 3000, (
+                mode, len(full)
+            )
             assert len(full[:head]) <= 1400 + (3000 if mode == "compact" else 0)
             assert len(full) <= 9500
         for budget in (4500, 2000, 1200, 700):
-            text: str = recall.session_block(repo, S1, "compact", budget)
+            text: str = search_hook_texts.session_block(repo, S1, "compact", budget)
             assert 0 < len(text) <= budget, (budget, len(text))
-            assert text.startswith("[rk focus]") and text.endswith(recall.LOOKUP)
-        assert "- D-7 lead: " in recall.session_block(repo, S1, "start", 1200)
-        assert recall.session_block(repo, S1, "start", 150) == ""
+            assert text.startswith("[rk focus]") and text.endswith(
+                search_hook_texts.LOOKUP
+            )
+        assert "- D-7 lead: " in search_hook_texts.session_block(
+            repo, S1, "start", 1200
+        )
+        assert search_hook_texts.session_block(repo, S1, "start", 150) == ""
         for mode in ("start", "clear", "compact"):  # no session id: brief only
-            nosid: list[str] = recall.session_block(repo, "", mode, 9500).splitlines()
-            assert nosid[0] == recall.BRIEF_HEAD and nosid[-1] == recall.LOOKUP, nosid
+            nosid: list[str] = search_hook_texts.session_block(
+                repo, "", mode, 9500
+            ).splitlines()
+            assert (
+                nosid[0] == search_focus.BRIEF_HEAD
+                and nosid[-1] == search_hook_texts.LOOKUP
+            ), nosid
             assert not any(
                 x.startswith(("stage: ", "[rk focus]", "[rk anchor]")) for x in nosid
             ), nosid
     with repo_dir() as repo:
-        assert recall.session_block(repo, S1, "start", 9500) == ""  # empty ledger
+        # empty ledger
+        assert search_hook_texts.session_block(repo, S1, "start", 9500) == ""
 
 
 def test_compact_block_names_a_decision_once() -> None:  # DB-129
     with repo_dir() as repo:
         seeded(repo)
-        lines: list[str] = recall.session_block(repo, S1, "compact", 9500).splitlines()
+        lines: list[str] = search_hook_texts.session_block(
+            repo, S1, "compact", 9500
+        ).splitlines()
         ids: list[str] = [x for x in ids_of(lines) if x.startswith("D-")]
         dup: list[str] = sorted({x for x in ids if ids.count(x) > 1})
         # the anchor's decisions (this session's own) are not repeated by the brief
@@ -1551,7 +1580,7 @@ def test_compact_block_names_a_decision_once() -> None:  # DB-129
             con.close()
         more: list[str] = [x for x in lines if x.startswith("... ")]
         left: int = total - len(set(ids))
-        assert more == ([recall.BRIEF_MORE.format(n=left)] if left else []), more
+        assert more == ([search_focus.BRIEF_MORE.format(n=left)] if left else []), more
 
 
 def test_compact_block_keeps_the_pinned_descriptions_first() -> None:  # DB-129
@@ -1561,8 +1590,8 @@ def test_compact_block_keeps_the_pinned_descriptions_first() -> None:  # DB-129
             decide(repo, f"own ruling {i} " + "about the thing " * 6, "lead", S1)
         con: sqlite3.Connection = rkindex.open_index(repo)
         try:
-            pins: list[str] = recall.brief(con, S1, 9500)[0].splitlines()
-            focus: str = recall.focus(con, S1, compact=True)
+            pins: list[str] = search_focus.brief(con, S1, 9500)[0].splitlines()
+            focus: str = search_focus.focus(con, S1, compact=True)
         finally:
             con.close()
         end: int = next(
@@ -1572,8 +1601,10 @@ def test_compact_block_keeps_the_pinned_descriptions_first() -> None:  # DB-129
         assert any(x.startswith("    D-1: ") for x in pins[:end]), pins
         # room for the focus, the lookup line, the pinned tier and a little more:
         # the anchor and the other tiers share the little, the pins lose nothing
-        budget: int = len(focus) + len(recall.LOOKUP) + 2 + need + 250
-        out: list[str] = recall.session_block(repo, S1, "compact", budget).splitlines()
+        budget: int = len(focus) + len(search_hook_texts.LOOKUP) + 2 + need + 250
+        out: list[str] = search_hook_texts.session_block(
+            repo, S1, "compact", budget
+        ).splitlines()
         assert len("\n".join(out)) <= budget
         for pin in ("D-1", "D-7"):
             assert any(x.startswith(f"    {pin}: ") for x in out), (pin, out)
@@ -1585,18 +1616,18 @@ def test_find_and_the_viewer_search_share_one_copy_of_the_steps() -> None:  # DB
         owner="user", stage="S-1", title="the stub hit", rel=1.0, score=1.0,
         terms=("stub",),
     )
-    real: object = getattr(recall, "find_lines", None)
+    real: object = getattr(search_find, "find_lines", None)
     with repo_dir() as repo:
         seeded(repo)
-        recall.find_lines = lambda *a, **k: [stub]
+        search_find.find_lines = lambda *a, **k: [stub]
         try:
             text: str = ok(repo, "find", "anything at all")
-            data: dict[str, object] = recall.find_data(repo, "anything at all", 5)
+            data: dict[str, object] = search_find.find_data(repo, "anything at all", 5)
         finally:
             if real is None:
-                del recall.find_lines
+                del search_find.find_lines
             else:
-                recall.find_lines = real
+                search_find.find_lines = real
         assert text.startswith("D-99 ") and "the stub hit" in text, text
         hits: object = data["hits"]
         assert isinstance(hits, list) and [h["id"] for h in hits] == ["D-99"], data
@@ -1760,7 +1791,9 @@ def test_a_late_recall_marks_nothing_as_shown() -> None:  # DB-131
     hook: ModuleType = _session()
     wait: float = hook.RECALL_WAIT
     hook.RECALL_WAIT = 0.3
-    ix: ModuleType = rkindex
+    ix: ModuleType = importlib.import_module(
+        "research_kit.scripts.ledger.search.query"
+    )
     real: Callable[..., object] = ix.search
     given_up: threading.Event = threading.Event()
 
@@ -1789,7 +1822,7 @@ def test_a_late_recall_marks_nothing_as_shown() -> None:  # DB-131
                 given_up.set()
                 ix.search = real
             assert _shown_rows(repo) == 0  # nothing was printed: nothing is shown
-            assert recall.PENDING, "the abandoned call found nothing to mark"
+            assert search_hook_texts.PENDING, "the abandoned call found nothing to mark"
             hook.RECALL_WAIT = 60  # from here on recall is in time on any machine
             # in time: rk has the text; the entries count as shown once rk confirms
             # (after writing it out, R9)
@@ -1804,8 +1837,8 @@ def test_a_late_recall_marks_nothing_as_shown() -> None:  # DB-131
             assert again[0] == "", again
     finally:  # rk switched recall to deferred marks: not for the next test
         hook.RECALL_WAIT = wait
-        recall.DEFER = False
-        recall.PENDING.clear()
+        search_hook_texts.DEFER = False
+        search_hook_texts.PENDING.clear()
 
 
 def _rk_cmd(repo: Path, *argv: str, stdin: str = "", sid: str = S1,
@@ -1880,62 +1913,72 @@ def test_compare_line_shows_what_rk_asks_for() -> None:  # T-502 (D-636, D-639)
 def test_a_deferred_mark_waits_for_confirm() -> None:  # DB-131
     with repo_dir() as repo:
         seeded(repo)
-        recall.DEFER = True
+        search_hook_texts.DEFER = True
         try:
-            assert recall.pointers(repo, S1, PROMPT).startswith("[rk recall]")
-            assert recall.file_pointers(repo, S1, "src/a.py")
-            assert recall.session_block(repo, S2, "start", 9500)
+            assert search_hook_texts.pointers(repo, S1, PROMPT).startswith(
+                "[rk recall]"
+            )
+            assert search_hook_texts.file_pointers(repo, S1, "src/a.py")
+            assert search_hook_texts.session_block(repo, S2, "start", 9500)
             assert _shown_rows(repo) == 0
-            recall.confirm()
+            search_hook_texts.confirm()
             assert _shown_rows(repo) > 0
             n: int = _shown_rows(repo)
-            recall.confirm()  # nothing left to mark
+            search_hook_texts.confirm()  # nothing left to mark
             assert _shown_rows(repo) == n
         finally:
-            recall.DEFER = False
-            recall.PENDING.clear()
+            search_hook_texts.DEFER = False
+            search_hook_texts.PENDING.clear()
 
 
 def test_pointers_gate_and_dedup() -> None:  # requirement R-2
     with repo_dir() as repo:
         seeded(repo)
-        got: str = recall.pointers(repo, S1, PROMPT)
+        got: str = search_hook_texts.pointers(repo, S1, PROMPT)
         out: list[str] = got.splitlines()
-        assert out[0] == recall.POINTER_HEADS["prompt"], out
+        assert out[0] == search_hook_texts.POINTER_HEADS["prompt"], out
         assert 2 <= len(out) <= 4 and len(got) <= 600, out
         assert all(re.match(rf"- D-\d+ \S+ {DAY}: ", x) for x in out[1:]), out
         assert re.fullmatch(rf"- D-8 user {DAY}: the viewer stays read only", out[1])
-        assert recall.pointers(repo, S1, PROMPT) == ""  # never repeated
-        assert recall.pointers(repo, S1, PROMPT, "prompt") == ""
-        assert "- D-8 " in recall.pointers(repo, S2, PROMPT)  # per session
+        assert search_hook_texts.pointers(repo, S1, PROMPT) == ""  # never repeated
+        assert search_hook_texts.pointers(repo, S1, PROMPT, "prompt") == ""
+        assert "- D-8 " in search_hook_texts.pointers(repo, S2, PROMPT)  # per session
         for n, quiet in enumerate((
             "zzzqqq xxxyyy wwwvvv uuuttt sssrrr",  # no ledger word
             "wrapper",  # shorter than 12 characters
             "something about the terminal please",  # one term, entry not pinned
             "tell me about the old wrapper rule",  # D-5 is superseded ...
         )):
-            said: str = recall.pointers(repo, f"quiet{n}", quiet)
+            said: str = search_hook_texts.pointers(repo, f"quiet{n}", quiet)
             assert "D-5" not in said and "D-9" not in said, (quiet, said)
             assert n == 3 or said == "", (quiet, said)
-        assert recall.pointers(repo, "", PROMPT) == ""  # no session id
-        assert recall.pointers(repo, "cccccccc", PROMPT, "no-such-kind") == ""
-        named: str = recall.pointers(repo, "dddddddd", "what did D-3 rule again")
+        assert search_hook_texts.pointers(repo, "", PROMPT) == ""  # no session id
+        assert search_hook_texts.pointers(
+            repo, "cccccccc", PROMPT, "no-such-kind"
+        ) == ""
+        named: str = search_hook_texts.pointers(
+            repo, "dddddddd", "what did D-3 rule again"
+        )
         assert re.search(rf"- D-3 user {DAY}: hooks stay thin wrappers", named), named
         # a slash command is looked up like any other prompt (incident I-1)
-        slash: str = recall.pointers(repo, "eeeeeeee", "/kit:viewer stays read only")
+        slash: str = search_hook_texts.pointers(
+            repo, "eeeeeeee", "/kit:viewer stays read only"
+        )
         assert "- D-8 user " in slash, slash
         # one matched term is not enough, also in the title of a pinned decision
-        assert recall.pointers(repo, "ffffffff", "tell me about the repo layout") == ""
+        assert search_hook_texts.pointers(
+            repo, "ffffffff", "tell me about the repo layout"
+        ) == ""
 
 
 def test_pointers_skip_what_the_session_block_showed() -> None:
     with repo_dir() as repo:
         seeded(repo)
-        assert "D-8" in recall.session_block(repo, S1, "start", 9500)
-        assert "D-8" not in recall.pointers(repo, S1, PROMPT)
-        recall.session_block(repo, S1, "compact", 9500)
+        assert "D-8" in search_hook_texts.session_block(repo, S1, "start", 9500)
+        assert "D-8" not in search_hook_texts.pointers(repo, S1, PROMPT)
+        search_hook_texts.session_block(repo, S1, "compact", 9500)
         # the compact brief printed D-8 again, so it is still not repeated
-        assert "D-8" not in recall.pointers(repo, S1, PROMPT)
+        assert "D-8" not in search_hook_texts.pointers(repo, S1, PROMPT)
 
 
 def test_pin_has_no_advantage() -> None:  # D-640, replaces D-243
@@ -1947,23 +1990,28 @@ def test_pin_has_no_advantage() -> None:  # D-640, replaces D-243
         decide(repo, "ballast is weighed twice", sid="")
         ask: str = "who painted the buoys and the lanterns on the quay"
         weak: str = "do the ballast sheets need another signature today"
-        plain: list[str] = recall.pointers(repo, "sid-plain", ask).splitlines()
+        plain: list[str] = search_hook_texts.pointers(
+            repo, "sid-plain", ask
+        ).splitlines()
         assert ids_of(plain) == ["D-2", "D-1"], plain
-        assert recall.pointers(repo, "sid-weak", weak) == ""
+        assert search_hook_texts.pointers(repo, "sid-weak", weak) == ""
         ok(repo, "pin", "D-1", "D-3")
-        pinned: list[str] = recall.pointers(repo, S1, ask).splitlines()
+        pinned: list[str] = search_hook_texts.pointers(repo, S1, ask).splitlines()
         assert ids_of(pinned) == ["D-2", "D-1"], pinned  # not first
         assert [x.replace(" [pin]", "") for x in pinned] == plain, pinned
-        assert recall.pointers(repo, S1, weak) == ""  # one title word is not enough
+        # one title word is not enough
+        assert search_hook_texts.pointers(repo, S1, weak) == ""
         # never twice, however old the mark; a compaction forgets
         age_shown(repo, S1, "e:D-1", 600)
-        assert recall.pointers(repo, S1, ask) == ""
-        recall.session_block(repo, S2, "start", 9500)  # it names all three
-        assert recall.pointers(repo, S2, ask) == ""
+        assert search_hook_texts.pointers(repo, S1, ask) == ""
+        search_hook_texts.session_block(repo, S2, "start", 9500)  # it names all three
+        assert search_hook_texts.pointers(repo, S2, ask) == ""
         # no longer in force: not pointed at
         led(repo, "supersede", "D-1", "nothing hangs above the pier", "--owner",
             "user", "--desc", "Replaced.")
-        assert ids_of(recall.pointers(repo, "cccccccc", ask).splitlines()) == ["D-2"]
+        assert ids_of(
+            search_hook_texts.pointers(repo, "cccccccc", ask).splitlines()
+        ) == ["D-2"]
 
 
 def port(repo: Path) -> dict[str, str]:
@@ -2023,8 +2071,8 @@ def test_everyday_words_show_nothing() -> None:  # T-509
             "put the whole lot in",  # rare words, but in the note of `crate`
             "anything new in the harbour today or this week",
         ):
-            assert recall.pointers(repo, S1, text) == "", text
-        label: str = recall.pointers(
+            assert search_hook_texts.pointers(repo, S1, text) == "", text
+        label: str = search_hook_texts.pointers(
             repo, S1, "add a new cargo entry for the crane, no labels needed")
         assert ids_of(label.splitlines()) == [d["label"]], label
 
@@ -2038,10 +2086,12 @@ def test_four_title_words_are_a_strong_match() -> None:  # T-509
             "may the harbour write its notes into the manifest",
             "should the harbour write my notes straight into the manifest?",
         )):
-            got: list[str] = recall.pointers(repo, f"sid-{n}", text).splitlines()
+            got: list[str] = search_hook_texts.pointers(
+                repo, f"sid-{n}", text
+            ).splitlines()
             assert ids_of(got) == [d["notes"]], (text, got)
         # the words the ledger does not know still count against it
-        assert recall.pointers(
+        assert search_hook_texts.pointers(
             repo, S1, "may the harbour write its notes into the manifest while my "
             "laptop overheats and zebra stripes flicker over purple bicycles") == ""
 
@@ -2052,8 +2102,10 @@ def test_unknown_word_weighs() -> None:  # T-509
     with repo_dir() as repo:
         d: dict[str, str] = port(repo)
         known: str = "are labels required"
-        assert ids_of(recall.pointers(repo, S1, known).splitlines()) == [d["label"]]
-        assert recall.pointers(
+        assert ids_of(
+            search_hook_texts.pointers(repo, S1, known).splitlines()
+        ) == [d["label"]]
+        assert search_hook_texts.pointers(
             repo, S2, f"my laptop overheats, zebra stripes flicker, {known}") == ""
 
 
@@ -2072,9 +2124,11 @@ def test_id_label_and_path_always_shown() -> None:  # T-509
             ("09/CRANE", "D-61"), ("src/crane.py", "D-61"),
         )):
             for text in (f"what about {name}?", f"{rest}, see {name}, and {rest}"):
-                got: str = recall.pointers(repo, f"sid-{n}-{len(text)}", text)
+                got: str = search_hook_texts.pointers(
+                    repo, f"sid-{n}-{len(text)}", text
+                )
                 assert ids_of(got.splitlines()) == [want], (text, got)
-        assert recall.pointers(repo, S1, rest) == ""
+        assert search_hook_texts.pointers(repo, S1, rest) == ""
 
 
 def test_small_ledger() -> None:  # T-509
@@ -2089,10 +2143,10 @@ def test_small_ledger() -> None:  # T-509
         for i in range(6):
             decide(repo, f"harbour crew writes weekly report {i}", sid="")
         assert len(store.load(repo)) == 10
-        got: str = recall.pointers(repo, S1, "harbour lanterns in red")
+        got: str = search_hook_texts.pointers(repo, S1, "harbour lanterns in red")
         assert ids_of(got.splitlines()) == ["D-1"], got
         for text in ("the harbour crew writes", "what does the crew report weekly"):
-            assert recall.pointers(repo, S2, text) == "", text
+            assert search_hook_texts.pointers(repo, S2, text) == "", text
 
 
 def test_slash_command_is_read_by_its_name_not_its_plugin() -> None:
@@ -2102,22 +2156,28 @@ def test_slash_command_is_read_by_its_name_not_its_plugin() -> None:
     with repo_dir() as repo:
         seeded(repo)
         # `storage` and `ledger` are D-2's title; the command is about `thin`
-        out: list[str] = recall.pointers(repo, S2, "/storage-ledger:thin").splitlines()
-        assert out[0] == recall.POINTER_HEADS["prompt"], out
+        out: list[str] = search_hook_texts.pointers(
+            repo, S2, "/storage-ledger:thin"
+        ).splitlines()
+        assert out[0] == search_hook_texts.POINTER_HEADS["prompt"], out
         assert ids_of(out) == ["D-3"], out
         # `wrapper` stands in too many entries here to name one of them
-        assert recall.pointers(repo, "cccccccc", "/storage-ledger:wrapper") == ""
+        assert search_hook_texts.pointers(
+            repo, "cccccccc", "/storage-ledger:wrapper"
+        ) == ""
         # arguments count as words
-        args: str = recall.pointers(
+        args: str = search_hook_texts.pointers(
             repo, "dddddddd", "/kit:sync viewer colours terminal")
         assert "- D-10 user " in args and "- D-9 " not in args, args  # D-9: replaced
         # hyphen parts of the command name are words
-        two: str = recall.pointers(repo, "eeeeeeee", "/kit:viewer-colours")
+        two: str = search_hook_texts.pointers(repo, "eeeeeeee", "/kit:viewer-colours")
         assert "- D-10 user " in two and "- D-9 " not in two, two
         # one command word found only in a note or desc is not enough
-        assert recall.pointers(repo, "ffffffff", "/kit:decided-things") == ""
+        assert search_hook_texts.pointers(repo, "ffffffff", "/kit:decided-things") == ""
         # a plain prompt of one matching word stays silent, as before
-        assert recall.pointers(repo, "gggggggg", "wrapper wrapper wrapper") == ""
+        assert search_hook_texts.pointers(
+            repo, "gggggggg", "wrapper wrapper wrapper"
+        ) == ""
 
 
 def test_a_command_needs_a_rare_word_too() -> None:  # T-509, D-640
@@ -2125,11 +2185,11 @@ def test_a_command_needs_a_rare_word_too() -> None:  # T-509, D-640
     with repo_dir() as repo:
         d: dict[str, str] = port(repo)
         for common in ("/kit:harbour", "/kit:crew-manifest", "/kit:harbour-notes"):
-            assert recall.pointers(repo, S1, common) == "", common
-        rare: str = recall.pointers(repo, S1, "/kit:cargo-harbour")
+            assert search_hook_texts.pointers(repo, S1, common) == "", common
+        rare: str = search_hook_texts.pointers(repo, S1, "/kit:cargo-harbour")
         assert ids_of(rare.splitlines()) == [d["label"]], rare
         # no second word of the name matches anything: the rare one carries it
-        alone: str = recall.pointers(repo, S2, "/kit:labels-zebra")
+        alone: str = search_hook_texts.pointers(repo, S2, "/kit:labels-zebra")
         assert ids_of(alone.splitlines()) == [d["label"]], alone
 
 
@@ -2145,7 +2205,7 @@ def test_a_kit_skill_is_a_command_in_every_tool() -> None:  # incident I-1
         def said(text: str) -> str:
             nonlocal n
             n += 1  # a session of its own: nothing was shown to it yet
-            return recall.pointers(repo, f"sid-{n}", text)
+            return search_hook_texts.pointers(repo, f"sid-{n}", text)
 
         want: str = said("/research-kit:rk-sync")
         assert "template sync waits until the paper is out" in want, want
@@ -2167,13 +2227,13 @@ def test_a_kit_skill_is_a_command_in_every_tool() -> None:  # incident I-1
 
 def test_the_kit_commands_are_the_plugins_skills() -> None:
     """The pattern is a copy in two files, and knows each skill the plugin ships."""
-    assert recall.KIT_CALL.pattern == hook_session.KIT_CALL.pattern
+    assert search_hook_texts.KIT_CALL.pattern == hook_session.KIT_CALL.pattern
     names: set[str] = {p.parent.name for p in stand.PLUGIN.glob("skills/*/SKILL.md")}
     names |= {p.stem for p in stand.PLUGIN.glob("commands/*.md")}
     assert {"rk-sync", "team", "s-comp"} <= names, names
     for name in names:
         for sign in "/@$":
-            assert recall.KIT_CALL.match(f"{sign}{name}"), name
+            assert search_hook_texts.KIT_CALL.match(f"{sign}{name}"), name
 
 
 def test_pointer_lines_print_the_title_whole() -> None:
@@ -2189,14 +2249,16 @@ def test_pointer_lines_print_the_title_whole() -> None:
             assert 150 < len(title) <= 160, len(title)
             decide(repo, title, "user", "", "--ref", "src/a.py")
         ask: str = "when is the harbour crane serviced"
-        text: str = recall.pointers(repo, S1, ask)
+        text: str = search_hook_texts.pointers(repo, S1, ask)
         out: list[str] = text.splitlines()
         assert len(out) == 3 and len(text) <= 600, (len(out), len(text))
         assert all(x.endswith(tail) and "..." not in x for x in out[1:]), out
-        rest: list[str] = recall.pointers(repo, S1, f"{ask} now").splitlines()
+        rest: list[str] = search_hook_texts.pointers(
+            repo, S1, f"{ask} now"
+        ).splitlines()
         assert len(rest) == 2 and rest[1].endswith(tail), rest
         assert len(set(ids_of(out + rest))) == 3, (out, rest)
-        text = recall.file_pointers(repo, "sid-file", "src/a.py")
+        text = search_hook_texts.file_pointers(repo, "sid-file", "src/a.py")
         out = text.splitlines()
         assert len(out) == 3 and len(text) <= 500, (len(out), len(text))
         assert all(x.endswith(tail) and "..." not in x for x in out[1:]), out
@@ -2214,25 +2276,31 @@ def test_replaced_decisions_give_way_to_the_newest() -> None:  # fix round 1: F2
         decide(repo, "hooks are thin wrappers and nothing else, replaces D-3")  # D-12
         # pointers: the prompt's words are those of D-9, the oldest of the chain
         ask: str = "which terminal do the viewer colours follow"
-        out: list[str] = recall.pointers(repo, S1, ask).splitlines()
+        out: list[str] = search_hook_texts.pointers(repo, S1, ask).splitlines()
         assert re.fullmatch(
             rf"- D-11 user {DAY}: viewer notes live in their own folder, replaces "
             rf"D-10{note}", out[1]), out
         assert not any(x.startswith(("- D-9 ", "- D-10 ")) for x in out), out
         assert shown(repo, S1, ["e:D-11", "e:D-9", "e:D-10"]) == {"e:D-11"}
         # once: the words of D-10 bring nothing of the chain again
-        again: str = recall.pointers(repo, S1, "do viewer notes go to a side store")
+        again: str = search_hook_texts.pointers(
+            repo, S1, "do viewer notes go to a side store"
+        )
         assert not re.search(r"^- D-(9|10|11) ", again, re.M), again
-        asked: str = recall.pointers(repo, S2, f"{ask}?")
+        asked: str = search_hook_texts.pointers(repo, S2, f"{ask}?")
         assert "- D-11 user " in asked and "- D-9 " not in asked, asked
         # the file pointer of a replaced decision is the newest one's
-        file: list[str] = recall.file_pointers(repo, S1, "src/a.py").splitlines()
+        file: list[str] = search_hook_texts.file_pointers(
+            repo, S1, "src/a.py"
+        ).splitlines()
         assert file[1] == (
             "- D-12 user: hooks are thin wrappers and nothing else, replaces D-3 "
             "(says it replaces D-3; not formally superseded)"), file
         assert not any(x.startswith("- D-3 ") for x in file), file
         # brief and anchor: the newest only
-        block: list[str] = recall.session_block(repo, S2, "compact", 9500).splitlines()
+        block: list[str] = search_hook_texts.session_block(
+            repo, S2, "compact", 9500
+        ).splitlines()
         ids: list[str] = ids_of(block)
         assert "D-11" in ids and "D-12" in ids, ids
         assert not {"D-9", "D-10", "D-3"} & set(ids), ids
@@ -2270,7 +2338,7 @@ def test_a_replaced_decision_named_by_id_brings_the_one_that_holds() -> None:
             led(repo, "supersede", old, title, "--owner", "user", "--desc", "d")
 
         def say(sid: str, text: str) -> list[str]:
-            return recall.pointers(repo, sid, text).splitlines()[1:]
+            return search_hook_texts.pointers(repo, sid, text).splitlines()[1:]
 
         decide(repo, "cranes unload barges at dawn", "user", "", "--label", "09/CRANE")
         supersede("D-1", "harbour work starts at noon")  # D-2
@@ -2309,12 +2377,14 @@ def test_same_subject_is_a_hint_and_hides_nothing() -> None:  # fix round 1: F2
         hint: str = ("same subject?: D-1, D-2 (newest D-2): if one replaced the "
                      "other, rk supersede")
         # the older one is still pointed at, without a remark, also at its file
-        out: list[str] = recall.pointers(
+        out: list[str] = search_hook_texts.pointers(
             repo, S1, "are the findings of the north quay still open").splitlines()
         assert re.fullmatch(rf"- D-1 user {DAY}: {north}", out[1]), out
-        assert recall.file_pointers(repo, "cccccccc", "src/a.py").splitlines()[1:] == [
+        assert search_hook_texts.file_pointers(
+            repo, "cccccccc", "src/a.py"
+        ).splitlines()[1:] == [
             f"- D-1 user: {north}"]
-        text: str = recall.session_block(repo, S2, "start", 9500)
+        text: str = search_hook_texts.session_block(repo, S2, "start", 9500)
         assert f": {north}\n" in text and f": {south}\n" in text, text
         assert "same subject" not in text and "replaces" not in text, text
         # inforce: both listed in their order, then the hint; none without them
@@ -2349,7 +2419,9 @@ def test_a_denied_replacement_hides_nothing() -> None:  # fix round 2: crit1 N1
             "Keep the changelog short; this does not replace D-1, which still holds.")
         for pinned in (False, True):
             sid: str = f"sid-{pinned}"
-            out: list[str] = recall.pointers(repo, sid, PUSH_ASK).splitlines()
+            out: list[str] = search_hook_texts.pointers(
+                repo, sid, PUSH_ASK
+            ).splitlines()
             mark: str = r" \[pin\]" if pinned else ""
             assert re.fullmatch(rf"- D-1{mark} user {DAY}: {PUSH_RULE}", out[1]), out
             assert not any(x.startswith("- D-2 ") for x in out), out
@@ -2379,23 +2451,29 @@ def test_a_pinned_decision_is_never_swapped_out() -> None:  # fix round 2: crit1
         assert ids_of(tiers["recent:"]) == ["D-2"], tiers
         assert tiers["recent:"][0].endswith(
             " (says it replaces D-1; not formally superseded)"), tiers
-        out: list[str] = recall.pointers(repo, "cccccccc", PUSH_ASK).splitlines()
+        out: list[str] = search_hook_texts.pointers(
+            repo, "cccccccc", PUSH_ASK
+        ).splitlines()
         assert out[1].startswith("- D-1 [pin] user ") and out[1].endswith(
             f": {PUSH_RULE}{hint}"), out
-        file: list[str] = recall.file_pointers(
+        file: list[str] = search_hook_texts.file_pointers(
             repo, "dddddddd", "src/a.py").splitlines()
         assert file[1:] == [f"- D-1 [pin] user: {PUSH_RULE}{hint}"], file
-        block: list[str] = recall.session_block(repo, S1, "compact", 9500).splitlines()
+        block: list[str] = search_hook_texts.session_block(
+            repo, S1, "compact", 9500
+        ).splitlines()
         # named once: by the pinned tier of the brief, not again by the anchor
         assert block.count(f"- D-1 user: {PUSH_RULE}{hint}") == 1, block
-        assert block.index(recall.BRIEF_HEAD) < block.index(
+        assert block.index(search_focus.BRIEF_HEAD) < block.index(
             f"- D-1 user: {PUSH_RULE}{hint}"), block
         # the listing keeps its flag: nothing is hidden there
         listed: str = ok(repo, "inforce", "--limit", "0")
         assert "D-1 in-force " in listed and "replaced? by D-2]" in listed, listed
         # unpinned again, the old rule gives way as before
         ok(repo, "unpin", "D-1")
-        late: list[str] = recall.pointers(repo, "eeeeeeee", PUSH_ASK).splitlines()
+        late: list[str] = search_hook_texts.pointers(
+            repo, "eeeeeeee", PUSH_ASK
+        ).splitlines()
         assert late[1].startswith("- D-2 user ") and not any(
             x.startswith("- D-1 ") for x in late), late
 
@@ -2412,10 +2490,12 @@ def test_pin_is_not_stricter_on_a_small_ledger() -> None:  # fix round 2: crit1 
                 decide(repo, f"note {i}: " + (
                     "we push the main branch on fridays" if i < 5 else "ballast"),
                     sid="")
-            plain: str = recall.pointers(repo, "sid-plain", ask)
+            plain: str = search_hook_texts.pointers(repo, "sid-plain", ask)
             assert "- D-1 user " in plain and f": {rule}" in plain, (fillers, plain)
             ok(repo, "pin", "D-1")
-            pinned: list[str] = recall.pointers(repo, "sid-pinned", ask).splitlines()
+            pinned: list[str] = search_hook_texts.pointers(
+                repo, "sid-pinned", ask
+            ).splitlines()
             assert pinned[1].startswith("- D-1 [pin] user ") and pinned[1].endswith(
                 f": {rule}"), (fillers, pinned)
 
@@ -2423,53 +2503,61 @@ def test_pin_is_not_stricter_on_a_small_ledger() -> None:  # fix round 2: crit1 
 def test_may_ask() -> None:  # D-640
     with repo_dir() as repo:
         seeded(repo)
-        assert recall.may_ask(repo, S1)  # no turn seen: nothing is known, no stop
-        recall.note_turn(repo, S1)
-        assert not recall.may_ask(repo, S1)  # no search since the user wrote
-        assert recall.may_ask(repo, S1) and recall.may_ask(repo, S1)  # once per turn
-        recall.note_turn(repo, S1)
-        recall.note_search(repo, S2)  # another session's search does not count
-        assert not recall.may_ask(repo, S1)
-        recall.note_search(repo, S1)
-        assert recall.may_ask(repo, S1)
-        recall.note_turn(repo, S1)
-        recall.note_search(repo, S1)
-        assert recall.may_ask(repo, S1) and recall.may_ask(repo, S1)
-        recall.note_turn(repo, S1)  # the search of the turn before is an old one
-        assert not recall.may_ask(repo, S1)
+        # no turn seen: nothing is known, no stop
+        assert search_hook_texts.may_ask(repo, S1)
+        search_hook_texts.note_turn(repo, S1)
+        assert not search_hook_texts.may_ask(repo, S1)  # no search since the user wrote
+        # once per turn
+        assert search_hook_texts.may_ask(repo, S1) and search_hook_texts.may_ask(
+            repo, S1
+        )
+        search_hook_texts.note_turn(repo, S1)
+        # another session's search does not count
+        search_hook_texts.note_search(repo, S2)
+        assert not search_hook_texts.may_ask(repo, S1)
+        search_hook_texts.note_search(repo, S1)
+        assert search_hook_texts.may_ask(repo, S1)
+        search_hook_texts.note_turn(repo, S1)
+        search_hook_texts.note_search(repo, S1)
+        assert search_hook_texts.may_ask(repo, S1) and search_hook_texts.may_ask(
+            repo, S1
+        )
+        # the search of the turn before is an old one
+        search_hook_texts.note_turn(repo, S1)
+        assert not search_hook_texts.may_ask(repo, S1)
         # a compaction forgets the marks: nothing is known until the user writes
-        recall.note_turn(repo, S1)
-        recall.session_block(repo, S1, "compact", 9500)
-        assert recall.may_ask(repo, S1)
+        search_hook_texts.note_turn(repo, S1)
+        search_hook_texts.session_block(repo, S1, "compact", 9500)
+        assert search_hook_texts.may_ask(repo, S1)
 
 
 def test_may_ask_when_nothing_is_known() -> None:  # a hook never stops blindly
     with repo_dir() as repo:
-        recall.note_turn(repo, S1)
-        assert recall.may_ask(repo, S1)  # an empty ledger
+        search_hook_texts.note_turn(repo, S1)
+        assert search_hook_texts.may_ask(repo, S1)  # an empty ledger
         led(repo, "add", "task", "a task", "--note", "n", "--desc", "d")
         led(repo, "add", "event", "an event", "--desc", "d")
-        assert recall.may_ask(repo, S1)  # no decision in it
+        assert search_hook_texts.may_ask(repo, S1)  # no decision in it
         decide(repo, "the first decision")
-        recall.note_turn(repo, "")
-        assert recall.may_ask(repo, "")  # no session id
+        search_hook_texts.note_turn(repo, "")
+        assert search_hook_texts.may_ask(repo, "")  # no session id
         blocker: Path = repo.parent / "blocker"
         blocker.write_text("x")
         with env(RK_INDEX_DIR=str(blocker)):  # the index is in memory
-            recall.note_turn(repo, S2)
-            assert recall.may_ask(repo, S2)
+            search_hook_texts.note_turn(repo, S2)
+            assert search_hook_texts.may_ask(repo, S2)
         with env(RK_RECALL="off"):
-            assert recall.may_ask(repo, S1)
+            assert search_hook_texts.may_ask(repo, S1)
         (repo / "pm" / "config.json").write_text('{"recall": "off"}')
-        assert recall.may_ask(repo, S1)
+        assert search_hook_texts.may_ask(repo, S1)
         (repo / "pm" / "config.json").unlink()
         real: Callable[..., None] = rkindex.mark_shown
         rkindex.mark_shown = lambda *_: None  # the stop cannot be noted
         try:
-            assert recall.may_ask(repo, S1)  # it would come again and again
+            assert search_hook_texts.may_ask(repo, S1)  # it would come again and again
         finally:
             rkindex.mark_shown = real
-        assert not recall.may_ask(repo, S1)  # control
+        assert not search_hook_texts.may_ask(repo, S1)  # control
 
 
 def test_which_commands_are_a_search() -> None:  # D-640
@@ -2490,12 +2578,12 @@ def test_which_commands_are_a_search() -> None:  # D-640
             (("brief",), False), (("focus",), False), (("index",), False),
             (("inforce", "--file", "../x.py"), False), (("trace", "D-99"), False),
         ):
-            recall.note_turn(repo, S1)
+            search_hook_texts.note_turn(repo, S1)
             with env(**{SID_ENV: S1}):
                 _run((story if argv[0] in story.COMMANDS else ledger if argv[0] in
                       ("search", "show", "list") else recall).main,
                      [*argv, "--repo", str(repo)])
-            assert recall.may_ask(repo, S1) is counts, argv
+            assert search_hook_texts.may_ask(repo, S1) is counts, argv
 
 
 def test_pointers_command_marks_the_turn_and_stops_a_question() -> None:  # D-640
@@ -2529,20 +2617,20 @@ def test_recall_off_silences_pointers_only() -> None:  # contract 2
     with repo_dir() as repo:
         seeded(repo)
         with env(RK_RECALL="off"):
-            assert recall.pointers(repo, S1, PROMPT) == ""
-            assert recall.file_pointers(repo, S1, "src/a.py") == ""
-            assert recall.session_block(repo, S1, "start", 9500) != ""
+            assert search_hook_texts.pointers(repo, S1, PROMPT) == ""
+            assert search_hook_texts.file_pointers(repo, S1, "src/a.py") == ""
+            assert search_hook_texts.session_block(repo, S1, "start", 9500) != ""
         (repo / "pm" / "config.json").write_text('{"recall": "off"}')
-        assert recall.pointers(repo, S2, PROMPT) == ""
-        assert recall.file_pointers(repo, S2, "src/a.py") == ""
+        assert search_hook_texts.pointers(repo, S2, PROMPT) == ""
+        assert search_hook_texts.file_pointers(repo, S2, "src/a.py") == ""
         (repo / "pm" / "config.json").write_text('{"pm": "local"}')
-        assert recall.pointers(repo, S2, PROMPT) != ""
+        assert search_hook_texts.pointers(repo, S2, PROMPT) != ""
 
 
 def test_file_pointers_once() -> None:
     with repo_dir() as repo:
         seeded(repo)
-        got: str = recall.file_pointers(repo, S1, "src/a.py")
+        got: str = search_hook_texts.file_pointers(repo, S1, "src/a.py")
         out: list[str] = got.splitlines()
         assert out[0] == (
             "[rk recall] src/a.py: decisions in force that name this file "
@@ -2550,20 +2638,27 @@ def test_file_pointers_once() -> None:
         assert 2 <= len(out) <= 4 and len(got) <= 500, out
         assert out[1] == "- D-3 user: hooks stay thin wrappers", out
         assert not any("D-4" in x or "D-5" in x for x in out), out  # via; superseded
-        assert recall.file_pointers(repo, S1, "src/a.py") == ""  # once per session
-        assert recall.file_pointers(repo, S1, str(repo / "src" / "a.py")) == ""
-        assert recall.file_pointers(repo, S2, str(repo / "src" / "a.py")) == got
-        assert recall.file_pointers(repo, "cccccccc", "src/unknown.py") == ""
-        assert recall.file_pointers(repo, "cccccccc", "../outside.py") == ""
-        assert recall.file_pointers(repo, "", "src/a.py") == ""
+        # once per session
+        assert search_hook_texts.file_pointers(repo, S1, "src/a.py") == ""
+        assert search_hook_texts.file_pointers(
+            repo, S1, str(repo / "src" / "a.py")
+        ) == ""
+        assert search_hook_texts.file_pointers(
+            repo, S2, str(repo / "src" / "a.py")
+        ) == got
+        assert search_hook_texts.file_pointers(repo, "cccccccc", "src/unknown.py") == ""
+        assert search_hook_texts.file_pointers(repo, "cccccccc", "../outside.py") == ""
+        assert search_hook_texts.file_pointers(repo, "", "src/a.py") == ""
         # the same file edited in a worktree under the repo is the ledger's file
         tree: str = "pm/worktrees/w1/src/a.py"
-        assert recall.file_pointers(repo, "eeeeeeee", tree).splitlines() == out
-        assert recall.file_pointers(repo, "eeeeeeee", tree) == ""
+        assert search_hook_texts.file_pointers(
+            repo, "eeeeeeee", tree
+        ).splitlines() == out
+        assert search_hook_texts.file_pointers(repo, "eeeeeeee", tree) == ""
         # what the session block showed is not pointed at again
         sid: str = "dddddddd"
-        assert "D-3" in recall.session_block(repo, sid, "start", 9500)
-        assert "D-3" not in recall.file_pointers(repo, sid, "src/a.py")
+        assert "D-3" in search_hook_texts.session_block(repo, sid, "start", 9500)
+        assert "D-3" not in search_hook_texts.file_pointers(repo, sid, "src/a.py")
 
 
 def test_file_pointer_through_a_symlinked_path() -> None:  # fix round 1: crit1 F3
@@ -2579,10 +2674,12 @@ def test_file_pointer_through_a_symlinked_path() -> None:  # fix round 1: crit1 
             print("  (skipped: this system makes no symlinks)")
             return
         want: list[str] = ["- D-1 user: the readme stays one page"]
-        assert recall.file_pointers(link, "s1", "README.md").splitlines()[1:] == want
-        assert recall.file_pointers(
+        assert search_hook_texts.file_pointers(
+            link, "s1", "README.md"
+        ).splitlines()[1:] == want
+        assert search_hook_texts.file_pointers(
             link, "s2", str(link / "README.md")).splitlines()[1:] == want
-        assert recall.file_pointers(
+        assert search_hook_texts.file_pointers(
             repo, "s3", str(link / "README.md")).splitlines()[1:] == want
         code, out = rc(link, "inforce", "--file", "README.md")
         assert code == 0 and out.startswith("D-1 in-force "), out
@@ -2604,37 +2701,47 @@ def test_file_pointers_name_the_file_or_are_pinned() -> None:
         listed: str = ok(repo, "inforce", "--file", "src/a.py", "--limit", "0")
         for eid in ("D-3", "D-4", "D-11"):
             assert f"{eid} in-force " in listed, listed
-        out: list[str] = recall.file_pointers(repo, S2, "src/a.py").splitlines()
+        out: list[str] = search_hook_texts.file_pointers(
+            repo, S2, "src/a.py"
+        ).splitlines()
         assert out[1] == "- D-3 user: hooks stay thin wrappers", out
         assert not any("D-4" in x or "D-11" in x for x in out), out
         # only linked decisions: say nothing, and the file counts as handled
         assert "D-11 in-force " in ok(repo, "inforce", "--file", "src/b.py")
-        assert recall.file_pointers(repo, S2, "src/b.py") == ""
+        assert search_hook_texts.file_pointers(repo, S2, "src/b.py") == ""
         assert shown(repo, S2, ["f:src/b.py", "e:D-11"]) == {"f:src/b.py"}
         # pinned: shown after those that name the file, marked [pin]
         ok(repo, "pin", "D-11")
         pin: str = "- D-11 [pin] user: wrappers are written in one style"
-        got: list[str] = recall.file_pointers(repo, "cccccccc", "src/a.py").splitlines()
+        got: list[str] = search_hook_texts.file_pointers(
+            repo, "cccccccc", "src/a.py"
+        ).splitlines()
         assert got[1] == out[1] and got[-1] == pin and len(got) <= 4, got
         assert POINTER_RE.match(pin)
         # ... but not at every file: at most once per 30 minutes
-        assert recall.file_pointers(repo, "cccccccc", "src/b.py") == ""
-        assert recall.file_pointers(repo, "dddddddd", "src/b.py").splitlines()[1:] == [
+        assert search_hook_texts.file_pointers(repo, "cccccccc", "src/b.py") == ""
+        assert search_hook_texts.file_pointers(
+            repo, "dddddddd", "src/b.py"
+        ).splitlines()[1:] == [
             pin]
         # the start block showed it: it is still pointed at when the file is touched
         sid: str = "eeeeeeee"
-        assert "- D-11 user: wrappers" in recall.session_block(repo, sid, "start", 9500)
-        assert recall.file_pointers(repo, sid, "src/b.py").splitlines()[1:] == [pin]
+        assert "- D-11 user: wrappers" in search_hook_texts.session_block(
+            repo, sid, "start", 9500
+        )
+        assert search_hook_texts.file_pointers(
+            repo, sid, "src/b.py"
+        ).splitlines()[1:] == [pin]
 
 
 def test_hook_functions_never_raise() -> None:  # contract 4
     calls: list[Callable[[Path], str]] = [
-        lambda r: recall.session_block(r, S1, "start", 9500),
-        lambda r: recall.session_block(r, S1, "compact", 9500),
-        lambda r: recall.session_block(r, S1, "no-such-mode", 9500),
-        lambda r: recall.prompt_pointers(r, S1, PROMPT, 600),
-        lambda r: recall.ask_first(r, S1, 600),
-        lambda r: recall.file_pointers(r, S1, "src/a.py"),
+        lambda r: search_hook_texts.session_block(r, S1, "start", 9500),
+        lambda r: search_hook_texts.session_block(r, S1, "compact", 9500),
+        lambda r: search_hook_texts.session_block(r, S1, "no-such-mode", 9500),
+        lambda r: search_hook_texts.prompt_pointers(r, S1, PROMPT, 600),
+        lambda r: search_hook_texts.ask_first(r, S1, 600),
+        lambda r: search_hook_texts.file_pointers(r, S1, "src/a.py"),
     ]
     with repo_dir() as repo:  # a ledger that does not parse
         (repo / "pm" / "ledger.jsonl").write_bytes(b"\x00\xffnot json\n{]\n")
@@ -2671,9 +2778,9 @@ def test_hook_text_is_a_record_with_owner_and_no_home_path() -> None:  # AG-4
         seeded(repo)
         home: str = str(Path.home())
         texts: list[str] = [
-            recall.session_block(repo, S1, "compact", 9500),
-            recall.pointers(repo, S2, PROMPT),
-            recall.file_pointers(repo, S2, str(repo / "src" / "a.py")),
+            search_hook_texts.session_block(repo, S1, "compact", 9500),
+            search_hook_texts.pointers(repo, S2, PROMPT),
+            search_hook_texts.file_pointers(repo, S2, str(repo / "src" / "a.py")),
         ]
         assert all(texts), texts
         for text in texts:
@@ -2712,11 +2819,13 @@ def test_damaged_index_is_mended_and_said() -> None:
         damage_index(repo)
         assert ok(repo, "find", "wrapper") == want
         damage_index(repo)
-        assert recall.session_block(repo, S1, "start", 9500).startswith("[rk focus]")
+        assert search_hook_texts.session_block(repo, S1, "start", 9500).startswith(
+            "[rk focus]"
+        )
         for action in ("status", "rebuild"):
             damage_index(repo)
             said: list[str] = ok(repo, "index", action).splitlines()
-            assert said[0] == recall.INDEX_MENDED and len(said) == 2, said
+            assert said[0] == search_upkeep.INDEX_MENDED and len(said) == 2, said
             assert said[1].startswith("index: "), said
             assert len(ok(repo, "index", action).splitlines()) == 1, "said twice"
 
@@ -2734,7 +2843,7 @@ def test_a_mended_index_names_the_command_for_search_by_meaning() -> None:
                 assert said.endswith("search by meaning: rk index --embed"), said
                 damage_index(repo)
                 said = ok(repo, "index", action, "--embed").splitlines()[0]
-                assert said == recall.INDEX_MENDED, said
+                assert said == search_upkeep.INDEX_MENDED, said
 
 
 def test_damaged_index_another_program_holds() -> None:
@@ -2746,7 +2855,7 @@ def test_damaged_index_another_program_holds() -> None:
         file: Path = damage_index(repo)
         with mock.patch.object(Path, "unlink", side_effect=PermissionError(13, "held")):
             assert ok(repo, "find", "wrapper") == want
-            assert rc(repo, "index") == (1, recall.INDEX_HELD + "\n")
+            assert rc(repo, "index") == (1, search_upkeep.INDEX_HELD + "\n")
         assert file.is_file()
 
 

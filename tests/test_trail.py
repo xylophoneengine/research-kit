@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for git/commits.py. Run: python3 -I test_trail.py (prints PASS/FAIL per test).
+"""Tests for commits.py, commit_hook.py and trail.py in ledger/git.
+Run: python3 -I test_trail.py (prints PASS/FAIL per test).
 
 Every commit here is a real `git commit` in a throwaway repo; all repos of a run lie
 in one temp folder that the run removes."""
@@ -36,6 +37,7 @@ assert _spec is not None and _spec.loader is not None
 rk: ModuleType = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(rk)
 kit_sync: ModuleType = importlib.import_module("research_kit.scripts.kit.sync")
+kit_setup: ModuleType = importlib.import_module("research_kit.scripts.kit.setup")
 ledger_git: ModuleType = importlib.import_module(
     "research_kit.scripts.ledger.git.reading"
 )
@@ -48,7 +50,7 @@ if stand.WINDOWS:  # sh, awk and sed are Git's own there
 
 for _var in ledger_git.GIT_LOCAL_ENV:  # the suite may run inside a git hook
     os.environ.pop(_var, None)
-# no config of this computer (a global core.hooksPath), here and in git/commits.py's
+# no config of this computer (a global core.hooksPath), here and in the kit's
 # calls
 os.environ["GIT_CONFIG_GLOBAL"] = os.devnull
 os.environ["GIT_CONFIG_NOSYSTEM"] = "1"
@@ -59,9 +61,10 @@ GIT: str = shutil.which("git") or "git"
 OWN_HOOK: str = "#!/bin/sh\necho own\n"
 
 
-def trail() -> ModuleType:
-    """git/commits.py, loaded in each test: a missing file fails them one by one."""
-    return importlib.import_module("research_kit.scripts.ledger.git.commits")
+def trail(part: str = "commits") -> ModuleType:
+    """A file of ledger/git, loaded in each test: a missing one fails them one by
+    one."""
+    return importlib.import_module(f"research_kit.scripts.ledger.git.{part}")
 
 
 def script(name: str, text: str) -> Path:
@@ -105,7 +108,7 @@ def new_repo(name: str, branch: str = "t/T-5", hook: bool = True) -> Path:
     git(repo, "symbolic-ref", "HEAD", f"refs/heads/{branch}")
     touch(repo, "f")
     if hook:
-        trail().install_hook(repo)
+        trail("commit_hook").install_hook(repo)
     return repo
 
 
@@ -238,7 +241,7 @@ def test_typed_line_stays() -> None:
 
 def test_typed_line_is_one_rule_for_hook_and_reader() -> None:
     """TASK_LINE decides in the hook (grep) and in Python alike."""
-    rule: re.Pattern[str] = re.compile(trail().TASK_LINE, re.M)
+    rule: re.Pattern[str] = re.compile(trail("commit_hook").TASK_LINE, re.M)
     repo: Path = new_repo("rule-of-line")
     for n, (line, typed) in enumerate((
         ("Task: none", True), ("Task:T-9", True), ("Task: T-9, T-10,T-11", True),
@@ -322,7 +325,7 @@ def test_git_still_reads_the_other_trailers() -> None:
 def hooked(name: str, tool: str, stub: str, msg: bytes) -> bytes:
     """The message file `msg` after the hook ran on t/T-5 with `stub` as its `tool`."""
     repo: Path = new_repo(name, hook=False)
-    script(f"{name}-hook", trail().HOOK)
+    script(f"{name}-hook", trail("commit_hook").HOOK)
     (ROOT[0] / f"{name}-bin").mkdir()
     script(f"{name}-bin/{tool}", stub)  # only sh starts it: no .exe on Windows
     file: Path = ROOT[0] / f"{name}-msg"
@@ -435,7 +438,7 @@ def test_line_after_any_text_of_the_editor() -> None:
     repo = new_repo("any-diff", hook=False)
     (repo / "f").write_text(" item\n")
     git(repo, "commit", "-a", "-m", "start")
-    trail().install_hook(repo)
+    trail("commit_hook").install_hook(repo)
     (repo / "f").write_text("other\n")
     lists: Path = script(
         "lists.sh", "#!/bin/sh\n{ printf 'typed\\n\\n- item\\n'; cat \"$1\"; }"
@@ -593,7 +596,7 @@ def test_message_in_another_encoding() -> None:
 
 def test_other_shells() -> None:
     repo: Path = new_repo("shells", hook=False)
-    hook: Path = script("shells-hook", trail().HOOK)
+    hook: Path = script("shells-hook", trail("commit_hook").HOOK)
     msg: Path = ROOT[0] / "shells-msg"
     for name in ("sh", "dash", "bash", "ksh", "busybox"):
         exe: str | None = shutil.which(name)
@@ -612,7 +615,7 @@ def test_this_repos_hook_is_the_same_text() -> None:
     """This repo sets core.hooksPath: its tracked hook works without rk, and there is
     one text."""
     own: Path = stand.REPO / "scripts/githooks/commit-msg"
-    assert own.read_text() == trail().HOOK
+    assert own.read_text() == trail("commit_hook").HOOK
     assert os.access(own, os.X_OK), "not executable: git ignores it"
 
 
@@ -620,7 +623,7 @@ def test_this_repos_hook_is_the_same_text() -> None:
 
 
 def test_install() -> None:
-    t: ModuleType = trail()
+    t: ModuleType = trail("commit_hook")
     repo: Path = new_repo("install", hook=False)
     assert t.hook_state(repo) == ("missing", hook_file(repo))
     out: list[str] = t.install_hook(repo)
@@ -640,7 +643,7 @@ def test_install() -> None:
 
 
 def test_install_from_a_subfolder_and_a_worktree() -> None:
-    t: ModuleType = trail()
+    t: ModuleType = trail("commit_hook")
     repo: Path = new_repo("where", "main", hook=False)
     git(repo, "commit", "-m", "start")
     wt: Path = ROOT[0] / "where-wt"
@@ -654,7 +657,7 @@ def test_install_from_a_subfolder_and_a_worktree() -> None:
 
 
 def test_install_leaves_an_own_hook() -> None:
-    t: ModuleType = trail()
+    t: ModuleType = trail("commit_hook")
     repo: Path = new_repo("own", hook=False)
     hook_file(repo).parent.mkdir(exist_ok=True)
     hook_file(repo).write_text(OWN_HOOK)
@@ -673,7 +676,7 @@ def test_install_leaves_an_own_hook() -> None:
 
 
 def test_install_leaves_a_hooks_path() -> None:
-    t: ModuleType = trail()
+    t: ModuleType = trail("commit_hook")
     repo: Path = new_repo("path", hook=False)
     git(repo, "config", "core.hooksPath", "own/hooks")
     want: Path = repo / "own/hooks/commit-msg"
@@ -690,7 +693,7 @@ def test_install_leaves_a_hooks_path() -> None:
 def test_install_with_husky() -> None:
     """husky 9 sets core.hooksPath to .husky/_: the files in there are its own, and
     they run .husky/commit-msg with `sh -e`, executable or not (DB-299)."""
-    t: ModuleType = trail()
+    t: ModuleType = trail("commit_hook")
     repo: Path = new_repo("husky", hook=False)
     its: Path = repo / ".husky/_"
     its.mkdir(parents=True)
@@ -719,7 +722,7 @@ def test_install_with_husky() -> None:
 def test_added_line_never_stops_a_commit() -> None:
     """A tracked or a global hook with rk's line reaches clones rk never saw: no copy
     is there."""
-    t: ModuleType = trail()
+    t: ModuleType = trail("commit_hook")
     assert t.CALL == (
         'sh "$(git rev-parse --git-common-dir)/research-kit/commit-msg" "$1" '
         "2>/dev/null || :"
@@ -741,7 +744,7 @@ def test_added_line_never_stops_a_commit() -> None:
 
 
 def test_install_renews_an_older_text() -> None:
-    t: ModuleType = trail()
+    t: ModuleType = trail("commit_hook")
     repo: Path = new_repo("older")
     copy_file(repo).write_text("#!/bin/sh\n# an older kit\n")
     assert t.hook_state(repo)[0] == "missing"
@@ -757,7 +760,7 @@ def test_install_renews_an_older_text() -> None:
 
 
 def test_install_without_git() -> None:
-    t: ModuleType = trail()
+    t: ModuleType = trail("commit_hook")
     repo: Path = ROOT[0] / "no-git"
     repo.mkdir()
     assert t.hook_state(repo) == ("no-git", None)
@@ -765,7 +768,7 @@ def test_install_without_git() -> None:
 
 
 def test_install_that_cannot_write_says_so() -> None:
-    t: ModuleType = trail()
+    t: ModuleType = trail("commit_hook")
     repo: Path = new_repo("readonly", hook=False)
     copy_file(repo).parent.write_text("a file where the folder goes\n")
     out: list[str] = t.install_hook(repo)
@@ -774,7 +777,7 @@ def test_install_that_cannot_write_says_so() -> None:
 
 
 def test_trail_since_once() -> None:
-    t: ModuleType = trail()
+    t: ModuleType = trail("commit_hook")
     repo: Path = new_repo("since", hook=False)
     cfg: Path = repo / "pm/config.json"
     cfg.parent.mkdir()
@@ -800,7 +803,7 @@ def test_trail_since_of_a_worktree_goes_to_the_main_checkout() -> None:
     (repo / "pm/config.json").write_text('{"pm": "local"}')
     wt: Path = ROOT[0] / "since-wt"
     git(repo, "worktree", "add", "-q", "-b", "t/T-5", str(wt))
-    trail().install_hook(wt)
+    trail("commit_hook").install_hook(wt)
     assert not (wt / "pm").exists()
     assert "trail_since" in json.loads((repo / "pm/config.json").read_text())
 
@@ -811,7 +814,7 @@ def test_trail_since_of_a_worktree_with_a_tracked_pm_stays_there() -> None:  # T
     for name, text in (("none", None), ("uncommitted", '{"pm": "tracked", "own": 1}')):
         repo: Path = new_repo(f"tracked-{name}", "main", hook=False)
         assert (
-            run(kit_sync.cmd_init, repo, ["software"], "full", "user", "tracked")[0]
+            run(kit_setup.cmd_init, repo, ["software"], "full", "user", "tracked")[0]
             == 0
         )
         cfg: Path = repo / "pm/config.json"
@@ -846,18 +849,18 @@ def forget_hook(repo: Path) -> None:
 
 def test_init_and_upgrade_install() -> None:
     repo: Path = new_repo("init", hook=False)
-    code, out = run(kit_sync.cmd_init, repo, ["software"], "light", "user", "local")
+    code, out = run(kit_setup.cmd_init, repo, ["software"], "light", "user", "local")
     assert code == 0 and ".git/hooks/commit-msg" in out.replace(os.sep, "/"), out
-    assert trail().hook_state(repo)[0] == "ok"
+    assert trail("commit_hook").hook_state(repo)[0] == "ok"
     assert json.loads((repo / "pm/config.json").read_text())["pm"] == "local"
     forget_hook(repo)
-    code, out = run(kit_sync.cmd_upgrade, repo)
-    assert code == 0 and trail().hook_state(repo)[0] == "ok", out
+    code, out = run(kit_setup.cmd_upgrade, repo)
+    assert code == 0 and trail("commit_hook").hook_state(repo)[0] == "ok", out
 
 
 def test_sync_installs_with_write() -> None:
     repo: Path = new_repo("sync", hook=False)
-    assert run(kit_sync.cmd_init, repo, ["software"], "full", "user", "local")[0] == 0
+    assert run(kit_setup.cmd_init, repo, ["software"], "full", "user", "local")[0] == 0
     code, out = run(kit_sync.cmd_sync, repo, False, False)
     assert code == 0 and "up to date" in out and "commit hook" not in out, out
     forget_hook(repo)
@@ -867,13 +870,13 @@ def test_sync_installs_with_write() -> None:
     code, out = run(kit_sync.cmd_sync, repo, True, False)
     assert code == 0 and MISSING not in out, out
     assert ".git/hooks/commit-msg" in out.replace(os.sep, "/"), out
-    assert trail().hook_state(repo)[0] == "ok"
+    assert trail("commit_hook").hook_state(repo)[0] == "ok"
     assert "up to date" in run(kit_sync.cmd_sync, repo, True, False)[1]
 
 
 def test_sync_refused_installs_nothing() -> None:
     repo: Path = new_repo("refused", hook=False)
-    assert run(kit_sync.cmd_init, repo, ["software"], "full", "user", "local")[0] == 0
+    assert run(kit_setup.cmd_init, repo, ["software"], "full", "user", "local")[0] == 0
     forget_hook(repo)
     agents: Path = repo / "AGENTS.md"
     agents.write_text("A line of my own.\n" + agents.read_text())
@@ -885,18 +888,18 @@ def test_sync_names_the_line_for_an_own_hook() -> None:
     repo: Path = new_repo("sync-own", hook=False)
     hook_file(repo).parent.mkdir(exist_ok=True)
     hook_file(repo).write_text(OWN_HOOK)
-    out: str = run(kit_sync.cmd_init, repo, ["software"], "full", "user", "local")[1]
-    assert out.count(trail().CALL) == 1, out
+    out: str = run(kit_setup.cmd_init, repo, ["software"], "full", "user", "local")[1]
+    assert out.count(trail("commit_hook").CALL) == 1, out
     for write in (False, True):  # nothing rk can do: up to date, and said once
         out = run(kit_sync.cmd_sync, repo, write, False)[1]
-        assert out.count(trail().CALL) == 1 and "up to date" in out, out
+        assert out.count(trail("commit_hook").CALL) == 1 and "up to date" in out, out
     assert hook_file(repo).read_text() == OWN_HOOK
 
 
 def test_sync_sets_a_missing_trail_since() -> None:
     """A tracked hook (this repo's) is there before rk ever ran in the clone."""
     repo: Path = new_repo("sync-since", hook=False)
-    assert run(kit_sync.cmd_init, repo, ["software"], "full", "user", "local")[0] == 0
+    assert run(kit_setup.cmd_init, repo, ["software"], "full", "user", "local")[0] == 0
     cfg: Path = repo / "pm/config.json"
     cfg.write_text('{"pm": "local"}')
     assert run(kit_sync.cmd_sync, repo, True, False)[0] == 0
@@ -908,7 +911,7 @@ def test_doctor() -> None:
         return run(rk.ledger.cli.main, ["doctor", "--repo", str(repo)])
 
     repo: Path = new_repo("doctor", hook=False)
-    assert run(kit_sync.cmd_init, repo, ["software"], "full", "user", "local")[0] == 0
+    assert run(kit_setup.cmd_init, repo, ["software"], "full", "user", "local")[0] == 0
     assert "commit hook" not in doctor()[1]
     forget_hook(repo)
     code, out = doctor()
@@ -916,7 +919,7 @@ def test_doctor() -> None:
     assert "SOFT" in out and "HARD" not in out, out
     hook_file(repo).write_text(OWN_HOOK)
     code, out = doctor()
-    assert code == 0 and trail().CALL in out and "HARD" not in out, out
+    assert code == 0 and trail("commit_hook").CALL in out and "HARD" not in out, out
 
 
 # ---- rk trail ---------------------------------------------------------------
@@ -938,7 +941,7 @@ def trail_repo(name: str, tasks: int = 3, hook: bool = True) -> Path:
     (repo / "pm").mkdir()
     (repo / "pm/ledger.jsonl").write_text("")
     if hook:  # first: a task from before is not asked for its reason
-        trail().install_hook(repo)
+        trail("commit_hook").install_hook(repo)
     for n in range(1, tasks + 1):
         rk_out(repo, "add", "task", f"work {n}", *TASK)
     return repo
@@ -1061,7 +1064,7 @@ def test_since_hides_older() -> None:
     commit(repo, "z", **old)
     out: str = rk_out(repo, "trail")
     assert out.startswith("trail: not started") and "gap" not in out, out
-    trail().install_hook(repo)
+    trail("commit_hook").install_hook(repo)
     # rebased today, written before the hook came
     commit(repo, "w", GIT_AUTHOR_DATE=old["GIT_AUTHOR_DATE"])
     assert judged(repo) == {}
@@ -1542,7 +1545,7 @@ def test_hook_asks_on_a_branch_of_two_entries() -> None:  # T-501
     assert said("e", at=worktree) == (asks, "")  # the ledger of the main checkout
     there: Path = ROOT[0] / "hook-twice-clone"
     git(ROOT[0], "clone", "-q", str(repo), str(there), **jan(7))
-    trail().install_hook(there)
+    trail("commit_hook").install_hook(there)
     (there / "pm").mkdir(exist_ok=True)
     shutil.copy(repo / "pm/ledger.jsonl", there / "pm/ledger.jsonl")
     git(there, "checkout", "-q", "t/T-1", **jan(7))  # made here now, but not new
@@ -1578,7 +1581,7 @@ def test_hook_asks_until_the_repair_was_here() -> None:  # T-501, crit38 1, crit
     twice: dict[str, Any] = {**moved, "ts": moved["ts"].replace("-05T", "-08T")}
     there: Path = ROOT[0] / "hook-window-clone"
     git(ROOT[0], "clone", "-q", str(repo), str(there), **jan(7))
-    trail().install_hook(there)
+    trail("commit_hook").install_hook(there)
 
     def said(at: Path, branch: str) -> tuple[bool, str]:
         """(whether the hook asks, the line it writes), for a commit on `branch` after
@@ -2013,7 +2016,7 @@ def test_project_in_a_subfolder() -> None:
     for repo in (paper, top / "code"):
         (repo / "pm").mkdir(parents=True)
         (repo / "pm/ledger.jsonl").write_text("")
-        trail().install_hook(repo)
+        trail("commit_hook").install_hook(repo)
         rk_out(repo, "add", "task", "work", *TASK)
     put(top, "code/x.txt", "1\n")
     theirs: str = commit(top, "T-1: theirs")

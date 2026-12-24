@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for `rk handoff snapshot` (W3, hook/session.py `snapshot`). Run: python3 -I
+"""Tests for `rk handoff snapshot` (W3, hook/compact.py `snapshot`). Run: python3 -I
 test_snapshot.py (PASS/FAIL per test). The `rk hook pre-compact` rows live in
 hooks/test-handoff-hook.sh and pass unchanged.
 
@@ -191,8 +191,8 @@ def test_a_spent_budget_is_named_not_the_timeout() -> None:  # DB-229
     sys.modules["hook_t"] = hook
     spec.loader.exec_module(hook)  # it makes the package research_kit known
     base: ModuleType = importlib.import_module("research_kit.scripts.hook.base")
-    hook_session: ModuleType = importlib.import_module(
-        "research_kit.scripts.hook.session"
+    hook_compact: ModuleType = importlib.import_module(
+        "research_kit.scripts.hook.compact"
     )
     r: Path = repo("spent")
     slow: Path = wrapper("slow-spent", "exec sleep 30\n")
@@ -213,7 +213,7 @@ def test_a_spent_budget_is_named_not_the_timeout() -> None:  # DB-229
         for left, started in ((-1, 0), (9, 1)):
             limits.clear()
             with mock.patch.object(subprocess, "run", hung):
-                got: str = hook_session._rk_part(
+                got: str = hook_compact._rk_part(
                     base.Call(time.monotonic() - base.HOOK_BUDGET + left), ["list"],
                     str(r),
                 )
@@ -221,7 +221,7 @@ def test_a_spent_budget_is_named_not_the_timeout() -> None:  # DB-229
             assert len(limits) == started and all(x <= left for x in limits), limits
         os.environ["RK_HOOK_TIMEOUT"] = "1"
         # no budget: the per-call timeout ran out
-        got = hook_session._rk_part(base.Call(), ["list"], str(r))
+        got = hook_compact._rk_part(base.Call(), ["list"], str(r))
         assert got == "(rk did not answer in 1 s: nothing from rk here)\n", got
     finally:
         os.environ.pop("RK_HOOK_TIMEOUT", None)

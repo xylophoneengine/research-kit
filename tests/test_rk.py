@@ -33,8 +33,10 @@ assert _spec is not None and _spec.loader is not None
 rk: ModuleType = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(rk)
 kit_sync: ModuleType = importlib.import_module("research_kit.scripts.kit.sync")
+kit_files: ModuleType = importlib.import_module("research_kit.scripts.kit.files")
+kit_setup: ModuleType = importlib.import_module("research_kit.scripts.kit.setup")
 
-REAL_TEMPLATE: Path = kit_sync.TEMPLATE_DIR
+REAL_TEMPLATE: Path = kit_files.TEMPLATE_DIR
 
 
 def _parts(package: str) -> list[str]:
@@ -73,7 +75,7 @@ def fake_template(root: Path) -> Path:
     )
     shutil.copy(REAL_TEMPLATE / "global-claude.md", tpl / "global-claude.md")
     (tpl / "AGENTS.md").write_text(FAKE_CORE)
-    for k in kit_sync.KINDS:
+    for k in kit_files.KINDS:
         (tpl / "kinds" / f"{k}.md").write_text(
             f"<!-- research-kit-kind {k}: T1 -->\n# Kind {k}\nkind rule {k}\n"
         )
@@ -82,7 +84,7 @@ def fake_template(root: Path) -> Path:
 
 def setup(root: Path) -> Path:
     """Point rk at a fake template under root; return an empty repo dir."""
-    kit_sync.TEMPLATE_DIR = fake_template(root)
+    kit_files.TEMPLATE_DIR = fake_template(root)
     repo: Path = root / "repo"
     repo.mkdir()
     return repo
@@ -104,7 +106,7 @@ def snapshot(root: Path) -> dict[str, bytes | None]:
 
 
 def appendix(repo: Path) -> str:
-    return kit_sync.split((repo / "AGENTS.md").read_text(), "repo")[1]
+    return kit_files.split((repo / "AGENTS.md").read_text(), "repo")[1]
 
 
 # ---- Task 2: helpers + init ---------------------------------------------------
@@ -114,31 +116,31 @@ def test_merge_and_drops() -> None:
     tpl: str = "<!-- research-kit: 2 -->\nrule A v2\nrule B\n## Project appendix\nX\n"
     rep: str = "<!-- research-kit: 1 -->\nrule A v1\nPROJ: local\nrule B\n"
     rep += "## Project appendix\nmine\n"
-    out: str = kit_sync.merge(tpl, rep)
+    out: str = kit_files.merge(tpl, rep)
     assert out.endswith("## Project appendix\nmine\n"), out
     assert "rule A v2" in out and "PROJ: local" not in out, out
-    assert kit_sync.dropped_lines(tpl, rep) == [
+    assert kit_files.dropped_lines(tpl, rep) == [
         "<!-- research-kit: 1 -->",
         "rule A v1",
         "PROJ: local",
-    ], kit_sync.dropped_lines(tpl, rep)
-    assert kit_sync.stamp(tpl) == "2" and kit_sync.stamp("x") == "none"
-    assert kit_sync.split("no heading\n", "kind:paper") == ("no heading\n", "")
-    assert kit_sync.is_legacy("<!-- paper-playbook: 1 -->\n")
-    assert not kit_sync.is_legacy(
+    ], kit_files.dropped_lines(tpl, rep)
+    assert kit_files.stamp(tpl) == "2" and kit_files.stamp("x") == "none"
+    assert kit_files.split("no heading\n", "kind:paper") == ("no heading\n", "")
+    assert kit_files.is_legacy("<!-- paper-playbook: 1 -->\n")
+    assert not kit_files.is_legacy(
         "<!-- paper-playbook: 1 -->\n<!-- research-kit: 2 -->\n"
     )
 
 
 def test_fields_and_kinds_block() -> None:
     app: str = "## Project appendix\nMode:    light\nxMode: no\n"
-    assert kit_sync.get_field(app, "Mode") == "light"
-    app = kit_sync.set_field(app, "Mode", "full")
+    assert kit_files.get_field(app, "Mode") == "light"
+    app = kit_files.set_field(app, "Mode", "full")
     assert "Mode: full\n" in app and "xMode: no" in app, app
-    app = kit_sync.set_field(app, "Git policy", "user commits")
-    assert kit_sync.get_field(app, "Git policy") == "user commits"
-    assert kit_sync.get_field(app, "Legacy stages") is None
-    assert kit_sync.kinds_block(["thesis", "paper"]) == (
+    app = kit_files.set_field(app, "Git policy", "user commits")
+    assert kit_files.get_field(app, "Git policy") == "user commits"
+    assert kit_files.get_field(app, "Legacy stages") is None
+    assert kit_files.kinds_block(["thesis", "paper"]) == (
         "<!-- rk:kinds -->\n"
         "- Kind `paper`: read `pm/kinds/paper.md` at session start and after "
         "every compact.\n"
@@ -148,24 +150,24 @@ def test_fields_and_kinds_block() -> None:
     )
     # Inline mention of the marker in prose is not the block.
     prose: str = "See the `<!-- rk:kinds -->` block.\n"
-    app2: str = kit_sync.set_kinds(prose, ["paper"])
-    assert app2.startswith(prose) and kit_sync.active_kinds(app2) == ["paper"], app2
+    app2: str = kit_files.set_kinds(prose, ["paper"])
+    assert app2.startswith(prose) and kit_files.active_kinds(app2) == ["paper"], app2
 
 
 def test_init_full() -> None:
     with tempfile.TemporaryDirectory() as d:
         repo: Path = setup(Path(d))
-        code, out = run(kit_sync.cmd_init, repo, ["software"], "full", "user")
+        code, out = run(kit_setup.cmd_init, repo, ["software"], "full", "user")
         assert code == 0, out
         text: str = (repo / "AGENTS.md").read_text()
         assert re.match(r"<!-- research-kit: \S+ -->", text), text[:80]
         app: str = appendix(repo)
         assert "Mode: full" in app and "Git policy: user commits" in app, app
-        assert kit_sync.kinds_block(["software"]) in app, app
+        assert kit_files.kinds_block(["software"]) in app, app
         assert app.count("- Kind `software`") == 1, app
-        assert kit_sync.active_kinds(app) == ["software"]
+        assert kit_files.active_kinds(app) == ["software"]
         assert (repo / "pm/kinds/software.md").is_file()
-        for sub in [*kit_sync.PM_DIRS, "stages"]:
+        for sub in [*kit_setup.PM_DIRS, "stages"]:
             assert (repo / "pm" / sub).is_dir(), sub
         assert (repo / "pm/logs/team").is_dir() and not (repo / "pm/waste").exists()
         for f in ("README.md", "ledger.jsonl"):
@@ -183,7 +185,7 @@ def test_init_writes_goals_skeleton() -> None:
     sync --write fills a missing one and never overwrites an existing one."""
     with tempfile.TemporaryDirectory() as d:
         repo: Path = setup(Path(d))
-        code, out = run(kit_sync.cmd_init, repo, ["software"], "light", "user")
+        code, out = run(kit_setup.cmd_init, repo, ["software"], "light", "user")
         assert code == 0, out
         goals: Path = repo / "pm/living/GOALS.md"
         text: str = goals.read_text()
@@ -203,35 +205,35 @@ def test_init_writes_goals_skeleton() -> None:
 def test_init_light_has_no_stages() -> None:
     with tempfile.TemporaryDirectory() as d:
         repo: Path = setup(Path(d))
-        code, out = run(kit_sync.cmd_init, repo, ["paper"], "light", "orchestrator")
+        code, out = run(kit_setup.cmd_init, repo, ["paper"], "light", "orchestrator")
         assert code == 0, out
         assert not (repo / "pm/stages").exists()
         app: str = appendix(repo)
-        assert kit_sync.get_field(app, "Mode") == "light"
-        assert kit_sync.get_field(app, "Git policy") == "orchestrator commits"
+        assert kit_files.get_field(app, "Mode") == "light"
+        assert kit_files.get_field(app, "Git policy") == "orchestrator commits"
 
 
 def test_git_policy_integrator() -> None:  # R5a (D-155): init and sync --git
     with tempfile.TemporaryDirectory() as d:  # D-170: integrator needs pm/ local
         repo: Path = setup(Path(d))
         before: dict[str, bytes | None] = snapshot(repo)
-        code, out = run(kit_sync.cmd_init, repo, ["software"], "full", "integrator")
-        assert code == 1 and out == kit_sync._INTEGRATOR_REFUSAL + "\n", out
-        code, out = run(kit_sync.cmd_init, repo, ["software"], "full", "integrator",
+        code, out = run(kit_setup.cmd_init, repo, ["software"], "full", "integrator")
+        assert code == 1 and out == kit_setup._INTEGRATOR_REFUSAL + "\n", out
+        code, out = run(kit_setup.cmd_init, repo, ["software"], "full", "integrator",
                         "tracked")
         assert code == 1 and "needs a local-only pm/" in out, out
         assert snapshot(repo) == before
-        assert run(kit_sync.cmd_init, repo, ["software"], "full", "user")[0] == 0
+        assert run(kit_setup.cmd_init, repo, ["software"], "full", "user")[0] == 0
         before = snapshot(repo)
         code, out = run(kit_sync.cmd_sync, repo, True, False, None, "integrator")
-        assert code == 1 and out.endswith(kit_sync._INTEGRATOR_REFUSAL + "\n"), out
+        assert code == 1 and out.endswith(kit_setup._INTEGRATOR_REFUSAL + "\n"), out
         assert snapshot(repo) == before  # tracked pm/: nothing written
         code, out = run(kit_sync.cmd_sync, repo, True, False, "local", "integrator")
         assert code == 0, out  # --pm local in the same call
-        assert kit_sync.get_field(appendix(repo), "Git policy") == "integrator commits"
+        assert kit_files.get_field(appendix(repo), "Git policy") == "integrator commits"
     with tempfile.TemporaryDirectory() as d:
         repo = setup(Path(d))
-        code, out = run(kit_sync.cmd_init, repo, ["software"], "full", "integrator",
+        code, out = run(kit_setup.cmd_init, repo, ["software"], "full", "integrator",
                         "local")
         assert code == 0 and "git policy 'integrator commits'" in out, out
         both: str = "Git policy: integrator commits\nIntegrator: <session name>\n"
@@ -241,13 +243,13 @@ def test_git_policy_integrator() -> None:  # R5a (D-155): init and sync --git
         code, out = run(kit_sync.cmd_sync, repo, True, False, None, "user")
         assert code == 0 and "-Git policy: integrator commits" in out, out
         app: str = appendix(repo)
-        assert kit_sync.get_field(app, "Git policy") == "user commits", app
-        assert kit_sync.get_field(app, "Integrator") == "<session name>", app
+        assert kit_files.get_field(app, "Git policy") == "user commits", app
+        assert kit_files.get_field(app, "Integrator") == "<session name>", app
         agents: Path = repo / "AGENTS.md"
         agents.write_text(agents.read_text().replace("<session name>", "S6_core"))
         assert run(kit_sync.cmd_sync, repo, True, False, None, "integrator")[0] == 0
         app = appendix(repo)
-        assert kit_sync.get_field(app, "Git policy") == "integrator commits", app
+        assert kit_files.get_field(app, "Git policy") == "integrator commits", app
         assert app.count("Integrator:") == 1 and "Integrator: S6_core" in app, app
         code, out = run(kit_sync.cmd_sync, repo, True, False, None, "x")
         assert code == 1 and "git must be one of" in out, out
@@ -261,14 +263,14 @@ def test_git_policy_integrator() -> None:  # R5a (D-155): init and sync --git
 def test_sync_pm_tracked_refused_on_integrator_appendix() -> None:  # DB-113 F2
     with tempfile.TemporaryDirectory() as d:
         repo: Path = setup(Path(d))
-        code, out = run(kit_sync.cmd_init, repo, ["software"], "full", "integrator",
+        code, out = run(kit_setup.cmd_init, repo, ["software"], "full", "integrator",
                         "local")
         assert code == 0, out
         before: dict[str, bytes | None] = snapshot(repo)
         code, out = run(kit_sync.cmd_sync, repo, True, False, "tracked")
         # DB-113 F2: the policy is the appendix's, the user typed no --git
         assert code == 1 and out.endswith(
-            kit_sync._INTEGRATOR_APPENDIX_REFUSAL + "\n"
+            kit_setup._INTEGRATOR_APPENDIX_REFUSAL + "\n"
         ), out
         assert "--git integrator" not in out and "Git policy: integrator" in out, out
         assert snapshot(repo) == before  # nothing written
@@ -279,8 +281,8 @@ def test_sync_pm_tracked_refused_on_integrator_appendix() -> None:  # DB-113 F2
             text.replace(
                 "Git policy: integrator commits", "Git policy: user commits"
             ).replace(
-                kit_sync.APPENDIX,
-                f"Git policy: integrator commits\n{kit_sync.APPENDIX}",
+                kit_files.APPENDIX,
+                f"Git policy: integrator commits\n{kit_files.APPENDIX}",
                 1,
             )
         )
@@ -290,15 +292,15 @@ def test_sync_pm_tracked_refused_on_integrator_appendix() -> None:  # DB-113 F2
         # leaving integrator in the same call is allowed
         code, out = run(kit_sync.cmd_sync, repo, True, False, "tracked", "user")
         assert code == 0, out
-        assert kit_sync.get_field(appendix(repo), "Git policy") == "user commits"
+        assert kit_files.get_field(appendix(repo), "Git policy") == "user commits"
 
 
 def test_init_refuses_existing() -> None:
     with tempfile.TemporaryDirectory() as d:
         repo: Path = setup(Path(d))
-        assert run(kit_sync.cmd_init, repo, ["paper"], "full", "user")[0] == 0
+        assert run(kit_setup.cmd_init, repo, ["paper"], "full", "user")[0] == 0
         before: dict[str, bytes | None] = snapshot(repo)
-        code, out = run(kit_sync.cmd_init, repo, ["software"], "light", "user")
+        code, out = run(kit_setup.cmd_init, repo, ["software"], "light", "user")
         assert code == 1, out
         assert snapshot(repo) == before
 
@@ -306,7 +308,7 @@ def test_init_refuses_existing() -> None:
 def test_init_rejects_unknown_kind() -> None:
     with tempfile.TemporaryDirectory() as d:
         repo: Path = setup(Path(d))
-        code, out = run(kit_sync.cmd_init, repo, ["poetry"], "full", "user")
+        code, out = run(kit_setup.cmd_init, repo, ["poetry"], "full", "user")
         assert code == 1, out
         assert snapshot(repo) == {}, snapshot(repo)
 
@@ -320,19 +322,19 @@ def test_gitignore_block_idempotent() -> None:
         def check() -> None:
             text: str = gi.read_text()
             assert "node_modules/\n" in text, text
-            assert text.count(kit_sync.GI_START) == 1, text
-            assert text.count(kit_sync.GI_END) == 1, text
+            assert text.count(kit_files.GI_START) == 1, text
+            assert text.count(kit_files.GI_END) == 1, text
             assert "pm/waste/" in text and "_dry/" in text, text
             assert "pm/STATUS.md" in text, text
             # D-206: the viewer's two stores are never in git
             assert "pm/viewer-notes.jsonl\n" in text and "pm/inbox.jsonl\n" in text, text
 
-        assert run(kit_sync.cmd_init, repo, ["paper"], "full", "user")[0] == 0
+        assert run(kit_setup.cmd_init, repo, ["paper"], "full", "user")[0] == 0
         check()
-        assert kit_sync.ensure_gitignore(repo) is False
+        assert kit_files.ensure_gitignore(repo) is False
         check()
         for _ in range(2):
-            assert run(kit_sync.cmd_add_kind, repo, "software")[0] == 0
+            assert run(kit_setup.cmd_add_kind, repo, "software")[0] == 0
             check()
             assert run(kit_sync.cmd_sync, repo, True, False)[0] == 0
             check()
@@ -344,8 +346,8 @@ def test_gitignore_keeps_team_reports_tracked() -> None:
     assert exe is not None, "git not found"
     with tempfile.TemporaryDirectory() as d:
         repo: Path = Path(d)
-        kit_sync.TEMPLATE_DIR = REAL_TEMPLATE
-        (repo / ".gitignore").write_text(kit_sync.gitignore_text(""))
+        kit_files.TEMPLATE_DIR = REAL_TEMPLATE
+        (repo / ".gitignore").write_text(kit_files.gitignore_text(""))
         genv: dict[str, str] = {
             **os.environ, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"
         }
@@ -369,11 +371,11 @@ def test_gitignore_keeps_team_reports_tracked() -> None:
 def test_gitattributes_block() -> None:
     with tempfile.TemporaryDirectory() as d:
         repo: Path = setup(Path(d))
-        assert run(kit_sync.cmd_init, repo, ["paper"], "full", "user")[0] == 0
+        assert run(kit_setup.cmd_init, repo, ["paper"], "full", "user")[0] == 0
         ga: Path = repo / ".gitattributes"
         line: str = "pm/ledger.jsonl merge=union text eol=lf"
         text: str = ga.read_text()
-        assert text == f"{kit_sync.GI_START}\n{line}\n{kit_sync.GI_END}\n", text
+        assert text == f"{kit_files.GI_START}\n{line}\n{kit_files.GI_END}\n", text
         above: str = "*.png binary\n"
         ga.write_text(above + text.replace(line, "OLD") + "tail")
         before: dict[str, bytes | None] = snapshot(repo)
@@ -385,7 +387,7 @@ def test_gitattributes_block() -> None:
         assert text.startswith(above) and text.endswith("tail"), text
         assert line in text and "OLD" not in text, text
         assert (
-            text.count(kit_sync.GI_START) == 1 and text.count(kit_sync.GI_END) == 1
+            text.count(kit_files.GI_START) == 1 and text.count(kit_files.GI_END) == 1
         ), text
         assert "up to date" in run(kit_sync.cmd_sync, repo, True, False)[1]
 
@@ -396,21 +398,21 @@ def test_gitattributes_block() -> None:
 def test_add_kind() -> None:
     with tempfile.TemporaryDirectory() as d:
         repo: Path = setup(Path(d))
-        assert run(kit_sync.cmd_init, repo, ["paper"], "full", "user")[0] == 0
-        code, out = run(kit_sync.cmd_add_kind, repo, "experiment")
+        assert run(kit_setup.cmd_init, repo, ["paper"], "full", "user")[0] == 0
+        code, out = run(kit_setup.cmd_add_kind, repo, "experiment")
         assert code == 0, out
         app: str = appendix(repo)
-        assert kit_sync.kinds_block(["paper", "experiment"]) in app, app
-        assert kit_sync.active_kinds(app) == ["paper", "experiment"]
+        assert kit_files.kinds_block(["paper", "experiment"]) in app, app
+        assert kit_files.active_kinds(app) == ["paper", "experiment"]
         assert (repo / "pm/kinds/experiment.md").is_file()
 
 
 def test_add_kind_active_is_noop() -> None:
     with tempfile.TemporaryDirectory() as d:
         repo: Path = setup(Path(d))
-        assert run(kit_sync.cmd_init, repo, ["paper"], "full", "user")[0] == 0
+        assert run(kit_setup.cmd_init, repo, ["paper"], "full", "user")[0] == 0
         before: bytes = (repo / "AGENTS.md").read_bytes()
-        code, out = run(kit_sync.cmd_add_kind, repo, "paper")
+        code, out = run(kit_setup.cmd_add_kind, repo, "paper")
         assert code == 0, out
         assert (repo / "AGENTS.md").read_bytes() == before
 
@@ -418,23 +420,23 @@ def test_add_kind_active_is_noop() -> None:
 def test_add_kind_unknown() -> None:
     with tempfile.TemporaryDirectory() as d:
         repo: Path = setup(Path(d))
-        assert run(kit_sync.cmd_init, repo, ["paper"], "full", "user")[0] == 0
+        assert run(kit_setup.cmd_init, repo, ["paper"], "full", "user")[0] == 0
         before: dict[str, bytes | None] = snapshot(repo)
-        code, out = run(kit_sync.cmd_add_kind, repo, "poetry")
+        code, out = run(kit_setup.cmd_add_kind, repo, "poetry")
         assert code == 1, out
-        assert all(k in out for k in kit_sync.KINDS), out
+        assert all(k in out for k in kit_files.KINDS), out
         assert snapshot(repo) == before
 
 
 def test_upgrade() -> None:
     with tempfile.TemporaryDirectory() as d:
         repo: Path = setup(Path(d))
-        assert run(kit_sync.cmd_init, repo, ["paper"], "light", "user")[0] == 0
-        code, out = run(kit_sync.cmd_upgrade, repo)
+        assert run(kit_setup.cmd_init, repo, ["paper"], "light", "user")[0] == 0
+        code, out = run(kit_setup.cmd_upgrade, repo)
         assert code == 0, out
-        assert kit_sync.get_field(appendix(repo), "Mode") == "full"
+        assert kit_files.get_field(appendix(repo), "Mode") == "full"
         assert (repo / "pm/stages").is_dir()
-        code, out = run(kit_sync.cmd_upgrade, repo)
+        code, out = run(kit_setup.cmd_upgrade, repo)
         assert code == 0 and "already full" in out, out
 
 
@@ -445,7 +447,7 @@ def test_sync_up_to_date() -> None:
     with tempfile.TemporaryDirectory() as d:
         repo: Path = setup(Path(d))
         assert (
-            run(kit_sync.cmd_init, repo, ["software", "paper"], "full", "user")[0] == 0
+            run(kit_setup.cmd_init, repo, ["software", "paper"], "full", "user")[0] == 0
         )
         code, out = run(kit_sync.cmd_sync, repo, False, False)
         assert code == 0 and "up to date" in out, out
@@ -454,10 +456,10 @@ def test_sync_up_to_date() -> None:
 def test_sync_updates_kind() -> None:
     with tempfile.TemporaryDirectory() as d:
         repo: Path = setup(Path(d))
-        assert run(kit_sync.cmd_init, repo, ["software"], "full", "user")[0] == 0
+        assert run(kit_setup.cmd_init, repo, ["software"], "full", "user")[0] == 0
         kfile: Path = repo / "pm/kinds/software.md"
         old: str = kfile.read_text()
-        tpl: Path = kit_sync.TEMPLATE_DIR / "kinds/software.md"
+        tpl: Path = kit_files.TEMPLATE_DIR / "kinds/software.md"
         # Version bump + new rule: the old stamp must not count as a drop.
         new_tpl: str = tpl.read_text().replace(": T1 -->", ": T2 -->") + "new rule\n"
         tpl.write_text(new_tpl)
@@ -473,7 +475,7 @@ def test_sync_updates_kind() -> None:
 def test_sync_kind_drop_refused() -> None:
     with tempfile.TemporaryDirectory() as d:
         repo: Path = setup(Path(d))
-        assert run(kit_sync.cmd_init, repo, ["software"], "full", "user")[0] == 0
+        assert run(kit_setup.cmd_init, repo, ["software"], "full", "user")[0] == 0
         kfile: Path = repo / "pm/kinds/software.md"
         edited: str = kfile.read_text() + "my local line\n"
         kfile.write_text(edited)
@@ -486,7 +488,7 @@ def test_sync_kind_drop_refused() -> None:
         assert code == 0, out
         assert (
             kfile.read_text()
-            == (kit_sync.TEMPLATE_DIR / "kinds/software.md").read_text()
+            == (kit_files.TEMPLATE_DIR / "kinds/software.md").read_text()
         )
 
 
@@ -502,9 +504,9 @@ def test_migrate_legacy_moves_nothing() -> None:
         (repo / "WASTE/x").write_text("x\n")
         (repo / "paper/stages/01").mkdir(parents=True)
         (repo / "paper/stages/01/README.md").write_text("stage 01\n")
-        assert kit_sync.is_legacy(legacy)
-        assert run(kit_sync.cmd_add_kind, repo, "software")[0] == 1
-        assert run(kit_sync.cmd_upgrade, repo)[0] == 1
+        assert kit_files.is_legacy(legacy)
+        assert run(kit_setup.cmd_add_kind, repo, "software")[0] == 1
+        assert run(kit_setup.cmd_upgrade, repo)[0] == 1
         before: dict[str, bytes | None] = snapshot(repo)
 
         code, out = run(kit_sync.cmd_sync, repo, False, False)
@@ -521,14 +523,14 @@ def test_migrate_legacy_moves_nothing() -> None:
             if k != "AGENTS.md":
                 assert after.get(k, b"<gone>") == v, k
         text: str = (repo / "AGENTS.md").read_text()
-        assert not kit_sync.is_legacy(text) and "old rule" not in text, text
+        assert not kit_files.is_legacy(text) and "old rule" not in text, text
         app: str = appendix(repo)
         assert "mine" in app, app
-        assert kit_sync.get_field(app, "Legacy stages") == "paper/stages/", app
-        assert kit_sync.get_field(app, "Legacy waste") == "WASTE/", app
-        assert kit_sync.get_field(app, "Mode") == "full", app
-        assert kit_sync.get_field(app, "Git policy") == "user commits", app
-        assert kit_sync.active_kinds(app) == ["paper"], app
+        assert kit_files.get_field(app, "Legacy stages") == "paper/stages/", app
+        assert kit_files.get_field(app, "Legacy waste") == "WASTE/", app
+        assert kit_files.get_field(app, "Mode") == "full", app
+        assert kit_files.get_field(app, "Git policy") == "user commits", app
+        assert kit_files.active_kinds(app) == ["paper"], app
         assert (repo / "pm/kinds/paper.md").is_file()
         assert (repo / "pm/stages").is_dir()
         assert (repo / "pm/ledger.jsonl").is_file()
@@ -609,7 +611,7 @@ def test_pointer_dot_slash_yes_dot_dot_slash_no() -> None:
 def test_claude_md_pointer_only_for_legacy() -> None:
     with tempfile.TemporaryDirectory() as d:
         repo: Path = setup(Path(d))
-        assert run(kit_sync.cmd_init, repo, ["paper"], "full", "user")[0] == 0
+        assert run(kit_setup.cmd_init, repo, ["paper"], "full", "user")[0] == 0
         text: str = (repo / "CLAUDE.md").read_text() + "see paper/README.md\n"
         (repo / "CLAUDE.md").write_text(text)
         code, out = run(kit_sync.cmd_sync, repo, True, True)
@@ -718,7 +720,7 @@ def _stage_table_problems(text: str) -> list[str]:
 
 def test_kind_files() -> None:
     problems: list[str] = []
-    for k in kit_sync.KINDS:
+    for k in kit_files.KINDS:
         path: Path = REAL_TEMPLATE / "kinds" / f"{k}.md"
         if not path.is_file():
             problems.append(f"{k}: missing {path.name}")
@@ -744,12 +746,12 @@ def test_init_real_template() -> None:
     """Round trip on the shipped template (needs Task 5 core AGENTS.md)."""
     with tempfile.TemporaryDirectory() as d:
         repo: Path = Path(d)
-        code, out = run(kit_sync.cmd_init, repo, ["software", "paper"], "full", "user")
+        code, out = run(kit_setup.cmd_init, repo, ["software", "paper"], "full", "user")
         assert code == 0, out
         app: str = appendix(repo)
-        assert kit_sync.get_field(app, "Mode") == "full", app
-        assert kit_sync.get_field(app, "Git policy") == "user commits", app
-        assert kit_sync.active_kinds(app) == ["paper", "software"], app
+        assert kit_files.get_field(app, "Mode") == "full", app
+        assert kit_files.get_field(app, "Git policy") == "user commits", app
+        assert kit_files.active_kinds(app) == ["paper", "software"], app
         assert app.count("<!-- rk:kinds -->") == 1, app
         code, out = run(kit_sync.cmd_sync, repo, False, False)
         assert code == 0 and "up to date" in out, out
@@ -790,12 +792,12 @@ def _fake_lines(git: str, mode: str, pm: str) -> list[str]:
 
 def _parts_repo(root: Path) -> Path:
     repo: Path = setup(root)
-    (kit_sync.TEMPLATE_DIR / "AGENTS.md").write_text(FAKE_PARTS)
+    (kit_files.TEMPLATE_DIR / "AGENTS.md").write_text(FAKE_PARTS)
     return repo
 
 
 def _generic(repo: Path) -> list[str]:
-    return kit_sync.split((repo / "AGENTS.md").read_text(), "repo")[0].splitlines()
+    return kit_files.split((repo / "AGENTS.md").read_text(), "repo")[0].splitlines()
 
 
 def _edit(repo: Path, old: str, new: str) -> None:
@@ -818,10 +820,10 @@ def test_init_writes_only_the_parts_of_the_setup() -> None:
     for git, mode, pm in VARIANTS:
         with tempfile.TemporaryDirectory() as d:
             repo: Path = _parts_repo(Path(d))
-            code, out = runk(kit_sync.cmd_init, repo, ["paper"], mode, git, pm=pm)
+            code, out = runk(kit_setup.cmd_init, repo, ["paper"], mode, git, pm=pm)
             if (git, pm) == ("integrator", "tracked"):
-                assert code == 1 and out == kit_sync._INTEGRATOR_REFUSAL + "\n", out
-                head: str = kit_sync.split(kit_sync.render_core(
+                assert code == 1 and out == kit_setup._INTEGRATOR_REFUSAL + "\n", out
+                head: str = kit_files.split(kit_files.render_core(
                     FAKE_PARTS, {"git": git, "mode": mode, "pm": pm}), "t")[0]
                 assert head.splitlines() == _fake_lines(git, mode, pm), head
                 continue
@@ -843,7 +845,7 @@ def test_switched_setup_is_named_by_the_doctor_and_mended_by_sync() -> None:
                 continue
             with tempfile.TemporaryDirectory() as d:
                 repo: Path = _parts_repo(Path(d))
-                assert runk(kit_sync.cmd_init, repo, ["paper"], old[1], old[0],
+                assert runk(kit_setup.cmd_init, repo, ["paper"], old[1], old[0],
                             pm=old[2])[0] == 0
                 _edit(repo, f"Git policy: {old[0]} commits",
                       f"Git policy: {new[0]} commits")
@@ -866,7 +868,7 @@ def test_switched_setup_is_named_by_the_doctor_and_mended_by_sync() -> None:
 def test_sync_flags_write_the_parts_of_the_new_value() -> None:
     with tempfile.TemporaryDirectory() as d:
         repo: Path = _parts_repo(Path(d))
-        assert run(kit_sync.cmd_init, repo, ["paper"], "full", "user")[0] == 0
+        assert run(kit_setup.cmd_init, repo, ["paper"], "full", "user")[0] == 0
         code, out = run(kit_sync.cmd_sync, repo, True, False, "local", "integrator")
         assert code == 0 and "DROPPED" not in out, out
         assert _generic(repo) == _fake_lines("integrator", "full", "local")
@@ -878,7 +880,7 @@ def test_sync_flags_write_the_parts_of_the_new_value() -> None:
 def test_unknown_value_writes_every_part_of_the_axis() -> None:
     with tempfile.TemporaryDirectory() as d:
         repo: Path = _parts_repo(Path(d))
-        assert run(kit_sync.cmd_init, repo, ["paper"], "full", "user")[0] == 0
+        assert run(kit_setup.cmd_init, repo, ["paper"], "full", "user")[0] == 0
         assert "note:" not in run(kit_sync.cmd_sync, repo, False, False)[1]
         _edit(repo, "Git policy: user commits", "Git policy: we all commit")
         assert _behind(repo) == ["AGENTS.md does not fit git=? (written for user)"]
@@ -902,7 +904,7 @@ def test_unknown_value_writes_every_part_of_the_axis() -> None:
 def test_dropped_lists_own_lines_not_other_parts() -> None:
     with tempfile.TemporaryDirectory() as d:
         repo: Path = _parts_repo(Path(d))
-        assert run(kit_sync.cmd_init, repo, ["paper"], "full", "orchestrator")[0] == 0
+        assert run(kit_setup.cmd_init, repo, ["paper"], "full", "orchestrator")[0] == 0
         _edit(repo, "ledger rule\n", "ledger rule\nmy own rule\n")
         _edit(repo, "Git policy: orchestrator", "Git policy: user")
         code, out = run(kit_sync.cmd_sync, repo, True, False)
@@ -913,8 +915,8 @@ def test_dropped_lists_own_lines_not_other_parts() -> None:
 def test_upgrade_writes_the_full_mode_rules() -> None:
     with tempfile.TemporaryDirectory() as d:
         repo: Path = _parts_repo(Path(d))
-        assert run(kit_sync.cmd_init, repo, ["paper"], "light", "user")[0] == 0
-        code, out = run(kit_sync.cmd_upgrade, repo)
+        assert run(kit_setup.cmd_init, repo, ["paper"], "light", "user")[0] == 0
+        code, out = run(kit_setup.cmd_upgrade, repo)
         assert code == 0 and "sync" not in out, out
         assert _generic(repo) == _fake_lines("user", "full", "tracked")
         assert _behind(repo) == []
@@ -924,12 +926,12 @@ def test_upgrade_leaves_an_edited_or_older_file_to_sync() -> None:
     for old, new in (("rule A\n", "rule A\nmy own rule\n"), ("T1 -->", "T0 -->")):
         with tempfile.TemporaryDirectory() as d:
             repo: Path = _parts_repo(Path(d))
-            assert run(kit_sync.cmd_init, repo, ["paper"], "light", "user")[0] == 0
+            assert run(kit_setup.cmd_init, repo, ["paper"], "light", "user")[0] == 0
             _edit(repo, old, new)
             before: list[str] = _generic(repo)
-            code, out = run(kit_sync.cmd_upgrade, repo)
+            code, out = run(kit_setup.cmd_upgrade, repo)
             assert code == 0 and "run sync" in out, out
-            assert kit_sync.get_field(appendix(repo), "Mode") == "full"
+            assert kit_files.get_field(appendix(repo), "Mode") == "full"
             assert (repo / "pm/stages").is_dir() and _generic(repo) == before
             assert _behind(repo) == ["AGENTS.md does not fit mode=full (written for "
                                      "light)"]
@@ -939,11 +941,11 @@ def test_upgrade_refuses_integrator_with_a_tracked_pm() -> None:
     """As init and sync do: rk writes no file for that setup."""
     with tempfile.TemporaryDirectory() as d:
         repo: Path = _parts_repo(Path(d))
-        assert run(kit_sync.cmd_init, repo, ["paper"], "light", "user")[0] == 0
+        assert run(kit_setup.cmd_init, repo, ["paper"], "light", "user")[0] == 0
         _edit(repo, "Git policy: user commits", "Git policy: integrator commits")
         before: bytes = (repo / "AGENTS.md").read_bytes()
-        code, out = run(kit_sync.cmd_upgrade, repo)
-        assert code == 1 and kit_sync._INTEGRATOR_APPENDIX_REFUSAL in out, out
+        code, out = run(kit_setup.cmd_upgrade, repo)
+        assert code == 1 and kit_setup._INTEGRATOR_APPENDIX_REFUSAL in out, out
         assert f"sync {repo}" in out, out  # the flags the text names are sync's
         assert (repo / "AGENTS.md").read_bytes() == before
         assert not (repo / "pm/stages").exists()
@@ -953,11 +955,11 @@ def test_mode_line_with_a_remark_counts_for_upgrade_and_sync() -> None:
     line: str = "Mode: full (since May)"
     with tempfile.TemporaryDirectory() as d:
         repo: Path = _parts_repo(Path(d))
-        assert run(kit_sync.cmd_init, repo, ["paper"], "light", "user")[0] == 0
+        assert run(kit_setup.cmd_init, repo, ["paper"], "light", "user")[0] == 0
         _edit(repo, "Mode: light", line)
         assert run(kit_sync.cmd_sync, repo, True, False)[0] == 0
         assert (repo / "pm/stages").is_dir()
-        code, out = run(kit_sync.cmd_upgrade, repo)
+        code, out = run(kit_setup.cmd_upgrade, repo)
         assert code == 0 and "already full" in out, out
         assert line in appendix(repo)
 
@@ -969,7 +971,7 @@ def test_init_without_git_says_what_is_lost() -> None:
             root: Path = Path(d)
             (root / "a").mkdir()
             out: str = runk(
-                kit_sync.cmd_init, setup(root / "a"), ["paper"], "light", "user", pm=pm
+                kit_setup.cmd_init, setup(root / "a"), ["paper"], "light", "user", pm=pm
             )[1]
             assert out.count(line) == 1, out
             (root / "b").mkdir()
@@ -977,7 +979,7 @@ def test_init_without_git_says_what_is_lost() -> None:
             sub: Path = repo / "sub"
             sub.mkdir()
             for at in (repo, sub):  # a subfolder of a repo is in it
-                out = runk(kit_sync.cmd_init, at, ["paper"], "light", "user", pm=pm)[1]
+                out = runk(kit_setup.cmd_init, at, ["paper"], "light", "user", pm=pm)[1]
                 assert line not in out, out
 
 
@@ -988,7 +990,7 @@ def test_core_template_variants() -> None:
     sizes: dict[tuple[str, str, str], int] = {}
     for git, mode, pm in VARIANTS:
         v: tuple[str, str, str] = (git, mode, pm)
-        text: str = kit_sync.render_core(raw, {"git": git, "mode": mode, "pm": pm})
+        text: str = kit_files.render_core(raw, {"git": git, "mode": mode, "pm": pm})
         sizes[v] = len(text.encode("utf-8"))
         assert "rk:when" not in text and "\n\n\n" not in text, v
         assert text.splitlines()[1] == (
@@ -1034,7 +1036,7 @@ def _block(repo: Path) -> str:
 
 
 def _init(repo: Path) -> None:
-    code, out = run(kit_sync.cmd_init, repo, ["software"], "light", "user")
+    code, out = run(kit_setup.cmd_init, repo, ["software"], "light", "user")
     assert code == 0, out
 
 
@@ -1042,8 +1044,8 @@ def test_compact_block_created_on_init() -> None:
     with tempfile.TemporaryDirectory() as d:
         repo: Path = setup(Path(d))
         _init(repo)
-        body: str = (kit_sync.TEMPLATE_DIR / "compact-instructions.md").read_text()
-        want: str = f"{kit_sync.CB_START}\n{body}{kit_sync.CB_END}\n"
+        body: str = (kit_files.TEMPLATE_DIR / "compact-instructions.md").read_text()
+        want: str = f"{kit_files.CB_START}\n{body}{kit_files.CB_END}\n"
         assert _block(repo) == want, _block(repo)
 
 
@@ -1054,8 +1056,8 @@ def test_compact_block_idempotent() -> None:
         for _ in range(2):
             code, out = run(kit_sync.cmd_sync, repo, True, False)
             assert code == 0 and "up to date" in out, out
-        assert _block(repo).count(kit_sync.CB_START) == 1, _block(repo)
-        assert _block(repo).count(kit_sync.CB_END) == 1, _block(repo)
+        assert _block(repo).count(kit_files.CB_START) == 1, _block(repo)
+        assert _block(repo).count(kit_files.CB_END) == 1, _block(repo)
 
 
 def test_compact_block_preserves_user_text() -> None:
@@ -1065,8 +1067,8 @@ def test_compact_block_preserves_user_text() -> None:
         above: str = "# My repo\n\nuser rule 1  \n\tuser rule 2\n\n"
         below: str = "\n## Mine\nkeep me\nno trailing newline"
         old: str = (
-            f"{kit_sync.CB_START}\n## Compact Instructions\nOLD "
-            f"TEXT\n{kit_sync.CB_END}\n"
+            f"{kit_files.CB_START}\n## Compact Instructions\nOLD "
+            f"TEXT\n{kit_files.CB_END}\n"
         )
         (repo / "CLAUDE.md").write_text(above + old + below)
         code, out = run(kit_sync.cmd_sync, repo, True, False)
@@ -1074,7 +1076,7 @@ def test_compact_block_preserves_user_text() -> None:
         text: str = _block(repo)
         assert text.startswith(above) and text.endswith(below), text
         assert "OLD TEXT" not in text and "Keep verbatim" in text, text
-        assert text.count(kit_sync.CB_START) == 1, text
+        assert text.count(kit_files.CB_START) == 1, text
 
 
 def test_compact_block_appended_when_missing_markers() -> None:
@@ -1085,9 +1087,10 @@ def test_compact_block_appended_when_missing_markers() -> None:
         code, out = run(kit_sync.cmd_sync, repo, True, False)
         assert code == 0, out
         text: str = _block(repo)
-        assert text.startswith(f"user line\n\n{kit_sync.CB_START}\n"), text
+        assert text.startswith(f"user line\n\n{kit_files.CB_START}\n"), text
         assert (
-            text.endswith(f"{kit_sync.CB_END}\n") and text.count(kit_sync.CB_START) == 1
+            text.endswith(f"{kit_files.CB_END}\n")
+            and text.count(kit_files.CB_START) == 1
         ), text
 
 
@@ -1118,7 +1121,7 @@ def test_init_writes_claude_md_only_under_claude_code() -> None:  # DB-234
                           ("opencode", False)):
         with tempfile.TemporaryDirectory() as d, _harness(harness):
             repo: Path = setup(Path(d))
-            code, out = run(kit_sync.cmd_init, repo, ["software"], "light", "user")
+            code, out = run(kit_setup.cmd_init, repo, ["software"], "light", "user")
             assert code == 0 and (repo / "CLAUDE.md").exists() is want, (harness, out)
             assert ("CLAUDE.md Compact Instructions block" in out) is want, out
 
@@ -1157,8 +1160,8 @@ def test_global_rules() -> None:
         assert code == 0 and "dry run" in out and "team roles" in out, out
         assert snapshot(Path(d)) == before and not f.exists()
         code, out = run(kit_sync.cmd_global_rules, f, True)
-        body: str = (kit_sync.TEMPLATE_DIR / "global-claude.md").read_text()
-        want: str = f"{kit_sync.GB_START}\n{body}{kit_sync.GB_END}\n"
+        body: str = (kit_files.TEMPLATE_DIR / "global-claude.md").read_text()
+        want: str = f"{kit_files.GB_START}\n{body}{kit_files.GB_END}\n"
         assert code == 0 and f.read_text() == want, f.read_text()
         _, out = run(kit_sync.cmd_global_rules, f, True)
         assert out == "up to date\n" and f.read_text() == want, out
@@ -1168,15 +1171,15 @@ def test_global_rules() -> None:
         run(kit_sync.cmd_global_rules, f, True)
         text: str = f.read_text()
         assert text == above + want + below, text
-        assert kit_sync.CB_START not in text
+        assert kit_files.CB_START not in text
 
 
 def test_diff_whitespace_only_change() -> None:
     """DB-96: a change that splitlines hides (final newline, CRLF) is not blank."""
     note: str = "whitespace-only change"
-    assert kit_sync._diff("a\nb\n", "a\nb", "f").count(note) == 1
-    assert kit_sync._diff("a\r\nb\r\n", "a\nb\n", "f").count(note) == 1
-    assert note not in kit_sync._diff(
+    assert kit_files._diff("a\nb\n", "a\nb", "f").count(note) == 1
+    assert kit_files._diff("a\r\nb\r\n", "a\nb\n", "f").count(note) == 1
+    assert note not in kit_files._diff(
         "a\nb\n", "a\nc\n", "f"
     )  # a real diff stays as is
     with tempfile.TemporaryDirectory() as d:  # the global-rules dry run shows it
@@ -1193,13 +1196,13 @@ def test_sync_unstamped_agents_without_appendix() -> None:
     names the file, the heading and the way out; nothing is written."""
     with tempfile.TemporaryDirectory() as d:
         repo: Path = setup(Path(d))
-        assert run(kit_sync.cmd_init, repo, ["software"], "full", "user")[0] == 0
+        assert run(kit_setup.cmd_init, repo, ["software"], "full", "user")[0] == 0
         (repo / "AGENTS.md").write_text("# my old rules\nrule X\n")
         before: dict[str, bytes | None] = snapshot(Path(d))
         for write in (False, True):
             code, out = run(kit_sync.cmd_sync, repo, write, False)
             assert code == 1 and out.startswith("error: "), out
-            assert str(repo / "AGENTS.md") in out and kit_sync.APPENDIX in out, out
+            assert str(repo / "AGENTS.md") in out and kit_files.APPENDIX in out, out
             assert "by hand" in out, out
             assert snapshot(Path(d)) == before
 
@@ -1212,7 +1215,7 @@ def test_ledger_end_to_end() -> None:
         root: Path = Path(d)
         repo: Path = root / "repo"
         repo.mkdir()
-        code, out = run(kit_sync.cmd_init, repo, ["software"], "full", "user")
+        code, out = run(kit_setup.cmd_init, repo, ["software"], "full", "user")
         assert code == 0, out
         fake: Path = root / "fakebin"
         fake.mkdir()
@@ -1405,14 +1408,14 @@ def test_local_r2_no_git_without_pm() -> None:
         repo: Path = setup(root)
         marker, path = _fake_git(root)
         with _path(path):
-            assert run(kit_sync.cmd_init, repo, ["paper"], "light", "user")[0] == 0
+            assert run(kit_setup.cmd_init, repo, ["paper"], "light", "user")[0] == 0
             assert run(kit_sync.cmd_sync, repo, False, False)[0] == 0
             assert run(kit_sync.cmd_sync, repo, True, False)[0] == 0
-            assert run(kit_sync.cmd_add_kind, repo, "software")[0] == 0
-            assert run(kit_sync.cmd_upgrade, repo)[0] == 0
+            assert run(kit_setup.cmd_add_kind, repo, "software")[0] == 0
+            assert run(kit_setup.cmd_upgrade, repo)[0] == 0
             (repo / "pm/config.json").write_text(CONFIG_TRACKED)  # declared
             assert run(kit_sync.cmd_sync, repo, True, False)[0] == 0
-            assert run(kit_sync.cmd_add_kind, repo, "thesis")[0] == 0
+            assert run(kit_setup.cmd_add_kind, repo, "thesis")[0] == 0
         assert not marker.exists(), "rk ran git in a tracked repo"
 
 
@@ -1425,7 +1428,7 @@ def test_local_r2_pm_tracked_runs_no_git() -> None:
         marker, path = _fake_git(root)
         with _path(path):
             code, out = runk(
-                kit_sync.cmd_init, repo, ["paper"], "light", "user", pm="tracked"
+                kit_setup.cmd_init, repo, ["paper"], "light", "user", pm="tracked"
             )
             assert code == 0, out
             for write in (False, True):
@@ -1465,7 +1468,7 @@ def test_local_broken_config_writes_nothing() -> None:
     with tempfile.TemporaryDirectory() as d:
         root: Path = Path(d)
         repo: Path = setup(root)
-        assert run(kit_sync.cmd_init, repo, ["paper"], "light", "user")[0] == 0
+        assert run(kit_setup.cmd_init, repo, ["paper"], "light", "user")[0] == 0
         fresh: Path = root / "fresh"  # init: no AGENTS.md yet
         (fresh / "pm").mkdir(parents=True)
         for text, what in BROKEN:
@@ -1475,8 +1478,8 @@ def test_local_broken_config_writes_nothing() -> None:
             calls: list[tuple[str, Callable[..., int], tuple[object, ...]]] = [
                 ("sync", kit_sync.cmd_sync, (repo, False, False)),
                 ("sync --write", kit_sync.cmd_sync, (repo, True, False)),
-                ("add-kind", kit_sync.cmd_add_kind, (repo, "software")),
-                ("upgrade", kit_sync.cmd_upgrade, (repo,)),
+                ("add-kind", kit_setup.cmd_add_kind, (repo, "software")),
+                ("upgrade", kit_setup.cmd_upgrade, (repo,)),
             ]
             for name, fn, args in calls:
                 code, out = run(fn, *args)
@@ -1484,7 +1487,7 @@ def test_local_broken_config_writes_nothing() -> None:
                 assert _tree(repo) == before, (name, text)
             (fresh / "pm/config.json").write_text(text)
             before = _tree(fresh)
-            code, out = run(kit_sync.cmd_init, fresh, ["paper"], "light", "user")
+            code, out = run(kit_setup.cmd_init, fresh, ["paper"], "light", "user")
             assert code == 1 and want in out, ("init", text, out)
             assert _tree(fresh) == before, ("init", text)
 
@@ -1502,9 +1505,9 @@ def test_local_never_touches_gitignore_files() -> None:
                 ga.write_bytes(b"*.png binary")
             steps: list[tuple[str, Callable[[], tuple[int, str]]]] = [
                 ("init", lambda: runk(
-                    kit_sync.cmd_init, repo, ["paper"], "light", "user", pm="local")),
-                ("add-kind", lambda: run(kit_sync.cmd_add_kind, repo, "software")),
-                ("upgrade", lambda: run(kit_sync.cmd_upgrade, repo)),
+                    kit_setup.cmd_init, repo, ["paper"], "light", "user", pm="local")),
+                ("add-kind", lambda: run(kit_setup.cmd_add_kind, repo, "software")),
+                ("upgrade", lambda: run(kit_setup.cmd_upgrade, repo)),
                 ("sync", lambda: run(kit_sync.cmd_sync, repo, True, False)),
             ]  # fmt: skip
             for name, step in steps:
@@ -1527,12 +1530,14 @@ def test_local_init_in_git_repo() -> None:
     with tempfile.TemporaryDirectory() as d:
         repo: Path = _git_repo(Path(d))
         old: str = _excl_text(repo)
-        code, out = runk(kit_sync.cmd_init, repo, ["paper"], "full", "user", pm="local")
+        code, out = runk(
+            kit_setup.cmd_init, repo, ["paper"], "full", "user", pm="local"
+        )
         assert code == 0, out
         assert _config_but_trail(repo) == CONFIG_LOCAL
         text: str = _excl(repo).read_text()
         assert text.startswith(old) and text.endswith(BLOCK), text
-        assert text.count(START_LOCAL) == 1 and text.count(kit_sync.GI_END) == 1, text
+        assert text.count(START_LOCAL) == 1 and text.count(kit_files.GI_END) == 1, text
         assert not (repo / ".gitignore").exists(), "init wrote .gitignore"
         assert not (repo / ".gitattributes").exists(), "init wrote .gitattributes"
         line: str = _created_line(out)
@@ -1551,7 +1556,9 @@ def test_local_exclude_block_keeps_text_outside() -> None:
         repo: Path = _git_repo(root / "a")  # appended after other text
         above: str = f"# mine\nmy/\n{TRACKED_BLOCK}\nmid/\n"
         _excl(repo).write_text(above)
-        code, out = runk(kit_sync.cmd_init, repo, ["paper"], "full", "user", pm="local")
+        code, out = runk(
+            kit_setup.cmd_init, repo, ["paper"], "full", "user", pm="local"
+        )
         assert code == 0, out
         text: str = _excl(repo).read_text()
         assert text.startswith(above) and text.endswith(BLOCK), text
@@ -1560,7 +1567,8 @@ def test_local_exclude_block_keeps_text_outside() -> None:
         repo = _git_repo(root / "b")  # last line without a newline
         _excl(repo).write_text("mine/")
         assert (
-            runk(kit_sync.cmd_init, repo, ["paper"], "full", "user", pm="local")[0] == 0
+            runk(kit_setup.cmd_init, repo, ["paper"], "full", "user", pm="local")[0]
+            == 0
         )
         text = _excl(repo).read_text()
         assert text.startswith("mine/\n") and text.endswith(BLOCK), text
@@ -1570,7 +1578,8 @@ def test_local_exclude_block_keeps_text_outside() -> None:
         below: str = "\nbelow/\nno-newline-at-end"
         _excl(repo).write_text(above + OLD_BLOCK + below)
         assert (
-            runk(kit_sync.cmd_init, repo, ["paper"], "full", "user", pm="local")[0] == 0
+            runk(kit_setup.cmd_init, repo, ["paper"], "full", "user", pm="local")[0]
+            == 0
         )
         assert _excl(repo).read_text() == above + BLOCK + below, _excl(repo).read_text()
 
@@ -1581,7 +1590,8 @@ def test_local_exclude_block_twice_same_bytes() -> None:
     with tempfile.TemporaryDirectory() as d:
         repo: Path = _git_repo(Path(d))
         assert (
-            runk(kit_sync.cmd_init, repo, ["paper"], "full", "user", pm="local")[0] == 0
+            runk(kit_setup.cmd_init, repo, ["paper"], "full", "user", pm="local")[0]
+            == 0
         )
         done: bytes = _excl(repo).read_bytes()
         code, out = run(kit_sync.cmd_sync, repo, True, False)
@@ -1616,7 +1626,8 @@ def test_local_exclude_block_anchored_top_level() -> None:
     with tempfile.TemporaryDirectory() as d:
         repo: Path = _git_repo(Path(d))
         assert (
-            runk(kit_sync.cmd_init, repo, ["paper"], "full", "user", pm="local")[0] == 0
+            runk(kit_setup.cmd_init, repo, ["paper"], "full", "user", pm="local")[0]
+            == 0
         )
         assert _excl(repo).read_text().endswith(BLOCK), _excl(repo).read_text()
         assert "/pm/\n/AGENTS.md\n/CLAUDE.md\n/**/_dry/\n" in BLOCK
@@ -1630,13 +1641,13 @@ def test_local_exclude_block_anchored_top_level() -> None:
 def test_local_exclude_block_anchored_in_subfolder() -> None:
     with tempfile.TemporaryDirectory() as d:
         root: Path = Path(d)
-        kit_sync.TEMPLATE_DIR = fake_template(root)
+        kit_files.TEMPLATE_DIR = fake_template(root)
         top: Path = root / "top"
         sub: Path = top / "sub"
         sub.mkdir(parents=True)
         _g(top, "init", "-q")
         assert (
-            runk(kit_sync.cmd_init, sub, ["paper"], "full", "user", pm="local")[0] == 0
+            runk(kit_setup.cmd_init, sub, ["paper"], "full", "user", pm="local")[0] == 0
         )
         assert _excl(top).read_text().endswith(block("sub/")), _excl(top).read_text()
         assert _excl(top).read_text().count(START_LOCAL) == 1
@@ -1665,13 +1676,15 @@ def test_local_exclude_block_unanchored_rewritten() -> None:
         repo: Path = _git_repo(root / "a")
         _excl(repo).write_text(above + LEGACY_BLOCK + below)
         assert (
-            runk(kit_sync.cmd_init, repo, ["paper"], "full", "user", pm="local")[0] == 0
+            runk(kit_setup.cmd_init, repo, ["paper"], "full", "user", pm="local")[0]
+            == 0
         )
         assert _excl(repo).read_text() == above + BLOCK + below, _excl(repo).read_text()
         (root / "b").mkdir()
         repo = _git_repo(root / "b")
         assert (
-            runk(kit_sync.cmd_init, repo, ["paper"], "full", "user", pm="local")[0] == 0
+            runk(kit_setup.cmd_init, repo, ["paper"], "full", "user", pm="local")[0]
+            == 0
         )
         _excl(repo).write_text(above + LEGACY_BLOCK + below)
         code, out = run(kit_sync.cmd_sync, repo, True, False)
@@ -1693,7 +1706,7 @@ def test_local_worktree_writes_main_exclude() -> None:
         wt: Path = root / "wt"
         _g(main, "worktree", "add", "-q", "-b", "wtb", str(wt))
         assert (wt / ".git").is_file()
-        code, out = runk(kit_sync.cmd_init, wt, ["paper"], "full", "user", pm="local")
+        code, out = runk(kit_setup.cmd_init, wt, ["paper"], "full", "user", pm="local")
         assert code == 0, out
         text: str = _excl(main).read_text()
         assert text.endswith(BLOCK) and text.count(START_LOCAL) == 1, text
@@ -1713,7 +1726,9 @@ def test_local_init_without_git() -> None:
         root: Path = Path(d)
         (root / "plain").mkdir()
         repo: Path = setup(root / "plain")  # not a git repo
-        code, out = runk(kit_sync.cmd_init, repo, ["paper"], "full", "user", pm="local")
+        code, out = runk(
+            kit_setup.cmd_init, repo, ["paper"], "full", "user", pm="local"
+        )
         assert code == 0 and NO_GIT in out, out
         assert (repo / "pm/config.json").read_text() == CONFIG_LOCAL
         assert not (repo / ".git").exists()
@@ -1723,7 +1738,7 @@ def test_local_init_without_git() -> None:
         old: str = _excl_text(repo)
         with _path(str(root / "nobin")):
             code, out = runk(
-                kit_sync.cmd_init, repo, ["paper"], "full", "user", pm="local"
+                kit_setup.cmd_init, repo, ["paper"], "full", "user", pm="local"
             )
         assert code == 0 and NO_GIT in out, out
         assert (repo / "pm/config.json").read_text() == CONFIG_LOCAL
@@ -1739,7 +1754,7 @@ def test_local_sync_write_without_git() -> None:
         root: Path = Path(d)
         (root / "plain").mkdir()
         repo: Path = setup(root / "plain")
-        assert run(kit_sync.cmd_init, repo, ["paper"], "full", "user")[0] == 0
+        assert run(kit_setup.cmd_init, repo, ["paper"], "full", "user")[0] == 0
         code, out = runk(kit_sync.cmd_sync, repo, True, False, pm="local")
         assert code == 0 and NO_GIT in out and "wrote pm/config.json" in out, out
         assert (repo / "pm/config.json").read_text() == CONFIG_LOCAL
@@ -1747,7 +1762,7 @@ def test_local_sync_write_without_git() -> None:
         (root / "nobin").mkdir()
         (root / "bin").mkdir()
         repo = _git_repo(root / "bin")
-        assert run(kit_sync.cmd_init, repo, ["paper"], "full", "user")[0] == 0
+        assert run(kit_setup.cmd_init, repo, ["paper"], "full", "user")[0] == 0
         old: str = _excl_text(repo)
         with _path(str(root / "nobin")):
             code, out = runk(kit_sync.cmd_sync, repo, True, False, pm="local")
@@ -1761,7 +1776,7 @@ def test_local_sync_write_without_git() -> None:
 def test_local_sync_dry_run() -> None:
     with tempfile.TemporaryDirectory() as d:
         repo: Path = _git_repo(Path(d))
-        assert run(kit_sync.cmd_init, repo, ["paper"], "full", "user")[0] == 0
+        assert run(kit_setup.cmd_init, repo, ["paper"], "full", "user")[0] == 0
         old: str = "# >>> research-kit\nOLD\n# <<< research-kit\n"
         (repo / ".gitignore").write_text(old)
         (repo / ".gitattributes").write_text(old)  # tracked: both headings
@@ -1792,13 +1807,15 @@ def test_local_refuses_tracked_pm() -> None:
         _g(repo, "add", "pm/x.md")
         before: dict[str, bytes | None] = _tree(repo)
         excl: bytes = _excl(repo).read_bytes()
-        code, out = runk(kit_sync.cmd_init, repo, ["paper"], "full", "user", pm="local")
+        code, out = runk(
+            kit_setup.cmd_init, repo, ["paper"], "full", "user", pm="local"
+        )
         assert code == 1 and REFUSAL in out, out
         assert _tree(repo) == before and not (repo / "AGENTS.md").exists()
         assert _excl(repo).read_bytes() == excl
         (root / "b").mkdir()
         repo = _git_repo(root / "b")
-        assert run(kit_sync.cmd_init, repo, ["paper"], "full", "user")[0] == 0
+        assert run(kit_setup.cmd_init, repo, ["paper"], "full", "user")[0] == 0
         _g(repo, "add", "pm/ledger.jsonl")
         before = _tree(repo)
         excl = _excl(repo).read_bytes()
@@ -1815,7 +1832,8 @@ def test_local_switch_to_tracked() -> None:
     with tempfile.TemporaryDirectory() as d:
         repo: Path = _git_repo(Path(d))
         assert (
-            runk(kit_sync.cmd_init, repo, ["paper"], "full", "user", pm="local")[0] == 0
+            runk(kit_setup.cmd_init, repo, ["paper"], "full", "user", pm="local")[0]
+            == 0
         )
         excl: bytes = _excl(repo).read_bytes()
         before: dict[str, bytes | None] = _tree(repo)
@@ -1828,9 +1846,9 @@ def test_local_switch_to_tracked() -> None:
         assert NOTE_EXCLUDE in out and "wrote pm/config.json" in out, out
         assert "wrote .gitignore" in out and "wrote .gitattributes" in out, out
         assert _config_but_trail(repo) == CONFIG_TRACKED
-        assert (repo / ".gitignore").read_text() == kit_sync.gitignore_text(""), out
+        assert (repo / ".gitignore").read_text() == kit_files.gitignore_text(""), out
         line: str = "pm/ledger.jsonl merge=union text eol=lf"
-        want: str = f"{kit_sync.GI_START}\n{line}\n{kit_sync.GI_END}\n"
+        want: str = f"{kit_files.GI_START}\n{line}\n{kit_files.GI_END}\n"
         assert (repo / ".gitattributes").read_text() == want
         assert _excl(repo).read_bytes() == excl, "the exclude file was changed"
         code, out = run(kit_sync.cmd_sync, repo, True, False)  # now a tracked repo
@@ -1840,7 +1858,7 @@ def test_local_switch_to_tracked() -> None:
 def _multi_repo(root: Path, *rels: str) -> tuple[Path, list[Path]]:
     """One git repo `root/top` and the kit folders `rels` in it (top-level folder
     = "" -> the repo root itself); (repo, folders)."""
-    kit_sync.TEMPLATE_DIR = fake_template(root)
+    kit_files.TEMPLATE_DIR = fake_template(root)
     top: Path = root / "top"
     dirs: list[Path] = [top / rel for rel in rels]
     for folder in dirs:
@@ -1850,14 +1868,14 @@ def _multi_repo(root: Path, *rels: str) -> tuple[Path, list[Path]]:
 
 
 def _init_local(folder: Path) -> None:
-    code, out = runk(kit_sync.cmd_init, folder, ["paper"], "full", "user", pm="local")
+    code, out = runk(kit_setup.cmd_init, folder, ["paper"], "full", "user", pm="local")
     assert code == 0, out
 
 
 def _block_text(text: str, start: str) -> str:
     """The block that starts with the exact line `start` ('' when none)."""
     m: re.Match[str] | None = re.search(
-        rf"^{re.escape(start)}$.*?^{re.escape(kit_sync.GI_END)}$\n?", text, re.M | re.S
+        rf"^{re.escape(start)}$.*?^{re.escape(kit_files.GI_END)}$\n?", text, re.M | re.S
     )
     return m.group(0) if m else ""
 
@@ -1872,7 +1890,7 @@ def test_local_two_kit_folders_two_blocks() -> None:
         assert block("inner/") in text and block("sub/two/") in text, text
         assert f"{START_LOCAL} inner/\n" in text, text
         assert f"{START_LOCAL} sub/two/\n" in text, text
-        assert text.count(kit_sync.GI_END) == 2 and text.count(START_LOCAL) == 2, text
+        assert text.count(kit_files.GI_END) == 2 and text.count(START_LOCAL) == 2, text
         listed: list[str] = _g(top, "status", "--porcelain").splitlines()
         for under in ("inner/pm", "inner/AGENTS.md", "sub/two/pm"):
             assert not [ln for ln in listed if under in ln], (under, listed)
@@ -1892,7 +1910,7 @@ def test_local_root_kit_and_sub_kit_two_blocks() -> None:
             assert START_LOCAL in text.splitlines(), (first_root, text)  # root
             assert f"{START_LOCAL} sub/" in text.splitlines(), (first_root, text)
             assert block() in text and block("sub/") in text, (first_root, text)
-            assert text.count(kit_sync.GI_END) == 2, (first_root, text)
+            assert text.count(kit_files.GI_END) == 2, (first_root, text)
             assert _g(top, "status", "--porcelain") == "", first_root
 
 
@@ -1910,16 +1928,16 @@ def test_local_rerun_leaves_other_block() -> None:
         s_two: str = f"{START_LOCAL} sub/two/"
         text: str = done.decode()
         stale: str = text.replace(
-            _block_text(text, s_inner), f"{s_inner}\nOLD\n{kit_sync.GI_END}\n"
-        ).replace(_block_text(text, s_two), f"{s_two}\nOLD\n{kit_sync.GI_END}\n")
+            _block_text(text, s_inner), f"{s_inner}\nOLD\n{kit_files.GI_END}\n"
+        ).replace(_block_text(text, s_two), f"{s_two}\nOLD\n{kit_files.GI_END}\n")
         _excl(top).write_text(stale)
         code, out = runk(kit_sync.cmd_sync, inner, True, False, pm="local")
         assert code == 0 and "wrote .git/info/exclude" in out, out
         now: str = _excl(top).read_text()
         assert _block_text(now, s_inner) == block("inner/"), now  # refreshed
-        assert _block_text(now, s_two) == f"{s_two}\nOLD\n{kit_sync.GI_END}\n", now
+        assert _block_text(now, s_two) == f"{s_two}\nOLD\n{kit_files.GI_END}\n", now
         assert now.count(s_inner) == 1 and now.count(s_two) == 1, now
-        assert now.count(kit_sync.GI_END) == 2, now
+        assert now.count(kit_files.GI_END) == 2, now
 
 
 # D-78: switch back to tracked in one folder (today: config tracked, the 0.2.5
@@ -1943,7 +1961,7 @@ def test_local_switch_back_leaves_other_block() -> None:
 def test_local_config_rewrite_keeps_other_keys() -> None:
     with tempfile.TemporaryDirectory() as d:
         repo: Path = setup(Path(d))
-        assert run(kit_sync.cmd_init, repo, ["paper"], "full", "user")[0] == 0
+        assert run(kit_setup.cmd_init, repo, ["paper"], "full", "user")[0] == 0
         cfg: Path = repo / "pm/config.json"
         for text in (
             '{"x": 1, "pm": "tracked"}', '{"x": 1}', '{"pm": "tracked", "y": [1, 2]}'
@@ -1967,7 +1985,8 @@ def test_local_sync_notes_existing_blocks() -> None:
     with tempfile.TemporaryDirectory() as d:
         repo: Path = _git_repo(Path(d))
         assert (
-            runk(kit_sync.cmd_init, repo, ["paper"], "full", "user", pm="local")[0] == 0
+            runk(kit_setup.cmd_init, repo, ["paper"], "full", "user", pm="local")[0]
+            == 0
         )
         gi: Path = repo / ".gitignore"
         ga: Path = repo / ".gitattributes"
@@ -1975,9 +1994,9 @@ def test_local_sync_notes_existing_blocks() -> None:
         ga.write_text("*.png binary\n")
         code, out = run(kit_sync.cmd_sync, repo, False, False)
         assert code == 0 and "holds a research-kit block" not in out, out
-        gi.write_text(kit_sync.gitignore_text("mine/\n"))
+        gi.write_text(kit_files.gitignore_text("mine/\n"))
         ga.write_text(
-            f"{kit_sync.GI_START}\npm/ledger.jsonl merge=union\n{kit_sync.GI_END}\n"
+            f"{kit_files.GI_START}\npm/ledger.jsonl merge=union\n{kit_files.GI_END}\n"
         )
         _g(repo, "add", ".gitignore", ".gitattributes")  # R25 (T-82): git tracks both
         before: dict[str, bytes | None] = _tree(repo)
@@ -1999,11 +2018,11 @@ def test_local_sync_notes_existing_blocks() -> None:
 def test_local_pm_value_checked_and_utf8_kept() -> None:
     with tempfile.TemporaryDirectory() as d:
         repo: Path = setup(Path(d))
-        assert run(kit_sync.cmd_init, repo, ["paper"], "light", "user")[0] == 0
+        assert run(kit_setup.cmd_init, repo, ["paper"], "light", "user")[0] == 0
         before: dict[str, bytes | None] = _tree(repo)
         assert runk(kit_sync.cmd_sync, repo, True, False, pm="bogus")[0] == 1
         assert (
-            runk(kit_sync.cmd_init, repo, ["paper"], "light", "user", pm="bogus")[0]
+            runk(kit_setup.cmd_init, repo, ["paper"], "light", "user", pm="bogus")[0]
             == 1
         )
         assert _tree(repo) == before
@@ -2018,12 +2037,12 @@ def test_local_add_kind_upgrade_refresh_exclude() -> None:
     with tempfile.TemporaryDirectory() as d:
         repo: Path = _git_repo(Path(d))
         assert (
-            runk(kit_sync.cmd_init, repo, ["paper"], "light", "user", pm="local")[0]
+            runk(kit_setup.cmd_init, repo, ["paper"], "light", "user", pm="local")[0]
             == 0
         )
         for fn, args in (
-            (kit_sync.cmd_add_kind, "software"),
-            (kit_sync.cmd_upgrade, None),
+            (kit_setup.cmd_add_kind, "software"),
+            (kit_setup.cmd_upgrade, None),
         ):
             _excl(repo).write_text(OLD_BLOCK)
             code, out = run(fn, repo, *([args] if args else []))
@@ -2137,7 +2156,7 @@ def test_rules_for_decisions_events_proof_and_task_line() -> None:
     raw: str = (REAL_TEMPLATE / "AGENTS.md").read_text(encoding="utf-8")
     for git, mode, pm in VARIANTS:
         v: tuple[str, str, str] = (git, mode, pm)
-        text: str = kit_sync.render_core(raw, {"git": git, "mode": mode, "pm": pm})
+        text: str = kit_files.render_core(raw, {"git": git, "mode": mode, "pm": pm})
         rules: str = text.split("\n### 5.3 ", 1)[1].split("\n### 5.4", 1)[0]
         for s in ('"why is it like this?"', "--then", "--because", "`rk add event ",
                   "later:<", "nothing:<", "becomes a task"):
@@ -2188,7 +2207,7 @@ def test_template_design_step() -> None:
     )
     missing: list[str] = [s for s in need if s not in text]
     assert not missing, f"design step lacks: {missing}"
-    assert kit_sync.stamp(text) != "2026-11-16d", "template stamp not bumped"
+    assert kit_files.stamp(text) != "2026-11-16d", "template stamp not bumped"
 
 
 # T-88 (design-step follow-up R1, R2, R5, R6, R7): one key string each; the
@@ -2302,7 +2321,8 @@ def test_sync_in_worktree_without_pm_is_local() -> None:
         root: Path = Path(d)
         main: Path = _git_repo(root)
         assert (
-            runk(kit_sync.cmd_init, main, ["paper"], "full", "user", pm="local")[0] == 0
+            runk(kit_setup.cmd_init, main, ["paper"], "full", "user", pm="local")[0]
+            == 0
         )
         wt: Path = root / "wt"  # the ledger's linked worktree: a .git file, no pm/
         (main / ".git" / "worktrees" / "wt").mkdir(parents=True)
@@ -2331,22 +2351,22 @@ def test_init_pm_flag_wins_over_config() -> None:
         root: Path = Path(d)
         repo: Path = fresh("flag-tracked", root)
         code, out = runk(
-            kit_sync.cmd_init, repo, ["paper"], "light", "user", pm="tracked"
+            kit_setup.cmd_init, repo, ["paper"], "light", "user", pm="tracked"
         )
         assert code == 0, out
         got: str = (repo / "pm/config.json").read_text()
         assert got == CONFIG_TRACKED, (got, out)
-        assert (repo / ".gitignore").read_text() == kit_sync.gitignore_text(""), out
+        assert (repo / ".gitignore").read_text() == kit_files.gitignore_text(""), out
         assert (repo / ".gitattributes").exists(), out
         repo = fresh("flag-local", root)
         code, out = runk(
-            kit_sync.cmd_init, repo, ["paper"], "light", "user", pm="local"
+            kit_setup.cmd_init, repo, ["paper"], "light", "user", pm="local"
         )
         assert code == 0, out
         assert (repo / "pm/config.json").read_text() == CONFIG_LOCAL
         assert not (repo / ".gitignore").exists()
         repo = fresh("no-flag", root)
-        code, out = run(kit_sync.cmd_init, repo, ["paper"], "light", "user")
+        code, out = run(kit_setup.cmd_init, repo, ["paper"], "light", "user")
         assert code == 0, out
         assert (repo / "pm/config.json").read_text() == CONFIG_LOCAL  # file decides
         for name in (".gitignore", ".gitattributes"):
@@ -2397,9 +2417,9 @@ def test_local_utf8_under_c_locale() -> None:
     with tempfile.TemporaryDirectory() as d:
         repo: Path = Path(d) / "repo"  # the real template: the subprocess uses it
         repo.mkdir()
-        kit_sync.TEMPLATE_DIR = REAL_TEMPLATE
+        kit_files.TEMPLATE_DIR = REAL_TEMPLATE
         _g(repo, "init", "-q")
-        assert run(kit_sync.cmd_init, repo, ["paper"], "full", "user")[0] == 0
+        assert run(kit_setup.cmd_init, repo, ["paper"], "full", "user")[0] == 0
         cfg: Path = repo / "pm/config.json"
         cfg.write_bytes('{"pm": "tracked", "note": "café"}\n'.encode("utf-8"))
         with _excl(repo).open("ab") as fh:
@@ -2456,13 +2476,14 @@ def test_local_sync_note_only_for_tracked_files() -> None:
     with tempfile.TemporaryDirectory() as d:
         repo: Path = _git_repo(Path(d))
         assert (
-            runk(kit_sync.cmd_init, repo, ["paper"], "full", "user", pm="local")[0] == 0
+            runk(kit_setup.cmd_init, repo, ["paper"], "full", "user", pm="local")[0]
+            == 0
         )
         gi: Path = repo / ".gitignore"
         ga: Path = repo / ".gitattributes"
-        gi.write_text(kit_sync.gitignore_text("mine/\n"))
+        gi.write_text(kit_files.gitignore_text("mine/\n"))
         ga.write_text(
-            f"{kit_sync.GI_START}\npm/ledger.jsonl merge=union\n{kit_sync.GI_END}\n"
+            f"{kit_files.GI_START}\npm/ledger.jsonl merge=union\n{kit_files.GI_END}\n"
         )
         for write in (False, True):  # untracked: the user's own, no note
             code, out = run(kit_sync.cmd_sync, repo, write, False)
@@ -2481,7 +2502,8 @@ def test_text_io_names_utf8() -> None:
     """Every text read names encoding=, every text write goes through the UTF-8
     LF helper: the Windows default is the code page (cp1252) and \\r\\n. A source
     check, because here (UTF-8 mode, \\n) a missing encoding= cannot fail."""
-    for name in ("rk.py", "kit/sync.py", *_parts("ledger")):
+    for name in ("rk.py", *(f"kit/{n}.py" for n in ("files", "setup", "sync", "tiers")),
+                *_parts("ledger")):
         tree: ast.Module = ast.parse((RK_PY.parent / name).read_text("utf-8"))
         for node in ast.walk(tree):
             if not (isinstance(node, ast.Call)
@@ -2514,9 +2536,9 @@ def test_windows_text_io_and_stdio() -> None:
     led: ModuleType = rk.ledger.constants
     with tempfile.TemporaryDirectory() as d:
         f: Path = Path(d) / "x.md"
-        kit_sync._write(f, "a\nü →\n")
+        kit_files._write(f, "a\nü →\n")
         assert f.read_bytes() == "a\nü →\n".encode("utf-8"), f.read_bytes()
-        assert kit_sync._read(f) == "a\nü →\n"
+        assert kit_files._read(f) == "a\nü →\n"
     saved: tuple[TextIO, TextIO, TextIO] = (sys.stdin, sys.stdout, sys.stderr)
     old: bool = led.WINDOWS
     try:
@@ -3085,8 +3107,11 @@ def test_ledger_and_rkindex_load_through_rk() -> None:  # DB-213
     ui: ModuleType = importlib.import_module(
         "research_kit.scripts.ledger.viewer.server"
     )
+    viewer_answers: ModuleType = importlib.import_module(
+        "research_kit.scripts.ledger.viewer.answers"
+    )
     assert notes.ledger is rk.ledger and ui.viewer.notes is notes
-    assert ui.ledger is rk.ledger
+    assert viewer_answers.ledger is rk.ledger
     recall: ModuleType = importlib.import_module(
         "research_kit.scripts.ledger.search.lookup"
     )
@@ -3143,8 +3168,8 @@ def test_a_file_started_as_a_file_finds_its_own_package() -> None:
             ("scripts/hook/main.py", "constants hook hook.guard"),
             ("../../scripts/plainshell.py", ""), ("tools/preflight.py", ""),
             ("scripts/ledger/viewer/server.py",
-             "constants ledger ledger.core ledger.git ledger.search ledger.show "
-             "ledger.story ledger.viewer"),
+             "constants ledger ledger.core ledger.search ledger.show "
+             "ledger.story ledger.viewer ledger.viewer.answers"),
         ):
             p: subprocess.CompletedProcess[str] = subprocess.run(
                 [sys.executable, "-c", START_PROBE, str(stand.PKG / rel)],
@@ -3156,12 +3181,12 @@ def test_a_file_started_as_a_file_finds_its_own_package() -> None:
 
 
 class _BrokenTrail:
-    """An entry of sys.meta_path: git/commits.py is there and does not load."""
+    """An entry of sys.meta_path: git/commit_hook.py is there and does not load."""
 
     @staticmethod
     def find_spec(name: str, path: object = None, target: object = None) -> None:
-        if name == "research_kit.scripts.ledger.git.commits":
-            raise SyntaxError("ledger/git/commits.py")
+        if name == "research_kit.scripts.ledger.git.commit_hook":
+            raise SyntaxError("ledger/git/commit_hook.py")
 
 
 def test_only_what_starts_as_a_file_looks_like_a_program() -> None:
@@ -3177,14 +3202,14 @@ def test_only_what_starts_as_a_file_looks_like_a_program() -> None:
 
 def test_hook_takes_the_task_line_from_trail() -> None:  # T-502
     """The hooks keep no copy of trail.TASK_LINE and none of the load-by-path code. The
-    hint is only a hint: without git/commits.py, or with a broken one, a commit
-    passes."""
+    hint is only a hint: without git/commit_hook.py, or with a broken one, a
+    commit passes."""
     src: str = "".join(
         (RK_PY.parent / p).read_text(encoding="utf-8") for p in _parts("hook")
     )
     assert "Task: *" not in src and "spec_from_file_location" not in src
     trail: ModuleType = importlib.import_module(
-        "research_kit.scripts.ledger.git.commits"
+        "research_kit.scripts.ledger.git.commit_hook"
     )
     h: ModuleType = _hook_module()
     with tempfile.TemporaryDirectory() as d:
@@ -3192,14 +3217,14 @@ def test_hook_takes_the_task_line_from_trail() -> None:  # T-502
         (Path(d) / "pm").mkdir()
         (Path(d) / "pm/ledger.jsonl").write_text("")
         for load, want in (
-            ("there", ("hint", h.hook.guard.delete.COMMIT_HINT)), ("missing", ("", "")),
+            ("there", ("hint", h.hook.guard.commit.COMMIT_HINT)), ("missing", ("", "")),
             ("broken", ("", "")),
         ):
             with stand.swapped(**{
-                "ledger.git.commits": None if load == "missing" else trail
+                "ledger.git.commit_hook": None if load == "missing" else trail
             }):
                 if load == "broken":
-                    stand.forget("ledger.git.commits")
+                    stand.forget("ledger.git.commit_hook")
                     sys.meta_path.insert(0, _BrokenTrail)
                 try:
                     got: tuple[str, str] = h.hook.guard.delete.verdict(
@@ -3404,7 +3429,7 @@ def test_files_that_are_not_utf8_or_have_crlf_keep_their_bytes() -> None:
             for f in files:
                 f.parent.mkdir(exist_ok=True)
                 f.write_bytes(ODD)
-            code, out = run(kit_sync.cmd_init, repo, ["paper"], "full", "user", pm)
+            code, out = run(kit_setup.cmd_init, repo, ["paper"], "full", "user", pm)
             assert code == 0, out
             made: dict[Path, bytes] = {f: f.read_bytes() for f in files}
             for f, raw in made.items():
@@ -3418,7 +3443,7 @@ def test_files_that_are_not_utf8_or_have_crlf_keep_their_bytes() -> None:
             assert code == 0 and out.encode("utf-8"), out
             for f, raw in made.items():
                 assert f.read_bytes() == raw + ODD, (f, f.read_bytes())
-            assert run(kit_sync.cmd_add_kind, repo, "software")[0] == 0
+            assert run(kit_setup.cmd_add_kind, repo, "software")[0] == 0
             for f, raw in made.items():
                 assert f.read_bytes() == raw + ODD, f
 
@@ -3426,7 +3451,7 @@ def test_files_that_are_not_utf8_or_have_crlf_keep_their_bytes() -> None:
 def test_sync_keeps_the_crlf_of_agents_md() -> None:
     with tempfile.TemporaryDirectory() as d:
         repo: Path = setup(Path(d))
-        assert run(kit_sync.cmd_init, repo, ["paper"], "full", "user")[0] == 0
+        assert run(kit_setup.cmd_init, repo, ["paper"], "full", "user")[0] == 0
         agents: Path = repo / "AGENTS.md"
         old: bytes = (agents.read_bytes() + b"my rule\n").replace(b"\n", b"\r\n")
         agents.write_bytes(old.replace(b"research-kit: T1", b"research-kit: T0"))
@@ -3443,18 +3468,18 @@ def test_unreadable_file_stops_before_the_first_write() -> None:
             repo: Path = setup(Path(d))
             (repo / name).mkdir()
             before: dict[str, bytes | None] = snapshot(repo)
-            code, out = run(kit_sync.cmd_init, repo, ["paper"], "light", "user")
+            code, out = run(kit_setup.cmd_init, repo, ["paper"], "light", "user")
             assert code == 1 and snapshot(repo) == before, out
             assert out.count("\n") == 1 and name in out, out
             assert "nothing was written" in out, out
             (repo / name).rmdir()
-            assert run(kit_sync.cmd_init, repo, ["paper"], "light", "user")[0] == 0
+            assert run(kit_setup.cmd_init, repo, ["paper"], "light", "user")[0] == 0
             (repo / name).unlink()
             (repo / name).mkdir()
             before = snapshot(repo)
             for call in (
-                (kit_sync.cmd_add_kind, repo, "software"),
-                (kit_sync.cmd_upgrade, repo),
+                (kit_setup.cmd_add_kind, repo, "software"),
+                (kit_setup.cmd_upgrade, repo),
                 (kit_sync.cmd_sync, repo, True, False),
             ):
                 code, out = run(*call)
@@ -3610,7 +3635,7 @@ def test_a_hung_session_start_leaves_the_handoff_lines() -> None:  # T-716
         call: rk.hook.base.Call = rk.hook.base.Call()
         with mock.patch.object(rk.hook.base, "_rk_bin", lambda: "rk"), \
                 mock.patch.object(subprocess, "run", side_effect=late):
-            got: str = rk.hook.session._rk_start(call, "start", ".", "s", False, 900)
+            got: str = rk.hook.compact._rk_start(call, "start", ".", "s", False, 900)
         assert got == kept and call.hung, (written, got)
 
 
@@ -3768,7 +3793,7 @@ def test_hook_crash_says_whether_the_call_may_run() -> None:
         # a fault in another file of the hooks: the note names that file
         rc, out, _ = _hook_run([*start, "start"], {"session_id": "s1"}, top)
         assert rc == 70 and re.match(
-            r"KeyError in handoff, hook/session\.py line \d+", out
+            r"KeyError in handoff, hook/compact\.py line \d+", out
         ), (rc, out)
 
 
@@ -3974,18 +3999,18 @@ def test_guard_knows_an_absolute_path_on_windows() -> None:
             with mock.patch.object(
                 os.path, "isabs", newer if to[0] == "/" else lambda p: p[:1] == "/"
             ):
-                assert h.hook.guard.delete._cd_to(["cd", to], "") == os.path.normpath(
+                assert h.hook.guard.effects._cd_to(["cd", to], "") == os.path.normpath(
                     to
                 ), to
                 assert h.hook.guard.shell._git_split(["-C", to, "status"])[2] == to, to
         assert (
-            h.hook.guard.delete._cd_to(["cd", "a/b"], "")
+            h.hook.guard.effects._cd_to(["cd", "a/b"], "")
             == ""
-            == h.hook.guard.delete._cd_to(["cd", "C:a"], "")
+            == h.hook.guard.effects._cd_to(["cd", "C:a"], "")
         )
         h.hook.constants.WINDOWS = os.name == "nt"
         if not h.hook.constants.WINDOWS:  # a folder may be named C: there
-            assert h.hook.guard.delete._cd_to(["cd", "C:/a/b"], "") == ""
+            assert h.hook.guard.effects._cd_to(["cd", "C:/a/b"], "") == ""
 
 
 def test_guard_follows_a_cd_in_git_bash_on_windows() -> None:  # T-652
@@ -4067,7 +4092,7 @@ def test_guard_reads_a_git_bash_drive() -> None:  # T-652
     h.hook.constants.WINDOWS = True
     with mock.patch.object(os, "path", ntpath):
         cd: list[str] = [
-            h.hook.guard.delete._cd_to(["cd", to], at) for to, at, _ in rows
+            h.hook.guard.effects._cd_to(["cd", to], at) for to, at, _ in rows
         ]
         git: list[str] = [
             ntpath.normpath(h.hook.guard.shell._git_split(["-C", to, "status"], at)[2])
@@ -4333,6 +4358,7 @@ def test_handoff_search_ends_in_time() -> None:  # T-650
 
     h: ModuleType = _hook_module()
     s: ModuleType = h.hook.session
+    hook_compact: ModuleType = h.hook.compact
     pat: re.Pattern[str] = re.compile(r"handoff-(\w+)\.md")
     clock: list[float] = [0.0]
     seen: list[str] = []
@@ -4349,7 +4375,7 @@ def test_handoff_search_ends_in_time() -> None:  # T-650
         with mock.patch.object(s.os, "walk", walk), mock.patch.object(
             s.time, "monotonic", lambda: clock[0]
         ):
-            found: list[tuple[str, str, float]] = s._files(d, pat)
+            found: list[tuple[str, str, float]] = hook_compact._files(d, pat)
     assert [t for _, t, _ in found] == ["a"], found
     assert len(seen) < 50, f"{len(seen)} folders, 0.1 s each"
 
@@ -4374,7 +4400,7 @@ def main() -> int:
             if not isinstance(e, AssertionError):
                 traceback.print_exc(limit=3, file=sys.stdout)
         finally:
-            kit_sync.TEMPLATE_DIR = REAL_TEMPLATE
+            kit_files.TEMPLATE_DIR = REAL_TEMPLATE
     if failed:
         print(f"{len(failed)} of {len(tests)} failed: {', '.join(failed)}")
         return 1

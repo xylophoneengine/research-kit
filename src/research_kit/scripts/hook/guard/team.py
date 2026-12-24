@@ -778,10 +778,10 @@ def _team_why(cmd: str, repo: str, cwd: str) -> str:
     or temp-folder script (D-292) alone or piped into read-only filters (D-546);
     else the part of the line where it left the rule, for _team_text."""
     try:
-        lx: guard.shell._Lexer = guard.shell._Lexer(cmd, False, [0])
+        lx: guard.lexer._Lexer = guard.lexer._Lexer(cmd, False, [0])
         top, subs = lx.run()
         toks: list[tuple[bool, str]] = guard.shell._words(_mask(top))
-    except guard.shell._Unreadable:
+    except guard.lexer._Unreadable:
         return "a part the guard cannot read"
     if subs:
         return _team_mark(cmd, ("$(", "`", "<(", ">("))

@@ -631,7 +631,7 @@ def _cmd_search(a: argparse.Namespace) -> int:
     if len(cap) < len(hits):
         print(_more(len(hits) - len(cap)))
     # a search of this session: its next question may be asked (D-640)
-    search.lookup.note_search(repo, core.model.session_id())
+    search.hook_texts.note_search(repo, core.model.session_id())
     return 0
 
 

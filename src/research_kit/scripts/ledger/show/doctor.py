@@ -620,7 +620,7 @@ def _old_rules(look: Look) -> Iterator[Line]:
 
 def _no_hook(look: Look) -> Iterator[Line]:
     """What is wrong with the commit hook of this clone."""
-    for line in git.commits.doctor_lines(look.repo):
+    for line in git.commit_hook.doctor_lines(look.repo):
         yield G_HOOK, line
 
 

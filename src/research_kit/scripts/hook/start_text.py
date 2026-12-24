@@ -37,7 +37,7 @@ EVENT_ROW_RE: re.Pattern[str] = re.compile(  # rk recent
 )
 RECENT_N: int = 15  # rows of rk recent after a compact
 # rk recent is asked for RECENT_SPARE more: the rows _once drops (at most the running
-# part's lines, search.lookup.LIST_MAX = 8) are filled from older events (DB-157)
+# part's lines, search.focus.LIST_MAX = 8) are filled from older events (DB-157)
 RECENT_SPARE: int = 15
 RECENT_ROW_RE: re.Pattern[str] = re.compile(  # any rk recent row
     r"\d{4}-\d\d-\d\dT\d\d:\d\d \S+ \S+ [A-Z]+-\d+ "
@@ -81,11 +81,11 @@ def _wait() -> float:
 
 
 class Lookup(threading.Thread):
-    """One call of ledger/search/lookup.py in a thread of its own, so that rk can go on
+    """One call of search/hook_texts.py in a thread of its own, so that rk can go on
     without it. `text` stays None when nothing came back (failure, too slow)."""
 
     def __init__(self, func: str, given: tuple[object, ...]) -> None:
-        """Will call lookup.<func>(*given)."""
+        """Will call hook_texts.<func>(*given)."""
         super().__init__(daemon=True)
         self.func: str = func
         self.given: tuple[object, ...] = given
@@ -99,24 +99,24 @@ class Lookup(threading.Thread):
             # here: loading it may fail or hang
             from research_kit.scripts.ledger import search
 
-            search.lookup.DEFER = True
-            getattr(search.lookup, "PENDING", []).clear()  # a stub recall has none
-            self.confirm = getattr(search.lookup, "confirm", None)
-            self.text = getattr(search.lookup, self.func)(*self.given)
+            search.hook_texts.DEFER = True
+            getattr(search.hook_texts, "PENDING", []).clear()  # a stub recall has none
+            self.confirm = getattr(search.hook_texts, "confirm", None)
+            self.text = getattr(search.hook_texts, self.func)(*self.given)
         except BaseException:  # noqa: BLE001 - recall never fails rk (R12)
             pass
 
 
 def _recall(func: str, budget: int, *args: object) -> tuple[str, Confirm | None]:
     """(recall.<func>(*args, budget) fit to `budget`, the confirm that marks it
-    shown); ('', None) when lookup.py is missing, raises, exits, returns no str or
+    shown); ('', None) when hook_texts.py is missing, raises, exits, returns no str or
     takes over the wait (R12: rk never fails or changes the hook's output because
     of recall). Its stdout and stderr are held while it runs. Recall marks what it
     showed only when told (DB-131): the caller runs the confirm once the text is
     written out; it is None when the text was cut (not all of it is shown)."""
     if (
         budget <= 1
-        or not (Path(__file__).parents[1] / "ledger/search/lookup.py").is_file()
+        or not (Path(__file__).parents[1] / "ledger/search/hook_texts.py").is_file()
     ):
         return "", None
     # the printed newline counts: recall may fill up to budget - 1 characters
@@ -427,7 +427,7 @@ def _handoffs(a: argparse.Namespace, run: Run) -> str:
     try:
         rc, stages = run(["token", "--stages", *(["--repo", a.repo] * bool(a.repo))],
                          False)
-        lines: list[str] = hook.session._stage_handoffs(
+        lines: list[str] = hook.compact._stage_handoffs(
             stages if rc == 0 else "", root, _sid()
         )
     except Exception:  # noqa: BLE001 - no line rather than no start block

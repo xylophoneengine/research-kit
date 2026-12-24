@@ -1,7 +1,12 @@
 """Looking an entry up.
+  find: rk find, rk inforce
+  focus: rk brief, rk focus, the anchor after a compaction
+  hook_texts: what the hooks ask for: the session block, pointers, the stopped question
   index: the derived index in pm/.index
-  lookup: rk find, pin, pointers: the lookup
+  lookup: the lookup commands, and what their files share: a result line, claims
+  query: what is asked of the index: ranked search, a file, a session
   semantic: rk semantic: the setup of search by meaning
+  upkeep: rk index
   vectors: search by meaning
 """
 
@@ -13,9 +18,14 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:  # for the type checker and the editor; Python itself skips it
     from research_kit.scripts.ledger.search import (
+        find,
+        focus,
+        hook_texts,
         index,
         lookup,
+        query,
         semantic,
+        upkeep,
         vectors,
     )
 

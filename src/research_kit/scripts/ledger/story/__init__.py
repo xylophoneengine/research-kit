@@ -1,5 +1,10 @@
 """The project's story and the way of one entry.
+  data: the story as data: stages, releases, where it is now
+  overview: the status page: the user's visits, the strip, the chapters
+  page: the story as a page to save
   story: rk story
+  text: the story and a thread as text
+  thread: from the decisions of a stage to the proof
   trace: rk trace
 """
 
@@ -11,7 +16,12 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:  # for the type checker and the editor; Python itself skips it
     from research_kit.scripts.ledger.story import (
+        data,
+        overview,
+        page,
         story,
+        text,
+        thread,
         trace,
     )
 

@@ -69,7 +69,7 @@ base: ModuleType = importlib.import_module("research_kit.scripts.hook.base")
 hook_files: ModuleType = importlib.import_module(
     "research_kit.scripts.hook.guard.calls"
 )
-hook_session: ModuleType = importlib.import_module("research_kit.scripts.hook.session")
+hook_compact: ModuleType = importlib.import_module("research_kit.scripts.hook.compact")
 hook_shell: ModuleType = importlib.import_module(
     "research_kit.scripts.hook.guard.shell"
 )
@@ -588,7 +588,7 @@ def test_opencode_texts_name_no_other_tool() -> None:  # DB-251, _slow_rk; in-pr
                       ("claude-code", "a Bash call keeps no shell state")):
         buf: io.StringIO = io.StringIO()
         with env(RK_HARNESS=h), contextlib.redirect_stdout(buf):
-            hook_session._rk_lines(str(cx.TMP / "nowhere" / "rk"))  # rk off PATH
+            hook_compact._rk_lines(str(cx.TMP / "nowhere" / "rk"))  # rk off PATH
         assert banner in buf.getvalue(), (h, buf.getvalue())
 
 

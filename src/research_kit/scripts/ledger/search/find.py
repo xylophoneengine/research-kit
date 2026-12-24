@@ -1,0 +1,390 @@
+"""rk find and rk inforce: ranked search by words, with search by meaning where it is
+on, and the decisions in force.
+
+`find_data` gives the viewer's search (GET /api/find) the same results.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import shlex
+import sqlite3
+import sys
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+
+from research_kit.scripts.ledger import core, search
+
+NO_MATCH: str = (
+    "no match for: {what}; try other words, rk inforce (decisions in force), "
+    "or rk search <exact substring>"
+)
+SUSPECT: str = "suspect: {old} still in force, {new} says it replaces it"
+SAME_SUBJECT: str = (
+    "same subject?: {ids} (newest {new}): if one replaced the other, rk supersede"
+)
+# the `semantic` key on the in-memory index: no vectors there (arch3 m5)
+IN_MEMORY: str = "the index is in memory (no writable index folder)"
+# rk find with vectors missing: the word answer, and this (D-349)
+PARTIAL: str = "{fresh} of {n} entries embedded (rk index --embed)"
+# search.query.SemanticProvider: (query, [(id, text)]) -> [(id, cosine)]
+Provider = Callable[[str, list[tuple[str, str]]], list[tuple[str, float]]]
+
+# ---- search by meaning --------------------------------------------------------------
+
+
+def _setup(repo: Path) -> str:
+    """The setup of search by meaning that pm/config.json names; '' without the key or
+    with an unreadable config (D-250: nothing loaded)."""
+    try:
+        setup: object = core.config.read_config(repo).get("semantic")
+    except core.model.LedgerError:
+        return ""
+    return setup if isinstance(setup, str) else ""
+
+
+def _semantic(
+    repo: Path, con: sqlite3.Connection, quiet: bool = False
+) -> tuple[Provider | None, str]:
+    """(provider, model) when pm/config.json names a semantic setup that is
+    ready and every entry has a vector (`_provider`); (None, the reason) when not,
+    the reason also as one stderr line when the user can fix it: packages missing or
+    broken, model folder, unknown setup (D-356: never on a machine that cannot run
+    the runtime) and not `quiet`; (None, "") without a setup. rk find and the
+    viewer's search use it (D-668), the hooks never do (D-303)."""
+    setup: str = _setup(repo)
+    if not setup:
+        return None, ""
+    try:
+        folder, why = search.semantic.ready(setup)
+        if folder is not None:
+            return _provider(con, folder)
+        fixable: bool = not why.startswith(search.semantic.UNSUPPORTED)
+    except Exception as e:  # never costs the word answer
+        # an installed runtime that breaks is fixable: say so
+        why, fixable = search.lookup._reason(e), True
+    if fixable and not quiet:  # the word answer says why meaning is missing (DB-206)
+        print(f"semantic: word results only ({why}); rk semantic status",
+              file=sys.stderr)
+    return None, why
+
+
+def _provider(
+    con: sqlite3.Connection, folder: Path
+) -> tuple[Provider | None, str]:
+    """(provider, model) of the model in `folder`, after embedding up to 64 missing
+    entries; (None, the reason) while some still lack a fresh vector (D-349: a partial
+    vector list would lift the oldest entries) or the index can keep none."""
+    if search.index.is_memory(con):
+        return None, IN_MEMORY
+    embed: Callable[[list[str], bool], list[bytes]] = search.vectors.load(folder)
+    docs: list[tuple[str, str]] = search.index.docs(con)
+    left: int = search.vectors.embed(con, folder.name, embed, docs)[1]
+    if left:
+        return None, PARTIAL.format(fresh=len(docs) - left, n=len(docs))
+    return search.vectors.provider(con, folder.name, embed), folder.name
+
+
+# ---- what a search found ------------------------------------------------------------
+
+# the frozen keys of a line in --json, in their order; `_Found.as_json` adds the others
+JSON_KEYS: tuple[str, ...] = (
+    "id", "type", "status", "inforce", "pin", "owner", "stage", "title"
+)
+
+
+@dataclass
+class _Found:
+    """The answer of find and inforce (frozen shapes, design 3.5).
+    The number of a line (--json: `score`) is the value the list is ordered
+    by, as a share of the first line's; a line moved down (a replaced
+    decision) never shows more than the line above it. `rel` stays the plain
+    match."""
+
+    lines: list[search.lookup.Line]
+    limit: int  # so many are shown, 0: all
+    backend: str
+    what: str = ""  # what was asked for
+    # how many events match and are left out, a key of --json only when there are any
+    events: int = 0
+    semantic: str = ""  # why rk find did not blend; --explain ends with it
+    # inforce only, in --json the keys "suspects" and "same_subject"
+    suspects: list[tuple[str, str]] | None = None
+    alike: list[list[str]] | None = None  # same-subject groups, the newest last
+
+    def shown(self) -> list[tuple[search.lookup.Line, float]]:
+        """The lines that are shown, each with its number."""
+        top: float = self.lines[0].score if self.lines else 0.0
+        out: list[tuple[search.lookup.Line, float]] = []
+        last: float = 1.0
+        for x in self.lines if self.limit <= 0 else self.lines[:self.limit]:
+            last = min(last, x.score / top if top > 0 else 0.0)
+            out.append((x, last))
+        return out
+
+    def as_json(self) -> dict[str, object]:
+        """What `--json` prints."""
+        out: dict[str, object] = {
+            "hits": [self._hit(x, num) for x, num in self.shown()],
+            "total": len(self.lines),
+            "backend": self.backend,
+        }
+        if self.suspects is not None:
+            out["suspects"] = [list(p) for p in self.suspects]
+            out["same_subject"] = self.alike or []
+        if self.events:
+            out["events"] = self.events
+        return out
+
+    @staticmethod
+    def _hit(x: search.lookup.Line, num: float) -> dict[str, object]:
+        """One line for `--json`: the frozen keys, then those that it has."""
+        d: dict[str, object] = {k: getattr(x, k) for k in JSON_KEYS}
+        d.update(rel=round(x.rel, 4), score=round(num, 2), terms=list(x.terms))
+        if x.why:
+            d["why"] = x.why
+        if x.meaning and x.cos is not None:
+            d["cos"] = round(x.cos, 4)
+        if x.newer:
+            d["replaced_by"] = x.newer
+        if x.alike:
+            d["same_subject_as"] = x.alike
+        return d
+
+    def show(self, footer: str, explain: bool = False) -> None:
+        """Prints it for people. `footer`: how to see the lines that the limit cut;
+        `explain`: also what matched, and the backend, that one on no match too."""
+        if not self.lines:
+            print(NO_MATCH.format(what=self.what))
+        shown: list[tuple[search.lookup.Line, float]] = self.shown()
+        for x, num in shown:
+            print(search.lookup._hit_line(x, num))
+            if explain:
+                self._explain(x)
+        if len(shown) < len(self.lines):
+            print(f"{len(shown)} of {len(self.lines)} {footer}")
+        if explain and (self.lines or self.semantic):
+            why: str = f"; semantic: {self.semantic}" if self.semantic else ""
+            print(f"backend: {self.backend}{why}")
+        for old, new in self.suspects or []:
+            print(SUSPECT.format(old=old, new=new))
+        for group in self.alike or []:
+            print(SAME_SUBJECT.format(ids=", ".join(group), new=group[-1]))
+
+    def _explain(self, x: search.lookup.Line) -> None:
+        """Prints what matched in a line, and its ranks when meaning was blended in."""
+        print(f"  terms: {search.lookup._tagged(x)}")
+        if any(y.meaning for y in self.lines):
+            cos: str = "-" if x.cos is None else f"{x.cos:.3f}"
+            print(f"  ranks: word {x.word or '-'} meaning {x.meaning or '-'} cos {cos}")
+
+
+# ---- rk find ------------------------------------------------------------------------
+
+
+def find_lines(
+    con: sqlite3.Connection, text: str, types: tuple[str, ...] = (),
+    inforce: bool = False, stage: str = "", sid: str = "",
+    semantic: Provider | None = None, events: bool = False,
+) -> list[search.lookup.Line]:
+    """The lines `rk find` and the viewer's search list, best first: the index
+    search (`stage`: a stage reference or '', `sid`: the session whose claimed
+    stage ranks first, `semantic`: the provider, only from `_blended`, `events`:
+    list the type event too), a replaced decision moved below its newest. The one
+    copy of these steps."""
+    hits: list[search.query.Hit] = search.query.search(
+        con, text,types=types, inforce=inforce,
+        stage=search.lookup._stage_ref(con, stage) if stage else "",
+        ctx_stage=search.query.claimed_stage(con, sid), limit=search.lookup.ALL,
+        semantic=semantic,
+        events=events,
+    )
+    return search.lookup._demote(con, [search.lookup._from_hit(h) for h in hits])
+
+
+def _events_left_out(con: sqlite3.Connection, text: str, stage: str = "") -> int:
+    """How many events the words of `text` match (D-641: a search skips them)."""
+    return len(search.query.search(
+        con, text, types=("event",),
+        stage=search.lookup._stage_ref(con, stage) if stage else "",
+        limit=search.lookup.ALL,
+    ))
+
+
+def _blended(
+    repo: Path, con: sqlite3.Connection, text: str, types: tuple[str, ...] = (),
+    inforce_only: bool = False, stage: str = "", sid: str = "", events: bool = False,
+    quiet: bool = False,
+) -> tuple[list[search.lookup.Line], str, str]:
+    """(find_lines with the matches by meaning, the backend, why there are none:
+    "" when they are in or nobody asked for them)."""
+    provider, said = _semantic(repo, con, quiet)
+    failed: list[str] = []
+
+    def guarded(query: str, docs: list[tuple[str, str]]) -> list[tuple[str, float]]:
+        """The provider; the index falls back to words when it raises, so why it did
+        is kept here."""
+        assert provider is not None
+        try:
+            return provider(query, docs)
+        except Exception as e:
+            failed.append(search.lookup._reason(e))
+            raise
+
+    found: list[search.lookup.Line] = find_lines(
+        con, text, types, inforce_only, stage, sid, guarded if provider else None,
+        events,
+    )
+    backend: str = search.index.backend(con)
+    if any(x.meaning for x in found):
+        return found, f"{backend}+vec:{said}", ""
+    return found, backend, failed[0] if failed else "" if provider else said
+
+
+def find_data(repo: Path, text: str, limit: int) -> dict[str, object]:
+    """What `rk find --json --limit <limit> -- <text>` prints, returned (the
+    viewer's /api/find); no type, stage or in-force filter."""
+    with search.lookup._Opened(repo) as con:
+        own: bool = bool(core.model.own_event(repo))
+        found, backend, _why = _blended(
+            repo, con, text, sid=core.model.session_id(), events=own, quiet=True
+        )
+        left: int = 0 if own else _events_left_out(con, text)
+        return _Found(found, limit, backend, events=left).as_json()
+
+
+def _find_options(
+    commands: argparse._SubParsersAction[argparse.ArgumentParser],
+    common: argparse.ArgumentParser,
+) -> None:
+    """The options of rk find."""
+    p: argparse.ArgumentParser = search.lookup._add_command(
+        commands, common, "find", "Ranked lookup over every entry; a line is "
+        "<ID> <state> <0.00-1.00> <title> [pin,S-n]."
+    )
+    p.add_argument("text", nargs="+", metavar="TEXT")
+    p.add_argument("--type", default="")
+    p.add_argument("--in-force", action="store_true",
+                   help="only decisions in force (status done)")
+    p.add_argument("--stage", default="")
+    p.add_argument("--limit", type=int, default=10, help="0: all")
+    p.add_argument("--json", action="store_true")
+    p.add_argument("--explain", action="store_true",
+                   help="the matched terms per hit, and the backend")
+
+
+def _cmd_find(a: argparse.Namespace) -> int:
+    """rk find: the ranked list, and how many events it left out."""
+    repo: Path = search.lookup._repo(a)
+    text: str = " ".join(a.text)
+    with search.lookup._Opened(repo) as con:
+        own: bool = bool(core.model.own_event(repo))
+        lines, backend, why = _blended(
+            repo, con, text, (a.type,) if a.type else (), a.in_force,
+            a.stage or "", search.lookup._sid(a), own,
+        )
+        search.hook_texts.note_search(repo, search.lookup._sid(a))
+        left: int = (
+            0 if own or a.type or a.in_force
+            else _events_left_out(con, text, a.stage or "")
+        )
+    found: _Found = _Found(lines, a.limit, backend, text, left, why)
+    if a.json:
+        print(json.dumps(found.as_json()))
+        return 0
+    found.show("(--limit 0: all; --explain: matched terms)", a.explain)
+    if left:
+        what: str = "1 event also matches" if left == 1 else f"{left} events also match"
+        stage: str = f" --stage {a.stage}" if a.stage else ""
+        print(f"{what}: rk find {shlex.quote(text)} --type event{stage}")
+    return 0
+
+
+# ---- rk inforce ---------------------------------------------------------------------
+
+
+def _inforce_options(
+    commands: argparse._SubParsersAction[argparse.ArgumentParser],
+    common: argparse.ArgumentParser,
+) -> None:
+    """The options of rk inforce."""
+    p: argparse.ArgumentParser = search.lookup._add_command(
+        commands, common, "inforce", "Decisions in force: all, those matching TEXT, "
+        "or those that name a file (ref: directly; via <ID>: through a linked entry); "
+        "then a suspect: line per decision another one says it replaces."
+    )
+    p.add_argument("text", nargs="*", metavar="TEXT")
+    p.add_argument("--file", default=None, metavar="PATH")
+    p.add_argument("--stage", default="")
+    p.add_argument("--pinned", action="store_true")
+    p.add_argument("--limit", type=int, default=20, help="0: all")
+    p.add_argument("--json", action="store_true")
+
+
+def _inforce_file(
+    con: sqlite3.Connection, repo: Path, a: argparse.Namespace
+) -> tuple[list[search.lookup.Line], str]:
+    """The decisions about the file --file names, and what was asked for; says which
+    file is meant when it is not the one of that name at the root."""
+    typed: str = search.lookup.from_here(repo, a.file)
+    rel: str | None = search.lookup._rel_path(repo, typed)
+    if rel is None:
+        raise search.lookup.RecallError(f"--file {a.file}: not a path inside the repo")
+    key, found = search.lookup._about(con, repo, rel)
+    if a.file not in (typed, key) and not a.json:
+        print(f"file: {key}")  # one of that name may lie at the root too
+    return found, f"--file {rel}"
+
+
+def _inforce_lines(
+    con: sqlite3.Connection, repo: Path, a: argparse.Namespace, stage: str
+) -> tuple[list[search.lookup.Line], str]:
+    """The decisions that --file or TEXT ask for, else all (pinned first, then the most
+    cited, then the newest); and what was asked for."""
+    if a.file is not None:
+        return _inforce_file(con, repo, a)
+    if a.text:
+        what: str = " ".join(a.text)
+        hits: list[search.query.Hit] =search.query.search(
+            con, what, types=("decision",), inforce=True, stage=stage,
+            ctx_stage=search.query.claimed_stage(con, search.lookup._sid(a)),
+            limit=search.lookup.ALL,
+        )
+        return [search.lookup._from_hit(h) for h in hits], what
+    rows: sqlite3.Cursor = con.execute(
+        "SELECT * FROM entries WHERE inforce = 1 ORDER BY pin DESC, "
+        "cited DESC, instant(created) DESC, rid DESC"
+    )
+    return [search.lookup._from_row(r) for r in rows], "decisions in force"
+
+
+def _cmd_inforce(a: argparse.Namespace) -> int:
+    """rk inforce: the decisions in force (`_inforce_lines`); then one `suspect:`
+    line per listed decision that another one says it replaces, and one `same
+    subject?:` line per group of listed decisions whose titles start alike."""
+    repo: Path = search.lookup._repo(a)
+    with search.lookup._Opened(repo) as con:
+        stage: str = search.lookup._stage_ref(con, a.stage) if a.stage else ""
+        lines, what = _inforce_lines(con, repo, a, stage)
+        if a.text or a.file is not None:
+            search.hook_texts.note_search(repo, search.lookup._sid(a))
+        lines = search.lookup._demote(con, [
+            x for x in lines
+            if x.inforce and (not a.pinned or x.pin) and (not stage or x.stage == stage)
+        ])
+        found: _Found = _Found(lines, a.limit, search.index.backend(con), what)
+        listed: set[str] = {x.id for x, _ in found.shown()}
+        found.suspects = [p for p in search.query.suspects(con) if listed & {*p}]
+        found.alike = [
+            [*reversed(olds), new]  # the oldest first, the newest last
+            for new,
+            olds in search.lookup._older(search.lookup._same_subject(con)).items()
+            if listed & {new, *olds}
+        ]
+    if a.json:
+        print(json.dumps(found.as_json()))
+    else:
+        found.show("(--limit 0: all)")
+    return 0

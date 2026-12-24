@@ -231,7 +231,7 @@ def _fields(ev: Obj, rel: str) -> Obj:
 
 def _read(repo: Path, rel: str) -> dict[str, Obj]:
     """The folded store, read without the lock; absent: empty, no file made. A
-    reader can catch a half-written last line: one retry (as viewer/server.py's
+    reader can catch a half-written last line: one retry (as viewer/answers.py's
     payload)."""
     path: Path = repo / rel
     if not path.is_file():

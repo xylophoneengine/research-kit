@@ -1,8 +1,12 @@
 """The guard: what a tool call may do.
   calls: the guards of a tool call: shell line, patch, spawn, ledger files, briefs
-  delete: the verdict on a shell line: deletes, lost work, ledger writes, a commit
-  shell: a shell line read as the shell reads it: words, commands, wrappers, Python
-      code; it judges nothing
+  commit: what a git commit on a line would hold
+  delete: the verdict on a shell line
+  effects: what a command does to files: its folder, what it writes, deletes, loses
+  harmless: a line that only shows or reads
+  lexer: a shell line letter by letter: quotes, heredocs, $( )
+  pycode: Python code in a shell line
+  shell: a shell line as words, commands and wrappers
   team: the rule for a teammate's shell line, and which commands only read
 """
 
@@ -15,7 +19,12 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:  # for the type checker and the editor; Python itself skips it
     from research_kit.scripts.hook.guard import (
         calls,
+        commit,
         delete,
+        effects,
+        harmless,
+        lexer,
+        pycode,
         shell,
         team,
     )

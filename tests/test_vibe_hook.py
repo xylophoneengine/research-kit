@@ -56,8 +56,10 @@ oc: ModuleType = _load_opencode()
 cx: ModuleType = oc.cx
 hook_mod: ModuleType = cx.hook_mod
 base: ModuleType = importlib.import_module("research_kit.scripts.hook.base")
-delete: ModuleType = importlib.import_module("research_kit.scripts.hook.guard.delete")
-hook_session: ModuleType = importlib.import_module("research_kit.scripts.hook.session")
+guard_commit: ModuleType = importlib.import_module(
+    "research_kit.scripts.hook.guard.commit"
+)
+hook_compact: ModuleType = importlib.import_module("research_kit.scripts.hook.compact")
 team: ModuleType = importlib.import_module("research_kit.scripts.hook.guard.team")
 vibe: ModuleType = importlib.import_module("research_kit.scripts.hook.vibe")
 hook_const: ModuleType = importlib.import_module("research_kit.scripts.hook.constants")
@@ -317,7 +319,7 @@ def test_guards_match_claude_code() -> None:  # anti-goal: no second copy of a r
             assert got == cx.reason(ctl), (tool, inp, got)
     # a commit that names no task passes; Vibe has no place for Claude Code's hint
     commit: dict[str, Any] = {"command": "git commit -m x"}
-    assert delete.COMMIT_HINT in oc.cc(oc.cc_tool(c, "Bash", commit))
+    assert guard_commit.COMMIT_HINT in oc.cc(oc.cc_tool(c, "Bash", commit))
     assert vb("pre-tool", call(v, "file_system.bash", commit)) == {}
 
 
@@ -789,7 +791,7 @@ def test_texts_name_no_other_tool() -> None:
             sweep(text)
         buf: io.StringIO = io.StringIO()
         with contextlib.redirect_stdout(buf):
-            hook_session._rk_lines(str(cx.TMP / "nowhere" / "rk"))
+            hook_compact._rk_lines(str(cx.TMP / "nowhere" / "rk"))
         sweep(buf.getvalue())
         assert 'start each shell call that uses "rk"' in buf.getvalue()
     sweep(VIBE_VERBS)  # Vibe's own words pass the sweep

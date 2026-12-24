@@ -49,6 +49,9 @@ def _load(name: str, file: str) -> ModuleType:
 
 th: ModuleType = _load("test_rkindex", "test_rkindex.py")  # fixture, repo_dir
 rkindex: ModuleType = th.rkindex
+search_query: ModuleType = importlib.import_module(
+    "research_kit.scripts.ledger.search.query"
+)
 vectors: ModuleType = importlib.import_module(
     "research_kit.scripts.ledger.search.vectors"
 )
@@ -295,7 +298,7 @@ def test_search_hands_docs_text() -> None:
                 seen.extend(docs)
                 return inner(q, docs)
 
-            rkindex.search(con, "storage format file", semantic=capture)
+            search_query.search(con, "storage format file", semantic=capture)
             rows: dict[str, tuple[int, str, bytes]] = stored(con)
             assert {x[0] for x in seen} == set(rows), seen
             for eid, text in seen:
