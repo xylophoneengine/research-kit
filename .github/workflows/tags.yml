@@ -1,0 +1,30 @@
+# Sets the version tag of each release that arrives on main (D-715). Pushes only tags.
+name: Version tags
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+# one run at a time: two pushes shortly after one another wait for each other
+concurrency:
+  group: version-tags
+
+jobs:
+  tags:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # all history and tags; the credentials stay, the push needs them
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - run: bash scripts/set_tags.sh
+      # GitHub may refuse a tag on an old commit: only the newest release's tag decides
+      - run: |
+          if ! git push origin --tags; then
+            echo "::warning::Some old tags were refused; you can make them in GitHub Desktop."
+            git push origin "refs/tags/v$(cat src/research_kit/VERSION)"
+          fi

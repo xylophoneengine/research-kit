@@ -1098,5 +1098,39 @@ expect 0 'suite ok scripts/test-probe.sh' 'push from a linked worktree runs the 
   env RK_GATE_FULL=1 git -C "$T/wt" push -q origin probe-wt
 [ "$(cd "$T/wt" && snap)" = "$before" ] || { failed=$((failed + 1)); echo "FAIL: push from a worktree changed the repo"; }
 
+# ---- set_tags.sh (D-715): the version tags GitHub sets at a push of main ----
+git init -q -b main "$T/tags"
+cd "$T/tags"
+release() { # <version in the commit's name> <VERSION> <text>
+  put src/research_kit/VERSION "$2"
+  commit notes.txt "$3" "research-kit $1"
+}
+tags() { git for-each-ref --format='%(refname:short) %(objectname)' refs/tags; }
+sets() { # sets <tags expected afterwards>: the script passes and leaves exactly these
+  bash "$S/set_tags.sh" && [ "$(tags)" = "$1" ] || { tags; return 1; }
+}
+release 0.1.0 0.1.0 one
+one="v0.1.0 $(git rev-parse HEAD)"
+expect 0 - 'tags: a release commit without a tag gets one on it' sets "$one"
+expect 0 - 'tags: a second run changes nothing' sets "$one"
+commit notes.txt two 'notes: research-kit 9.9.9'
+commit notes.txt three 'research-kit 9.9.9 follow-up'
+expect 0 - 'tags: an ordinary commit gets none' sets "$one"
+git tag v0.2.0 HEAD
+two="$one"$'\n'"v0.2.0 $(git rev-parse HEAD)"
+release 0.2.0 0.2.0 four
+expect 0 - 'tags: a tag that exists stays where it is' sets "$two"
+release 0.3.0 0.3.0 five
+release 0.3.0 0.3.0 six
+three="$two"$'\n'"v0.3.0 $(git rev-parse HEAD)"
+expect 0 - 'tags: of two commits with one release name the newer gets the tag' sets "$three"
+release 0.4.0 0.3.0 seven
+wrong='says 0\.4\.0, VERSION says 0\.3\.0: no tag'
+expect 1 "$wrong" 'tags: a VERSION that differs at the tip is an error' bash "$S/set_tags.sh"
+[ "$(tags)" = "$three" ] || { failed=$((failed + 1)); echo "FAIL: tags: a tag was set for a wrong VERSION"; }
+release 0.5.0 0.5.0 eight
+four="$three"$'\n'"v0.5.0 $(git rev-parse HEAD)"
+expect 0 "$wrong" 'tags: an older wrong VERSION does not stop a later release' sets "$four"
+
 echo "test-release-check: $passed passed, $failed failed"
 [ "$failed" -eq 0 ]
