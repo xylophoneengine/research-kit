@@ -473,7 +473,7 @@ export function NoteDetail({
 }) {
   return (
     <div data-note-detail={n.id} className="p-4">
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2 pr-16">
         <span className="font-mono text-lg font-semibold">{n.id}</span>
         <Badge variant="outline">{n.author === USER ? "your note" : "agent note"}</Badge>
       </div>
@@ -524,12 +524,12 @@ export function ItemDetail({ it, ids, onNotes }: { it: InboxItem; ids: Set<strin
   if (doubt(it)) fields.push(["unsure", doubt(it)]);
   return (
     <div data-item={it.id} data-status={it.status} className="p-4">
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2 pr-16">
         <span className="font-mono text-lg font-semibold">{it.id}</span>
         <TypeBadge type={it.type} />
         <StatusBadge status={it.status} />
         {it.status === "pending" && (
-          <Button size="sm" variant="outline" className="ml-auto mr-6" disabled={w.busy} onClick={withdraw}>
+          <Button size="sm" variant="outline" className="ml-auto" disabled={w.busy} onClick={withdraw}>
             withdraw
           </Button>
         )}

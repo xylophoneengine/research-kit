@@ -20,6 +20,7 @@ import {
   byId,
   enterHit,
   filtered,
+  ID_ONLY,
   itemRows,
   keptSelection,
   labelIndex,
@@ -41,24 +42,46 @@ import {
   type Tab,
 } from "@/lib/ledger";
 import { useProposals } from "@/lib/search";
-import { MoonIcon, RefreshCwIcon, SearchIcon, SunIcon, XIcon } from "lucide-react";
+import { ArrowLeftIcon, ArrowRightIcon, MoonIcon, RefreshCwIcon, SearchIcon, SunIcon, XIcon } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { applyTheme, initialTheme, storeTheme, type Theme } from "@/theme";
 import { useLedger, useLive, useNotes } from "@/useLedger";
 import { InboxTab, ItemDetail, NoteDetail, NoteGroupsTab, NotesTab } from "@/components/Notes";
 import { useRoute } from "@/useRoute";
+import { nearest, useTrail, type Place } from "@/useTrail";
 
-function CloseDetail({ onClick }: { onClick: () => void }) {
+const CORNER = "px-1 text-muted-foreground hover:text-foreground";
+type Arrow = { id: string; go: () => void };
+
+// off without `to`, but it keeps the focus, as the trace button does
+function ArrowButton({ word, to }: { word: "back" | "forward"; to?: Arrow }) {
+  const label = to ? `${word} to ${to.id}` : word;
+  const Icon = word === "back" ? ArrowLeftIcon : ArrowRightIcon;
   return (
     <button
       type="button"
-      aria-label="close detail"
-      title="close"
-      className="absolute right-2 top-2 z-10 px-1 text-muted-foreground hover:text-foreground"
-      onClick={onClick}
+      aria-label={label}
+      title={label}
+      aria-disabled={!to}
+      className={CORNER + " flex h-5 items-center aria-disabled:opacity-50 aria-disabled:hover:text-muted-foreground"}
+      onClick={to?.go}
     >
-      {"\u2715"}
+      <Icon className="size-4" />
     </button>
+  );
+}
+
+// top right of the detail pane: the arrows (D-713), then the x. The pane's first line keeps
+// clear of them (`pr-16`)
+function CloseDetail({ back, forward, onClick }: { back?: Arrow; forward?: Arrow; onClick: () => void }) {
+  return (
+    <div className="absolute right-2 top-2 z-10 flex items-center">
+      <ArrowButton word="back" to={back} />
+      <ArrowButton word="forward" to={forward} />
+      <button type="button" aria-label="close detail" title="close" className={CORNER} onClick={onClick}>
+        {"\u2715"}
+      </button>
+    </div>
   );
 }
 
@@ -133,7 +156,33 @@ export default function App() {
   const note = route.tab === "notes" ? notes?.notes.find((n) => n.id === route.e) : undefined;
   const item = route.tab === "inbox" ? notes?.inbox.find((x) => x.id === route.e) : undefined;
   const ownTab = route.tab === "notes" || route.tab === "inbox";
-  const walk = { selected: route.e, onSelect: open, onStep: (id: string) => patch({ e: id }) };
+  // the arrows' trails (D-713): the page's, and the trace layer's, which starts anew with it
+  const page = useTrail(route.e, route.tab === "trace" ? route.root : "");
+  const layer = useTrail(route.te, route.trace, !route.trace);
+  // an entry that left the ledger cannot be shown, nor its chart; a commit or a file is no entry
+  const lost = (id: string): boolean => ID_ONLY.test(id) && !ids.has(id);
+  const toPage = (p: Place): Partial<Route> | null =>
+    !keptSelection(route.tab, p.e, notes, ids) || lost(p.root)
+      ? null
+      : { e: p.e, ...(route.tab === "trace" && p.root ? { root: p.root } : {}) };
+  const toLayer = (p: Place): Partial<Route> | null =>
+    !ids.has(p.e) || lost(p.root) ? null : { te: p.e, trace: p.root };
+  const arrow = (pane: ReturnType<typeof useTrail>, by: -1 | 1, to: typeof toPage): Arrow | undefined => {
+    const n = nearest(pane.trail, by, to, route);
+    if (!n) return undefined;
+    return { id: n.id, go: () => { pane.move(n.at); patch(n.go); } };
+  };
+  // the tables: Up / Down pass over rows, which share one place in the trail; a clicked row,
+  // also the one on screen, keeps its own
+  const onStep = (id: string): void => {
+    page.step({ e: id, root: "" });
+    patch({ e: id });
+  };
+  const clicked = (go: (id: string) => void) => (id: string): void => {
+    page.keep();
+    go(id);
+  };
+  const walk = { selected: route.e, onSelect: clicked(open), onStep };
   // T-554: proposals under the search field while it has the focus and holds text; Esc and
   // Enter shut them until the next key typed. Notes and inbox: the field searches those only.
   const [focused, setFocused] = useState(false);
@@ -339,7 +388,11 @@ export default function App() {
           pane={
             route.te ? (
               <div className="relative">
-                <CloseDetail onClick={() => patch({ te: null })} />
+                <CloseDetail
+                  back={arrow(layer, -1, toLayer)}
+                  forward={arrow(layer, 1, toLayer)}
+                  onClick={() => patch({ te: null })}
+                />
                 <EntryDetail
                   key={route.te}
                   ledger={ledger}
@@ -392,8 +445,8 @@ export default function App() {
                       desc={route.desc}
                       onSort={(sort, desc) => patch({ sort, desc })}
                       selected={route.e}
-                      onSelect={open}
-                      onStep={(id) => patch({ e: id })}
+                      onSelect={clicked(open)}
+                      onStep={onStep}
                     />
                     {rows.length === 0 && filtered(route) && (
                       <div data-none className="flex items-center justify-center gap-2 p-4 text-muted-foreground">
@@ -446,8 +499,8 @@ export default function App() {
                       // `no item`: the plain list of the notes without a ledger link
                       onNone={() => patch({ group: false, link: [NONE], e: null })}
                       selected={route.e}
-                      onSelect={atNotes(open)}
-                      onStep={atNotes((id) => patch({ e: id }))}
+                      onSelect={clicked(atNotes(open))}
+                      onStep={atNotes(onStep)}
                     />
                   ) : (
                     <NotesTab rows={nRows} total={notes?.notes.length ?? 0} error={notesError} shown={shownNotes} {...walk} />
@@ -466,7 +519,11 @@ export default function App() {
             right={
               route.e ? (
                 <div className="relative">
-                  <CloseDetail onClick={() => patch({ e: null })} />
+                  <CloseDetail
+                    back={arrow(page, -1, toPage)}
+                    forward={arrow(page, 1, toPage)}
+                    onClick={() => patch({ e: null })}
+                  />
                   {/* the notes and inbox tabs show their own note or item; a link in it opens the entry here */}
                   {note ? (
                     <NoteDetail

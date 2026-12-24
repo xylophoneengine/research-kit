@@ -545,7 +545,7 @@ export function EntryDetail({
 
   const detail = (
     <>
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2 pr-16">
         <span className="font-mono text-lg font-semibold">{e.id}</span>
         <TypeBadge type={e.type} />
         <StatusBadge status={shownStatus(e)}>{shownLabel(e)}</StatusBadge>
