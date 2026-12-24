@@ -6,7 +6,8 @@ Run: python3 -I scripts/same_tests.py <old commit>
 One line per finding; exit 0 (none), 1 (some). Lines starting `allowed:` are no
 findings: changes a clean-up step may make, listed for the critic to read.
 
-A test file is one named test_* or test-* or *.test.* under src/, adapters/, scripts/.
+A test file is one named test_* or test-* or *.test.* under src/, adapters/, scripts/,
+tests/; one that moved is held against the file of its name at the old place.
 Found:
 - a test file, a test or an assert that is gone, a test with other decorators; in an
   assert `module.` in front of a name and the way a module is named (rk_x,
@@ -59,7 +60,7 @@ def _load_same_rk() -> ModuleType:
 
 
 same_rk: ModuleType = _load_same_rk()
-TOPS: tuple[str, ...] = ("src", "adapters", "scripts")
+TOPS: tuple[str, ...] = same_rk.TOPS
 LINES: tuple[str, ...] = (".sh", ".mjs", ".ts", ".tsx", ".js")
 Function = (ast.FunctionDef, ast.AsyncFunctionDef)
 
@@ -564,6 +565,12 @@ def findings(old: Path, new: Path) -> tuple[list[str], list[str]]:
     """What is found, and what R3 allows but the critic shall read."""
     was: dict[str, Path] = test_files(old)
     now: dict[str, Path] = test_files(new)
+    for rel in [r for r in was if r not in now]:  # moved: known by its name
+        there: list[str] = [
+            r for r in now if r not in was and Path(r).name == Path(rel).name
+        ]
+        if len(there) == 1:
+            was[there[0]] = was.pop(rel)
     aliases: dict[str, str] = same_rk.module_aliases([old, new])
     progs: tuple[Program, Program] = (program(old, aliases), program(new, aliases))
     loader_names: dict[str, str] = {**progs[0].loader_names, **progs[1].loader_names}

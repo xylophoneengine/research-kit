@@ -78,6 +78,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 ROOT: Path = Path(__file__).resolve().parents[1]
+TOPS: tuple[str, ...] = ("src", "adapters", "scripts", "tests")
 COMMANDS: Path = Path(__file__).resolve().with_name("same_rk_commands.txt")
 SCRIPTS: str = "src/research_kit/scripts"
 WAYS: tuple[str, ...] = ("file", "installed")
@@ -145,12 +146,16 @@ def varies() -> list[tuple[re.Pattern[str], str]]:
 
 
 def export(commit: str, dest: Path) -> None:
-    """src, adapters and scripts of `commit` in `dest`, through a file (T-608)."""
+    """The folders TOPS of `commit` in `dest`, through a file (T-608)."""
+    tops: list[str] = subprocess.run(  # a commit before T-678 has no tests/
+        ["git", "-C", str(ROOT), "ls-tree", "--name-only", commit, "--", *TOPS],
+        check=True, capture_output=True, text=True,
+    ).stdout.split()
     dest.mkdir(parents=True)
     tar: Path = dest.with_suffix(".tar")
     subprocess.run(
         ["git", "-C", str(ROOT), "archive", "--format=tar", "-o", str(tar), commit,
-         "--", "src", "adapters", "scripts"],
+         "--", *tops],
         check=True,
     )
     with tarfile.open(tar) as t:
@@ -222,7 +227,7 @@ def flat_copy(tree: Path, dest: Path) -> Path:
     }
     if not modules:
         return tree
-    for top in ("src", "adapters", "scripts"):
+    for top in TOPS:
         if (tree / top).is_dir():
             shutil.copytree(tree / top, dest / top, ignore=SKIP)
     for m in modules:
@@ -521,11 +526,11 @@ class Call(NamedTuple):
 
 
 FIXTURE_FILES: dict[str, str] = {
-    "codex": f"{SCRIPTS}/test_codex_fixtures-0.177.4.jsonl",
-    "opencode": f"{SCRIPTS}/test_opencode_fixtures-2.5.1.jsonl",
-    "vibe": f"{SCRIPTS}/test_vibe_fixtures-3.2.3.jsonl",
+    "codex": "tests/test_codex_fixtures-0.177.4.jsonl",
+    "opencode": "tests/test_opencode_fixtures-2.5.1.jsonl",
+    "vibe": "tests/test_vibe_fixtures-3.2.3.jsonl",
 }
-HEREDOC: str = "adapters/plugin/hooks/test-guard-heredoc.jsonl"
+HEREDOC: str = "tests/hooks/test-guard-heredoc.jsonl"
 CODEX_EVENTS: dict[str, str] = {
     "SessionStart": "start", "UserPromptSubmit": "prompt", "PreToolUse": "pre-tool",
 }
@@ -764,10 +769,12 @@ class Item(NamedTuple):
 
 
 def program_files(tree: Path) -> list[Path]:
-    """The program modules under `tree`/src/research_kit: every .py but the tests."""
+    """The program modules under `tree`/src/research_kit: every .py but the tests and,
+    in a commit before T-678, the scenarios."""
     return sorted(
         p for p in (tree / "src" / "research_kit").rglob("*.py")
-        if not p.name.startswith(("test_", "test-")) and "node_modules" not in p.parts
+        if not p.name.startswith(("test_", "test-"))
+        and not {"node_modules", "scenarios"} & set(p.parts)
     )
 
 

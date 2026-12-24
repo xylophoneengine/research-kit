@@ -4,13 +4,13 @@
 
 ## Layout
 
-- `src/research_kit/`: the `rk` package: the core modules and their tests
+- `src/research_kit/`: the `rk` package: the core modules
   (`scripts/`, with the hooks' rules behind `rk hook <event>`), the `AGENTS.md`,
   kind and task-brief templates (`template/`), the long texts that `rk guide
   <topic>` prints (`guides/`), the capability files for each harness
   (`adapters/`: `claude-code.json`, `codex.json`, `opencode.json`, `vibe.json`, `none.json`), the tools shipped with rk
   (`tools/`: `waste.sh` and the Zotero preflight), the viewer (`ui/`, built bundle
-  in `ui/dist/`), `VERSION`, and the scenario runner (`scenarios/`, not shipped).
+  in `ui/dist/`; its sources and their tests, `*.test.ts`, do not ship) and `VERSION`.
 - `adapters/plugin/`: the plugin for all four tools. It holds all three manifests
   (`.claude-plugin/plugin.json`, `.codex-plugin/plugin.json` and the root
   `plugin.json`, which Mistral Vibe reads and which also points Codex at its hooks
@@ -18,10 +18,16 @@
   (every hook runs it) with `hooks/hooks.json` (Claude Code),
   `hooks/codex-hooks.json` (Codex) and `ai.mistral.vibe/hooks.toml` (Vibe), each
   setting `RK_HARNESS` for its tool (opencode loads `opencode/research-kit.js`), short
-  skills that point at `rk guide <topic>` (Zotero and the commands included), agents,
-  and the hook tests. It holds no copy of the core; it calls `rk`. The root
+  skills that point at `rk guide <topic>` (Zotero and the commands included) and
+  agents. It holds no copy of the core; it calls `rk`. The root
   `.claude-plugin/marketplace.json` and `.agents/plugins/marketplace.json` point
   the two marketplaces at this folder.
+- `scripts/`: the repo's own tools, such as the release gate and the git hooks.
+- `tests/`: every test but the viewer's, with its helpers, sample data and golden
+  files: the suites of `rk` and of `scripts/`, those of the plugin (`hooks/`,
+  `opencode/`) and the scenario suite (`scenarios/`). `test_stand_in.py` knows the
+  way to the code under test, always this clone's. Run a suite from any folder:
+  `python3 -I tests/test_ledger.py`, `bash tests/hooks/test-rk-hook.sh`.
 
 Try a local change without installing: Claude Code
 `claude --plugin-dir adapters/plugin`; Codex `codex plugin marketplace add <path
@@ -54,7 +60,7 @@ first on your shell's PATH is not the one that runs.
 ```
 git config core.hooksPath scripts/githooks   # once per clone: pushes run the checks
 bash scripts/release_check.sh                # the release gate by hand
-bash scripts/test-release-check.sh           # tests for the gate
+bash tests/test-release-check.sh             # tests for the gate
 ```
 
 The gate stops at the first failure: plugin and `rk` versions differ or were
@@ -62,8 +68,7 @@ not bumped; a changed template without a new stamp; an `AGENTS.md` over 24 KiB a
 `rk` writes it for any setup (git policy, mode, pm setting), without the lines `rk init`
 adds to the appendix; a plugin file, README or guide page that names a core file by
 path; a scan of what a push publishes for personal data (home paths, email
-addresses, secrets); any test suite under `adapters/`, `scripts/` or
-`src/`, or one outside them; `claude plugin validate`.
+addresses, secrets); any test suite under `tests/`, or one outside it; `claude plugin validate`.
 
 The docs name commands, never core module files: write `rk caps` or
 `rk guide`, not the file behind it. Besides the test suites, the gate runs the

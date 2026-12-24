@@ -29,44 +29,25 @@ rk = "research_kit.scripts.rk:main"
 
 [tool.setuptools]
 package-dir = { "" = "src" }
-# the modules one by one: a package would ship its test_*.py too (blind9 F6);
-# test_rk.py checks that this list holds every non-test module, and that no test file is
-# in the packages hook and ledger
-packages = ["research_kit", "research_kit.scripts.hook", "research_kit.scripts.ledger"]
-py-modules = [
-    "research_kit.scripts.browser",
-    "research_kit.scripts.caps",
-    "research_kit.scripts.guide",
-    "research_kit.scripts.notes",
-    "research_kit.scripts.plainshell",
-    "research_kit.scripts.recall",
-    "research_kit.scripts.rk",
-    "research_kit.scripts.rkindex",
-    "research_kit.scripts.sandbox",
-    "research_kit.scripts.semantic",
-    "research_kit.scripts.session",
-    "research_kit.scripts.story",
-    "research_kit.scripts.taskbrief",
-    "research_kit.scripts.trail",
-    "research_kit.scripts.ui",
-    "research_kit.scripts.vectors",
+# every folder of modules; test_rk.py checks that none is missing
+packages = [
+    "research_kit", "research_kit.scripts", "research_kit.scripts.hook",
+    "research_kit.scripts.ledger",
 ]
 
 [tool.setuptools.dynamic]
 version = { file = "src/research_kit/VERSION" }
 
 [tool.setuptools.package-data]
-# test_rk.py checks that every data file of the package matches one of these and no
-# test-* / test_* file does; guides/ and adapters/ come with 0.3.2 W5/W6
+# test_rk.py checks that every data file of the package matches one of these
 research_kit = [
     "VERSION", "template/*", "template/**/*", "ui/dist/*", "ui/dist/**/*",
     "guides/*.md", "adapters/*.json",
-    # the shipped scripts by name, so their tests beside them never ship (W5)
     "tools/waste.sh", "tools/preflight.py",
 ]
 
 # the linters of scripts/release_check.sh and the GitHub job "lint"; both read the
-# program code only, the test files are left out
+# program code and the scenarios with their runner, the test files are left out
 [tool.ruff]
 line-length = 88
 target-version = "py39"
@@ -76,7 +57,7 @@ extend-exclude = ["test_*.py", "test-*.py"]
 select = ["E", "F", "W", "I", "B", "UP"]
 
 [tool.pyrefly]
-project-includes = ["src", "scripts"]
+project-includes = ["src", "scripts", "tests"]
 project-excludes = ["**/test_*.py", "**/test-*.py"]
 search-path = ["src"]
 python-version = "3.9"

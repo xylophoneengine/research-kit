@@ -37,8 +37,8 @@
 #      export of 6, in every mode. A tool that is not installed (a GUI client's
 #      PATH) is skipped with a warning, never refused. RK_RUFF and RK_PYREFLY
 #      name other programs than ruff and pyrefly
-#   6. every test-*.sh / test_*.py under adapters/, plugins/, scripts/ and src/
-#      (one anywhere else fails the gate: it would never run), run on an
+#   6. every test-*.sh / test_*.py under tests/ (D-718; one anywhere else
+#      fails the gate: it would never run), run on an
 #      export of the range's tip commit (not the working tree); run a second
 #      time with /bin/bash and /usr/bin/python3 in a bare environment when
 #      those differ from the bash and python3 on PATH. Suites run side by side,
@@ -227,9 +227,8 @@ fi
 
 # 4. the plugin holds no copy of the core and names no core file by path (D-276):
 # the hooks and texts call rk. A core module name starts at a word edge, so
-# framework.py is no hit. Test files (test-*.sh, test_*.py), their helpers and
-# fixtures (test-*.py, test-*.jsonl) feed such names to the code under test as data and the scenarios
-# folder is not scanned (D-302).
+# framework.py is no hit. tests/ is not scanned: the suites feed such names to the
+# code under test as data (D-302).
 p=adapters/plugin
 held="$(git ls-tree -r --name-only "$tip" -- $p/skills/research-kit/scripts \
   $p/skills/research-kit/template $p/skills/research-kit/ui)"
@@ -239,9 +238,7 @@ held="$(git ls-tree -r --name-only "$tip" -- $p/skills/research-kit/scripts \
 }
 core='(rk|recall|(ledger|hook)([/_][a-z_]+)?|rkindex|story|notes|ui|vectors|semantic|session|caps|guide|plainshell|taskbrief|trail)' # the modules of src/research_kit/scripts
 hits="$(git grep -n -I -E "(^|[^[:alnum:]_])$core\\.py|skills/research-kit/(scripts|template|ui)" "$tip" -- \
-  $p/hooks $p/skills "$tpl" src/research_kit/guides README.md guide \
-  ':(exclude,glob)**/test-*.sh' ':(exclude,glob)**/test_*.py' \
-  ':(exclude,glob)**/test-*.py' ':(exclude,glob)**/test-*.jsonl' | sed "s/^$tip://" || true)"
+  $p/hooks $p/skills "$tpl" src/research_kit/guides README.md guide | sed "s/^$tip://" || true)"
 [ -z "$hits" ] || {
   printf '%s\n' "$hits" >&2
   fail "a core module or core folder is named by path (hits above): call rk"
@@ -337,16 +334,14 @@ elif [ -f src/research_kit/scripts/rk.py ]; then
 else
   echo "release_check: no src/research_kit/scripts/rk.py at the tip, plain-shell proof skipped"
 fi
-tests="$(for d in adapters plugins scripts src; do
-  [ -d "$d" ] && find "$d" -type f \( -name 'test-*.sh' -o -name 'test_*.py' \) \
-    -not -path '*/node_modules/*'
-done | sort)"
-# a suite outside those folders would never run: the gate fails instead (0.3.2 B2)
+tests="$([ ! -d tests ] ||
+  find tests -type f \( -name 'test-*.sh' -o -name 'test_*.py' \) | sort)"
+# a suite outside tests/ would never run: the gate fails instead (0.3.2 B2)
 lost="$(find . -type f \( -name 'test-*.sh' -o -name 'test_*.py' \) -not -path '*/node_modules/*' |
   sed 's#^\./##' | sort | comm -23 - <(printf '%s\n' "$tests"))"
 [ -z "$lost" ] || {
   printf '%s\n' "$lost" >&2
-  fail "a test suite lies outside adapters/, plugins/, scripts/ and src/ (above): the gate would not run it"
+  fail "a test suite lies outside tests/ (above): the gate would not run it"
 }
 [ -z "$reused" ] || tests="" # this tree passed them (marker, above): none runs
 [ -z "$rules" ] || {

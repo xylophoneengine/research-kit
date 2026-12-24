@@ -4,7 +4,7 @@ what failed (.github/workflows/tests.yml, T-572, T-579, D-688).
 
 usage: ci_suites.py [<suite file>...]
 
-Without a file: every suite the release gate runs (the same folders and names); on
+Without a file: every suite the release gate runs (the same folder and names); on
 Windows not the gate's own test, since the gate runs on macOS and Linux only.
 The full output goes to stdout, the list to $GITHUB_STEP_SUMMARY (a code block, to
 copy in one go) and to stdout. Exit 1 when a suite failed or none was found.
@@ -25,8 +25,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT: Path = Path(__file__).resolve().parents[1]
-FOLDERS: tuple[str, ...] = ("adapters", "plugins", "scripts", "src")  # as the gate
-GATE_TEST: str = "scripts/test-release-check.sh"
+GATE_TEST: str = "tests/test-release-check.sh"
 LIMIT_S: int = 1800  # a suite's time limit; two need over 600 s on GitHub's Windows
 LINES: int = 60  # the list's lines per suite
 WIDTH: int = 500  # characters per line of an error: its start and its end
@@ -41,9 +40,8 @@ MXC: tuple[str, ...] = (
 def all_suites() -> list[str]:
     """Every suite the gate would find; on Windows without the gate's own test."""
     found: list[str] = [
-        p.relative_to(ROOT).as_posix() for d in FOLDERS for p in (ROOT / d).rglob("*")
+        p.relative_to(ROOT).as_posix() for p in (ROOT / "tests").rglob("*")
         if re.fullmatch(r"test-.*\.sh|test_.*\.py", p.name) and p.is_file()
-        and "node_modules" not in p.parts
     ]
     return sorted(set(found) - ({GATE_TEST} if sys.platform == "win32" else set()))
 

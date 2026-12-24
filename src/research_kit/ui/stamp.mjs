@@ -6,7 +6,7 @@
 //   package-lock.json, vite.config.ts, tsconfig*.json (in ui/ only).
 // Any file or folder whose name starts with "." is skipped (.DS_Store, swap
 // files), and so is every symlink (never followed, a dead one is no error).
-// Keep in step with dist_stamp() in scripts/test_ui.py.
+// Keep in step with dist_stamp() in tests/test_ui.py.
 import { createHash } from "node:crypto"
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
