@@ -620,8 +620,8 @@ class _Judge:
             own, notes = _writes(cmds, win, self.cwd)
             harmless = not own and all(_harmless(c, notes) for c in cmds)
         # a plain cd is followed only where every command of the line runs in this
-        # shell, once: no ( ), &, if, loop or function
-        follow: bool = not (depth or win) and all(
+        # shell, once: no ( ), &, if, loop or function; none in the PowerShell tool
+        follow: bool = not (depth or ps) and all(
             set(p[0].ops) <= {";", "&&", "||"}
             and not any(w in hook_shell.RESERVED for c in p for w in c.words[:1])
             for insub, p in pipes if not insub
@@ -1448,7 +1448,7 @@ def _cd_to(words: list[str], cwd: str) -> str:
         or not (cwd or hook_shell._absolute(to))
     ):
         return ""
-    return os.path.normpath(os.path.join(cwd, to))
+    return os.path.normpath(os.path.join(cwd, hook_shell._drive(to)))
 
 
 def _overwritten(

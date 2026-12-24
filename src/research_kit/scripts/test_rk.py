@@ -3667,7 +3667,7 @@ def test_guard_knows_an_absolute_path_on_windows() -> None:
             assert got[0] == "commit", ("a ledger-only commit passes", got)
             assert h._temp("/tmp/x", str(repo))
             assert not h._temp("tmp/x", str(repo))
-        for to in ("/a/b", "C:/a/b"):
+        for to in ("/tmp/b", "C:/a/b"):  # /a/b is a drive in Git Bash
             with mock.patch.object(
                 os.path, "isabs", newer if to[0] == "/" else lambda p: p[:1] == "/"
             ):
@@ -3677,6 +3677,94 @@ def test_guard_knows_an_absolute_path_on_windows() -> None:
         h.base.WINDOWS = os.name == "nt"
         if not h.base.WINDOWS:  # a folder may be named C: there
             assert h._cd_to(["cd", "C:/a/b"], "") == ""
+
+
+def test_guard_follows_a_cd_in_git_bash_on_windows() -> None:  # T-652
+    """A Bash line on Windows is judged in the folder its plain cd leads to, as on
+    macOS and Linux. The PowerShell tool follows none, as before."""
+    h: ModuleType = _hook_module()
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = Path(os.path.realpath(d)) / "repo"
+        for folder in ("docs", "pm", "sub"):
+            (repo / folder).mkdir(parents=True)
+        for name in ("a.txt", "b.txt", "docs/c.txt", "docs/d.txt", "pm/ledger.jsonl"):
+            (repo / name).write_text("old\n", encoding="utf-8")
+        _g(repo, "init", "-q")
+        _g(repo, "add", ".")
+        _g(repo, "commit", "-qm", "x")
+        for name in ("a.txt", "docs/d.txt", "pm/ledger.jsonl"):
+            (repo / name).write_text("new\n", encoding="utf-8")
+        at: str = str(repo)
+        top: str = repo.as_posix()
+        rows: list[tuple[str, str]] = [
+            ("ask", f"cd {top} && git checkout a.txt"),
+            ("ask", f"cd {top}; git checkout a.txt"),
+            ("ask", "cd docs && git checkout d.txt"),
+            ("ask", "cd docs; git checkout d.txt"),
+            ("ask", "cd docs\ngit checkout d.txt"),
+            ("ask", "ls && cd docs && git checkout d.txt"),
+            ("ask", "cd ./docs/ && git checkout d.txt"),
+            ("ask", 'cd "docs" 2>/dev/null && git checkout d.txt'),
+            ("ask", "cd docs && cd .. && git checkout a.txt"),
+            ("ask", "cd docs || exit 1; git checkout d.txt"),
+            ("ask", "cd docs && ls | wc -l && git checkout d.txt"),
+            ("ask", "cd docs && git checkout d.txt || true"),
+            ("", f"cd {top} && git checkout -- b.txt"),
+            ("", "cd docs && git checkout -- c.txt"),
+            ("", "cd docs && echo x > STATUS.md"),
+            ("", "cd pm && cd .. && echo x >> ledger.jsonl"),
+            ("", "cd /tmp && echo x > STATUS.md"),
+            ("", "cd ~/notes && echo x >> STATUS.md"),
+            ("", "mkdir -p out && cd out && echo x > STATUS.md"),
+            ("commit", "cd sub && git commit -m x ../pm/ledger.jsonl"),
+            ("hint", "cd sub && git commit -am x"),
+            # a cd that may not have run, or cannot be read, is not followed
+            ("ask", "(cd docs) && git checkout -- b.txt"),
+            ("ask", "cd nowhere; git checkout -- b.txt"),
+            ("ask", 'cd "$D" && git checkout -- b.txt'),
+            ("ledger", "cd pm && echo x >> ledger.jsonl"),
+            ("ledger", "cd nowhere; echo x > STATUS.md"),
+        ]
+        wrong: list[tuple[bool, str, str]] = []
+        for windows in (False, True):
+            h.base.WINDOWS = windows
+            got: list[tuple[str, str]] = [(h.verdict(c, cwd=at)[0], c) for _, c in rows]
+            wrong += [(windows, *g) for g, row in zip(got, rows) if g != row]
+        assert not wrong, wrong
+        for want, line in (
+            ("", "cd docs; git checkout d.txt"),
+            ("ask", "cd docs; git checkout -- c.txt"),
+            ("ledger", "cd docs; echo x > STATUS.md"),
+        ):
+            assert h.verdict(line, True, cwd=at)[0] == want, line
+
+
+def test_guard_reads_a_git_bash_drive() -> None:  # T-652
+    """Git Bash writes C:/a as /c/a. Python's join would make C:\\c\\a of it, so git
+    ran in a folder that is not there. Elsewhere /c/a is a folder like any other."""
+    import ntpath
+    from unittest import mock
+
+    h: ModuleType = _hook_module()
+    rows: tuple[tuple[str, str, str], ...] = (
+        ("/c/work/a/repo", "D:\\x", "C:\\work\\a\\repo"), ("/c/a", "", "C:\\a"),
+        ("/c", "D:\\x", "C:\\"), ("/c/", "D:\\x", "C:\\"), ("/D/a", "C:\\x", "D:\\a"),
+        ("/c/a/../b", "D:\\x", "C:\\b"), ("C:/a", "D:\\x", "C:\\a"),
+        ("docs", "C:\\repo", "C:\\repo\\docs"), ("c/a", "C:\\repo", "C:\\repo\\c\\a"),
+        ("/cc/a", "C:\\x", "C:\\cc\\a"), ("/tmp/a", "C:\\x", "C:\\tmp\\a"),
+    )
+    h.base.WINDOWS = True
+    with mock.patch.object(os, "path", ntpath):
+        cd: list[str] = [h._cd_to(["cd", to], at) for to, at, _ in rows]
+        git: list[str] = [
+            ntpath.normpath(h._git_split(["-C", to, "status"], at)[2])
+            for to, at, _ in rows
+        ]
+    want: list[str] = [w for _, _, w in rows]
+    assert cd == want, cd
+    assert git == want, git
+    h.base.WINDOWS = False
+    assert h.hook_shell._git_split(["-C", "/c/a", "status"], "/x")[2] == "/c/a"
 
 
 def _py(code: str, head: str = "python3 - <<'EOF'") -> str:

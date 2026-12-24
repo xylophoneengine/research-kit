@@ -31,10 +31,8 @@ unset CLAUDE_CODE_SESSION_ID RK_SESSION_ID CODEX_THREAD_ID OPENCODE_SESSION_ID V
 RK_BIN="$(mktemp -d)/rk$X"; export RK_BIN
 printf '#!/bin/sh\nexec "%s" -I "%s" "%s" "$@"\n' "$(command -v python3)" "$PATIENT" "$RK" > "$RK_BIN"; runnable "$RK_BIN"
 fail=0
-# Windows: programs start slowly, so a time limit gets LATE more seconds; and the guard follows
-# no cd there (hook.WINDOWS), so it has no opinion on a commit behind one
-LATE=0; CD_DENY=deny; CD_HINT=hint; [ -z "${RK_NO_TIME_LIMITS:-}" ] || LATE=10  # so on GitHub
-[ -z "$X" ] || { LATE=10; CD_DENY=none; CD_HINT=none; echo "on Windows: 3 rows behind a cd want no opinion"; }
+# Windows: programs start slowly, so a time limit gets LATE more seconds; so on GitHub
+LATE=0; [ -z "${RK_NO_TIME_LIMITS:-}$X" ] || LATE=10
 decision() { "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecision // empty'; }
 t() {
   local got
@@ -513,7 +511,7 @@ text
 EOF
 git commit -F /tmp/exp-msg"
 c deny clean "git -C $C/staged commit -m x"
-c $CD_DENY clean "cd $C/staged && git commit -m x"
+c deny clean "cd $C/staged && git commit -m x"
 c deny stagedplus 'git commit -m x'
 for h in codex opencode; do  # Vibe: test_vibe_hook.py
   export RK_HARNESS="$h"
@@ -525,7 +523,7 @@ c deny led 'git commit -am x'
 c deny led 'git commit --all -m x'
 c deny led 'git commit -m x pm/ledger.jsonl'
 c deny led 'git commit -m x -- pm'
-c $CD_DENY led 'cd sub && git commit -m x ../pm/ledger.jsonl'
+c deny led 'cd sub && git commit -m x ../pm/ledger.jsonl'
 c deny led 'git add pm/ledger.jsonl && git commit -m x'
 c deny led 'git add -A && git commit -m x'
 c deny led 'git add . && git commit -m x'
@@ -669,7 +667,7 @@ h hint plain $'git commit -am "x\n\nTask: T-7 and more"'
 h hint plain $'git commit -am "$(cat <<\'EOF\'\nfix the typo\n\nmore about T-7\nEOF\n)"'
 h hint plain $'git commit -aF - <<\'EOF\'\nfix the typo\nEOF'
 h hint plain './test.sh && git commit -am x'  # the ledger check has no opinion there
-h $CD_HINT plain 'cd sub && git commit -am x'
+h hint plain 'cd sub && git commit -am x'
 h hint clean "git -C $C/plain commit -am x"
 h hint onother 'git commit -am x'
 RK_HARNESS=opencode h hint plain 'git commit -am x'

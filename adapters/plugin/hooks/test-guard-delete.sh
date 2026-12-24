@@ -38,13 +38,10 @@ export CLAUDE_PROJECT_DIR="$(mktemp -d)"; mkdir -p "$CLAUDE_PROJECT_DIR/pm" && :
 # an installed rk (I3; the guard only looks it up): hermetic, never the caller's rk; rk missing: R5 block at the end
 export RK_BIN="$(mktemp -d)/rk"; printf '#!/bin/sh\n' > "$RK_BIN"; chmod +x "$RK_BIN"
 fail=0
-# On Windows (hook.WINDOWS) the guard follows no cd: behind one it takes no name for a file that
-# is there, a clear form asks, and a file named as one only rk writes is denied. And py is Python
-CD_ASK=ask; CD_NONE=none; CD_LEDGER=none; WIN_DENY=none
+WIN_DENY=none  # on Windows (hook.WINDOWS) py is Python
 LATE=0  # more seconds for a time limit: programs start slowly there, and on GitHub's machines
 [ -z "${RK_NO_TIME_LIMITS:-}" ] || LATE=10
-[ -z "$X" ] || { CD_ASK=none; CD_NONE=ask; CD_LEDGER=deny; WIN_DENY=deny; LATE=10
-  echo "on Windows: 24 rows behind a cd or with py want another verdict"; }
+[ -z "$X" ] || { WIN_DENY=deny; LATE=10; echo "on Windows: 1 row with py wants another verdict"; }
 # One process answers the rows: starting jq, bash, Python and jq anew for each took 20 to
 # 26 minutes on Windows. The process has the environment of this line, and per row
 # CLAUDE_PROJECT_DIR: a row that changes another variable the guard reads, or the folder,
@@ -853,12 +850,12 @@ for c in 'cd docs && git checkout .' 'cd docs && git checkout ..' 'cd docs && gi
 done
 t ask "cd $GR && git checkout $GR/a.txt"; t ask "bash -c 'git checkout $GR/a.txt'"
 # a plain cd is followed: the rest of the line runs there
-t $CD_ASK "cd $GR && git checkout a.txt"; t $CD_ASK "cd $GR; git checkout a.txt"; t $CD_NONE "cd $GR && git checkout -- b.txt"
-t $CD_NONE "cd $GC && git checkout -- a.txt"
+t ask "cd $GR && git checkout a.txt"; t ask "cd $GR; git checkout a.txt"; t none "cd $GR && git checkout -- b.txt"
+t none "cd $GC && git checkout -- a.txt"
 for c in 'cd docs && git checkout d.txt' 'cd docs; git checkout d.txt' $'cd docs\ngit checkout d.txt' 'ls && cd docs && git checkout d.txt' \
   'cd ./docs/ && git checkout d.txt' 'cd "docs" 2>/dev/null && git checkout d.txt' 'cd docs && cd .. && git checkout a.txt' \
   'cd docs || exit 1; git checkout d.txt' 'cd docs && ls | wc -l && git checkout d.txt' 'cd docs && git checkout d.txt || true'; do
-  T_CWD="$GR" t $CD_ASK "$c"
+  T_CWD="$GR" t ask "$c"
 done
 # a cd that moves nothing, may not have run or cannot be read: the folder stays unknown, so a
 # clear form still asks, although docs/a.txt does not exist and b.txt and docs/c.txt are clean
@@ -874,7 +871,7 @@ for c in '(cd docs) && git checkout -- a.txt' '(cd docs && ls); git checkout -- 
 done
 # test_git_rule_silent_rows: switching and creating a branch, a clean file, the index only;
 # 'cd docs && git checkout a.txt' because docs/a.txt does not exist
-T_CWD="$GR" t $CD_NONE 'cd docs && git checkout -- c.txt'
+T_CWD="$GR" t none 'cd docs && git checkout -- c.txt'
 for c in 'cd docs && git checkout c.txt' 'cd docs && git checkout topic' \
   'cd docs && git checkout -b docs' 'cd docs && git checkout -' 'cd docs && git checkout HEAD~1' "bash -c 'git checkout topic'" \
   "bash -c 'git checkout ...topic'" 'git checkout @{-1}' 'git checkout stash@{0}' \ 'git checkout topic' 'git checkout -b docs' 'git checkout -bfix' 'git checkout -B docs topic' 'git checkout --orphan docs' \
@@ -931,7 +928,7 @@ for c in 'git checkout -- f' 'git restore f' 'git checkout HEAD -- b.txt' 'git r
   'git checkout HEAD -- f b.txt'; do
   T_CWD="$GC" t none "$c"
 done
-T_CWD="$GC" t $CD_NONE 'cd docs && git checkout -- c.txt'
+T_CWD="$GC" t none 'cd docs && git checkout -- c.txt'
 echo mine > "$GC/a.txt"
 T_CWD="$GC" t ask 'git checkout -- f a.txt'; T_CWD="$GC" t ask 'git checkout .'
 git -C "$GC" rm -q --cached a.txt
@@ -1043,7 +1040,7 @@ for c in "bash -c 'printf x > status.md'" "eval 'echo x > ledger.jsonl'" "bash -
   t none "$c"; ta none "$c"
 done
 for c in 'mkdir -p out && cd out && echo x > STATUS.md' 'cd ~/notes && echo x >> STATUS.md'; do
-  t $CD_LEDGER "$c"; ta $CD_LEDGER "$c"
+  t none "$c"; ta none "$c"
 done
 T_CWD="$CLAUDE_PROJECT_DIR/pm" both t deny 'echo x >> STATUS.md'
 # crit1 R1: a nested line without a change of folder runs in the session's folder
@@ -1056,7 +1053,7 @@ for c in 'cd pm && echo x > notes.md' 'echo x >> ledger.jsonl' 'cd pm && cat led
   t none "$c"
 done
 for c in 'cd docs && echo x > STATUS.md' 'cd pm && cd .. && echo x >> ledger.jsonl' 'cd /tmp && echo x > STATUS.md'; do
-  t $CD_LEDGER "$c"
+  t none "$c"
 done
 rm "$CLAUDE_PROJECT_DIR/entries.jsonl"
 # ---- exp7 (T-275) R5: rk missing (no RK_BIN file, no rk on PATH, none in ~/.local/bin).
