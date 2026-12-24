@@ -36,17 +36,8 @@ import argparse
 from collections.abc import Callable
 from pathlib import Path
 
-from research_kit.scripts import ledger
+from research_kit.scripts import constants, ledger
 
-COMMANDS: frozenset[str] = frozenset(
-    {
-        "add", "start", "close", "drop", "shelve", "reopen", "set", "supersede",
-        "list", "show", "search", "recent", "render", "stage-close", "brief-check",
-        "import", "doctor", "reref", "stage-open", "stage-rename", "staged", "land",
-        "stage-claim", "stage-unclaim", "stage-sessions", "token", "teardown",
-        "stage-result",
-    }
-)
 SEARCH_LIMIT: int = 20
 
 
@@ -125,7 +116,7 @@ def _parser() -> argparse.ArgumentParser:
     pt.add_argument("--owner", default=None)
     pt.add_argument("--label", default=None, help="unique; e.g. 03b/W4")
     pt.add_argument("--stage", default=None)
-    pt.add_argument("--status", choices=ledger.model.STATUSES, default=None)
+    pt.add_argument("--status", choices=ledger.constants.STATUSES, default=None)
     notes = pt.add_mutually_exclusive_group()
     notes.add_argument("--note", default=None, help="added as a new line of the note")
     notes.add_argument(
@@ -188,7 +179,7 @@ def _parser() -> argparse.ArgumentParser:
     pl.add_argument("--type", default=None)
     pl.add_argument("--owner", default=None)
     pl.add_argument("--stage", default=None)
-    pl.add_argument("--status", choices=ledger.model.STATUSES, default=None)
+    pl.add_argument("--status", choices=ledger.constants.STATUSES, default=None)
     pl.add_argument("--limit", type=int, default=None)  # text: LIST_LIMIT; --json: all
     pl.add_argument("--all", action="store_true")
     pl.add_argument("--json", action="store_true", help="entries as one JSON line")
@@ -221,7 +212,8 @@ def _parser() -> argparse.ArgumentParser:
         "token",
         parents=[common],
         description="Read-only: the file token of the calling session (the code of "
-        f"the stage it claims, else the first 8 characters of {ledger.model.SID_NAMES} "
+        "the stage it claims, else the first 8 characters of "
+        f"{ledger.constants.SID_NAMES} "
         "(an opencode id, ses_..., gives its last 8); nothing "
         "without one), for handoff-<date>-<token>.md, auto-<stamp>-<token>.md and "
         "pm/logs/team/<run>-<token>/.",
@@ -253,7 +245,7 @@ def _parser() -> argparse.ArgumentParser:
         "--file",
         default=None,
         metavar="DRAFT",
-        help=f"a text file: at most {ledger.stage_close.RESULT_MAX} lines, one "
+        help=f"a text file: at most {ledger.constants.RESULT_MAX} lines, one "
         "sentence each, its records at the end, as in `... released (T-5, D-3)`; "
         "clears the verdicts",
     )
@@ -264,7 +256,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     prs.add_argument(
         "--turns", action="append", default=[], metavar="ID[,ID...]",
-        help=f"the turning points of the stage, at most {ledger.stage_close.TURNS_MAX} "
+        help=f"the turning points of the stage, at most {ledger.constants.TURNS_MAX} "
         "(repeatable)",
     )
     prs.add_argument(
@@ -286,7 +278,8 @@ def _parser() -> argparse.ArgumentParser:
     sub.add_parser(
         "stage-claim",
         parents=[common],
-        description=f"The calling session ({ledger.model.SID_NAMES}) claims open stage "
+        description=f"The calling session ({ledger.constants.SID_NAMES}) claims open "
+        "stage "
         "ID, also one another session claims; its claim on another stage ends.",
     ).add_argument("id")
     pf: argparse.ArgumentParser = sub.add_parser(
@@ -306,7 +299,7 @@ def _parser() -> argparse.ArgumentParser:
         description="Read-only: every session of stage ID (its claims, the writers "
         "of its and its entries' events), each with its teammates and the "
         "transcript each recorded "
-        f"at its start ({ledger.sessions.SESSIONS_REL}): path, exists, size, a flag "
+        f"at its start ({constants.SESSIONS_REL}): path, exists, size, a flag "
         "over 100 MB; "
         "opencode's export command; 'no record' for a session that recorded nothing; "
         "Claude Code chats without a record are searched for.",
@@ -338,8 +331,8 @@ def _parser() -> argparse.ArgumentParser:
         "--stage", default=None, help="only this stage: S-n, its code or title"
     )
     pd.add_argument(
-        "--limit", type=int, default=ledger.checks.GROUP_CAP,
-        help=f"lines per group (default {ledger.checks.GROUP_CAP}; 0 = all)",
+        "--limit", type=int, default=ledger.constants.GROUP_CAP,
+        help=f"lines per group (default {ledger.constants.GROUP_CAP}; 0 = all)",
     )
     pd.add_argument(
         "--start", action="store_true",
@@ -423,7 +416,7 @@ def main(argv: list[str]) -> int:
         return HANDLERS[a.cmd](a)
     except ledger.model.LedgerError as e:
         # it may quote a text that was refused
-        print(ledger.model.HALF_RE.sub("?", f"error: {e}"))
+        print(ledger.constants.HALF_RE.sub("?", f"error: {e}"))
         return 1
     except BrokenPipeError:  # who read the output is gone: no line reaches anyone
         raise

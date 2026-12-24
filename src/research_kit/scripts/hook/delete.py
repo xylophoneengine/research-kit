@@ -63,7 +63,7 @@ PS_DELETERS: frozenset[str] = frozenset({"remove-item", "ri", "rd", "del", "eras
 # ... or when the line has only these (each by its bare name), sed -n that prints, rk
 # ledger commands and Python code that _py_harmless knows: none of them runs a file the
 # line wrote (DB-291). Not sort, diff and rg: an option of theirs starts a program
-SHOWS: frozenset[str] = hook.shell.TEXT_ONLY | {
+SHOWS: frozenset[str] = hook.constants.TEXT_ONLY | {
     "egrep", "fgrep", "cut", "date", "uptime", "pwd", "sleep", "stat", "which",
 }
 # git -c keys whose value git runs as a shell command (endings, lower case)
@@ -204,17 +204,10 @@ PKG_FLAGS: dict[str, frozenset[str]] = {
     "bun": frozenset({"--silent", "--verbose", "-D"}),
 }
 DEPTH: int = 8  # bash -c / eval / heredoc levels judged again
-DEL_WORDS: str = (
-    r"rm|rmdir|unlink|-delete|rmtree|rimraf|srm|--del(ete)?"
-    r"|--remove-(source|sent)-files"
-)
-BIG_DEL: str = (
-    rf"(^|[^\w.-])({DEL_WORDS}|clean|remove|prune)\b|(rm|rmdir|unlink)Sync\b"
-)
 # in a line over MAX_CMD, most often a file's text, "a clean run" is no delete: clean,
 # prune and remove count behind git (or as Python's call) only
 LONG_DEL: str = (
-    rf"(^|[^\w.-])({DEL_WORDS}|--remove-files)\b|(rm|rmdir|unlink)Sync\b"
+    rf"(^|[^\w.-])({hook.constants.DEL_WORDS}|--remove-files)\b|(rm|rmdir|unlink)Sync\b"
     rf"|{PYDEL.pattern}|\bremove\s?\("
     r"|\bgit\b(?:\\\n|[^\n;|&]){0,200}\b(clean|prune|remove)\b"
 )
@@ -230,20 +223,6 @@ PS_QUOTED: re.Pattern[str] = re.compile(  # an escaped character, '...' or "..."
 )
 # the start of a bash test up to its comparison: [ "$a" =, [[ $a !=
 PS_TEST: re.Pattern[str] = re.compile(r"\[\s[^\[\]\n;|&]*?\s[=!]?=\s")
-# pairs (both somewhere on one line; two searches, no `.*` between them): cmd /c|/k|/r
-# (after other /x switches) with del|rd, % / ForEach-Object calling a Delete member,
-# and PowerShell with an encoded command (it cannot be read: deny it)
-PS_PAIRS: tuple[tuple[str, str], ...] = (
-    (
-        r"(?i)(^|[^\w.-])cmd(\.exe)?(\s+//?\w)*\s+//?[ckr]\b",
-        r"(?i)\b(del|erase|rd|rmdir)\b",
-    ),
-    (
-        r"(?i)(^|[;|&({]|\$\()\s*(%|foreach-object|foreach)\s",
-        r"(?i)(^|[^\w.-])delete\b",
-    ),
-    (r"(?i)(^|[^\w.-])(powershell|pwsh)(\.exe)?\s", r"(?i)\s-(e|ec|enc\w*)(\s|$)"),
-)
 # PowerShell run by another word (powershell / pwsh with -Command or a positional
 # command, iex, [scriptblock]::Create: DB-100 m5) around a delete word
 PS_WRAP: str = (
@@ -257,10 +236,6 @@ TEARDOWN_ASK: str = (
     "removes the worktrees and branches that rk teardown lists as REMOVE (task "
     "finished, branch on the base, worktree clean) and the ignored files in them; "
     "run it without --run to see the list"
-)
-TO_WASTE: str = (
-    "Deleting is off. Subagent/teammate: put one line per item at column 0 of your "
-    "report: TO-WASTE: <path> -- <reason>; the lead moves it."
 )
 
 
@@ -282,13 +257,13 @@ def _folders(cmds: list[hook.shell._Cmd], cwd: str) -> list[str]:
 def _may_call(f: str, calls: set[str]) -> bool:
     """The last name of the written word `f` may be one of `calls`: as it stands, or,
     where the shell still changes it, by the literal end that is left ($F.txt: no)."""
-    if not (hook.shell.SHELL_WORD.search(f) or GLOB_WORD.search(f)):
+    if not (hook.constants.SHELL_WORD.search(f) or GLOB_WORD.search(f)):
         return os.path.basename(f).lower() in calls
     # zsh: =rk is rk's path, $F:s,a,b, changes the value; {rk,x.y} is two words
-    if f[:1] == "=" or "{" in f or (":" in f and ("$" in f or hook.shell.SUB in f)):
+    if f[:1] == "=" or "{" in f or (":" in f and ("$" in f or hook.constants.SUB in f)):
         return True
     last: str = re.sub(r"\$\w+", "$", f).rsplit("/", 1)[-1].lower()
-    end: str = re.split(rf"[$`}}*?()~{hook.shell.SUB}\[\]]", last)[-1]
+    end: str = re.split(rf"[$`}}*?()~{hook.constants.SUB}\[\]]", last)[-1]
     return last in calls if end == last else any(n.endswith(end) for n in calls)
 
 
@@ -310,17 +285,17 @@ def _writes(cmds: list[hook.shell._Cmd], win: bool, cwd: str) -> tuple[bool, boo
         c.words[:1] == ["printf"] and "".join(c.words[1:2])[:1] in ("*", "[")
         for c in cmds
     ) and any(
-        "$(" in a or "`" in a or hook.shell.PY.fullmatch(a)
+        "$(" in a or "`" in a or hook.constants.PY.fullmatch(a)
         for c in cmds for a in [*c.words, *c.targets]
     )
     notes: bool = True
     for c in cmds:
         for f in [*c.targets, *_written(c.argv, win)]:
             # >&2, >&-, >/dev/null
-            if f.isdigit() or f == "-" or hook.shell.DEVICE.fullmatch(f):
+            if f.isdigit() or f == "-" or hook.constants.DEVICE.fullmatch(f):
                 continue
             ends: list[str] = []  # where it may end up; none: not known
-            if not (hook.shell.SHELL_WORD.search(f) or GLOB_WORD.search(f)) and (
+            if not (hook.constants.SHELL_WORD.search(f) or GLOB_WORD.search(f)) and (
                 hook.shell._absolute(f) or "" not in at
             ):
                 ends = [
@@ -364,15 +339,15 @@ def _harmless(c: hook.shell._Cmd, notes: bool) -> bool:
     if w[0] == "printf" and w[1:2] != ["--"]:  # -v, also from a word not yet read
         first: str = "".join(w[1:2])
         # with a blank it is no -v ('- done', '[ok] all'), but for -va[$(rm f)]
-        return not re.match(rf"[-{{$*?\[{hook.shell.SUB}]", first) or bool(
+        return not re.match(rf"[-{{$*?\[{hook.constants.SUB}]", first) or bool(
             re.search(r"\s", first)
-            and re.match(rf"-[^v{{$*?\[`{hook.shell.SUB}]|[*\[]", first)
+            and re.match(rf"-[^v{{$*?\[`{hook.constants.SUB}]|[*\[]", first)
         )
     if w[0] in SHOWS or (w[0] == "sed" and hook.team._reads(w)):
         return True
     if w[0] in ("test", "["):  # -v and -eq evaluate a subscript: a[$(cmd)]
         return not any("$(" in a or "`" in a or "{" in a for a in w) and not (
-            any("$" in a or hook.shell.SUB in a for a in w)
+            any("$" in a or hook.constants.SUB in a for a in w)
             and any(a in TEST_EVAL for a in w)
         )
     if w[0] == "git":  # git log --output=<file> writes one that _writes does not see
@@ -387,12 +362,12 @@ def _harmless(c: hook.shell._Cmd, notes: bool) -> bool:
                 or any(a.startswith("--c") for a in w[2:])
                 or (
                     w[1] == "set"
-                    and any(re.search(rf"[$`{{*?\[{hook.shell.SUB}]", a) for a in w)
+                    and any(re.search(rf"[$`{{*?\[{hook.constants.SUB}]", a) for a in w)
                 )
             )
         )
     return (
-        bool(hook.shell.PY.fullmatch(w[0]))
+        bool(hook.constants.PY.fullmatch(w[0]))
         and w[1:] in (["-I"], ["-I", "-"])
         and not c.reads
         and len(c.bodies) == 1
@@ -473,7 +448,7 @@ def _dry_run(
     value: bool = False  # this word may be the value of the option before it
     for w in words:
         if (
-            hook.shell.SHELL_WORD.search(w)
+            hook.constants.SHELL_WORD.search(w)
             or w.startswith("--no")
             or (value and w == "--")
         ):
@@ -560,7 +535,7 @@ class _Judge:
             except hook.shell._TooDeep:
                 raise
             except hook.shell._Unreadable as e:  # bash reads it: no reason to ask alone
-                if re.search(BIG_DEL, text, re.A):
+                if re.search(hook.constants.BIG_DEL, text, re.A):
                     self.unread = self.unread or str(e)
 
     def line(
@@ -601,7 +576,7 @@ class _Judge:
                     c.writes
                     or tee
                     and any(
-                        a[:1] != "-" and not hook.shell.DEVICE.fullmatch(a)
+                        a[:1] != "-" and not hook.constants.DEVICE.fullmatch(a)
                         for a in c.argv[1:]
                     )
                 )
@@ -623,7 +598,7 @@ class _Judge:
         # shell, once: no ( ), &, if, loop or function; none in the PowerShell tool
         follow: bool = not (depth or ps) and all(
             set(p[0].ops) <= {";", "&&", "||"}
-            and not any(w in hook.shell.RESERVED for c in p for w in c.words[:1])
+            and not any(w in hook.constants.RESERVED for c in p for w in c.words[:1])
             for insub, p in pipes if not insub
         )
         moved: bool = False  # a cd came before
@@ -715,7 +690,7 @@ class _Judge:
             except hook.shell._TooDeep:
                 raise
             except hook.shell._Unreadable as e:  # agent.run("it's done") is no command
-                if re.search(BIG_DEL, ln, re.A):
+                if re.search(hook.constants.BIG_DEL, ln, re.A):
                     self.unread = self.unread or str(e)
         try:
             self._nested(text, depth, live=True)
@@ -724,7 +699,7 @@ class _Judge:
         except hook.shell._Unreadable as err:
             read: bool = (
                 not py
-                and str(err) == hook.shell.OPEN_QUOTE
+                and str(err) == hook.constants.OPEN_QUOTE
                 and self._closed(text, depth)
             )
             for ln in [] if py else text.split("\n"):
@@ -756,7 +731,7 @@ class _Judge:
         nested line without one (bash -c, eval) runs in the line's own folder (D-543,
         crit1 R1). ponytail: ssh's remote folder is judged as that local one."""
         what: str | None = hook.base.guarded_file(f)
-        if what or hook.shell._absolute(f) or hook.shell.SHELL_WORD.search(f):
+        if what or hook.shell._absolute(f) or hook.constants.SHELL_WORD.search(f):
             return what or ""
         if self.base and self.chdir and not self.cwd:
             name: str = ntpath.basename(f)
@@ -790,7 +765,7 @@ class _Judge:
         # ponytail: a pattern as the command word ({rm,-rf,x}, /bin/r[m]) is not
         # expanded; asking for it misfired on globs in text fed to python, case
         # patterns and heredoc bodies (crit1 N1). Expand braces/globs to catch it.
-        if names[0] in hook.shell.DELETERS or (win and names[0] in PS_DELETERS):
+        if names[0] in hook.constants.DELETERS or (win and names[0] in PS_DELETERS):
             self.deny = True
         elif names[0] == "find":
             self._find(args, depth, win)
@@ -814,7 +789,7 @@ class _Judge:
             self.deny = self.deny or any(
                 hook.shell._long(a, ("--remove-files",)) for a in args
             )
-        elif names[0] in hook.shell.RUN_VERBS:
+        elif names[0] in hook.constants.RUN_VERBS:
             self._run_verb(names[0], args, depth, win)
         elif names[0] == "ssh":  # ssh [options] host command...
             i = 0
@@ -832,7 +807,7 @@ class _Judge:
         elif names[0] in ("node", "nodejs", "perl"):
             pat: str = PERL_DEL if names[0] == "perl" else NODE_DEL
             self.deny = self.deny or any(re.search(pat, a, re.A) for a in args)
-        elif names[0] in hook.shell.PKG_RUN | hook.shell.PKG_EXEC:
+        elif names[0] in hook.constants.PKG_RUN | hook.constants.PKG_EXEC:
             self._pkg(names[0], args, depth, win)
         elif names[0] == "uvx":  # uvx / uv run / uv tool run|uvx <cmd> (DB-201)
             self._run_from(args, frozenset(), depth, win)
@@ -869,7 +844,7 @@ class _Judge:
                     self.deny = True
         # sh / bash ... -c 'cmd' anywhere in the words (docker exec c sh -c ...)
         k: int = next(
-            (k for k, n in enumerate(names) if n in hook.shell.SHELLS), len(argv)
+            (k for k, n in enumerate(names) if n in hook.constants.SHELLS), len(argv)
         )
         c: int = next(
             (m for m in range(k + 1, len(argv)) if SHELL_C.fullmatch(argv[m])),
@@ -899,7 +874,7 @@ class _Judge:
                 self._nested(" ".join(args[j + 1:]), depth)
             elif a.startswith("--call="):
                 self._nested(a[7:], depth)
-        if tool in hook.shell.PKG_RUN:
+        if tool in hook.constants.PKG_RUN:
             self.deny = self.deny or any(n.split("@")[0] == "rimraf" for n in names)
             return
         if tool == "bun":  # bun runs node code from its command line, as node does
@@ -947,7 +922,7 @@ class _Judge:
         """The command that `poetry run`, `conda run`, `mise exec` ... (RUN_VERBS) runs.
         mise names tools before it (mise x node@20 -- rm) and takes a line with -c."""
         for k in hook.shell._pkg_verbs(args, frozenset()):
-            if args[k] not in hook.shell.RUN_VERBS[tool]:
+            if args[k] not in hook.constants.RUN_VERBS[tool]:
                 continue
             self._run_from(args[k + 1:], frozenset(), depth, win)
             if tool == "mise":
@@ -974,8 +949,8 @@ class _Judge:
         counts characters: an option list read many ways (_pkg_verbs) must not outrun
         the hook's timeout."""
         self.work[0] += n
-        if self.work[0] > hook.shell.WORK:
-            raise hook.shell._TooDeep(f"over {hook.shell.WORK} characters to scan")
+        if self.work[0] > hook.constants.WORK:
+            raise hook.shell._TooDeep(f"over {hook.constants.WORK} characters to scan")
 
     def _find(self, args: list[str], depth: int, win: bool) -> None:
         if "-delete" in args:
@@ -1029,7 +1004,7 @@ class _Judge:
             self.switched = self.switched or not (over or sub == "restore")
             if over is not None and _would_lose(over, cwd, settle):
                 what: str = (
-                    " ".join(over).replace(hook.shell.SUB, "...")
+                    " ".join(over).replace(hook.constants.SUB, "...")
                     or "every tracked file"
                 )
                 self.loses = True
@@ -1106,7 +1081,7 @@ class _Judge:
         ):
             self.unsure = True  # git diff --output=<file>
         elif name == "export" and any(
-            w.startswith("GIT_") or hook.shell.SHELL_WORD.search(w.split("=", 1)[0])
+            w.startswith("GIT_") or hook.constants.SHELL_WORD.search(w.split("=", 1)[0])
             for w in c.argv[1:]
         ):
             self.unsure = True
@@ -1115,7 +1090,7 @@ class _Judge:
                 continue  # >&2, >&-, >/dev/null
             if (
                 not hook.shell._absolute(f)
-                or hook.shell.SHELL_WORD.search(f)
+                or hook.constants.SHELL_WORD.search(f)
                 or not hook.team._in_temp(f)
                 or (not self.cwd or hook.team._inside(f, self.cwd))
             ):
@@ -1175,7 +1150,7 @@ class _Judge:
         if got is None or not cwd or self.fed:
             return
         every, include, paths, _ = got
-        if any(hook.shell.SHELL_WORD.search(p) for p in paths):
+        if any(hook.constants.SHELL_WORD.search(p) for p in paths):
             return
         place: tuple[str, str] | None = self._place(cwd)
         if place is None or not os.path.isfile(os.path.join(place[0], LEDGER_FILE)):
@@ -1295,9 +1270,9 @@ def _commit_text(
     ends: list[str] = []
     for name, value in vals:
         if name == "m" or hook.shell._long(name, ("--message", "--trailer")):
-            if "$" in value or (said is None and hook.shell.SUB in value):
+            if "$" in value or (said is None and hook.constants.SUB in value):
                 return ""
-            value = value.replace(hook.shell.SUB, said or "")
+            value = value.replace(hook.constants.SUB, said or "")
             # git takes Task=T-7 too
             if name != "m" and hook.shell._long(name, ("--trailer",)):
                 ends.append(value.replace("=", ":", 1))
@@ -1318,7 +1293,7 @@ def _doc_text(body: str) -> str | None:
     """A heredoc or here-string as its command gets it; None when the shell may change
     it first (an unquoted end word, <<-)."""
     if isinstance(body, hook.shell._Raw) or not re.search(
-        rf"[$`\\\t{hook.shell.SUB}]", body
+        rf"[$`\\\t{hook.constants.SUB}]", body
     ):
         return body
     return None
@@ -1329,7 +1304,7 @@ def _doc_sub(top: str, inner: list[hook.shell._Cmd]) -> str | None:
     shows a heredoc: git commit -m "$(cat <<'EOF' ...)". ponytail: None with a second
     $( ), backtick or ${ } on the line, since a SUB does not say which one it is."""
     if (
-        top.count(hook.shell.SUB) != 1
+        top.count(hook.constants.SUB) != 1
         or len(inner) != 1
         or inner[0].words != ["cat"]
         or (inner[0].reads or inner[0].targets or len(inner[0].bodies) != 1)
@@ -1363,7 +1338,7 @@ def _add_paths(words: list[str]) -> tuple[list[str], bool] | None:
             new = new and "u" not in w
         else:
             ops.append(w)
-    if any(hook.shell.SHELL_WORD.search(p) for p in ops):
+    if any(hook.constants.SHELL_WORD.search(p) for p in ops):
         return None
     return ops or ([":/"] if whole else []), new
 
@@ -1403,7 +1378,7 @@ def _would_lose(paths: list[str], cwd: str, settle: bool = False) -> bool:
     index lose nothing; any other change does (DB-262)."""
     if not cwd:
         return True
-    if any(hook.shell.SHELL_WORD.search(p) for p in paths):
+    if any(hook.constants.SHELL_WORD.search(p) for p in paths):
         paths = []
     rc, out = _git_out(
         cwd, ["status", "--porcelain", "-z", "--untracked-files=no", "--", *paths]
@@ -1446,7 +1421,7 @@ def _cd_to(words: list[str], cwd: str) -> str:
         to = os.path.expanduser(to)
     if (
         to[:1] in ("", "-")
-        or hook.shell.SHELL_WORD.search(to)
+        or hook.constants.SHELL_WORD.search(to)
         or not (cwd or hook.shell._absolute(to))
     ):
         return ""
@@ -1574,7 +1549,7 @@ def _waste_read_only(cmd: str) -> bool:
     ]
     cmds = [w for w in cmds if w not in ([], ["}"])]
     plain: bool = all(
-        w[0] in hook.team.READERS for w in cmds
+        w[0] in hook.constants.READERS for w in cmds
     ) and hook.team._plain_vars(cmd)
     if not plain and _expands(line):
         return False
@@ -1611,7 +1586,8 @@ def _ps_del(skel: str) -> bool:
     return (
         any(hook.shell._hit(p, bare) for p in PS_DEL)
         or any(
-            hook.shell._hit(a, skel) and hook.shell._hit(b, skel) for a, b in PS_PAIRS
+            hook.shell._hit(a, skel) and hook.shell._hit(b, skel)
+            for a, b in hook.constants.PS_PAIRS
         )
         or (hook.shell._hit(PS_WRAP, skel) and hook.shell._hit(PS_WORD, skel))
     )
@@ -1638,19 +1614,21 @@ def _verdict(
 ) -> tuple[str, str, bool, bool]:
     """verdict, whether an ask removes a worktree or branch (_Judge.waste) and
     whether one can lose work (_Judge.loses)."""
-    win: bool = powershell or hook.base.WINDOWS
+    win: bool = powershell or hook.constants.WINDOWS
     judge: _Judge = _Judge(win, cwd)
     why: str = ""
     try:
         # ponytail: judged by delete words alone (errs on deny)
-        if len(cmd) > hook.shell.MAX_CMD:
+        if len(cmd) > hook.constants.MAX_CMD:
             judge.deny = bool(re.search(LONG_DEL, cmd, re.A))
             raise hook.shell._Unreadable(f"too long to read, use {_write_tool()}")
         judge.line(cmd, 0, powershell)
     except hook.shell._Unreadable as e:
         why = str(e)
-        if judge.work[0] > hook.shell.WORK:  # as over MAX_CMD (D-140; crit1 n1)
-            judge.deny = judge.deny or bool(re.search(BIG_DEL, cmd, re.A))
+        if judge.work[0] > hook.constants.WORK:  # as over MAX_CMD (D-140; crit1 n1)
+            judge.deny = judge.deny or bool(
+                re.search(hook.constants.BIG_DEL, cmd, re.A)
+            )
     except Exception as e:  # a crashed hook gives no decision: the command would run
         why = f"guard error {type(e).__name__}"
     why = why or judge.unread
@@ -1699,7 +1677,7 @@ def _delete_deny() -> int:
         "vibe": "ask the user first (the ask_user_question tool), then run it.",
     }.get(hook.base._harness(), "it asks the user.")
     return hook.base._deny(
-        f"{TO_WASTE} Lead: run the research-kit waste helper (bash "
+        f"{hook.constants.TO_WASTE} Lead: run the research-kit waste helper (bash "
         f"{shlex.quote(hook.base.shipped('waste.sh'))}"
         f' <who> "<reason>" <path>); {ask} '
         "Temp/scratchpad files: leave them. If the delete word is only text (a "

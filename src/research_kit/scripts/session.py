@@ -19,10 +19,9 @@ import threading
 from collections.abc import Callable
 from pathlib import Path
 
-from research_kit.scripts import ledger
+from research_kit.scripts import constants, ledger
 
 COMMANDS: tuple[str, ...] = ("session-start", "pointers")  # rk.py dispatches them
-CEILING: int = 9500  # characters of one hook's output (Claude Code cuts at 10,000)
 RECALL_WAIT: float = 3.0  # seconds rk waits for recall; then it says nothing
 # RK_RECALL_WAIT is cut here: a stalled lookup must not get the hook stopped before
 # the start block is printed (the hook module's cap; hooks.json gives a hook 30 s)
@@ -362,8 +361,8 @@ def _parser(cmd: str) -> argparse.ArgumentParser:
     )
     p.add_argument("--repo", help="dir holding pm/ledger.jsonl (default: found from "
                    "the current folder)")
-    p.add_argument("--budget", type=int, default=CEILING,
-                   help=f"most characters printed (default {CEILING})")
+    p.add_argument("--budget", type=int, default=constants.CEILING,
+                   help=f"most characters printed (default {constants.CEILING})")
     if cmd == "session-start":
         p.description = (
             "Print the session start block: the verb line (rk caps), in a worktree "

@@ -17,7 +17,7 @@ def _cmd_start(a: argparse.Namespace) -> int:
     repo: Path = ledger.inputs._repo(a)
     who: str = ledger.model._name(a.who, "--who")
     owner: str | None = ledger.model._name(a.owner, "--owner") if a.owner else None
-    if a.branch is not None and not ledger.rules.GITNAME_RE.match(a.branch):
+    if a.branch is not None and not ledger.constants.GITNAME_RE.match(a.branch):
         raise ledger.model.LedgerError(f"--branch {a.branch}: not a branch name")
     if a.desc is not None and not a.desc.strip():
         raise ledger.model.LedgerError(
@@ -162,10 +162,10 @@ def _close_drop_reopen(a: argparse.Namespace) -> int:
                 f"rk drop {e.id} takes back one that was logged by mistake"
             )
         allowed: tuple[str, ...] = {
-            "close": ledger.model.OPEN_STATUSES,
-            "drop": ledger.model.OPEN_STATUSES + ("shelved",)
+            "close": ledger.constants.OPEN_STATUSES,
+            "drop": ledger.constants.OPEN_STATUSES + ("shelved",)
             + (("done",) if e.type == "decision" or event else ()),
-            "shelve": ledger.model.OPEN_STATUSES,
+            "shelve": ledger.constants.OPEN_STATUSES,
             "reopen": (
                 ("done",) if e.type == "stage"
                 else ("done", "dropped", "shelved", "staged", "running")  # DB-127
@@ -196,7 +196,7 @@ def _close_drop_reopen(a: argparse.Namespace) -> int:
                 f"re-stage it first: set {e.id} --stage S-<x>{both}",
             )
         if cmd == "reopen" and e.type == "stage":
-            if e.title in (".", "..") or not ledger.model.NAME_RE.match(e.title):
+            if e.title in (".", "..") or not ledger.constants.NAME_RE.match(e.title):
                 raise ledger.model.LedgerError(
                     f"cannot reopen {e.id}: its title '{e.title}' is no folder "
                     "name, so it can have no stage record (an imported stage); add "
@@ -273,7 +273,7 @@ def _bare_land(state: dict[str, ledger.model.Entry], sid: str) -> list[str]:
     sess: str = ledger.model.session_id()
     who: str = (
         "this session claims no stage" if sess
-        else f"no session id ({ledger.model.SID_NAMES} unset)"
+        else f"no session id ({ledger.constants.SID_NAMES} unset)"
     )
     k: int = sum(1 for e in state.values() if e.type == "stage" and e.status == "open")
     opens: str = "no stage is open" if not k else f"{k} stages are open"
@@ -356,11 +356,11 @@ def _cmd_staged_land(a: argparse.Namespace) -> int:
         if (a.branch or a.commit) and len(named) != 1:
             raise ledger.model.LedgerError(
                 "--branch and --commit name the work of one entry: "
-                f"{ledger.inputs.ONCE}"
+                f"{ledger.constants.ONCE}"
             )
         if desc and len(named) > 1 and any(not state[i].desc for i in named):
             # one text, not on several entries
-            raise ledger.model.LedgerError(ledger.inputs.ONE_ID["--desc"])
+            raise ledger.model.LedgerError(ledger.constants.ONE_ID["--desc"])
         ids[:] = named
         for i in named:
             if desc and state[i].desc and desc != state[i].desc:
@@ -494,7 +494,7 @@ def _check_retype(
         left: list[str] = [
             f"{i} {s}"
             for i, s in now.items()
-            if s in (*ledger.model.OPEN_STATUSES, "planned")
+            if s in (*ledger.constants.OPEN_STATUSES, "planned")
         ]
         raise ledger.model.LedgerError(
             f"{e.id} has work to do: {', '.join(left) or e.extra['then']}; settle it "
@@ -713,7 +713,7 @@ def _cmd_set(a: argparse.Namespace) -> int:
             )
             tasks = ledger.decisions._then_fields(state, who, a, e.id, f)
         if made and not (e.desc or f.get("desc")):
-            raise ledger.model.LedgerError(ledger.add.NO_DESC)
+            raise ledger.model.LedgerError(ledger.constants.NO_DESC)
         if made and owner is None:  # an event has the default owner, or its logger
             raise ledger.model.LedgerError(
                 "set --type decision needs --owner: whose decision it is, the user's "
@@ -758,7 +758,7 @@ def _cmd_set(a: argparse.Namespace) -> int:
               else f"unchanged {i}{tail}")
         ledger.decisions._say_then(state, state[i], a)
         if full and title is not None and "title" in keys[i]:
-            print(ledger.decisions.TITLE_CUT)  # D-549
+            print(ledger.constants.TITLE_CUT)  # D-549
     folder: str = ledger.model._stage_dir(state[ids[0]])  # --status: one id
     if a.status == "dropped" and "/P-" in folder and (repo / folder).is_dir():
         print(f"folder {folder} is left: move it to pm/waste")  # the waste step
@@ -775,7 +775,7 @@ def _cmd_supersede(a: argparse.Namespace) -> int:
         )
     owner: str = ledger.model._name(a.owner, "--owner")
     if not ledger.inputs._desc_of(a):  # DB-106, D-162
-        raise ledger.model.LedgerError(ledger.add.NO_DESC)
+        raise ledger.model.LedgerError(ledger.constants.NO_DESC)
     why_f: dict[str, object] = ledger.decisions._why_fields(a, "supersede")  # D-636
     a.ref = ledger.refs._check_refs(repo, a.ref)
     made: list[str] = []
@@ -789,7 +789,9 @@ def _cmd_supersede(a: argparse.Namespace) -> int:
         if old.status != "done":
             raise ledger.model.LedgerError(f"{old.id} is {old.status}, not in force")
         links: list[str] = ledger.inputs._links(state, a.link)
-        eid: str = ledger.model.next_id(state, ledger.model.BUILTIN_TYPES["decision"])
+        eid: str = ledger.model.next_id(
+            state, ledger.constants.BUILTIN_TYPES["decision"]
+        )
         f: dict[str, object] = {
             "type": "decision",
             "title": title,
@@ -827,7 +829,7 @@ def _cmd_supersede(a: argparse.Namespace) -> int:
     )
     ledger.decisions._say_then(state, new, a)
     if full:
-        print(ledger.decisions.TITLE_CUT)  # D-549
+        print(ledger.constants.TITLE_CUT)  # D-549
     ledger.decisions._note_replaces(state, new)
     return 0
 
@@ -847,7 +849,7 @@ def _drop_fields(
     out: list[str] = []
     unknown: list[str] = []
     for h in given:
-        if not ledger.git.HASH_RE.match(h):
+        if not ledger.constants.HASH_RE.match(h):
             raise ledger.model.LedgerError(
                 f"--commit-drop {h}: want a commit hash (4 to 40 hex digits)"
             )

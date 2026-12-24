@@ -215,7 +215,7 @@ def _why_keep(
     """Fill row.tip, tree and ignored; the first reason to keep the row, in the
     order R1, R4, R2, R3, R5 (I1; `no branch` before R2), or '' (REMOVE)."""
     br: str = row.branch
-    if not ledger.rules.GITNAME_RE.match(br):
+    if not ledger.constants.GITNAME_RE.match(br):
         return f"{br}: not a branch name"
     row.tip = ledger.git._short(repo, f"refs/heads/{br}")
     mine: list[_Tree] = [t for t in trees if t.branch == br]
@@ -274,7 +274,7 @@ def _why_keep(
     n: int = len(toks) - len(row.ignored)
     if n:
         return f"worktree not clean: {n} uncommitted path{'s' if n > 1 else ''}"
-    for w in ledger.checks.WASTE_DIRS:  # R5 (D-335: other ignored files go with it)
+    for w in ledger.constants.WASTE_DIRS:  # R5 (D-335: other ignored files go with it)
         p: Path = t.path / w
         if p.is_dir() and any(p.iterdir()):
             return f"worktree holds waste in {w}"
@@ -287,10 +287,10 @@ def _teardown_rows(
     """(base, judged rows, main checkout) of rk teardown's selectors: the named
     tasks, the finished tasks of --stage, the --branch names; none of them =
     every finished task with an existing branch (R1)."""
-    if a.base is not None and not ledger.rules.GITNAME_RE.match(a.base):
+    if a.base is not None and not ledger.constants.GITNAME_RE.match(a.base):
         raise ledger.model.LedgerError(f"--base {a.base}: not a branch name")
     for b in a.branch:
-        if not ledger.rules.GITNAME_RE.match(b):
+        if not ledger.constants.GITNAME_RE.match(b):
             raise ledger.model.LedgerError(f"--branch {b}: not a branch name")
     cfg_base: str = str(ledger.rules.read_config(repo).get("base", "main"))
     base: str = a.base or cfg_base

@@ -1418,7 +1418,7 @@ def _cmd_brief(a: argparse.Namespace) -> int:
 
 def _cmd_focus(a: argparse.Namespace) -> int:
     if not _sid(a):  # nobody can be said to claim, run or log anything
-        print(f"rk focus: no session id ({ledger.model.SID_NAMES} is not set); "
+        print(f"rk focus: no session id ({ledger.constants.SID_NAMES} is not set); "
               "give --sid SID", file=sys.stderr)
         return 0
     con: sqlite3.Connection = ix.open_index(_repo(a))
@@ -1643,12 +1643,14 @@ def _parser() -> argparse.ArgumentParser:
     b: argparse.ArgumentParser = cmd(
         "brief", "The decisions in force as the session-start hook prints them."
     )
-    b.add_argument("--sid", default=None, help=f"default: {ledger.model.SID_NAMES}")
+    b.add_argument("--sid", default=None, help=f"default: {ledger.constants.SID_NAMES}")
     b.add_argument("--budget", type=int, default=BRIEF_BUDGET, help="characters")
     fo: argparse.ArgumentParser = cmd(
         "focus", "Where a session stands: stage, running, staged, needs you, last."
     )
-    fo.add_argument("--sid", default=None, help=f"default: {ledger.model.SID_NAMES}")
+    fo.add_argument(
+        "--sid", default=None, help=f"default: {ledger.constants.SID_NAMES}"
+    )
     fo.add_argument("--compact", action="store_true",
                     help="as printed after a compaction")
     for name in ("pin", "unpin"):

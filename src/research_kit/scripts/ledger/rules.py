@@ -11,13 +11,7 @@ from pathlib import Path
 
 from research_kit.scripts import ledger
 
-# names the git reads of rk take (branch, base): no option, no space (DB-89)
-GITNAME_RE: re.Pattern[str] = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_./-]*\Z")
 TEMPLATE_DIR: Path = ledger.model.SCRIPT.parents[2] / "template"
-# stamp on line 1 of AGENTS.md and kind files (rk.py sync reads the same)
-STAMP_RE: re.Pattern[str] = re.compile(
-    r"<!-- (?:research-kit|research-kit-kind \S+|paper-playbook): (\S+) -->"
-)
 
 
 def _line1_stamp(path: Path) -> str | None:
@@ -26,7 +20,7 @@ def _line1_stamp(path: Path) -> str | None:
             first: str = fh.readline()
     except (OSError, UnicodeDecodeError):
         return None
-    m: re.Match[str] | None = STAMP_RE.search(first)
+    m: re.Match[str] | None = ledger.constants.STAMP_RE.search(first)
     return m.group(1) if m else None
 
 
@@ -68,35 +62,24 @@ def rules_behind(repo: Path) -> list[str]:
             line2: str = fh.readline().rstrip("\n")
     except (OSError, UnicodeDecodeError):
         return out
-    m: re.Match[str] | None = WRITTEN_RE.fullmatch(line2)
+    m: re.Match[str] | None = ledger.constants.WRITTEN_RE.fullmatch(line2)
     if m is None:  # written by an older kit (its stamp says so), or by hand
         return out
-    have_of: dict[str, str] = dict(zip(CORE_AXES, m.groups()))
+    have_of: dict[str, str] = dict(zip(ledger.constants.CORE_AXES, m.groups()))
     now: dict[str, str] = core_values(repo)
     off: list[str] = [  # a broken pm/config.json (pm "") is a finding of its own
         f"{axis}={now[axis] or '?'} (written for {have_of[axis]})"
-        for axis in CORE_AXES
+        for axis in ledger.constants.CORE_AXES
         if (now[axis] or "all") != have_of[axis] and (now[axis] or axis != "pm")
     ]
     return ([f"AGENTS.md does not fit {', '.join(off)}"] if off else []) + out
 
 
-# the axes of the parts of the core AGENTS.md and their part names (rk.py render_core)
-CORE_AXES: dict[str, tuple[str, ...]] = {
-    "git": ("user", "orchestrator", "integrator"),
-    "mode": ("full", "light"),
-    "pm": ("tracked", "local"),
-}
-# line 2 of a written AGENTS.md: the values it was written for, `all` for one the kit
-# did not know
-WRITTEN_RE: re.Pattern[str] = re.compile(
-    "<!-- rk:written-for " + " ".join(rf"{axis}=(\S+)" for axis in CORE_AXES) + " -->"
-)
-
-
 def written_for(values: dict[str, str]) -> str:
     """Line 2 of an AGENTS.md written for `values` (`core_values`)."""
-    pairs: str = " ".join(f"{axis}={values[axis] or 'all'}" for axis in CORE_AXES)
+    pairs: str = " ".join(
+        f"{axis}={values[axis] or 'all'}" for axis in ledger.constants.CORE_AXES
+    )
     return f"<!-- rk:written-for {pairs} -->"
 
 
@@ -143,15 +126,12 @@ def core_values(repo: Path) -> dict[str, str]:
     return {**appendix_values(text), "pm": pm}
 
 
-_CONFIG_REL: str = "pm/config.json"
-
-
 def read_config(repo: Path) -> dict[str, object]:
     """The object of pm/config.json with `pm` always set ("tracked" without the
     file or key); a linked worktree without the file reads its main checkout's
     (`_main_checkout`). The only reader of the file; no git, no write."""
     try:
-        raw: bytes = (repo / _CONFIG_REL).read_bytes()
+        raw: bytes = (repo / ledger.constants.CONFIG_REL).read_bytes()
     except (FileNotFoundError, NotADirectoryError):
         main: Path = ledger.model._main_checkout(repo)
         if main == repo:
@@ -160,8 +140,10 @@ def read_config(repo: Path) -> dict[str, object]:
             return read_config(main)
         # name the file read: the main checkout's (DB-68)
         except ledger.model.LedgerError as e:
-            msg: str = str(e).removeprefix(_CONFIG_REL)
-            raise ledger.model.LedgerError(f"{main / _CONFIG_REL}{msg}") from None
+            msg: str = str(e).removeprefix(ledger.constants.CONFIG_REL)
+            raise ledger.model.LedgerError(
+                f"{main / ledger.constants.CONFIG_REL}{msg}"
+            ) from None
     except OSError:  # a folder, no permission: as unreadable JSON
         raw = b""
     try:
@@ -169,16 +151,20 @@ def read_config(repo: Path) -> dict[str, object]:
     except (ValueError, RecursionError):  # not UTF-8, not JSON, nested too deep
         obj = None
     if not isinstance(obj, dict):
-        raise ledger.model.LedgerError(f"{_CONFIG_REL}: not a JSON object")
+        raise ledger.model.LedgerError(
+            f"{ledger.constants.CONFIG_REL}: not a JSON object"
+        )
     cfg: dict[str, object] = obj
     cfg.setdefault("pm", "tracked")
     if cfg["pm"] not in ("local", "tracked"):
         raise ledger.model.LedgerError(
-            f'{_CONFIG_REL}: "pm" must be "local" or "tracked"'
+            f'{ledger.constants.CONFIG_REL}: "pm" must be "local" or "tracked"'
         )
     base: object = cfg.get("base", "main")  # the branch rk staged/land diff against
-    if not (isinstance(base, str) and GITNAME_RE.match(base)):
-        raise ledger.model.LedgerError(f'{_CONFIG_REL}: "base" must be a branch name')
+    if not (isinstance(base, str) and ledger.constants.GITNAME_RE.match(base)):
+        raise ledger.model.LedgerError(
+            f'{ledger.constants.CONFIG_REL}: "base" must be a branch name'
+        )
     return cfg
 
 

@@ -35,11 +35,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, BinaryIO
 
-from research_kit.scripts import ledger
+from research_kit.scripts import constants, ledger
 
-NOTES_REL: str = "pm/viewer-notes.jsonl"
-INBOX_REL: str = "pm/inbox.jsonl"
-USER: str = "user"  # the viewer's author name; rk refuses it as --who
 ITEM_TYPES: tuple[str, ...] = ("debt", "task", "deferred", "fetch")
 TEXT_MAX: int = 10000
 LINKS_MAX: int = 50
@@ -68,7 +65,7 @@ def _event(
     """A store line; one by `user` (the viewer) carries no sid and no harness: the
     session that started the viewer did not write it (crit2 m3, blind7 F4)."""
     out: Obj = ledger.model.make_event(who, ev, eid, f)
-    if who == USER:
+    if who == constants.USER:
         out.pop("sid", None)
         out.pop("harness", None)
     return {**out, "on": on} if on else out
@@ -78,7 +75,7 @@ def _entries(repo: Path) -> tuple[dict[str, str], set[tuple[str, str]]]:
     """({entry: its number}, {(entry, a number it had before)}), an entry by the start
     of its line key (numbers.numbers_in); nothing from a ledger that cannot be read."""
     try:
-        raw: bytes = (repo / ledger.model.LEDGER_REL).read_bytes()
+        raw: bytes = (repo / ledger.constants.LEDGER_REL).read_bytes()
         return ledger.numbers.numbers_in(raw, ["add"])
     except (OSError, ledger.model.LedgerError):
         return {}, set()
@@ -165,7 +162,7 @@ def _shape(f: Obj, keys: dict[str, type], where: str) -> None:
 
 def _fold(raw: bytes, rel: str) -> dict[str, Obj]:
     """Notes (with a `removed` flag) or items by id, in file order."""
-    notes: bool = rel == NOTES_REL
+    notes: bool = rel == constants.NOTES_REL
     out: dict[str, Obj] = {}
     for n, ev in _lines(raw, rel, NOTE_RE if notes else ITEM_RE):
         where: str = f"{rel}:{n}"
@@ -242,12 +239,14 @@ def _bytes(path: Path, rel: str) -> bytes:
 
 def read_notes(repo: Path) -> list[Obj]:
     """The live notes (HTTP-API NOTE), file order."""
-    return _now(repo, [x for x in _read(repo, NOTES_REL).values() if not x["removed"]])
+    return _now(
+        repo, [x for x in _read(repo, constants.NOTES_REL).values() if not x["removed"]]
+    )
 
 
 def read_inbox(repo: Path) -> list[Obj]:
     """Every item (HTTP-API ITEM), file order."""
-    return _now(repo, list(_read(repo, INBOX_REL).values()))
+    return _now(repo, list(_read(repo, constants.INBOX_REL).values()))
 
 
 def payload(repo: Path) -> dict[str, list[Obj]]:
@@ -350,7 +349,7 @@ def add_note(
         made.append(_next(state, "N"))
         return _event(who, "add", made[0], {"text": t, "links": ids}, on)
 
-    return _now(repo, [_append(repo, NOTES_REL, build)[made[0]]])[0]
+    return _now(repo, [_append(repo, constants.NOTES_REL, build)[made[0]]])[0]
 
 
 def _live_note(state: dict[str, Obj], nid: object) -> Obj:
@@ -368,23 +367,25 @@ def edit_note(repo: Path, nid: object, text: object) -> None:
 
     def build(state: dict[str, Obj]) -> Obj:
         x: Obj = _live_note(state, nid)
-        if x["author"] != USER:
+        if x["author"] != constants.USER:
             raise ledger.model.LedgerError(
                 f"{nid} is a note by {x['author']}: the viewer edits only the "
                 "user's notes (it may remove it)"
             )
-        return _event(USER, "edit", x["id"], {"text": t, "links": x["links"]}, x["on"])
+        return _event(
+            constants.USER, "edit", x["id"], {"text": t, "links": x["links"]}, x["on"]
+        )
 
-    _append(repo, NOTES_REL, build, missing=f"no note {nid}")
+    _append(repo, constants.NOTES_REL, build, missing=f"no note {nid}")
 
 
 def remove_note(repo: Path, nid: object) -> None:
     """The viewer's remove of any live note: hidden, never deleted."""
 
     def build(state: dict[str, Obj]) -> Obj:
-        return _event(USER, "remove", _live_note(state, nid)["id"], {})
+        return _event(constants.USER, "remove", _live_note(state, nid)["id"], {})
 
-    _append(repo, NOTES_REL, build, missing=f"no note {nid}")
+    _append(repo, constants.NOTES_REL, build, missing=f"no note {nid}")
 
 
 def add_item(
@@ -406,7 +407,7 @@ def add_item(
         f: Obj = {"type": typ, "title": head, "text": t, "links": ids}
         return _event(who, "add", made[0], f, on)
 
-    return _now(repo, [_append(repo, INBOX_REL, build)[made[0]]])[0]
+    return _now(repo, [_append(repo, constants.INBOX_REL, build)[made[0]]])[0]
 
 
 def _pending(repo: Path, state: dict[str, Obj], iid: str) -> Obj:
@@ -448,7 +449,7 @@ def _take(repo: Path, a: argparse.Namespace) -> str:
         made.append(ledger.add.log(repo, who, new))  # prints the receipt
         return _event(who, "take", a.id, {"entry": made[0]}, _on(repo, made))
 
-    _append(repo, INBOX_REL, build, missing=f"no inbox item {a.id}")
+    _append(repo, constants.INBOX_REL, build, missing=f"no inbox item {a.id}")
     return made[0]
 
 
@@ -461,7 +462,7 @@ def _dismiss(repo: Path, a: argparse.Namespace) -> None:
         x: Obj = _pending(repo, state, a.id)
         return _event(who, "dismiss", x["id"], {"note": note, "desc": desc})
 
-    _append(repo, INBOX_REL, build, missing=f"no inbox item {a.id}")
+    _append(repo, constants.INBOX_REL, build, missing=f"no inbox item {a.id}")
 
 
 def withdraw_item(repo: Path, iid: object) -> None:
@@ -471,9 +472,11 @@ def withdraw_item(repo: Path, iid: object) -> None:
               "the viewer."}
 
     def build(state: dict[str, Obj]) -> Obj:
-        return _event(USER, "dismiss", _pending(repo, state, str(iid))["id"], f)
+        return _event(
+            constants.USER, "dismiss", _pending(repo, state, str(iid))["id"], f
+        )
 
-    _append(repo, INBOX_REL, build, missing=f"no inbox item {iid}")
+    _append(repo, constants.INBOX_REL, build, missing=f"no inbox item {iid}")
 
 
 # ---- rk: the notice, the show block, the commands -----------------------------
@@ -483,7 +486,9 @@ def notice(repo: Path) -> str:
     """R7: `inbox: N pending (rk inbox)` while N >= 1 items are pending, the
     error line for a broken store, else ''."""
     try:
-        n: int = sum(x["status"] == "pending" for x in _read(repo, INBOX_REL).values())
+        n: int = sum(
+            x["status"] == "pending" for x in _read(repo, constants.INBOX_REL).values()
+        )
     except StoreError as e:
         return f"inbox: error: {e}"
     return f"inbox: {n} pending (rk inbox)" if n else ""
@@ -538,9 +543,10 @@ def _agent(raw: str) -> str:
     """--who of an agent's store write; `user` is the viewer's alone (crit2
     r2-m1: note add, inbox take and dismiss)."""
     who: str = ledger.model._name(raw, "--who")
-    if who == USER:
+    if who == constants.USER:
         raise ledger.model.LedgerError(
-            f"--who {USER} is the viewer's author name (the user's own notes and "
+            f"--who {constants.USER} is the viewer's author name (the user's own notes "
+            "and "
             "withdraws); pass your own name"
         )
     return who

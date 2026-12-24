@@ -45,6 +45,8 @@ hook_base: ModuleType = importlib.import_module("research_kit.scripts.hook.base"
 hook_session: ModuleType = importlib.import_module("research_kit.scripts.hook.session")
 recall: ModuleType = importlib.import_module("research_kit.scripts.recall")
 rkindex: ModuleType = importlib.import_module("research_kit.scripts.rkindex")
+hook_const: ModuleType = importlib.import_module("research_kit.scripts.hook.constants")
+kit_const: ModuleType = importlib.import_module("research_kit.scripts.constants")
 
 SID_ENV: str = "CLAUDE_CODE_SESSION_ID"
 OLD_RK_ENV: str = "RK_OLD_RK"  # path of a released rk.py: can it read a pin?
@@ -1638,7 +1640,7 @@ def test_the_post_block_stays_under_its_ceiling_after_the_refill() -> None:  # D
 
             def block() -> str:
                 return hook.start_block(
-                    rk._inproc, repo, S1, "post", False, hook.CEILING
+                    rk._inproc, repo, S1, "post", False, kit_const.CEILING
                 )[0]
 
             hook._recall = stub
@@ -1649,7 +1651,7 @@ def test_the_post_block_stays_under_its_ceiling_after_the_refill() -> None:  # D
                 ]
                 assert not [x for x in rows if " T-46 running: " in x], rows
                 if spare:  # under CEILING: 15 rows, the long one refilled
-                    assert len(out) < hook.CEILING and len(rows) == 15, (
+                    assert len(out) < kit_const.CEILING and len(rows) == 15, (
                         len(out), rows
                     )
                     assert " T-31 open: an old task " in rows[-1], rows
@@ -1665,7 +1667,7 @@ def test_the_post_block_stays_under_its_ceiling_after_the_refill() -> None:  # D
                     finally:
                         hook._fit_recent = fit
                 else:  # over by the refill on 4444e61: the oldest row goes
-                    assert len(out) <= hook.CEILING, len(out) - hook.CEILING
+                    assert len(out) <= kit_const.CEILING, len(out) - kit_const.CEILING
                     assert len(rows) == 14 and " T-31 " not in out, rows
             finally:
                 hook._recall = real
@@ -1674,7 +1676,7 @@ def test_the_post_block_stays_under_its_ceiling_after_the_refill() -> None:  # D
 def test_the_hook_wait_is_capped_well_under_the_hook_timeout() -> None:  # DB-155
     session: ModuleType = _session()
     for waits, usual in (  # the hook waits for rk, rk for recall
-        (hook_session, hook_base.RECALL_WAIT), (session, session.RECALL_WAIT),
+        (hook_session, hook_const.RECALL_WAIT), (session, session.RECALL_WAIT),
     ):
         for given, want in (
             ("1e9", 12.0), ("13", 12.0), ("12", 12.0), ("2.5", 2.5),

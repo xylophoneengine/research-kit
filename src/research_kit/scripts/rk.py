@@ -480,7 +480,7 @@ def _utf8_stdio() -> None:
     which cannot print most ledger titles, and stdin (the brief check's JSON) is
     decoded with it. UTF-8 both ways there; elsewhere the streams stay as set. And \\n:
     Git's bash keeps the \\r of a \\r\\n in $(rk ...), a path would end in it."""
-    if not ledger.model.WINDOWS:
+    if not ledger.constants.WINDOWS:
         return
     for s in (sys.stdin, sys.stdout, sys.stderr):
         if isinstance(s, io.TextIOWrapper):
@@ -506,7 +506,7 @@ def split(text: str, name: str) -> tuple[str, str]:
 
 
 def stamp(text: str) -> str:
-    m: re.Match[str] | None = ledger.rules.STAMP_RE.search(text)
+    m: re.Match[str] | None = ledger.constants.STAMP_RE.search(text)
     return m.group(1) if m else "none"
 
 
@@ -537,8 +537,8 @@ def _own_lines(
     return [
         ln
         for ln in dropped_lines(template, repo, name, extra)
-        if not ledger.rules.STAMP_RE.search(ln)
-        and not ledger.rules.WRITTEN_RE.fullmatch(ln)
+        if not ledger.constants.STAMP_RE.search(ln)
+        and not ledger.constants.WRITTEN_RE.fullmatch(ln)
     ]
 
 
@@ -553,17 +553,14 @@ def render_core(template: str, values: dict[str, str]) -> str:
     return f"{line1}{sep}{ledger.rules.written_for(values)}\n{rest}"
 
 
-CORE_MAX: int = 24576  # bytes of each variant: Codex reads 32 KiB, the appendix grows
-
-
 def core_variants() -> dict[str, str]:
     """The shipped core template as written for every setup (`git=.. mode=.. pm=..`):
     what the size limit holds for."""
     raw: str = _read(TEMPLATE_DIR / "AGENTS.md")
     return {
-        " ".join(f"{a}={v}" for a, v in zip(ledger.rules.CORE_AXES, combo)):
-            render_core(raw, dict(zip(ledger.rules.CORE_AXES, combo)))
-        for combo in itertools.product(*ledger.rules.CORE_AXES.values())
+        " ".join(f"{a}={v}" for a, v in zip(ledger.constants.CORE_AXES, combo)):
+            render_core(raw, dict(zip(ledger.constants.CORE_AXES, combo)))
+        for combo in itertools.product(*ledger.constants.CORE_AXES.values())
     }
 
 
@@ -637,11 +634,11 @@ def tier_of(
     well-formed `Tier <role>:` line whose cli is the harness's (TIER_CLI_OF; a
     harness not in the map takes the first well-formed line). With no such line
     claude-code and none get the role's default, codex, opencode and vibe get (<cli>,
-    '', ''): the tool picks the model (taskbrief.NO_TIER). For vibe the model field
+    '', ''): the tool picks the model (constants.NO_TIER). For vibe the model field
     is the name of an agent file (`config_name`). One warning line at most: a
     malformed line's, else (DB-243) the first skipped well-formed line whose cli no
     harness uses; a known cli of another harness is silent."""
-    from research_kit.scripts import taskbrief
+    from research_kit.scripts import constants
 
     cli_of: str | None = TIER_CLI_OF.get(harness)
     known: list[str] = sorted(set(TIER_CLI_OF.values()))
@@ -657,7 +654,7 @@ def tier_of(
             unknown = (line.group(1), m.group(1))
     default: tuple[str, str, str] = (TIER_CLI, TIER_DEFAULT_MODEL[role], TIER_EFFORT)
     used: str = f"the default ({', '.join(default[:2])}, effort {default[2]}) is used"
-    no_tier: dict[str, str] = taskbrief.NO_TIER  # one source of the two texts
+    no_tier: dict[str, str] = constants.NO_TIER  # one source of the two texts
     if harness in no_tier:
         default, used = (TIER_CLI_OF[harness], "", ""), no_tier[harness]
     if bad is not None:
@@ -1493,7 +1490,7 @@ def _drop_who(argv: list[str]) -> list[str]:
     if not argv or argv[0].startswith("-"):
         return argv
     if argv[0] != "hook" and argv[0] in (  # for a hook the ledger is not loaded
-        *ledger.cli.COMMANDS, *RECALL_COMMANDS, "task-brief", "trail", "browser"
+        *ledger.constants.COMMANDS, *RECALL_COMMANDS, "task-brief", "trail", "browser"
     ):
         return argv
     end: int = argv.index("--") if "--" in argv else len(argv)
@@ -1614,7 +1611,7 @@ def _ledger_names() -> list[str]:
     (above) and needs only the "hook" entry of RUN."""
     if sys.argv[1:2] == ["hook"]:
         return []
-    return sorted({*ledger.cli.COMMANDS, *NOTES_COMMANDS})
+    return sorted({*ledger.constants.COMMANDS, *NOTES_COMMANDS})
 
 
 # `rk <name>` starts RUN[name], and `rk --help` lists the names in this order, after

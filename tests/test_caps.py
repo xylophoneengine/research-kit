@@ -46,7 +46,9 @@ def load(name: str, file: str) -> ModuleType:
     return mod
 
 
+load("rk", "rk.py")  # makes the package research_kit known
 caps: ModuleType = load("caps_t", "caps.py")
+kit_const: ModuleType = importlib.import_module("research_kit.scripts.constants")
 
 
 def env(**extra: str) -> dict[str, str]:
@@ -272,7 +274,7 @@ def test_caps_none_is_all_advisory() -> None:
     assert rc == 0 and err == "", (rc, err)
     assert lines[0] == "harness: none", lines[0]
     assert [ln.split(":")[0] for ln in lines[1:7]] == [
-        f"verb {v}" for v in caps.VERBS
+        f"verb {v}" for v in kit_const.VERBS
     ]
     guards: list[str] = [ln for ln in lines if ln.startswith("guard ")]
     assert len(guards) == 5 and len(lines) == 12, out

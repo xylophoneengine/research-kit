@@ -18,7 +18,6 @@ from typing import Any
 
 from research_kit.scripts import ledger
 
-HASH_RE: re.Pattern[str] = re.compile(r"^[0-9a-fA-F]{4,40}\Z")  # $ takes a \n
 GIT_READ: frozenset[str] = frozenset(  # the only git subcommands the tool runs
     {"status", "diff", "ls-files", "check-ignore", "show", "rev-parse", "log",
      "patch-id"}
@@ -47,7 +46,7 @@ def _outside(ref: str) -> bool:
     return _is_path(ref) and (
         Path(ref).is_absolute()
         or ref.startswith("/")
-        or (ledger.model.WINDOWS and re.match(r"[A-Za-z]:", ref) is not None)
+        or (ledger.constants.WINDOWS and re.match(r"[A-Za-z]:", ref) is not None)
         or posixpath.normpath(ref).split("/")[0] == ".."
     )
 
@@ -81,7 +80,7 @@ def _git_teardown(
         and os.path.isabs(args[2])
     ) or (
         len(args) == 3 and args[:2] == ["branch", "-D"]
-        and bool(ledger.rules.GITNAME_RE.match(args[2]))
+        and bool(ledger.constants.GITNAME_RE.match(args[2]))
     )
     if not ok:
         raise ValueError(f"git {' '.join(args)}: not a teardown command")
@@ -119,7 +118,7 @@ def _git_skip(repo: Path) -> str:
     if shutil.which("git") is None:
         return "git: no git binary; git checks skipped"
     r: subprocess.CompletedProcess[bytes] | None = _git(
-        repo, ["ls-files", "--", ledger.model.LEDGER_REL]
+        repo, ["ls-files", "--", ledger.constants.LEDGER_REL]
     )
     if r is None or r.returncode != 0:
         return "git: not a git repo; git checks skipped"
@@ -278,7 +277,7 @@ def _trace_commits(
     files: list[dict[str, object]] = []
     shorts: list[str] = []
     for h in hashes:
-        if not HASH_RE.match(h):
+        if not ledger.constants.HASH_RE.match(h):
             raise ledger.model.LedgerError(
                 f"--commit {h}: want a commit hash (4 to 40 hex digits)"
             )
@@ -417,9 +416,9 @@ def _trace_branch(
     br: str = branch or ("" if _git_skip(repo) else _task_branch(repo, state, e))
     if not br:
         return {}
-    if not ledger.rules.GITNAME_RE.match(br):
+    if not ledger.constants.GITNAME_RE.match(br):
         raise ledger.model.LedgerError(f"--branch {br}: not a branch name")
-    if base is not None and not ledger.rules.GITNAME_RE.match(base):
+    if base is not None and not ledger.constants.GITNAME_RE.match(base):
         raise ledger.model.LedgerError(f"--base {base}: not a branch name")
     if _git_skip(repo) or _git_ok(
         repo, ["rev-parse", "--verify", "--quiet", f"refs/heads/{br}"]

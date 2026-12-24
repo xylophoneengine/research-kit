@@ -16,12 +16,11 @@ from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
 
-from research_kit.scripts import hook, ledger
+from research_kit.scripts import constants, hook, ledger
 
 TOKEN_SEP_RE: re.Pattern[str] = re.compile(r"[\s,]+")
 BRIEF_RE: re.Pattern[str] = re.compile(r"^[ \t]*DELIVERABLE:", re.M)
 TASK_LINE_RE: re.Pattern[str] = re.compile(r"^[ \t]*TASK:(.*)$", re.M)
-WASTE_DIRS: tuple[str, ...] = ("pm/waste/", "WASTE/")
 # refs the kit prescribes into a folder its .gitignore block ignores on purpose
 # (stage chat archive, research-kit skill mode close, checklist step 6:
 # transcripts stay local): no finding.
@@ -29,7 +28,6 @@ WASTE_DIRS: tuple[str, ...] = ("pm/waste/", "WASTE/")
 KIT_IGNORED_RE: re.Pattern[str] = re.compile(r"^pm/stages/[^/]+/chat(/|$)")
 # rule files the local-only exclude block hides on purpose (rk.py _EXCL_LINES)
 RULE_FILES: frozenset[str] = frozenset({"AGENTS.md", "CLAUDE.md"})
-GROUP_CAP: int = 20
 RUNNING_MAX_H: int = 24
 
 
@@ -120,9 +118,9 @@ STATUS_WORD_RE: re.Pattern[str] = re.compile(r"^(open|done|todo)[:\s]", re.I)
 DONE_OPEN_RE: re.Pattern[str] = re.compile(r"^(?:(?i:open):|OPEN\s)")
 G_DECISIONS: str = "decisions of the stage not owned by user (for the sign-off)"
 G_HOOK: str = "commits of this clone get no Task: line by themselves"
-_G_CONFIG: str = f"{ledger.rules._CONFIG_REL} does not parse"
+_G_CONFIG: str = f"{ledger.constants.CONFIG_REL} does not parse"
 _LOCAL_NOTICE: str = (
-    f"pm: local only ({ledger.rules._CONFIG_REL}): git checks on pm/ skipped"
+    f"pm: local only ({ledger.constants.CONFIG_REL}): git checks on pm/ skipped"
 )
 
 
@@ -132,7 +130,7 @@ def _head_lines(repo: Path, raw: bytes) -> tuple[int, int | None]:
     A ledger not in HEAD counts as 0 lines committed. git on Windows may write \\r\\n
     into the checkout: that is no difference."""
     r: subprocess.CompletedProcess[bytes] | None = ledger.git._git(
-        repo, ["show", f"HEAD:./{ledger.model.LEDGER_REL}"]
+        repo, ["show", f"HEAD:./{ledger.constants.LEDGER_REL}"]
     )
     head: bytes = r.stdout if r is not None and r.returncode == 0 else b""
     head, raw = head.replace(b"\r\n", b"\n"), raw.replace(b"\r\n", b"\n")
@@ -186,7 +184,7 @@ def _ignored(repo: Path, refs: list[str]) -> set[str]:
 
 
 def _waste(ref: str) -> bool:
-    return (posixpath.normpath(ref) + "/").startswith(WASTE_DIRS)
+    return (posixpath.normpath(ref) + "/").startswith(ledger.constants.WASTE_DIRS)
 
 
 def _ignored_claims(
@@ -262,7 +260,7 @@ def _findings(
                     (
                         False,
                         G_OUTSIDE,
-                        ledger.status._clip(f"{e.id} {r}", ledger.model.TITLE_MAX),
+                        ledger.status._clip(f"{e.id} {r}", ledger.constants.TITLE_MAX),
                     )
                 )
             elif ledger.refs._there(repo / r):
@@ -274,7 +272,7 @@ def _findings(
                     (
                         False,
                         G_WASTE_GONE,
-                        ledger.status._clip(f"{e.id} {r}", ledger.model.TITLE_MAX),
+                        ledger.status._clip(f"{e.id} {r}", ledger.constants.TITLE_MAX),
                     )
                 )
             else:
@@ -288,7 +286,7 @@ def _findings(
         repo, [r for _, r in gone if not local_pm(r)]
     )
     for i, r in gone:
-        txt: str = ledger.status._clip(f"{i} {r}", ledger.model.TITLE_MAX)
+        txt: str = ledger.status._clip(f"{i} {r}", ledger.constants.TITLE_MAX)
         if local_pm(r):
             out.append((True, G_REF, txt))
         elif r in ign or KIT_IGNORED_RE.match(posixpath.normpath(r)):
@@ -299,7 +297,7 @@ def _findings(
         (
             False,
             G_IGNORED,
-            ledger.status._clip(f"{i} {r} (waste)", ledger.model.TITLE_MAX),
+            ledger.status._clip(f"{i} {r} (waste)", ledger.constants.TITLE_MAX),
         )
         for i, r in present
         if _waste(r)
@@ -317,7 +315,7 @@ def _findings(
             (
                 False,
                 G_IGNORED,
-                ledger.status._clip(f"{i} {r} (ignored)", ledger.model.TITLE_MAX),
+                ledger.status._clip(f"{i} {r} (ignored)", ledger.constants.TITLE_MAX),
             )
             for i, r in cand
             if r in ignored
@@ -363,7 +361,7 @@ def _findings(
                 (
                     True,
                     G_HEAD,
-                    f"{ledger.model.LEDGER_REL}:{differs} differs from HEAD: "
+                    f"{ledger.constants.LEDGER_REL}:{differs} differs from HEAD: "
                     "lines were changed or removed, not only appended",
                 )
             )
@@ -479,7 +477,7 @@ def _findings(
         out += [(False, G_HOOK, line) for line in hook]
         rows: list[tuple[int, dict[str, object]]] = ledger.model._rows(raw)
         keys: set[str] = {
-            ledger.model.line_key(ev)[: ledger.numbers.ON_HEX]
+            ledger.model.line_key(ev)[: ledger.constants.ON_HEX]
             for _, ev in rows
             if ev.get("ev") == "add"
         }
@@ -490,7 +488,7 @@ def _findings(
         out += [
             (False, G_GUESS, x) for x in ledger.numbers._guess_lines(state, guessed)
         ]
-        if ledger.model.HALF_LINE_RE.search(raw):
+        if ledger.constants.HALF_LINE_RE.search(raw):
             # the texts as written
             for e in ledger.model.fold(ledger.numbers._renumbered(rows)).values():
                 texts: dict[str, object] = {**e.extra, **asdict(e)}
@@ -528,7 +526,10 @@ def _findings(
 
 
 def _print_findings(
-    found: list[Finding], notes: list[str], what: str, cap: int = GROUP_CAP
+    found: list[Finding],
+    notes: list[str],
+    what: str,
+    cap: int = ledger.constants.GROUP_CAP,
 ) -> int:
     """Notes, then HARD groups, then SOFT groups, one line per finding (at most
     `cap` per group, 0 = all), then a count line. Returns the number of hard ones."""
@@ -648,7 +649,7 @@ def _spec_lines(state: dict[str, ledger.model.Entry]) -> list[str]:
         if (
             st.type != "stage"
             or st.status != "open"
-            or not ledger.model.STAGE_RE.match(st.title)
+            or not ledger.constants.STAGE_RE.match(st.title)
         ):
             continue
         code: str = st.title.split("-", 1)[0]
@@ -669,7 +670,9 @@ def _cmd_doctor(a: argparse.Namespace) -> int:
     try:
         local = ledger.rules.read_config(repo)["pm"] == "local"
     except ledger.model.LedgerError as e:
-        cfg = [(True, _G_CONFIG, str(e).removeprefix(f"{ledger.rules._CONFIG_REL}: "))]
+        cfg = [
+            (True, _G_CONFIG, str(e).removeprefix(f"{ledger.constants.CONFIG_REL}: "))
+        ]
     try:
         events: list[tuple[int, dict[str, object]]] = ledger.store.read_events(repo)
         state: dict[str, ledger.model.Entry] = ledger.model.fold(events)
@@ -680,7 +683,7 @@ def _cmd_doctor(a: argparse.Namespace) -> int:
         ledger.model.resolve(state, a.stage, stage=True) if a.stage else None
     )
     raw: bytes = (
-        repo / ledger.model.LEDGER_REL
+        repo / ledger.constants.LEDGER_REL
     ).read_bytes()  # after a repair (`mended`)
     found, notes = _findings(repo, raw, events, state, only, True, local)
     what: str = f"doctor {only or ''}".strip()
@@ -763,7 +766,7 @@ def _guard_notes(text: str, repo: Path) -> list[str]:
         for block in _brief_commands(text):
             for line in block:
                 words: list[str] = line.split()
-                while words and hook.shell.ASSIGN.match(words[0]):
+                while words and constants.ASSIGN.match(words[0]):
                     del words[0]
                 # prose, output, comments: no program (or cd) comes first
                 if (
@@ -833,10 +836,10 @@ def _cmd_brief_check(a: argparse.Namespace) -> int:
                 labels.setdefault(lab, []).append(x)
         for line in lines:
             # ids by form anywhere, as before
-            ids.extend(ledger.numbers.ANY_ID_RE.findall(line))
+            ids.extend(ledger.constants.ANY_ID_RE.findall(line))
             for w in TOKEN_SEP_RE.split(line.strip()):  # leading refs only: the
                 w = w.strip("(),:;.")  # first token neither id nor label ends
-                if ledger.numbers.ANY_ID_RE.fullmatch(w):
+                if ledger.constants.ANY_ID_RE.fullmatch(w):
                     continue
                 hits: list[ledger.model.Entry] = labels.get(w, [])
                 if not hits:
@@ -884,7 +887,8 @@ def _cmd_brief_check(a: argparse.Namespace) -> int:
             "or by its label, first on the line (TASK: T-<n> or TASK: 03b/W2). "
             "A work item that already has a task is reused, not added again: "
             "rk set <label> --owner <teammate>. Else open one: "
-            f'rk add task "<work item>" --owner <teammate> {ledger.add.NOTE_KEYS} '
+            'rk add task "<work item>" --owner <teammate> '
+            f'{ledger.constants.NOTE_KEYS} '
             '--desc "<text>" --label '
             "<stage code>/<item> [--stage S-n]. Messages without a DELIVERABLE: "
             "line are not checked."

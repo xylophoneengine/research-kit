@@ -2,6 +2,7 @@
 
 The code stands in the parts below; each imports only parts named before it, and `main`,
 the entry, comes last. Others import the package and write hook.shell.HIDE.
+  constants: the fixed values that another file uses
   base: what every part uses: harness, input and answer, rk and git calls, repo and
       cache files, the files only rk writes; all state of a call
   shell: a shell line read as the shell reads it: words, commands, wrappers, Python
@@ -23,6 +24,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:  # for the type checker and the editor; Python itself skips it
     from research_kit.scripts.hook import (
         base,
+        constants,
         delete,
         files,
         main,

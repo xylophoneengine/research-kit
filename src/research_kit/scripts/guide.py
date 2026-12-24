@@ -19,7 +19,7 @@ from collections.abc import Callable, Collection
 from pathlib import Path
 from typing import cast
 
-from research_kit.scripts import caps, hook, ledger
+from research_kit.scripts import caps, constants, hook, ledger
 
 GUIDES: Path = Path(__file__).resolve().parents[1] / "guides"
 LIMIT: int = 20_000  # bytes per topic and harness (m9: Claude Code cuts at 30,000)
@@ -89,7 +89,7 @@ def select_setup(text: str, values: dict[str, str]) -> str:
     """`text` with the `rk:when` parts of a repo with these `rules.core_values`: a
     part stays when, on each axis it names, the repo's value is among the names; a
     value rk does not know ("") keeps every part of its axis."""
-    axes: dict[str, tuple[str, ...]] = ledger.rules.CORE_AXES
+    axes: dict[str, tuple[str, ...]] = ledger.constants.CORE_AXES
 
     def keep(names: list[str]) -> bool:
         return all(
@@ -134,7 +134,7 @@ def harness_table(harness: str) -> str:
         "| Verb | " + " | ".join(names) + " |",
         "|---|" + "---|" * len(names),
     ]
-    for v in caps.VERBS:
+    for v in constants.VERBS:
         cells: list[str] = [
             f"`{x[v]['short']}`: " + x[v]["form"].replace("|", "\\|") for x in verbs
         ]

@@ -215,7 +215,7 @@ got="$(printf '%s' '{"tool_name":"Agent","tool_input":{"prompt":"DELIVERABLE: x 
 # WINDOWS (A4 m6, DB-85): true for MSYS / Cygwin / native Python (os.name is posix on the first two)
 for p in win32 msys cygwin; do
   python3 -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); sys.platform = sys.argv[2]
-from research_kit.scripts.hook import base; sys.exit(not base.WINDOWS)' "${RK%/*}/../.." "$p" ||
+from research_kit.scripts import hook; sys.exit(not hook.constants.WINDOWS)' "${RK%/*}/../.." "$p" ||
     { echo "FAIL hook.WINDOWS is false for sys.platform=$p"; fail=1; }
 done
 

@@ -2,6 +2,7 @@
 
 The code stands in the parts below; each imports only parts named before it, and `cli`,
 the entry, comes last. Others import the package and write ledger.model.fold(...).
+  constants: the fixed values that another file uses
   model: what an entry is, its events folded, how an id is found
   numbers: one number that two computers gave to two entries
   rules: config, and the stamps of the rule files
@@ -38,6 +39,7 @@ if TYPE_CHECKING:  # for the type checker and the editor; Python itself skips it
         changes,
         checks,
         cli,
+        constants,
         decisions,
         git,
         importing,

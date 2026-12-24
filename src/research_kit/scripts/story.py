@@ -39,7 +39,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-from research_kit.scripts import ledger, recall, rkindex, trail
+from research_kit.scripts import constants, ledger, recall, rkindex, trail
 
 COMMANDS: tuple[str, ...] = ("story", "trace")  # the names rk.py hands to main()
 
@@ -63,7 +63,6 @@ WORK: tuple[str, ...] = ("task", "debt", "deferred")  # what ends finished or dr
 VISIT_GAP: datetime.timedelta = datetime.timedelta(minutes=30)  # ends a visit
 VISIT_DAYS: int = 7  # what the strip shows while no earlier visit is known
 ITEMS_MAX: int = 1000  # changes in the strip's data: a busy week, all of it
-LINE_KEY: int = 8  # characters that stand for one ledger line in the visit file
 # where the viewer keeps its files, and so the user's visits (ui.py, a test compares)
 STATE_DIR: Path = Path.home() / ".cache" / "research-kit" / "ui"
 
@@ -163,7 +162,7 @@ def _prefixes(con: sqlite3.Connection) -> dict[str, str]:
     try:
         types: dict[str, str] = ledger.model.known_types(_home(con))
     except (OSError, ValueError, ledger.model.LedgerError):
-        types = ledger.model.BUILTIN_TYPES
+        types = ledger.constants.BUILTIN_TYPES
     return types
 
 
@@ -607,8 +606,8 @@ def last_visit(repo: Path, folder: Path) -> str:
 
 def _keyed(repo: Path) -> list[tuple[str, bytes]]:
     """Each line of the ledger with its short hash, in the order of the file."""
-    raw: bytes = (repo / ledger.model.LEDGER_REL).read_bytes()
-    size: int = LINE_KEY // 4 * 3  # base64: four characters for three bytes
+    raw: bytes = (repo / ledger.constants.LEDGER_REL).read_bytes()
+    size: int = constants.LINE_KEY // 4 * 3  # base64: four characters for three bytes
     return [
         (base64.b64encode(hashlib.sha256(x).digest()[:size]).decode(), x)
         for x in map(bytes.strip, raw.removeprefix(b"\xef\xbb\xbf").split(b"\n"))
@@ -656,10 +655,13 @@ def lines_then(repo: Path, folder: Path, visit: str) -> frozenset[str] | None:
     except (OSError, ValueError, RecursionError, KeyError, TypeError):
         return None
     if type(n) is not int or not isinstance(text, str) or not (
-        0 <= n * LINE_KEY <= len(text)
+        0 <= n * constants.LINE_KEY <= len(text)
     ):
         return None
-    return frozenset(text[k:k + LINE_KEY] for k in range(0, n * LINE_KEY, LINE_KEY))
+    return frozenset(
+        text[k : k + constants.LINE_KEY]
+        for k in range(0, n * constants.LINE_KEY, constants.LINE_KEY)
+    )
 
 
 def _happened(e: Any, v: dict[str, Any], was: str, events: bool) -> tuple[str, str]:
@@ -814,8 +816,8 @@ def _chapter(
     if s.status in ("dropped", "shelved"):  # it has a reason instead of a result
         why: str = str(s.extra.get("reason", ""))
         result = [{"text": why, "ids": [], "verdict": ""}] if why else []
-    elif f.get("result") == ledger.status.NOT_RECORDED:
-        checked = ledger.status.NOT_RECORDED
+    elif f.get("result") == ledger.constants.NOT_RECORDED:
+        checked = ledger.constants.NOT_RECORDED
     elif result or s.status == "done":
         checked = "not checked" if ledger.record.result_gap(s) else "yes"
 
@@ -855,12 +857,12 @@ def _chapter(
     picked: bool = bool(turns)
     if not picked:
         turns = sorted(filter(turned, [s, *mem]), key=at)[
-            -ledger.stage_close.TURNS_MAX :
+            -ledger.constants.TURNS_MAX :
         ]
     proofs: list[str] = [
         ledger.status.proof(e) for e in mem if e.type == "task" and e.status == "done"
     ]
-    old: int = proofs.count(ledger.status.NOT_RECORDED)
+    old: int = proofs.count(ledger.constants.NOT_RECORDED)
     return {
         "why": f.get("why", ""), "why_by": f.get("why_by", ""),
         "why_from": [i for i in f.get("why_from", "").split(", ") if i],
@@ -879,7 +881,7 @@ def _chapter(
             and ledger.status.decision_state(state, e) == "to do"
         ),
         "proof": [
-            len(proofs) - old - proofs.count(ledger.status.NOT_CHECKED), len(proofs)
+            len(proofs) - old - proofs.count(ledger.constants.NOT_CHECKED), len(proofs)
         ],
         "unrecorded": old,
         "finished": dict(collections.Counter(  # beside the tasks, by type
@@ -1056,7 +1058,9 @@ def _row(
         }
         if d.type == "decision":
             then: str = str(d.extra.get("then", ""))
-            out["because"] = str(d.extra.get("because") or ledger.status.NOT_RECORDED)
+            out["because"] = str(
+                d.extra.get("because") or ledger.constants.NOT_RECORDED
+            )
             if not ledger.model.then_ids(d):
                 out["then"] = then.partition(":")[2].strip()
             out["state"] = ledger.status.decision_state(state, d)
@@ -1069,7 +1073,7 @@ def _row(
         elif d.type != "event":
             out["state"] = ledger.status.shown_status(state, d)
     if any(
-        w["proof"] == ledger.status.NOT_CHECKED and state[w["id"]].type == "task"
+        w["proof"] == ledger.constants.NOT_CHECKED and state[w["id"]].type == "task"
         for w in work
     ):
         out["gaps"].append("not checked")
@@ -1313,7 +1317,7 @@ def _work(c: dict[str, Any]) -> str:
 def _chapter_rows(b: dict[str, Any]) -> Rows:
     """The chapter of a stage: why, result, turning points, what is open."""
     c: dict[str, Any] = b["chapter"]
-    old: str = ledger.status.NOT_RECORDED
+    old: str = ledger.constants.NOT_RECORDED
     why: str = c["why"]
     if why and why != old:
         why = {"user": f'"{why}"', "agent": f"{why} (written by the agent)"}.get(
@@ -1383,7 +1387,7 @@ def render_thread(t: dict[str, Any]) -> list[str]:
         f"  comes from {o['id']} {o['by'] or '-'}: {_cut(o['title'])}"
         for o in t["origin"]
     ]
-    old: str = ledger.status.NOT_RECORDED
+    old: str = ledger.constants.NOT_RECORDED
     for r in t["rows"]:
         d: dict[str, Any] = r["decision"]
         marks: list[str] = [
@@ -2010,7 +2014,7 @@ def _built(
         "checks_more": max(0, len(checks) - CHECKS_MAX),
         "pending": pending[:CHECKS_MAX],
         "checked": (
-            "" if text in (ledger.status.NOT_CHECKED, ledger.status.NOT_RECORDED)
+            "" if text in (ledger.constants.NOT_CHECKED, ledger.constants.NOT_RECORDED)
             else text
         ),
         "review": review,

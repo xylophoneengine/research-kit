@@ -12,114 +12,30 @@ import re
 import shlex
 import warnings
 
-from research_kit.scripts import hook
+from research_kit.scripts import constants, hook
 
 # Delete guard (A1, DB-86): the command is read the way bash reads it. _Lexer makes one
 # quote-aware pass (heredoc bodies, $( ) / backtick / <( ) bodies, $'..', ${..},
 # comments; a newline is ";"), shlex splits the rest into words and operators, and only
 # the command word of each simple command decides. Linear time: no regex runs over the
 # whole command (Python's re backtracks; a hook past its timeout lets the command run).
-SEPS: str = ";&|()<>"
-HIDE: dict[int, int] = {ord(c): 0xE000 + ord(c) for c in SEPS}  # quoted: a word char
+HIDE: dict[int, int] = {
+    ord(c): 0xE000 + ord(c) for c in hook.constants.SEPS
+}  # quoted: a word char
 SHOW: dict[int, int] = {v: k for k, v in HIDE.items()}
-SUB: str = ""  # stands in a word for a $( ) / backtick / ${ } body (judged apart)
 DOC: str = ""  # DOC<n>: the redirection target of heredoc n
 OPS: re.Pattern[str] = re.compile(r"&>>?|[<>]{1,3}[&|]?|\|\||&&|\|&|;;&?|;&|[;&|()]")
-ASSIGN: re.Pattern[str] = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(\[[^]]*\])?\+?=", re.A)
-PY: re.Pattern[str] = re.compile(r"python[0-9.]*")
-DELETERS: frozenset[str] = frozenset({"rm", "rmdir", "unlink", "rimraf", "srm"})
-# npx / bunx / pnpx, and npm / pnpm / yarn / bun exec|dlx|x: a rimraf word deletes
-PKG_RUN: frozenset[str] = frozenset({"npx", "bunx", "pnpx"})
-PKG_EXEC: frozenset[str] = frozenset({"npm", "pnpm", "yarn", "bun"})
-SHELLS: frozenset[str] = frozenset({"bash", "sh", "zsh", "dash", "ksh"})
 # a pipeline into one of these runs what the commands before it print
 # (fish only as the command itself: a pod named fish must not hide the sh behind it)
-RUNNERS: frozenset[str] = SHELLS | {
+RUNNERS: frozenset[str] = hook.constants.SHELLS | {
     "eval", "fish", "parallel", "source", "ssh", "xargs", ".",
 }
 WIN_RUNNERS: frozenset[str] = frozenset({"powershell", "pwsh", "cmd"})  # on Windows
-RESERVED: frozenset[str] = frozenset({
-    "!", "{", "}", "if", "then", "elif", "else", "fi", "while", "until", "do", "done",
-    "esac", "coproc",
-})
-# words that run their arguments as a command: their options that take a value
-# (FLAGS below holds those that take none)
-WRAPPERS: dict[str, frozenset[str]] = {
-    "env": frozenset({"-u", "-C", "-S", "--unset", "--chdir", "--split-string"}),
-    "sudo": frozenset({
-        "-u", "-g", "-C", "-D", "-h", "-p", "-R", "-r", "-T", "-t", "-U", "--user",
-        "--group", "--chdir", "--host", "--prompt", "--role", "--type", "--other-user",
-        "--close-from", "--chroot", "--command-timeout",
-    }),
-    "doas": frozenset({"-u", "-C"}),
-    "xargs": frozenset({
-        "-a", "-d", "-E", "-I", "-J", "-L", "-n", "-P", "-R", "-S", "-s", "--arg-file",
-        "--delimiter", "--max-args", "--max-procs", "--max-chars", "--max-lines",
-    }),
-    "nice": frozenset({"-n", "--adjustment"}),
-    "ionice": frozenset({"-c", "-n", "-p", "--class", "--classdata"}),
-    "stdbuf": frozenset({"-i", "-o", "-e", "--input", "--output", "--error"}),
-    "timeout": frozenset({"-s", "-k", "--signal", "--kill-after"}),
-    "exec": frozenset({"-a"}),
-    "command": frozenset(),
-    "builtin": frozenset(),
-    "noglob": frozenset(),  # zsh, as nocorrect
-    "nocorrect": frozenset(),
-    "nohup": frozenset(),
-    "time": frozenset(),
-    "setsid": frozenset(),
-    "caffeinate": frozenset({"-t", "-w"}),
-    "flock": frozenset({"-w", "-E", "--timeout", "--conflict-exit-code"}),
-    "script": frozenset({"-t", "-T"}),  # macOS: script [-q] file command
-    "parallel": frozenset({"-j", "--jobs", "-S", "--sshlogin", "-a", "--arg-file"}),
-}
-# their flags that take no value, as their manuals list them (T-267 m1); an option in
-# neither table may take the next word as a value, so _net reads further (D-265)
-FLAGS: dict[str, frozenset[str]] = {
-    "env": frozenset({"-i", "-0", "-v", "--ignore-environment", "--null", "--debug"}),
-    "sudo": frozenset({
-        "-A", "-B", "-b", "-E", "-H", "-i", "-K", "-k", "-l", "-n", "-P", "-S", "-s",
-        "-V", "-v", "--askpass", "--bell", "--background", "--preserve-env",
-        "--set-home", "--login", "--remove-timestamp", "--reset-timestamp", "--list",
-        "--non-interactive", "--preserve-groups", "--stdin", "--shell", "--version",
-        "--validate",
-    }),
-    "doas": frozenset({"-n", "-s", "-L"}),
-    "xargs": frozenset({
-        "-0", "-o", "-p", "-r", "-t", "-x", "--null", "--open-tty", "--interactive",
-        "--no-run-if-empty", "--verbose", "--exit",
-    }),
-    "ionice": frozenset({"-t", "--ignore"}),
-    "timeout": frozenset({"-v", "--verbose", "--foreground", "--preserve-status"}),
-    "exec": frozenset({"-c", "-l"}),
-    "command": frozenset({"-p"}),
-    "time": frozenset({"-p"}),
-    "setsid": frozenset({"-c", "-f", "-w", "--ctty", "--fork", "--wait"}),
-    "caffeinate": frozenset({"-d", "-i", "-m", "-s", "-u"}),
-    "flock": frozenset({
-        "-s", "-x", "-n", "-u", "-o", "--shared", "--exclusive", "--nonblock",
-        "--unlock", "--close",
-    }),
-    "script": frozenset({"-a", "-d", "-e", "-F", "-k", "-p", "-q", "-r"}),
-}
-# tools that run another command, <tool> <verb> <command>, each with its verbs
-RUN_VERBS: dict[str, frozenset[str]] = {
-    "poetry": frozenset({"run"}), "pipenv": frozenset({"run"}),
-    "pdm": frozenset({"run"}), "hatch": frozenset({"run"}),
-    "pixi": frozenset({"run"}), "conda": frozenset({"run"}),
-    "mamba": frozenset({"run"}), "micromamba": frozenset({"run"}),
-    "mise": frozenset({"exec", "x"}),
-}
 # the GNU tools that Homebrew installs with a g before the name (grm, gcp): see _name
 GNU: frozenset[str] = frozenset({
     "awk", "cp", "dd", "env", "find", "install", "ln", "mv", "nice", "nohup", "rm",
     "rmdir", "sed", "sort", "stdbuf", "tar", "tee", "timeout", "truncate", "unlink",
     "xargs",
-})
-# a heredoc body is data when every command of the line only shows or writes text
-TEXT_ONLY: frozenset[str] = frozenset({
-    "cat", "tee", "echo", "printf", "true", ":", "cd", "mkdir", "ls", "wc", "head",
-    "tail", "grep",
 })
 # What harmless Python code may use; with anything else it stays judged as commands.
 # From these modules no listed attribute leads to a program, a delete or another module
@@ -157,21 +73,37 @@ GIT_ARG: frozenset[str] = frozenset({
     "-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path",
     "--config-env", "--super-prefix",
 })
-# a word the shell still changes ($v, $( ), {a,b}, ~): its text names no path
-SHELL_WORD: re.Pattern[str] = re.compile(rf"[$`{{{SUB}]|^~")
-# what a line may write to without making or changing a file; /dev/../x is one
-DEVICE: re.Pattern[str] = re.compile(r"/dev/(?:null|stdout|stderr|tty|fd/\d+)")
 # what an absolute path starts with on Windows, see _absolute
 WIN_ABSOLUTE: re.Pattern[str] = re.compile(r"[/\\]|[A-Za-z]:[/\\]")
 # see _net: the words _simple judges as a command word (python and shells are judged
 # anywhere in argv already)
-NET: frozenset[str] = DELETERS | PKG_RUN | PKG_EXEC | frozenset(RUN_VERBS) | {
-    "git", "find", "ssh", "eval", "watch", "rsync", "node", "nodejs", "perl", "env",
-    "flock", "script", "uv", "uvx", "fd", "fdfind", "su", "tar",
-}
+NET: frozenset[str] = (
+    hook.constants.DELETERS
+    | hook.constants.PKG_RUN
+    | hook.constants.PKG_EXEC
+    | frozenset(hook.constants.RUN_VERBS)
+    | {
+        "git",
+        "find",
+        "ssh",
+        "eval",
+        "watch",
+        "rsync",
+        "node",
+        "nodejs",
+        "perl",
+        "env",
+        "flock",
+        "script",
+        "uv",
+        "uvx",
+        "fd",
+        "fdfind",
+        "su",
+        "tar",
+    }
+)
 NEST: int = 40  # $( ) / quote levels inside one pass (Python's stack)
-MAX_CMD: int = 100_000  # longer: not parsed (shlex is quadratic in one long word)
-WORK: int = 4 * MAX_CMD  # characters scanned over all levels of one command
 
 
 def _hit(pattern: str, text: str) -> bool:
@@ -191,9 +123,6 @@ class _TooDeep(_Unreadable):
 class _Raw(str):
     """A heredoc body that its command reads as it stands here: the end word is
     quoted (nothing expands) and no leading tabs are cut (<<-)."""
-
-
-OPEN_QUOTE: str = "no closing quotation"  # _Lexer's and shlex's (lower-cased) text
 
 
 class _Lexer:
@@ -230,8 +159,8 @@ class _Lexer:
         """Count n scanned characters; over WORK the command is not judged (crit1 B1:
         a hook past its timeout lets the command run)."""
         self.work[0] += n
-        if self.work[0] > WORK:
-            raise _TooDeep(f"over {WORK} characters to scan")
+        if self.work[0] > hook.constants.WORK:
+            raise _TooDeep(f"over {hook.constants.WORK} characters to scan")
 
     def run(self) -> tuple[str, list[str]]:
         return self._scan(0, False, 0)[0], self.skels
@@ -273,7 +202,7 @@ class _Lexer:
                 out.append(" ")
                 i = j + 2
                 continue
-            boundary = c in " \t" + SEPS
+            boundary = c in " \t" + hook.constants.SEPS
             if c == self.esc:
                 if i + 1 >= n:
                     raise _Unreadable("an escape at the end")
@@ -296,7 +225,7 @@ class _Lexer:
             elif c == "'":
                 j = s.find("'", i + 1)
                 if j < 0:
-                    raise _Unreadable(OPEN_QUOTE)
+                    raise _Unreadable(hook.constants.OPEN_QUOTE)
                 out.append(s[i:j + 1].translate(HIDE))
                 i = j + 1
             elif c == '"':
@@ -307,19 +236,19 @@ class _Lexer:
                 while j < n and s[j] != "'":
                     j += 2 if s[j] == "\\" else 1
                 if j >= n:
-                    raise _Unreadable(OPEN_QUOTE)
+                    raise _Unreadable(hook.constants.OPEN_QUOTE)
                 text: str = re.sub(r"\\(.)", r"\1", s[i + 2:j], flags=re.S)
                 out.append(shlex.quote(text.translate(HIDE)))
                 i = j + 1
             elif two == "$(" or (two == "@(" if self.ps else two in ("<(", ">(")):
                 i = self._sub(i, nest)
-                out.append(SUB)
+                out.append(hook.constants.SUB)
             elif c == "`":
                 i = self._backtick(i + 1, nest)
-                out.append(SUB)
+                out.append(hook.constants.SUB)
             elif two == "${":
                 i = self._param(i + 2, nest)
-                out.append(SUB)
+                out.append(hook.constants.SUB)
             elif s.startswith("<<<", i):
                 out.append("<<<")
                 i += 3
@@ -376,18 +305,18 @@ class _Lexer:
                 i += 1
             elif two == "$(":
                 i = self._sub(i, nest)
-                out.append(SUB)
+                out.append(hook.constants.SUB)
             elif c == "`":
                 i = self._backtick(i + 1, nest)
-                out.append(SUB)
+                out.append(hook.constants.SUB)
             elif two == "${":
                 i = self._param(i + 2, nest)
-                out.append(SUB)
+                out.append(hook.constants.SUB)
             else:
                 out.append(c.translate(HIDE))
                 i += 1
         if quoted:
-            raise _Unreadable(OPEN_QUOTE)
+            raise _Unreadable(hook.constants.OPEN_QUOTE)
         return "".join(out), i
 
     def _backtick(self, i: int, nest: int) -> int:
@@ -446,7 +375,7 @@ class _Lexer:
             i += 1
         word: list[str] = []
         quoted: bool = False
-        while i < n and s[i] not in " \t\n" + SEPS:
+        while i < n and s[i] not in " \t\n" + hook.constants.SEPS:
             c: str = s[i]
             if c == "\\":
                 word.append(s[i + 1:i + 2])
@@ -454,7 +383,7 @@ class _Lexer:
             elif c in "'\"":
                 j: int = s.find(c, i + 1)
                 if j < 0:
-                    raise _Unreadable(OPEN_QUOTE)
+                    raise _Unreadable(hook.constants.OPEN_QUOTE)
                 word.append(s[i + 1:j])
                 quoted, i = True, j + 1
             else:
@@ -494,7 +423,9 @@ class _Lexer:
 
 def _words(skel: str) -> list[tuple[bool, str]]:
     """shlex tokens of a skeleton as (operator?, text); quoted separators shown."""
-    lx: shlex.shlex = shlex.shlex(skel, posix=True, punctuation_chars=SEPS)
+    lx: shlex.shlex = shlex.shlex(
+        skel, posix=True, punctuation_chars=hook.constants.SEPS
+    )
     lx.whitespace_split = True
     lx.whitespace = " \t\n"  # bash splits words at these only
     lx.commenters = ""  # _Lexer cut the comments
@@ -504,7 +435,7 @@ def _words(skel: str) -> list[tuple[bool, str]]:
         raise _Unreadable(str(e).lower()) from None
     out: list[tuple[bool, str]] = []
     for t in toks:
-        if t and not t.strip(SEPS):
+        if t and not t.strip(hook.constants.SEPS):
             out.extend((True, op) for op in OPS.findall(t))
         else:
             out.append((False, t.translate(SHOW)))
@@ -548,7 +479,11 @@ def _pipelines(toks: list[tuple[bool, str]], docs: list[str]) -> list[list[_Cmd]
                 cur.bodies.append(t)
             elif redir and t[:1] == DOC and t[1:].isdigit() and int(t[1:]) < len(docs):
                 cur.bodies.append(docs[int(t[1:])])
-            elif ">" in redir and redir[-1] != "&" and not DEVICE.fullmatch(t):
+            elif (
+                ">" in redir
+                and redir[-1] != "&"
+                and not hook.constants.DEVICE.fullmatch(t)
+            ):
                 cur.writes = True
                 cur.targets.append(t)
             elif ">" in redir:  # >& word: a file unless an fd (>&2, >&-)
@@ -607,10 +542,10 @@ def _unwrap(words: list[str], win: bool) -> tuple[list[str], bool, bool]:
     unsure: bool = False
     while i < len(words):
         name: str = _name(words[i], win)
-        if ASSIGN.match(words[i]) or name in RESERVED:
+        if constants.ASSIGN.match(words[i]) or name in hook.constants.RESERVED:
             i += 1
             continue
-        takes: frozenset[str] | None = WRAPPERS.get(name)
+        takes: frozenset[str] | None = hook.constants.WRAPPERS.get(name)
         if takes is None:
             return words[i:], wrapped, unsure
         wrapped = True
@@ -622,7 +557,7 @@ def _unwrap(words: list[str], win: bool) -> tuple[list[str], bool, bool]:
             i += 1
             if o == "--":
                 break
-            more, sure = _option(o, takes, FLAGS.get(name, frozenset()))
+            more, sure = _option(o, takes, hook.constants.FLAGS.get(name, frozenset()))
             i += more
             unsure = unsure or not sure
         if name in ("timeout", "flock", "script") and i < len(words):
@@ -706,10 +641,10 @@ def _wrapper_lines(words: list[str], win: bool) -> tuple[list[str], bool]:
     i: int = 0
     while i < len(words):
         name: str = _name(words[i], win)
-        if ASSIGN.match(words[i]) or name in RESERVED:
+        if constants.ASSIGN.match(words[i]) or name in hook.constants.RESERVED:
             i += 1
             continue
-        takes: frozenset[str] | None = WRAPPERS.get(name)
+        takes: frozenset[str] | None = hook.constants.WRAPPERS.get(name)
         if takes is None:
             break
         i += 1
@@ -728,7 +663,7 @@ def _wrapper_lines(words: list[str], win: bool) -> tuple[list[str], bool]:
                 envs += [val] if name == "env" else []
                 i += used
                 continue
-            i += _option(o, takes, FLAGS.get(name, frozenset()))[0]
+            i += _option(o, takes, hook.constants.FLAGS.get(name, frozenset()))[0]
         if name in ("timeout", "flock", "script") and i < len(words):
             i += 1  # the duration / lock file / typescript file
             while name != "timeout" and i < len(words) and words[i][:1] == "-":
@@ -737,7 +672,7 @@ def _wrapper_lines(words: list[str], win: bool) -> tuple[list[str], bool]:
                     out.append(val)
                     i += 1 + used
                 elif name == "script" and words[i] != "-":
-                    i += 1 + _option(words[i], takes, FLAGS["script"])[0]
+                    i += 1 + _option(words[i], takes, hook.constants.FLAGS["script"])[0]
                 else:
                     break
     return out, any("\\" in v or "$" in v for v in envs)
@@ -772,7 +707,7 @@ def _absolute(path: str) -> bool:
     """A path of a shell command that names the same file from every folder. On Windows
     os.path.isabs is not enough: from Python 3.13 on it says no to /tmp/x, which is
     absolute in Git Bash."""
-    if hook.base.WINDOWS:
+    if hook.constants.WINDOWS:
         return WIN_ABSOLUTE.match(path) is not None
     return os.path.isabs(path)
 
@@ -796,7 +731,9 @@ def _git_split(
                 to: str = hook.base._drive(os.path.expanduser(args[i + 1]))
                 known: bool = bool(cwd) or _absolute(to)
                 cwd = (
-                    os.path.join(cwd, to) if known and not SHELL_WORD.search(to) else ""
+                    os.path.join(cwd, to)
+                    if known and not hook.constants.SHELL_WORD.search(to)
+                    else ""
                 )
             i += 1
         i += 1
@@ -809,11 +746,11 @@ def _text_only(argv: list[str], win: bool) -> bool:
     if _name(argv[0], win) == "git":
         vals, rest, _ = _git_split(argv[1:])
         return not vals and rest[:1] != [] and rest[0] in GIT_TEXT
-    return _name(argv[0], win) in TEXT_ONLY
+    return _name(argv[0], win) in hook.constants.TEXT_ONLY
 
 
 def _is_py(name: str, win: bool) -> bool:
-    return bool(PY.fullmatch(name)) or (win and name == "py")
+    return bool(hook.constants.PY.fullmatch(name)) or (win and name == "py")
 
 
 # Python's options (3.9-3.15): short ones without a value (digits, "." and "-" for the
@@ -873,7 +810,7 @@ def _runs_code(argv: list[str], win: bool) -> bool:
     ):
         return True
     return not _text_only(argv, win) and any(
-        n in SHELLS or _is_py(n, win) for n in names[1:]
+        n in hook.constants.SHELLS or _is_py(n, win) for n in names[1:]
     )
 
 

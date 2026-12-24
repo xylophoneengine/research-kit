@@ -18,14 +18,8 @@ import sys
 import time
 from pathlib import Path, PureWindowsPath
 
-# The hook's Python runs on Windows: native (win32), or MSYS / Cygwin under Git Bash
-# (their sys.platform is "msys" / "cygwin" and os.name is "posix").
-WINDOWS: bool = sys.platform.startswith(("win", "cygwin", "msys")) or os.name == "nt"
-# the session id lookup order: this module may not import ledger (D-288), so it keeps
-# its own copy of ledger.model.SID_CHAIN; test_ledger compares the two
-SID_CHAIN: tuple[str, ...] = (
-    "RK_SESSION_ID", "OPENCODE_SESSION_ID", "CODEX_THREAD_ID", "CLAUDE_CODE_SESSION_ID"
-)
+from research_kit.scripts import constants, hook
+
 # the harness detection order of a CLI verb (`_harness(cli=True)`): its own copy of
 # caps.DETECT (D-288); test_opencode_hook compares the two
 HOOK_DETECT: tuple[tuple[str, str], ...] = (
@@ -34,11 +28,6 @@ HOOK_DETECT: tuple[tuple[str, str], ...] = (
     ("codex", "CODEX_THREAD_ID"),
     ("claude-code", "CLAUDE_CODE_SESSION_ID"),
 )
-# the harnesses whose project is the hook input's cwd: a CLAUDE_PROJECT_DIR there is
-# inherited from the shell the tool was started from (S13, S31). It also means: no
-# Claude Code plugin state (no kit notice) and no Skill tool (the texts name rk guide
-# compaction and rk guide setup); a harness with a Skill tool needs its own name
-STDIN_CWD: frozenset[str] = frozenset({"codex", "opencode", "vibe"})
 
 
 # ---- shared -------------------------------------------------------------------
@@ -74,7 +63,7 @@ def _project(data: dict[str, object]) -> str:
     """The session's project folder: under Codex, opencode and Vibe (STDIN_CWD) stdin
     cwd (a CLAUDE_PROJECT_DIR is inherited from a Claude Code shell, S13, S31); else
     CLAUDE_PROJECT_DIR, then stdin cwd; else the current folder."""
-    if _harness() in STDIN_CWD:
+    if _harness() in hook.constants.STDIN_CWD:
         return _field(data, "cwd") or os.getcwd()
     return os.environ.get("CLAUDE_PROJECT_DIR") or _field(data, "cwd") or os.getcwd()
 
@@ -118,19 +107,6 @@ def _plugin_version() -> str:
     return v if isinstance(v, str) else ""
 
 
-INSTALL_CMD: str = (
-    '"uv tool install git+https://github.com/xylophoneengine/research-kit" (or pipx '
-    "install with the same address)"
-)
-# I7 (D-284, D-297): what the user and the session are told while rk is missing.
-# Deletes and ledger-file writes are refused with or without rk (blind9 F3).
-INSTALL: str = (
-    f"[research-kit] rk is not installed: ask the user to run {INSTALL_CMD}, then "
-    "start a new session. Until then team briefs are refused and the start block and "
-    "decision pointers are off."
-)
-
-
 def _rk_bin() -> str:
     """I3: the installed rk the hooks run, the first that is an executable file of
     $RK_BIN, rk on PATH, ~/.local/bin/rk (rk.exe on Windows); '' when none is (rk
@@ -138,7 +114,7 @@ def _rk_bin() -> str:
     or import a core file by path (D-288)."""
     import shutil
 
-    exe: str = "rk.exe" if WINDOWS else "rk"
+    exe: str = "rk.exe" if hook.constants.WINDOWS else "rk"
     for c in (
         os.environ.get("RK_BIN", ""), shutil.which(exe) or "",
         str(Path.home() / ".local" / "bin" / exe),
@@ -152,7 +128,7 @@ def _on_path(rk: str) -> bool:
     """`rk` is what a plain `rk` in the session's shell runs."""
     import shutil
 
-    found: str | None = shutil.which("rk.exe" if WINDOWS else "rk")
+    found: str | None = shutil.which("rk.exe" if hook.constants.WINDOWS else "rk")
     return bool(rk and found) and os.path.realpath(rk) == os.path.realpath(found or "")
 
 
@@ -219,7 +195,7 @@ def _stdin_json() -> dict[str, object] | None:
         return _GIVEN[0]
     raw: bytearray = bytearray()
     try:
-        if WINDOWS:
+        if hook.constants.WINDOWS:
             raw += sys.stdin.buffer.read()
         else:
             fd: int = sys.stdin.fileno()
@@ -277,7 +253,7 @@ def _file_path(data: dict[str, object]) -> str:
 
 def _drive(path: str) -> str:
     """On Windows C:/a for the /c/a of Git Bash: Python would join it to C:\\c\\a."""
-    if WINDOWS and re.match(r"/[A-Za-z](?:/|\Z)", path):
+    if hook.constants.WINDOWS and re.match(r"/[A-Za-z](?:/|\Z)", path):
         return f"{path[1].upper()}:/{path[3:]}"
     return path
 
@@ -423,8 +399,6 @@ def _kit_root(root: str) -> str:
     return root
 
 
-CEILING: int = 9500  # characters of one hook's output (Claude Code cuts at 10,000)
-RECALL_WAIT: float = 3.0  # seconds a hook waits for rk pointers; then it says nothing
 # RK_RECALL_WAIT and RK_HOOK_TIMEOUT are cut here (rk session-start cuts
 # RK_RECALL_WAIT the same). hooks.json gives each launcher call 30 s (N1; Claude Code's
 # default would be 600 s), and the calls of one run share HOOK_BUDGET: the longest
@@ -550,7 +524,7 @@ def _guarded_reason(what: str) -> str:
 
 def _with_install(text: str) -> str:
     """`text`, and the install line when rk is missing (a refusal it causes, R6)."""
-    return f"{text} {INSTALL}" if not _rk_bin() else text
+    return f"{text} {hook.constants.INSTALL}" if not _rk_bin() else text
 
 
 def _guarded_text(what: str, rk: str) -> str:
@@ -619,7 +593,7 @@ def _hook_input() -> dict[str, object]:
 def _env_sid() -> str:
     """The first non-blank variable of SID_CHAIN, else '' (a copy of
     ledger.model.session_id)."""
-    for var in SID_CHAIN:
+    for var in constants.SID_CHAIN:
         sid: str = os.environ.get(var, "").strip()
         if sid:
             return sid

@@ -49,21 +49,21 @@ def _cut_title(value: str) -> tuple[str, str]:
     the caller puts at the top of the note; otherwise `full` is "" and the title is
     checked as `_title` does. One word longer than TITLE_MAX is cut inside it."""
     text: str = value.strip()
-    if len(text) <= ledger.model.TITLE_MAX or "\n" in text or "\r" in text:
+    if len(text) <= ledger.constants.TITLE_MAX or "\n" in text or "\r" in text:
         return ledger.model._title(value), ""
-    cut: str = text[:ledger.model.TITLE_MAX]
+    cut: str = text[:ledger.constants.TITLE_MAX]
     # the cut fell inside a word: drop that word
-    if not text[ledger.model.TITLE_MAX].isspace():
+    if not text[ledger.constants.TITLE_MAX].isspace():
         m: re.Match[str] | None = re.search(r"\s\S*$", cut)
         if m and m.start() > 0:
             cut = cut[:m.start()]
-    cut = cut.rstrip().rstrip(",;:").rstrip() or text[:ledger.model.TITLE_MAX]
+    cut = cut.rstrip().rstrip(",;:").rstrip() or text[:ledger.constants.TITLE_MAX]
     return ledger.model._title(cut), text
 
 
 # only the kit's own prefixes: "UTF-8: x" is no id, and the ids of a type that a
 # project adds are left whole
-_LEAD_PREFIX: str = "(?:" + "|".join(ledger.model.BUILTIN_TYPES.values()) + ")"
+_LEAD_PREFIX: str = "(?:" + "|".join(ledger.constants.BUILTIN_TYPES.values()) + ")"
 _LEAD_ID: str = _LEAD_PREFIX + r"-[0-9]+(?![0-9A-Za-z_-])"
 _LEAD_RE: re.Pattern[str] = re.compile(
     rf"^{_LEAD_ID}(?:\s*\.\.\s*(?:{_LEAD_PREFIX}-)?[0-9]+(?![0-9A-Za-z_-])"
@@ -102,7 +102,7 @@ def _drop_head(note: str, title: str) -> str:
     first, _, rest = note.partition("\n")
     cut: bool = (
         bool(title)
-        and len(first) > ledger.model.TITLE_MAX
+        and len(first) > ledger.constants.TITLE_MAX
         and _cut_title(first)[0] == title
     )
     return rest if cut else note
@@ -129,7 +129,7 @@ def _label(value: str, flag: str) -> str:
         raise ledger.model.LedgerError(
             f"{flag} '{value}': letters, digits, _ . - / only, at most 40 characters"
         )
-    if ledger.numbers.ANY_ID_RE.search(
+    if ledger.constants.ANY_ID_RE.search(
         value
     ):  # an id inside it would count on a TASK: line
         raise ledger.model.LedgerError(
@@ -177,7 +177,7 @@ def _check_names(
     if typ == "stage":
         what: str = f"stage '{title}'"
         coded: bool = a.imported or bool(
-            ledger.model.STAGE_RE.match(title)
+            ledger.constants.STAGE_RE.match(title)
         )  # as `_matches`
         names: list[str] = [title, title.split("-", 1)[0]] if coded else [title]
         checks += [(what, n, a.imported) for n in names]
@@ -348,20 +348,18 @@ def _ids(
     return list(dict.fromkeys(found)), bad
 
 
-ONCE: str = "give one ID, and run the command once per ID"  # DB-285: the way out
-ONE_ID: dict[str, str] = {
-    "--desc": f"--desc describes one entry: {ONCE}",
-    "--commit": f"--commit names the work of one entry: {ONCE}",
-}
-
-
 def _one_id(count: int, given: list[str]) -> None:
     """DB-92 Q2: with several ids (`count`: the refs named, known or not), an
     option that sets one entry's own value is refused, one error line per
     option."""
     if count > 1 and given:
         raise _refuse(
-            [ONE_ID.get(g, f"{g} sets one entry: {ONCE}") for g in given]
+            [
+                ledger.constants.ONE_ID.get(
+                    g, f"{g} sets one entry: {ledger.constants.ONCE}"
+                )
+                for g in given
+            ]
         )
 
 

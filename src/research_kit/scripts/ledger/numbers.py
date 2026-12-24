@@ -10,14 +10,12 @@ from collections.abc import Iterable
 
 from research_kit.scripts import ledger
 
-ON_HEX: int = 8  # of the 16 digits of a line key, what `on` holds of it
 # the fields, beside `links`, whose ids move with an entry that gets another number, as
 # do the records at the end of each sentence of `result` (`_records`)
 ID_FIELDS: tuple[str, ...] = ("stage", "supersedes", "superseded_by", "follows")
 ID_LISTS: tuple[str, ...] = (  # several ids as text, "T-5, DB-3" (`_ids_of`)
     "then", "why_from", "turns", "signed_off"
 )
-ANY_ID_RE: re.Pattern[str] = re.compile(r"\b[A-Z]{1,3}-[1-9][0-9]*\b")
 
 
 # ---- one number for two entries (T-501, D-642) ------------------------------
@@ -35,14 +33,19 @@ def _named(ev: dict[str, object]) -> list[str]:
         return []
     links: object = f.get("links")
     found: list[object] = [
-        ev.get("id"), *(links if isinstance(links, list) else []),
+        ev.get("id"),
+        *(links if isinstance(links, list) else []),
         *(i for k in ID_LISTS for i in ledger.model._ids_of(f.get(k))),
         *(f.get(k) for k in ID_FIELDS),
-        *(i for x in str(f.get("result", "")).splitlines()
-          if (m := ledger.model._records(x)) for i in ANY_ID_RE.findall(m[2])),
+        *(
+            i
+            for x in str(f.get("result", "")).splitlines()
+            if (m := ledger.model._records(x))
+            for i in ledger.constants.ANY_ID_RE.findall(m[2])
+        ),
     ]
     return list(dict.fromkeys(
-        x for x in found if isinstance(x, str) and ledger.model.ID_RE.match(x)
+        x for x in found if isinstance(x, str) and ledger.constants.ID_RE.match(x)
     ))
 
 
@@ -70,7 +73,9 @@ def _reread(ev: dict[str, object], now: dict[str, str]) -> dict[str, object]:
         said: list[str] = str(f["result"]).splitlines()
         for n, x in enumerate(said):
             if m := ledger.model._records(x):  # the words before them are text and stay
-                ids: str = ANY_ID_RE.sub(lambda i: now.get(i[0], i[0]), m[2])
+                ids: str = ledger.constants.ANY_ID_RE.sub(
+                    lambda i: now.get(i[0], i[0]), m[2]
+                )
                 said[n] = x[:m.start(2)] + ids + x[m.end(2):]
         out["result"] = "\n".join(said)
     return {**ev, "id": new(ev["id"]), "f": out}
@@ -84,9 +89,9 @@ def _move(n: int, ev: dict[str, object]) -> tuple[str, str, list[str]]:
     to, lines = (f.get("to"), f.get("lines")) if isinstance(f, dict) else (None, None)
     if not (
         isinstance(old, str)
-        and ledger.model.ID_RE.match(old)
+        and ledger.constants.ID_RE.match(old)
         and isinstance(to, str)
-        and ledger.model.ID_RE.match(to)
+        and ledger.constants.ID_RE.match(to)
         and ledger.model._num(to) > ledger.model._num(old)
         and isinstance(lines, list)
         and lines
@@ -123,7 +128,7 @@ def _renumbered(
     had: dict[str, set[str]] = {}  # entry -> every number it had on some computer
     for n, ev in moves:
         old, to, lines = _move(n, ev)
-        entry: str = lines[0][:ON_HEX]
+        entry: str = lines[0][:ledger.constants.ON_HEX]
         step.setdefault((entry, old), to)
         for key in lines:
             means.setdefault((key, old), entry)
@@ -138,14 +143,17 @@ def _renumbered(
         now[entry] = to
     left: set[str] = {old for _, old in step}  # numbers an entry moved away from
     stay: dict[str, tuple[str, object]] = {  # entries added under one, moved or not
-        ledger.model.line_key(ev)[:ON_HEX]: (str(ev["id"]), ev.get("sid"))
+        ledger.model.line_key(ev)[: ledger.constants.ON_HEX]: (
+            str(ev["id"]),
+            ev.get("sid"),
+        )
         for _, ev in rows
         if ev.get("ev") == "add" and str(ev.get("id")) in left
     }
     out: list[tuple[int, dict[str, object]]] = []
     for n, ev in rows:
         if ev.get("ev") == "renumber":
-            entry = _move(n, ev)[2][0][:ON_HEX]
+            entry = _move(n, ev)[2][0][:ledger.constants.ON_HEX]
             was: str = ", ".join(
                 sorted(had[entry] - {now[entry]}, key=ledger.model._num)
             )
@@ -203,13 +211,13 @@ def numbers_in(
         if x[1].get("ev") in ("add", "renumber")
     ]
     at: dict[str, str] = {
-        ledger.model.line_key(old)[:ON_HEX]: str(new["id"])
+        ledger.model.line_key(old)[:ledger.constants.ON_HEX]: str(new["id"])
         for (_, old), (_, new) in zip(rows, _renumbered(rows)) if old["ev"] == "add"
     }
     moves: list[tuple[str, str, list[str]]] = [
         _move(n, ev) for n, ev in rows if ev["ev"] == "renumber"
     ]
-    return at, {(lines[0][:ON_HEX], old) for old, _, lines in moves}
+    return at, {(lines[0][:ledger.constants.ON_HEX], old) for old, _, lines in moves}
 
 
 def _repair_lines(
@@ -237,7 +245,9 @@ def _repair_lines(
             i: [ledger.model.line_key(rows[i][1])] for i in at
         }
         here: list[int] = [i for i in at if rows[i][1].get("id") == old]
-        entries: set[str] = {keys[0][:ON_HEX] for keys in lines.values()}
+        entries: set[str] = {
+            keys[0][: ledger.constants.ON_HEX] for keys in lines.values()
+        }
         for j, (_, raw) in enumerate(rows):
             if (
                 not here or j in at or raw.get("ev") == "renumber"

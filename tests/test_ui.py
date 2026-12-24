@@ -52,6 +52,10 @@ ledger_status: ModuleType = importlib.import_module(
 model: ModuleType = importlib.import_module("research_kit.scripts.ledger.model")
 store: ModuleType = importlib.import_module("research_kit.scripts.ledger.store")
 views: ModuleType = importlib.import_module("research_kit.scripts.ledger.views")
+kit_const: ModuleType = importlib.import_module("research_kit.scripts.constants")
+ledger_const: ModuleType = importlib.import_module(
+    "research_kit.scripts.ledger.constants"
+)
 
 WINDOWS: bool = os.name == "nt"
 REAL_DIST: Path = ui.DIST
@@ -380,7 +384,7 @@ def test_ts_statuses_match_core() -> None:
     assert m is not None, "no `export const STATUSES = [...]` in ledger.ts"
     ts: list[str] = re.findall(r'"([^"]*)"', m.group(1))
     assert len(ts) == len(set(ts)), ts
-    assert set(ts) == set(model.STATUSES), (sorted(ts), model.STATUSES)
+    assert set(ts) == set(ledger_const.STATUSES), (sorted(ts), ledger_const.STATUSES)
 
 
 def test_payload_shown_equals_status() -> None:  # D-56: nothing inherited here
@@ -3309,8 +3313,8 @@ def test_ts_stage_pattern_matches_core() -> None:
     )
     m: re.Match[str] | None = re.search(r"const STAGE_RE\s*=\s*/(.*)/;", src)
     assert m is not None, "no `const STAGE_RE = /.../;` in ledger.ts"
-    assert m.group(1) == model.STAGE_RE.pattern, (
-        m.group(1), model.STAGE_RE.pattern,
+    assert m.group(1) == ledger_const.STAGE_RE.pattern, (
+        m.group(1), ledger_const.STAGE_RE.pattern,
     )
 
 
@@ -3759,7 +3763,7 @@ def test_visit_keeps_the_lines() -> None:
         assert len(d["had"]) == 1 and d["had"][d["last"]] == 4, "no visit of its own"
         assert set(story.line_keys(repo)) == story.lines_then(
             repo, ui.STATE_DIR, d["last"]), d
-        assert len(d["lines"]) == 4 * story.LINE_KEY, d
+        assert len(d["lines"]) == 4 * kit_const.LINE_KEY, d
         for _ in range(ui.VISITS_KEPT + 5):
             shift_visits(repo, 1)
             d = visit()

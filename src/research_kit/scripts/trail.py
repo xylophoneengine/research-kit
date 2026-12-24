@@ -398,7 +398,7 @@ def _numbers_at(
     """ledger.numbers.numbers_in of the ledger that commit `full` holds; nothing without
     one or when it does not parse."""
     r: subprocess.CompletedProcess[bytes] | None = ledger.git._git(
-        repo, ["show", f"{full}:./{ledger.model.LEDGER_REL}"]
+        repo, ["show", f"{full}:./{ledger.constants.LEDGER_REL}"]
     )
     try:
         return ledger.numbers.numbers_in(
@@ -419,7 +419,7 @@ def _said_of(
     ))
     at, moved = _numbers_at(repo, full, numbers)
     now: dict[str, str] = ledger.numbers.numbers_in(
-        (repo / ledger.model.LEDGER_REL).read_bytes(), numbers
+        (repo / ledger.constants.LEDGER_REL).read_bytes(), numbers
     )[0]
     return (
         [now.get(x, "") for x, n in at.items() if n == number],
@@ -471,7 +471,7 @@ def _meant(
             else:
                 one: str | None = _means(repo, r, i, state, both)
                 if one is None and both[1:] == _gone(state, i, both, r.at) and (
-                    not ledger.git.git_tracked(repo, ledger.model.LEDGER_REL)
+                    not ledger.git.git_tracked(repo, ledger.constants.LEDGER_REL)
                 ):  # pm/ is not in git: after the repair it means who has it now
                     one = both[0]
                 both = [one] if one else both
@@ -508,7 +508,12 @@ def _moved_first(
     at, start = _named(repo, branch)
     if start and ledger.git._git_ok(
         repo,
-        ["rev-parse", "--verify", "--quiet", f"{start}:./{ledger.model.LEDGER_REL}"],
+        [
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            f"{start}:./{ledger.constants.LEDGER_REL}",
+        ],
     ):
         return _said_of(repo, start, number, state, both)[1] == set(both[1:])
     return both[1:] == _gone(state, number, both, at)
@@ -827,7 +832,7 @@ def _left(state: dict[str, Any], e: Any) -> str:
         for i in ledger.model.then_ids(e)
     ]
     return ", ".join(
-        f"{i} {s}" for i, s in now if s in (*ledger.model.OPEN_STATUSES, "planned")
+        f"{i} {s}" for i, s in now if s in (*ledger.constants.OPEN_STATUSES, "planned")
     ) or str(e.extra["then"])
 
 
@@ -893,7 +898,7 @@ def gaps(
             if asked(e) and e.id not in reasons
         ],
         "nothing": states.count("nothing to do"),
-        "decisions": len(states) - states.count(ledger.status.NOT_RECORDED),
+        "decisions": len(states) - states.count(ledger.constants.NOT_RECORDED),
     }
 
 
@@ -947,7 +952,7 @@ def _gap(
     repo: Path, state: dict[str, Any], held: dict[str, list[tuple[str, str]]], h: str
 ) -> str:
     """The short hash of commit `h`; refused unless it is a gap."""
-    if not ledger.git.HASH_RE.match(h):
+    if not ledger.constants.HASH_RE.match(h):
         raise ledger.model.LedgerError("want a commit hash (4 to 40 hex digits)")
     raws: list[_Raw] = _log(repo, "--no-walk", h) or []
     if not raws:

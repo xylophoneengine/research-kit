@@ -12,8 +12,6 @@ from pathlib import Path
 from research_kit.scripts import ledger
 
 RULE_WORD_RE: re.Pattern[str] = re.compile(r"\b(always|never|only)\b", re.I)
-RESULT_MAX: int = 5  # sentences of a result
-TURNS_MAX: int = 7
 VERDICT_RE: re.Pattern[str] = re.compile(r"supported|(?:too strong|wrong):\s*\S.*")
 
 
@@ -82,7 +80,7 @@ def _stage_checks(repo: Path, ref: str, local: bool, hard_only: bool = False) ->
     they find; refuses (LedgerError) on a missing ref or stage folder.
     `local`: pm/ is local only (`_findings`). `hard_only`: the rerun under the
     lock (DB-21), silent unless it refuses."""
-    raw: bytes = (repo / ledger.model.LEDGER_REL).read_bytes()
+    raw: bytes = (repo / ledger.constants.LEDGER_REL).read_bytes()
     events: list[tuple[int, dict[str, object]]] = ledger.store._parse(raw)
     state: dict[str, ledger.model.Entry] = ledger.model.fold(events)
     sid: str = ledger.model.resolve(state, ref, stage=True)
@@ -277,10 +275,10 @@ def _cmd_stage_result(a: argparse.Namespace) -> int:
     draft: list[str] = [] if a.file is None else _file_lines(a.file, "--file")
     if a.file is not None and not draft:
         raise ledger.model.LedgerError(f"--file {a.file}: no sentence in it")
-    if len(draft) > RESULT_MAX:
+    if len(draft) > ledger.constants.RESULT_MAX:
         raise ledger.model.LedgerError(
             f"--file {a.file}: {len(draft)} sentences; a result has at most "
-            f"{RESULT_MAX}, one per line"
+            f"{ledger.constants.RESULT_MAX}, one per line"
         )
     checks: list[str] = (
         [] if a.verdicts is None else _file_lines(a.verdicts, "--verdicts")
@@ -324,15 +322,15 @@ def _cmd_stage_result(a: argparse.Namespace) -> int:
             key: str = ledger.model.line_key(
                 ledger.model.make_event(who, "set", e.id, f)
             )
-            f["result_key"] = key[:ledger.numbers.ON_HEX]
+            f["result_key"] = key[:ledger.constants.ON_HEX]
         if a.verdicts is not None:
             f.update(_verdict_fields(state, e, checks, who))
         if a.turns:
             turns: list[str] = ledger.inputs._links(state, a.turns, "--turns")
-            if not 0 < len(turns) <= TURNS_MAX:
+            if not 0 < len(turns) <= ledger.constants.TURNS_MAX:
                 raise ledger.model.LedgerError(
                     f"--turns names {len(turns)} entries: want at least one and at "
-                    f"most {TURNS_MAX}"
+                    f"most {ledger.constants.TURNS_MAX}"
                 )
             f["turns"] = ", ".join(turns)
         made.append(e.id)
@@ -412,7 +410,7 @@ def _cmd_stage_close(a: argparse.Namespace) -> int:
         st.status == "done"
         and folder is not None
         and not ledger.record._record_current(
-            ledger.record._file_text(folder / ledger.record.STAGE_RECORD),
+            ledger.record._file_text(folder / ledger.constants.STAGE_RECORD),
             ledger.store.read_events(repo),
             st.id,
         )

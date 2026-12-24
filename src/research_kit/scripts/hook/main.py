@@ -61,7 +61,7 @@ if not __package__:
     _kit.__path__ = [str(Path(__file__).resolve().parents[2])]
     sys.modules.setdefault("research_kit", _kit)
 
-from research_kit.scripts import hook
+from research_kit.scripts import constants, hook
 
 
 def _vibe_main(event: str) -> int:
@@ -87,7 +87,7 @@ def _vibe_main(event: str) -> int:
     given: str = os.environ.get("RK_SESSION_ID", "").strip()  # rk in Vibe's shell too
     # what the shell Vibe was started from left is no session or project of ours, for
     # the handlers and for each rk they run
-    for var in (*hook.base.SID_CHAIN, "CLAUDE_PROJECT_DIR"):
+    for var in (*constants.SID_CHAIN, "CLAUDE_PROJECT_DIR"):
         os.environ.pop(var, None)
     if lead:
         os.environ["RK_SESSION_ID"] = lead
@@ -102,7 +102,9 @@ def _vibe_main(event: str) -> int:
     elif event == "prompt" and hook.vibe._vibe_compacted(data):
         events = ["pre-compact", "post-compact", "prompt"]
     elif event == "pre-tool":
-        tool: str = hook.vibe.VIBE_TOOLS.get(hook.base._field(raw, "tool_name"), "")
+        tool: str = hook.constants.VIBE_TOOLS.get(
+            hook.base._field(raw, "tool_name"), ""
+        )
         # a question is stopped only when a search in Vibe's shell counts for this
         # session: rk there takes an RK_SESSION_ID, else the record (`_counts_for`)
         if not tool or (
@@ -245,27 +247,27 @@ def _stays_refused() -> bool:
     if not data or hook.base._ANSWERED[0] or hook.base._teammate(data[0]):
         return True
     tool: str = hook.base._field(data[0], "tool_name")
-    if tool in LEDGER_TOOLS or tool in hook.files.CODEX_TEAM_TOOLS:
+    if tool in LEDGER_TOOLS or tool in hook.constants.CODEX_TEAM_TOOLS:
         path: str = hook.base._file_path(data[0])
         return bool(
             hook.base.guarded_file(path)
             or hook.base.guarded_file(os.path.realpath(path))
         )
-    if hook.files.AUTOMATION_RE.fullmatch(tool) or hook.base._field(
+    if hook.constants.AUTOMATION_RE.fullmatch(tool) or hook.base._field(
         data[0], "tool_input", "bytesBase64"
     ):
         return True  # it runs later, or cannot be read
     text: str = "\n".join([tool, *hook.base._strings(data[0].get("tool_input"))])
     if tool in ("apply_patch", "patch"):  # its headers, not the lines it writes
         text = "\n".join(
-            " ".join(head) for head in hook.files.PATCH_HEAD_RE.findall(text)
+            " ".join(head) for head in hook.constants.PATCH_HEAD_RE.findall(text)
         )
     bare: str = re.sub(r"\\\n|[\\'\"`]", "", text)  # r''m and r\m run rm
     return any(
         CRASH_WORDS.search(t)
         or any(
             hook.shell._hit(a, t) and hook.shell._hit(b, t)
-            for a, b in hook.delete.PS_PAIRS
+            for a, b in hook.constants.PS_PAIRS
         )
         for t in (text, bare)
     )
@@ -285,7 +287,8 @@ def _pre_tool(data: dict[str, object] | None) -> int:
         hook.base._opencode() and data is not None and data.get("codemode") is True
     )
     if hook.base._NO_PROMPT[0] and (
-        tool == "opencode_worktree_remove" or hook.files.AUTOMATION_RE.fullmatch(tool)
+        tool == "opencode_worktree_remove"
+        or hook.constants.AUTOMATION_RE.fullmatch(tool)
     ):
         return hook.files.opencode_codemode_guard(data)
     if tool in LEDGER_TOOLS:
@@ -296,7 +299,7 @@ def _pre_tool(data: dict[str, object] | None) -> int:
         return hook.files.guard_patch(data)
     if tool == "patch":
         return hook.files.opencode_patch_guard(data)
-    if tool in hook.files.CODEX_TEAM_TOOLS:
+    if tool in hook.constants.CODEX_TEAM_TOOLS:
         return hook.files.codex_team_guard(data)
     return hook.files.guard_delete(data) if tool in SHELL_TOOLS else 0
 

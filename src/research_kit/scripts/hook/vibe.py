@@ -17,17 +17,6 @@ from research_kit.scripts import hook
 # One translation in, one out: the rules above see Claude Code's shapes and know
 # nothing of Vibe's. The plugin's hooks file names exactly the tools of VIBE_TOOLS
 
-# Vibe's tool -> the tool whose rules apply (process.write has its own)
-VIBE_TOOLS: dict[str, str] = {
-    "file_system.bash": "Bash",
-    "process.start": "Bash",
-    "process.write": "process.write",
-    "file_system.write_file": "Write",
-    "file_system.edit": "Edit",
-    "agents.spawn": "Agent",
-    "agents.send_message": "SendMessage",
-    "ui.ask_user_question": "AskUserQuestion",
-}
 VIBE_TYPED: str = (
     "Hand it to the lead: a teammate types no text into a running process, the guards "
     "cannot follow it there. Put the text as a plain line in a file, say which process "
@@ -67,7 +56,9 @@ def _vibe_in(data: dict[str, object]) -> dict[str, object]:
                         hook.base._field(data, "tool_input", "message")) if x
         )
     out: dict[str, object] = {
-        **data, "tool_name": VIBE_TOOLS.get(tool, tool), "tool_input": inp,
+        **data,
+        "tool_name": hook.constants.VIBE_TOOLS.get(tool, tool),
+        "tool_input": inp,
         "agent_id": sid if sid.startswith("child-") else "",
     }
     return out
@@ -128,7 +119,7 @@ def _vibe_write_guard(data: dict[str, object]) -> int:
     if kind == "ledger":
         return hook.base._deny(hook.base._guarded_reason(why))
     if kind == "deny" or (
-        kind == "unread" and re.search(hook.delete.BIG_DEL, line, re.A)
+        kind == "unread" and re.search(hook.constants.BIG_DEL, line, re.A)
     ):
         return hook.delete._delete_deny()
     return hook.base._deny(why, "ask", loses) if kind == "ask" else 0
@@ -200,7 +191,9 @@ def _vibe_prune() -> None:
     if path is None:
         return
     hook.base._prune_kit_states(path.parent)
-    if hook.base.WINDOWS:  # os.kill(pid, 0) is no test there: it signals the process
+    if (
+        hook.constants.WINDOWS
+    ):  # os.kill(pid, 0) is no test there: it signals the process
         return
     for f in path.parent.glob("*.json"):
         if not re.fullmatch(r"[0-9]+", f.stem):

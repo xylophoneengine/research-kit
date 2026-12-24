@@ -17,10 +17,6 @@ from pathlib import Path
 
 from research_kit.scripts import ledger
 
-STATUS_REL: str = "pm/STATUS.md"
-NOT_RECORDED: str = "not recorded then"  # a field an older kit or an import lacks
-NOT_CHECKED: str = "done, not checked"  # D-639: finished without --checked
-LINE_MAX: int = 80
 RECENT_DECISIONS: int = 5
 
 
@@ -31,14 +27,14 @@ def decision_state(state: dict[str, ledger.model.Entry], e: ledger.model.Entry) 
     NOT_RECORDED. An entry counts as shown (D-56): in a shelved stage, shelved."""
     then: str = str(e.extra.get("then", ""))
     if not then:
-        return NOT_RECORDED
+        return ledger.constants.NOT_RECORDED
     if then.startswith("nothing:"):
         return "nothing to do"
     now: list[str] = [
         shown_status(state, state[i]) if i in state else "open"
         for i in ledger.model.then_ids(e)
     ]
-    if not now or any(s in (*ledger.model.OPEN_STATUSES, "planned") for s in now):
+    if not now or any(s in (*ledger.constants.OPEN_STATUSES, "planned") for s in now):
         return "to do"
     return "carried out" if all(s == "done" for s in now) else "partly dropped"
 
@@ -56,8 +52,8 @@ def proof(e: ledger.model.Entry) -> str:
     if e.status == "staged":
         return str(e.extra.get("checked", ""))
     if "checked" not in e.extra:
-        return NOT_RECORDED
-    return str(e.extra["checked"]) or NOT_CHECKED
+        return ledger.constants.NOT_RECORDED
+    return str(e.extra["checked"]) or ledger.constants.NOT_CHECKED
 
 
 def _checked_of(a: argparse.Namespace | ledger.add.NewEntry) -> str:
@@ -69,7 +65,11 @@ def _checked_of(a: argparse.Namespace | ledger.add.NewEntry) -> str:
 
 def _unproved(e: ledger.model.Entry) -> str:
     """Tail of a close or land receipt when nothing says how we know it worked."""
-    return f" ({NOT_CHECKED})" if proof(e) == NOT_CHECKED else ""
+    return (
+        f" ({ledger.constants.NOT_CHECKED})"
+        if proof(e) == ledger.constants.NOT_CHECKED
+        else ""
+    )
 
 
 def _queue(state: dict[str, ledger.model.Entry]) -> list[ledger.model.Entry]:
@@ -129,7 +129,7 @@ def _forecast(state: dict[str, ledger.model.Entry]) -> dict[str, str]:
         codes: Iterator[str] = (
             f"{n:02d}" for n in itertools.count(ledger.model._max_nn(state) + 1)
         )
-        if t is not None and ledger.model.STAGE_RE.match(t.title):
+        if t is not None and ledger.constants.STAGE_RE.match(t.title):
             nn: str = t.title.split("-", 1)[0].rstrip(string.ascii_lowercase)
             codes = iter([nn + c for c in string.ascii_lowercase[1:]])
         code: str | None = next(
@@ -207,22 +207,24 @@ def _has_status(
 
 def _shown_open(state: dict[str, ledger.model.Entry], e: ledger.model.Entry) -> bool:
     """In the open list and its counts (rk list, STATUS.md): shown open."""
-    return shown_status(state, e) in ledger.model.OPEN_STATUSES
+    return shown_status(state, e) in ledger.constants.OPEN_STATUSES
 
 
 def _sort_key(e: ledger.model.Entry) -> tuple[int, int, str, int]:
     """Running first, then open, then the rest; then type order, then id number."""
     rank: int = 0 if e.status == "running" else 1 if ledger.model._is_open(e) else 2
-    builtin: list[str] = list(ledger.model.BUILTIN_TYPES)
+    builtin: list[str] = list(ledger.constants.BUILTIN_TYPES)
     trank: int = builtin.index(e.type) if e.type in builtin else len(builtin)
     return (rank, trank, e.type, ledger.model._num(e.id))
 
 
-def _clip(line: str, width: int = LINE_MAX) -> str:
+def _clip(line: str, width: int = ledger.constants.LINE_MAX) -> str:
     return line if len(line) <= width else line[: width - 3] + "..."
 
 
-def _item(e: ledger.model.Entry, now: datetime, width: int = LINE_MAX) -> str:
+def _item(
+    e: ledger.model.Entry, now: datetime, width: int = ledger.constants.LINE_MAX
+) -> str:
     return _clip(
         f"- {e.id} ({e.owner}, {age(_since(e), now)}) {e.title}"
         + (" [imported]" if ledger.model._imported(e) else ""),
@@ -235,10 +237,10 @@ def _staged_item(e: ledger.model.Entry, now: datetime) -> str:
     note (first line, at most 40 characters) stays whole and the title is cut."""
     reason: str = str(e.extra.get("reason") or "-")
     line: str = f"{_item(e, now)} -- {ledger.model._cut(reason)}"
-    if len(line) <= LINE_MAX:
+    if len(line) <= ledger.constants.LINE_MAX:
         return line
     tail: str = f" -- {reason.splitlines()[0][:40]}"
-    return _clip(_item(e, now, LINE_MAX - len(tail)) + tail)
+    return _clip(_item(e, now, ledger.constants.LINE_MAX - len(tail)) + tail)
 
 
 def _stage_line(
@@ -249,7 +251,7 @@ def _stage_line(
     ]
     parts: list[str] = [
         f"{n} {s}"
-        for s in ledger.model.OPEN_STATUSES[::-1]
+        for s in ledger.constants.OPEN_STATUSES[::-1]
         if (n := sum(1 for x in mine if x.status == s))
     ]
     tasks: str = ", ".join(parts) or "none"
@@ -289,7 +291,7 @@ def _planned_line(state: dict[str, ledger.model.Entry]) -> str:
             [f"+{n - k} more: rk list --status planned"] if k < n else []
         )
         line = f"planned {n}: " + ", ".join(items[:k] + more)
-        if len(line) <= LINE_MAX:
+        if len(line) <= ledger.constants.LINE_MAX:
             break
     return line if n else ""
 
@@ -304,7 +306,7 @@ def render_status(state: dict[str, ledger.model.Entry], now: datetime) -> str:
     out: list[str] = [
         "# Status (generated)",
         "",
-        f"Generated from {ledger.model.LEDGER_REL} by rk.py at {stamp}. "
+        f"Generated from {ledger.constants.LEDGER_REL} by rk.py at {stamp}. "
         f"Do not edit: hand edits are blocked and overwritten. Open: {len(open_)}.",
     ]
 
@@ -333,7 +335,7 @@ def render_status(state: dict[str, ledger.model.Entry], now: datetime) -> str:
         "deferred": "Deferred",
     }
     declared: list[str] = sorted(
-        {e.type for e in rest} - set(ledger.model.BUILTIN_TYPES)
+        {e.type for e in rest} - set(ledger.constants.BUILTIN_TYPES)
     )
     for typ, title in [*fixed.items(), *((t, f"Open {t}") for t in declared)]:
         section(
@@ -387,7 +389,7 @@ def write_status(
     file error (a full disk; on Windows a STATUS.md that a sync client, an editor or
     a scanner keeps locked past replace_file's retries) is a warning on stderr, not an
     error: the ledger is right and `rk render` catches up (D-130)."""
-    path: Path = repo / STATUS_REL
+    path: Path = repo / ledger.constants.STATUS_REL
     tmp: Path = path.with_name(path.name + ".tmp")
     try:
         ledger.model.write_utf8(tmp, render_status(state, datetime.now().astimezone()))
@@ -400,10 +402,11 @@ def write_status(
         except OSError:
             pass
         why: str = f"could not be written ({err.strerror})"
-        if ledger.model.WINDOWS and isinstance(err, PermissionError):
+        if ledger.constants.WINDOWS and isinstance(err, PermissionError):
             why = "is locked by another process"
         print(
-            f"warning: ledger written, but {STATUS_REL} {why} and was not refreshed; "
+            f"warning: ledger written, but {ledger.constants.STATUS_REL} {why} and was "
+            "not refreshed; "
             "run rk render later",
             file=sys.stderr,
         )

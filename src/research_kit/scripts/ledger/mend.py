@@ -34,7 +34,7 @@ def untold(repo: Path) -> dict[str, str]:
     kept: set[str] = set(ledger.store._told_keys(path)) if path else set()
     out.update((k[len(LATER):], k) for k in sorted(kept) if k.startswith(LATER))
     try:
-        raw: bytes = (repo / ledger.model.LEDGER_REL).read_bytes()
+        raw: bytes = (repo / ledger.constants.LEDGER_REL).read_bytes()
         out.update(_untold_gone(repo, raw, kept))
         if path is None or b'"renumber"' not in raw:
             return out
@@ -85,7 +85,7 @@ def untold(repo: Path) -> dict[str, str]:
                 ledger.numbers._moved_line(ledger.model.numbers_before(e), e.title, now)
             ] = key
     for text, keys in ledger.numbers._guess_lines(state, guessed).items():
-        out[f"{ledger.model.LEDGER_REL}, by an older kit: {text}"] = "\n".join(keys)
+        out[f"{ledger.constants.LEDGER_REL}, by an older kit: {text}"] = "\n".join(keys)
     return out
 
 
@@ -109,7 +109,7 @@ def _second_files(repo: Path) -> list[Path]:
     """The files in pm/ whose names say they may be a second version of the ledger:
     Dropbox, iCloud, OneDrive, Google Drive, Syncthing and others all keep the start
     and the end of the name. What is in them decides (`_own_lines`)."""
-    file: Path = repo / ledger.model.LEDGER_REL
+    file: Path = repo / ledger.constants.LEDGER_REL
     try:
         with os.scandir(file.parent) as found:
             return sorted(
@@ -148,7 +148,7 @@ def _own_lines(raw: bytes, copy: bytes) -> tuple[list[bytes], str]:
     except ledger.model.LedgerError as err:
         why: str = (
             str(err)
-            .removeprefix(ledger.model.LEDGER_REL)
+            .removeprefix(ledger.constants.LEDGER_REL)
             .removesuffix(f"; {ledger.model._hint()}")
         )
         why = re.sub(r"^:(\d+): ", r"line \1: ", why).lstrip(": ")
@@ -204,7 +204,7 @@ def _join(repo: Path, copy: Path) -> tuple[str, str]:
     service changed one of the two files meanwhile: the next command tries again. The
     move comes last, when the lines are on disk in the file that is pm/ledger.jsonl
     now."""
-    path: Path = repo / ledger.model.LEDGER_REL
+    path: Path = repo / ledger.constants.LEDGER_REL
     with ledger.store._open_ledger(repo) as fh:
         try:
             fh.seek(0)
@@ -307,7 +307,9 @@ def _gone_lines(repo: Path, raw: bytes) -> list[bytes]:
         have: set[bytes] = {x.strip() for x in text.split(b"\n")}
         gone = [x for x in gone if x not in have]
     return (
-        [] if gone and ledger.git.git_tracked(repo, ledger.model.LEDGER_REL) else gone
+        []
+        if gone and ledger.git.git_tracked(repo, ledger.constants.LEDGER_REL)
+        else gone
     )
 
 
@@ -317,7 +319,7 @@ def _untold_gone(repo: Path, raw: bytes, kept: set[str]) -> dict[str, str]:
     has the ledger's time."""
     path: Path | None = ledger.store._wrote_file(repo, raw)
     try:
-        st: os.stat_result = (repo / ledger.model.LEDGER_REL).stat()
+        st: os.stat_result = (repo / ledger.constants.LEDGER_REL).stat()
         if path is None or st.st_size != len(raw) or (
             path.stat().st_mtime_ns == st.st_mtime_ns
         ):
@@ -337,7 +339,7 @@ def _untold_gone(repo: Path, raw: bytes, kept: set[str]) -> dict[str, str]:
     )
     return {
         f"{len(new)} ledger line{s} that this computer wrote {are} gone from "
-        f"{ledger.model.LEDGER_REL} ({ledger.store._ids_in([*new.values()])}): the "
+        f"{ledger.constants.LEDGER_REL} ({ledger.store._ids_in([*new.values()])}): the "
         "cloud service may have kept "
         f"another version of the file. rk does not put {them} back; {their} text: "
         f"{path}": "\n".join(new)

@@ -214,14 +214,14 @@ def scenario(home: Path) -> list[str]:
 
 def size(home: Path) -> list[str]:
     """Gate part 3: one line per setup whose core AGENTS.md is over the limit."""
-    from research_kit.scripts import rk
+    from research_kit.scripts import constants, rk
 
     sizes: dict[str, int] = {
         k: len(text.encode("utf-8")) for k, text in rk.core_variants().items()
     }
     return [
-        f"template/AGENTS.md for {k} is {n} bytes, over {rk.CORE_MAX}"
-        for k, n in sizes.items() if n > rk.CORE_MAX
+        f"template/AGENTS.md for {k} is {n} bytes, over {constants.CORE_MAX}"
+        for k, n in sizes.items() if n > constants.CORE_MAX
     ]
 
 

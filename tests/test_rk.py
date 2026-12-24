@@ -2442,7 +2442,7 @@ def test_windows_text_io_and_stdio() -> None:
     """Simulated Windows: files are written UTF-8 with \\n; a cp1252 pipe on
     stdin/stdout becomes UTF-8 (a title with an arrow would not encode) and gets \\n;
     off Windows the streams are left alone."""
-    led: ModuleType = rk.ledger.model
+    led: ModuleType = rk.ledger.constants
     with tempfile.TemporaryDirectory() as d:
         f: Path = Path(d) / "x.md"
         rk._write(f, "a\nü →\n")
@@ -2483,7 +2483,7 @@ m = types.ModuleType("msvcrt")
 m.LK_UNLCK, m.LK_LOCK, m.LK_NBLCK = 0, 1, 2
 m.locking = lambda fd, mode, n: None
 sys.modules["msvcrt"] = m
-rk.ledger.model.WINDOWS = True
+rk.ledger.constants.WINDOWS = True
 for argv in (["init", repo, "--kinds", "software", "--mode", "light"],
              ["add", "task", "t", "--note", "n", "--desc", "d", "--repo", repo],
              ["list", "--repo", repo], ["doctor", "--repo", repo],
@@ -2557,13 +2557,13 @@ def test_hook_windows_bash_rules() -> None:
         "cmd <<'EOF'\ndel /q x\nEOF",
     ]
     for windows in (True, False):
-        h.hook.base.WINDOWS = windows
+        h.hook.constants.WINDOWS = windows
         got: list[bool] = [h.hook.delete.deletes(c) for c in cases]
         assert got == [windows] * len(cases), (windows, got)
     # D-270 (R9 withdrawn, DB-100 m2 open): on Windows a heredoc body is read with
     # bash quoting whoever reads it, so a PowerShell body bash cannot read is unread
     # (the lead is asked, an agent denied): a ceiling
-    h.hook.base.WINDOWS = True
+    h.hook.constants.WINDOWS = True
     assert h.hook.delete.deletes("cat <<'EOF' | pwsh -Command -\nRemove-Item x\nEOF")
     # keep-asserts (T-267 rounds 1 and 2): a body a shell may run denies, as at 6db75ea
     comment: str = "echo \\<#\nrm -rf y\n#>"
@@ -2609,10 +2609,10 @@ def test_hook_windows_bash_rules() -> None:
         "cat <<'EOF' | pwsh -Command -\nWrite-Host \"a`\"b\"\nEOF",
     ]
     for windows in (True, False):
-        h.hook.base.WINDOWS = windows
+        h.hook.constants.WINDOWS = windows
         kinds: list[str] = [h.hook.delete.verdict(c)[0] for c in ps_cases]
         assert kinds == ["unread" if windows else ""] * len(ps_cases), (windows, kinds)
-    h.hook.base.WINDOWS = False
+    h.hook.constants.WINDOWS = False
     assert h.hook.delete.deletes("rm -rf x") and not h.hook.delete.deletes("ls -la")
     assert h.hook.base.guarded_file("C:\\proj\\pat\\r\\PM\\Ledger.JSONL") == "ledger"
     assert h.hook.base.guarded_file("C:/r\\pm\\stages\\03b/LEDGER.md") == "record"
@@ -2908,7 +2908,7 @@ def test_recall_command_names_match_the_modules() -> None:
     (story.py may still lack one: rk.py then says so)."""
     recall: ModuleType = importlib.import_module("research_kit.scripts.recall")
     assert rk.RECALL_COMMANDS == recall.COMMANDS, recall.COMMANDS
-    taken: set[str] = {*rk.ledger.cli.COMMANDS, *rk.NOTES_COMMANDS, "ui"}
+    taken: set[str] = {*rk.ledger.constants.COMMANDS, *rk.NOTES_COMMANDS, "ui"}
     assert not {*rk.RECALL_COMMANDS, *rk.STORY_COMMANDS} & taken
     story: ModuleType = importlib.import_module("research_kit.scripts.story")
     assert set(story.COMMANDS) == set(rk.STORY_COMMANDS), story.COMMANDS
@@ -3002,9 +3002,9 @@ def test_a_file_started_as_a_file_finds_its_own_package() -> None:
             own.parent.mkdir(parents=True, exist_ok=True)
             own.write_text("raise SystemExit('the wrong package')\n")
         for rel, loads in (
-            ("scripts/rk.py", "hook ledger"), ("scripts/hook/main.py", "hook"),
+            ("scripts/rk.py", "hook ledger"), ("scripts/hook/main.py", "constants hook"),
             ("scripts/plainshell.py", ""), ("tools/preflight.py", ""),
-            ("scripts/ui.py", "ledger ledger.model notes"),
+            ("scripts/ui.py", "constants ledger ledger.model notes"),
         ):
             p: subprocess.CompletedProcess[str] = subprocess.run(
                 [sys.executable, "-c", START_PROBE, str(stand.PKG / rel)],
@@ -3056,7 +3056,7 @@ def test_hook_takes_the_task_line_from_trail() -> None:  # T-502
 
 
 def test_search_is_still_the_ledger_command() -> None:  # contract 5
-    assert "search" in rk.ledger.cli.COMMANDS and "search" not in rk.RECALL_COMMANDS
+    assert "search" in rk.ledger.constants.COMMANDS and "search" not in rk.RECALL_COMMANDS
 
 
 def test_vibe_lookup_never_takes_an_inherited_id() -> None:  # 0.3.5 T1, Review 1
@@ -3625,7 +3625,7 @@ def test_guard_on_windows_reads_a_message_as_text() -> None:
     """On Windows a comma or an = inside quotes starts no command, nor does the = of a
     test in bash. What PowerShell runs there stays refused."""
     h: ModuleType = _hook_module()
-    h.hook.base.WINDOWS = True
+    h.hook.constants.WINDOWS = True
     text: list[str] = [
         'git commit -m "Add cp, rm and mv helpers"',
         'git commit -m "Fix a, del old text"',
@@ -3660,7 +3660,7 @@ def test_guard_takes_a_drive_letter_for_a_path() -> None:
     h: ModuleType = _hook_module()
     paths: tuple[str, ...] = ("/a/b.txt", "C:/a/b.txt", "'C:\\a\\b.txt'", "'\\a\\b'")
     for windows in (False, True):
-        h.hook.base.WINDOWS = windows
+        h.hook.constants.WINDOWS = windows
         passed: list[str] = [
             p for p in paths if h.hook.delete.verdict(f"git checkout {p}")[0] != "ask"
         ]
@@ -3684,7 +3684,7 @@ def test_guard_knows_an_absolute_path_on_windows() -> None:
         return text[1:3] == ":/" or text[:2] == "//"
 
     h: ModuleType = _hook_module()
-    h.hook.base.WINDOWS = True
+    h.hook.constants.WINDOWS = True
     with tempfile.TemporaryDirectory() as d:
         repo: Path = Path(os.path.realpath(d)) / "repo"
         (repo / "pm").mkdir(parents=True)
@@ -3706,8 +3706,8 @@ def test_guard_knows_an_absolute_path_on_windows() -> None:
         assert h.hook.delete._cd_to(["cd", "a/b"], "") == "" == h.hook.delete._cd_to(
             ["cd", "C:a"], ""
         )
-        h.hook.base.WINDOWS = os.name == "nt"
-        if not h.hook.base.WINDOWS:  # a folder may be named C: there
+        h.hook.constants.WINDOWS = os.name == "nt"
+        if not h.hook.constants.WINDOWS:  # a folder may be named C: there
             assert h.hook.delete._cd_to(["cd", "C:/a/b"], "") == ""
 
 
@@ -3759,7 +3759,7 @@ def test_guard_follows_a_cd_in_git_bash_on_windows() -> None:  # T-652
         ]
         wrong: list[tuple[bool, str, str]] = []
         for windows in (False, True):
-            h.hook.base.WINDOWS = windows
+            h.hook.constants.WINDOWS = windows
             got: list[tuple[str, str]] = [
                 (h.hook.delete.verdict(c, cwd=at)[0], c) for _, c in rows
             ]
@@ -3787,7 +3787,7 @@ def test_guard_reads_a_git_bash_drive() -> None:  # T-652
         ("docs", "C:\\repo", "C:\\repo\\docs"), ("c/a", "C:\\repo", "C:\\repo\\c\\a"),
         ("/cc/a", "C:\\x", "C:\\cc\\a"), ("/tmp/a", "C:\\x", "C:\\tmp\\a"),
     )
-    h.hook.base.WINDOWS = True
+    h.hook.constants.WINDOWS = True
     with mock.patch.object(os, "path", ntpath):
         cd: list[str] = [h.hook.delete._cd_to(["cd", to], at) for to, at, _ in rows]
         git: list[str] = [
@@ -3797,7 +3797,7 @@ def test_guard_reads_a_git_bash_drive() -> None:  # T-652
     want: list[str] = [w for _, _, w in rows]
     assert cd == want, cd
     assert git == want, git
-    h.hook.base.WINDOWS = False
+    h.hook.constants.WINDOWS = False
     assert h.hook.shell._git_split(["-C", "/c/a", "status"], "/x")[2] == "/c/a"
 
 
@@ -3809,7 +3809,7 @@ def test_guard_reads_a_git_bash_drive_in_every_place() -> None:  # T-655
     from unittest import mock
 
     h: ModuleType = _hook_module()
-    h.hook.base.WINDOWS = True
+    h.hook.constants.WINDOWS = True
 
     def real(path: str) -> str:
         """Windows' realpath, where C:/repo/n.md is a link to a git hook."""
@@ -4012,7 +4012,7 @@ def test_guard_too_long_to_read() -> None:  # T-650
     """A command over MAX_CMD: words of a text (a clean run, remove it) are no delete.
     It is still not passed, and a delete word still refuses it."""
     h: ModuleType = _hook_module()
-    big: str = "x" * (h.hook.shell.MAX_CMD + 1)
+    big: str = "x" * (h.hook.constants.MAX_CMD + 1)
     text: str = f"cat > d.json <<'EOF'\n{{\"a clean run, remove, prune\": \"{big}\"}}\nEOF"
     got: tuple[str, str] = h.hook.delete.verdict(text)
     assert got[0] == "unread" and "(too long to read, use the Write tool)" in got[1], got

@@ -110,7 +110,9 @@ def format_list(
     )
     fc: dict[str, str] = ledger.status._forecast(state)
     # --status of a not-open status: its own head, counts in list order (DB-41)
-    closed_view: bool = status is not None and status not in ledger.model.OPEN_STATUSES
+    closed_view: bool = (
+        status is not None and status not in ledger.constants.OPEN_STATUSES
+    )
     counts: dict[str, int] = {}
     for e in shown if closed_view else sorted(opens, key=ledger.status._sort_key):
         counts[e.type] = counts.get(e.type, 0) + 1
@@ -128,7 +130,7 @@ def format_list(
             head = f"open {len(opens)} (running {running}"
             head += f", staged {staged})" if staged else ")"
         head += ": " + ", ".join(shown_parts) if shown_parts else ""
-        if len(head) <= ledger.status.LINE_MAX:
+        if len(head) <= ledger.constants.LINE_MAX:
             break
     lines: list[str] = [head]
     unfiltered: bool = type_ is None and owner is None and stage is None
@@ -193,7 +195,7 @@ def field_lines(
         v = more[key]
     elif name in (  # known, not set here
         "label", "reason", "milestone", "pin", "then", "because", "rejected", "state",
-        "next", *ledger.record.STAGE_FIELDS,
+        "next", *ledger.constants.STAGE_FIELDS,
     ):
         v = None
     else:
@@ -345,8 +347,8 @@ def _show_one(
     more: dict[str, str | bool] = {**e.extra, "checked": ledger.status.proof(e)}
     if e.type == "decision":  # D-636: also when an older kit logged it
         more = {
-            "then": ledger.status.NOT_RECORDED,
-            "because": ledger.status.NOT_RECORDED,
+            "then": ledger.constants.NOT_RECORDED,
+            "because": ledger.constants.NOT_RECORDED,
             **more,
             "state": ledger.status.decision_state(state, e),
         }
@@ -358,7 +360,7 @@ def _show_one(
             **{
                 k: v
                 for k, v in more.items()
-                if k not in ledger.record.STAGE_FIELDS + DRAFT_KEYS
+                if k not in ledger.constants.STAGE_FIELDS + DRAFT_KEYS
             },
             **ledger.record.stage_texts(e),
         }
@@ -550,5 +552,5 @@ def _cmd_render(a: argparse.Namespace) -> int:
     state: dict[str, ledger.model.Entry] = ledger.store.append(repo, lambda s: [])
     # D-56
     n: int = sum(1 for e in state.values() if ledger.status._shown_open(state, e))
-    print(f"wrote {ledger.status.STATUS_REL} ({n} open)")
+    print(f"wrote {ledger.constants.STATUS_REL} ({n} open)")
     return 0

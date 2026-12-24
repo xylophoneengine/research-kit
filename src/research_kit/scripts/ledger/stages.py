@@ -17,7 +17,6 @@ from pathlib import Path
 from research_kit.scripts import ledger
 
 STAGE_FORM: str = "NN[letter]-<kind>-<topic>, e.g. 03b-paper-scan"
-PLAN_FORM: str = "<kind>-<topic>, e.g. paper-scan"
 
 
 def _check_stage_open(
@@ -57,7 +56,7 @@ def _check_stage_open(
     if (
         typ in ("task", "stage")
         and st is not None
-        and status in ledger.model.OPEN_STATUSES
+        and status in ledger.constants.OPEN_STATUSES
         and st.status == "done"
     ):
         art: str = "an" if status == "open" else "a"
@@ -107,7 +106,7 @@ def _open_title(
                 f"--follows {follows}: {st.id} ({st.title}) is {st.status}; follow an "
                 "open or done stage"
             )
-        if not ledger.model.STAGE_RE.match(st.title):
+        if not ledger.constants.STAGE_RE.match(st.title):
             raise ledger.model.LedgerError(
                 f"--follows {follows}: {st.id} ({st.title}) has no NN title "
                 f"({STAGE_FORM})"
@@ -292,7 +291,7 @@ def _renamed_title(e: ledger.model.Entry, topic: str) -> str:
     """Stage `e`'s title with its kind-topic part replaced by `topic`: the
     NN[letter]- prefix of an opened or done stage stays; a planned or shelved one
     (no NN; its P-<n> is in the folder name) is just `topic`."""
-    if ledger.model.STAGE_RE.match(e.title):
+    if ledger.constants.STAGE_RE.match(e.title):
         return f"{e.title.split('-', 1)[0]}-{topic}"
     return topic
 
@@ -303,9 +302,10 @@ def _cmd_stage_rename(a: argparse.Namespace) -> int:
     stage needs --note and gets its record written again."""
     repo: Path = ledger.inputs._repo(a)
     who: str = ledger.model._name(a.who, "--who")
-    if not ledger.model.PLAN_RE.match(a.topic):
+    if not ledger.constants.PLAN_RE.match(a.topic):
         raise ledger.model.LedgerError(
-            f"stage-rename {a.id} '{a.topic}': want {PLAN_FORM} (letters, digits, "
+            f"stage-rename {a.id} '{a.topic}': want {ledger.constants.PLAN_FORM} "
+            "(letters, digits, "
             "_ . - in the topic); the NN or P-<n> stays"
         )
     if a.note is not None and not a.note.strip():

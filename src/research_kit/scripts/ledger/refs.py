@@ -60,7 +60,7 @@ def _posix_ref(ref: str) -> str:
     stores. Only on Windows: elsewhere a backslash is a legal file name byte."""
     return (
         ref.replace("\\", "/")
-        if ledger.model.WINDOWS and ledger.git._is_path(ref)
+        if ledger.constants.WINDOWS and ledger.git._is_path(ref)
         else ref
     )
 

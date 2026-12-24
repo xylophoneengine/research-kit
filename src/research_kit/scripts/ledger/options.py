@@ -26,7 +26,8 @@ COMMIT: str = (
 )
 CHECKED: str = (
     "how we know it worked: a test, a run, or the user looked at it; without it the "
-    f"finished entry shows as `{ledger.status.NOT_CHECKED}` (land and close keep what "
+    f"finished entry shows as `{ledger.constants.NOT_CHECKED}` (land and close keep "
+    "what "
     "staged stored)"
 )
 PIN: str = (
@@ -54,7 +55,7 @@ def decision(p: argparse.ArgumentParser) -> None:
     p.add_argument(
         "--then", action="append", default=[], metavar="WHAT",
         help="a decision needs it, what follows (repeatable): "
-        f"{ledger.decisions.THEN_FORMS}",
+        f"{ledger.constants.THEN_FORMS}",
     )
     p.add_argument(
         "--then-task", action="append", default=[], metavar="TITLE",

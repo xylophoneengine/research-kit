@@ -192,7 +192,7 @@ out="$(CLAUDE_PROJECT_DIR="$M/sub" bash "$H" post)"; lacks submodule-local-post 
 # ledger/ finds the repo; no recall.py next to them: no session block. session.py comes
 # by its import once rk.py is loaded, from a folder of the name it has in the package
 PS="$(mktemp -d)/scripts"; mkdir "$PS"; cp -R "$(dirname "$RK")/session.py" "$(dirname "$RK")/ledger" \
-  "$(dirname "$RK")/hook" "$RK" "$PS/"
+  "$(dirname "$RK")/hook" "$(dirname "$RK")/constants.py" "$RK" "$PS/"
 cat > "$PS/stub.py" <<'EOF'
 import importlib.util
 import sys

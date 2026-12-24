@@ -26,8 +26,9 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import cast
 
+from research_kit.scripts import constants
+
 ADAPTERS: Path = Path(__file__).resolve().parents[1] / "adapters"
-VERBS: tuple[str, ...] = ("ASK", "SPAWN", "MESSAGE", "ROSTER", "DONE", "WAIT")
 GUARDS: tuple[str, ...] = (
     "delete", "ledger", "brief", "teammate-line", "report-name"
 )
@@ -37,7 +38,6 @@ SHORT_RE: re.Pattern[str] = re.compile(r"[A-Za-z0-9._:/-]{1,24}")
 FORM_MAX: int = 160
 RULE_MAX: int = 200
 LINE_MAX: int = 200  # bytes of the verb line (I3)
-FALLBACK: str = "none"
 # harness and the variable that proves it, in detection order: a Vibe or opencode shell
 # can inherit CODEX_THREAD_ID and CLAUDE_CODE_SESSION_ID (S31), a Codex shell the
 # latter, so vibe goes first (it also carries opencode's), then opencode, then codex;
@@ -67,7 +67,7 @@ def detect_env(env: Mapping[str, str] | None = None) -> str:
     for harness, var in DETECT:
         if e.get(var):
             return harness
-    return FALLBACK
+    return constants.FALLBACK
 
 
 def detect(env: Mapping[str, str] | None = None) -> str:
@@ -76,7 +76,7 @@ def detect(env: Mapping[str, str] | None = None) -> str:
     e: Mapping[str, str] = _env(env)
     named: str = e.get("RK_HARNESS", "")
     if named:
-        return named if named in known() else FALLBACK
+        return named if named in known() else constants.FALLBACK
     return detect_env(e)
 
 
@@ -95,8 +95,8 @@ def check(data: object, stem: str) -> list[str]:
             and (det["env"] is None or isinstance(det["env"], str))):
         bad.append("detect is not {'env': <name> or null}")
     verbs: object = data["verbs"]
-    if not isinstance(verbs, dict) or sorted(verbs) != sorted(VERBS):
-        bad.append(f"verbs are not exactly {', '.join(VERBS)}")
+    if not isinstance(verbs, dict) or sorted(verbs) != sorted(constants.VERBS):
+        bad.append(f"verbs are not exactly {', '.join(constants.VERBS)}")
     else:
         for v, ent in verbs.items():
             short: object = ent.get("short") if isinstance(ent, dict) else None
@@ -149,7 +149,7 @@ def verb_line(harness: str) -> str:
         )
     except ValueError:
         return ""
-    row: str = " ".join(f"{v}={verbs[v]['short']}" for v in VERBS)
+    row: str = " ".join(f"{v}={verbs[v]['short']}" for v in constants.VERBS)
     line: str = f"verbs ({harness}): {row}; forms: rk caps"
     return line if len(line.encode("utf-8")) <= LINE_MAX else ""
 
@@ -163,7 +163,7 @@ def render(harness: str, note: str = "") -> str:
         "dict[str, dict[str, str | None]]", cap["guards"]
     )
     out: list[str] = [f"harness: {harness}{note}"]
-    out += [f"verb {v}: {verbs[v]['form']}" for v in VERBS]
+    out += [f"verb {v}: {verbs[v]['form']}" for v in constants.VERBS]
     for g in GUARDS:
         ev: str | None = guards[g]["event"]
         state: str = f"enforced ({ev})" if ev else "advisory"
@@ -186,14 +186,14 @@ def main(argv: list[str], off: bool = False) -> int:
     try:
         sys.stdout.write(render(shown, note))
     except ValueError as e:  # a broken file: still exit 0, one line says why
-        print(f"harness: {FALLBACK} (no capability file: {e})")
+        print(f"harness: {constants.FALLBACK} (no capability file: {e})")
         return 0
     if off:
         print('note: guard teammate-line is switched off here ("sandbox": "off" in '
               "pm/config.json) and rk run starts nothing: the agent tool's own "
               "permission check decides on a teammate's lines; the other guards hold")
     live: str = detect_env()  # DB-237: its hooks run whatever RK_HARNESS names
-    if named in known() and live not in (FALLBACK, named):
+    if named in known() and live not in (constants.FALLBACK, named):
         print(f"note: the {live} hooks still enforce their guards; "
               f"this list shows {named}")
     return 0

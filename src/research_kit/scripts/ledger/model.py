@@ -13,7 +13,6 @@ import os
 import re
 import string
 import subprocess
-import sys
 import time
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -22,36 +21,14 @@ from fractions import Fraction
 from pathlib import Path, PurePath
 from typing import Any
 
-LEDGER_REL: str = "pm/ledger.jsonl"
-WINDOWS: bool = sys.platform == "win32"  # tests set it to run the Windows paths
-WIN_POLL_S: float = 0.05  # wait between tries: for the lock, a replace on Windows
+from research_kit.scripts import constants, ledger
+
 WIN_REPLACE_TRIES: int = 40  # about 2 s for an editor or scanner to let go
-STATUSES: tuple[str, ...] = (
-    "open", "running", "staged", "done", "dropped", "superseded", "planned",
-    "shelved",
-)
-OPEN_STATUSES: tuple[str, ...] = ("open", "running", "staged")  # not done
 # the `ev` values fold knows
 EVENTS: tuple[str, ...] = ("add", "set", "claim", "renumber")
-BUILTIN_TYPES: dict[str, str] = {
-    "task": "T",
-    "decision": "D",
-    "deferred": "DF",
-    "fetch": "F",
-    "debt": "DB",
-    "handoff": "H",
-    "stage": "S",
-    "event": "E",  # D-641; `known_types`: a project's own declaration wins
-}
-ID_RE: re.Pattern[str] = re.compile(r"^([A-Z]{1,3})-([1-9][0-9]*)$")
 TYPE_DECL_RE: re.Pattern[str] = re.compile(
     r"^<!-- rk:type ([a-z][a-z0-9-]*) ([A-Z]{1,3}) -->$"
 )
-NAME_RE: re.Pattern[str] = re.compile(r"^[A-Za-z0-9_.-]+\Z")
-STAGE_RE: re.Pattern[str] = re.compile(
-    r"^[0-9]{2,}[a-z]?-[a-z][a-z0-9]*-[A-Za-z0-9_.-]+$"
-)
-PLAN_RE: re.Pattern[str] = re.compile(r"^[a-z][a-z0-9]*-[A-Za-z0-9_.-]+$")
 CHECK_FIELDS: tuple[str, ...] = ("result_check", "check_by", "check_key", "unchecked")
 SENTENCE_RE: re.Pattern[str] = re.compile(r"(.*?)\s*\(([^()]*)\)(\.?)")
 HINT: str = (
@@ -67,19 +44,9 @@ STR_FIELDS: tuple[str, ...] = (
 LIST_FIELDS: tuple[str, ...] = ("links", "refs", "commits")
 FILE_STATUSES: tuple[str, ...] = ("A", "M", "D", "R")
 FILE_KEYS: tuple[str, ...] = ("path", "old", "status", "add", "del", "commit")
-TITLE_MAX: int = 160
 SCRIPT: Path = Path(__file__).resolve()
 KIT_VERSION: Path = SCRIPT.parents[2] / "VERSION"
-SID_ENV: str = "CLAUDE_CODE_SESSION_ID"
-RK_SID_ENV: str = "RK_SESSION_ID"  # set by the hooks; read first (arch1-r6 I6)
-# the session id lookup order; hook/base.py has its own copy (D-288), a test compares
-SID_CHAIN: tuple[str, ...] = (
-    RK_SID_ENV, "OPENCODE_SESSION_ID", "CODEX_THREAD_ID", SID_ENV
-)
 VIBE_WALK_MAX: int = 20  # parent pids `vibe_session` looks at
-SID_NAMES: str = (  # messages
-    "RK_SESSION_ID, OPENCODE_SESSION_ID, CODEX_THREAD_ID or CLAUDE_CODE_SESSION_ID"
-)
 
 
 class LedgerError(Exception):
@@ -128,7 +95,7 @@ def _hint() -> str:
 
 
 def _bad(n: int, what: str, hint: str | None = None) -> LedgerError:
-    return LedgerError(f"{LEDGER_REL}:{n}: {what}; {hint or _hint()}")
+    return LedgerError(f"{ledger.constants.LEDGER_REL}:{n}: {what}; {hint or _hint()}")
 
 
 def _worktree_main(gitdir: PurePath) -> PurePath | None:
@@ -146,7 +113,11 @@ def _main_checkout(d: Path) -> Path:
     `d`, e.g. for a submodule, also one inside a worktree. Never runs git."""
     git: Path | None = _git_file(d)
     main: PurePath | None = _worktree_main(git) if git else None
-    return Path(main) if main and (Path(main) / LEDGER_REL).is_file() else d
+    return (
+        Path(main)
+        if main and (Path(main) / ledger.constants.LEDGER_REL).is_file()
+        else d
+    )
 
 
 def _git_file(d: Path) -> Path | None:
@@ -181,7 +152,7 @@ def find_repo(start: Path, explicit: bool = False) -> Path:
     """
     start = start.resolve()
     for d in [start] if explicit else [start, *start.parents]:
-        if (d / LEDGER_REL).is_file():
+        if (d / ledger.constants.LEDGER_REL).is_file():
             return d if explicit else _main_checkout(d)
     for d in [] if explicit else [start, *start.parents]:
         if os.path.lexists(d / ".git"):  # the nearest git root: a worktree?
@@ -191,7 +162,8 @@ def find_repo(start: Path, explicit: bool = False) -> Path:
             break
     where: str = "" if explicit else " or above"
     raise LedgerError(
-        f"no {LEDGER_REL} in {start}{where}; run rk init or pass --repo"
+        f"no {ledger.constants.LEDGER_REL} in {start}{where}; run rk init or pass "
+        "--repo"
     )
 
 
@@ -232,7 +204,9 @@ def known_types(repo: Path) -> dict[str, str]:
     """Builtin types plus `<!-- rk:type <name> <PREFIX> -->` lines in pm/kinds/. A
     project may use the name `event` and the prefix E for itself, as before rk had
     them: rk's event then gives way, or takes the prefix EV."""
-    types: dict[str, str] = {k: v for k, v in BUILTIN_TYPES.items() if k != "event"}
+    types: dict[str, str] = {
+        k: v for k, v in ledger.constants.BUILTIN_TYPES.items() if k != "event"
+    }
     for where, line in _declared(repo):
         m: re.Match[str] | None = TYPE_DECL_RE.match(line.rstrip())
         if m is None:
@@ -247,7 +221,7 @@ def known_types(repo: Path) -> dict[str, str]:
             )
         types[name] = prefix
     if "event" not in types:
-        free: list[str] = [BUILTIN_TYPES["event"], "EV"]
+        free: list[str] = [ledger.constants.BUILTIN_TYPES["event"], "EV"]
         free += [f"EV{c}" for c in string.ascii_uppercase]
         types["event"] = next(p for p in free if p not in types.values())
     return types
@@ -290,14 +264,10 @@ def _rows(raw: bytes) -> list[tuple[int, dict[str, object]]]:
     return out
 
 
-# A half character: what json reads from a cut emoji, and Python from a byte on the
-# command line that is not UTF-8. No file and no terminal takes it.
-HALF_RE: re.Pattern[str] = re.compile("[\ud800-\udfff]")
-HALF_LINE_RE: re.Pattern[bytes] = re.compile(rb"\\u[dD][89a-fA-F]")  # or an emoji
-
-
 def _has_half(val: object) -> bool:
-    return HALF_RE.search(json.dumps(val, ensure_ascii=False)) is not None
+    return (
+        ledger.constants.HALF_RE.search(json.dumps(val, ensure_ascii=False)) is not None
+    )
 
 
 def _refuse_half(ev: dict[str, object]) -> None:
@@ -318,13 +288,15 @@ def _readable(
 ) -> list[tuple[int, dict[str, object]]]:
     """`events` of the ledger `raw` with a ? for each half character, which an older
     kit took. Only after `_renumbered`: a line_key is made of the text as written."""
-    if not HALF_LINE_RE.search(raw):
+    if not ledger.constants.HALF_LINE_RE.search(raw):
         return events
     lines: list[bytes] = raw.split(b"\n")
     out: list[tuple[int, dict[str, object]]] = []
     for n, ev in events:
-        if HALF_LINE_RE.search(lines[n - 1]) and _has_half(ev):
-            ev = json.loads(HALF_RE.sub("?", json.dumps(ev, ensure_ascii=False)))
+        if ledger.constants.HALF_LINE_RE.search(lines[n - 1]) and _has_half(ev):
+            ev = json.loads(
+                ledger.constants.HALF_RE.sub("?", json.dumps(ev, ensure_ascii=False))
+            )
         out.append((n, ev))
     return out
 
@@ -354,14 +326,18 @@ def _when(ev: dict[str, object]) -> tuple[float, str]:
 def _ids_of(then: object) -> list[str]:
     """The ids of a decision's `then`; [] for "later: ...", "nothing: ..." or none."""
     ids: list[str] = str(then).split(", ")
-    return ids if all(ID_RE.match(i) for i in ids) else []
+    return ids if all(ledger.constants.ID_RE.match(i) for i in ids) else []
 
 
 def _records(sentence: str) -> re.Match[str] | None:
     """SENTENCE_RE on one line of a stage's `result` that ends with its records, "...
     released (T-5, D-3)": group 2 holds their ids; None without such a list."""
     m: re.Match[str] | None = SENTENCE_RE.fullmatch(sentence)
-    if m and m[1] and all(ID_RE.match(x.strip()) for x in m[2].split(",")):
+    if (
+        m
+        and m[1]
+        and all(ledger.constants.ID_RE.match(x.strip()) for x in m[2].split(","))
+    ):
         return m
     return None
 
@@ -454,14 +430,17 @@ def _hint_for(kit: object) -> str:
 def _newer_kit(events: list[tuple[int, dict[str, object]]], err: LedgerError) -> None:
     """Raise the clear error when the line `err` names was written by a kit newer
     than this one (its fields may be unknown here); else return."""
-    m: re.Match[str] | None = re.match(rf"{re.escape(LEDGER_REL)}:(\d+): ", str(err))
+    m: re.Match[str] | None = re.match(
+        rf"{re.escape(ledger.constants.LEDGER_REL)}:(\d+): ", str(err)
+    )
     mine: tuple[Any, ...] = _version(kit_version())
     for n, ev in events:
         kit: object = ev.get("kit")
         if m and n == int(m[1]) and isinstance(kit, str) and mine:
             if _version(kit) > mine:
                 raise LedgerError(
-                    f"{LEDGER_REL} line {n} was written by kit {kit}, newer than "
+                    f"{ledger.constants.LEDGER_REL} line {n} was written by kit {kit}, "
+                    "newer than "
                     f"this rk ({kit_version()}): update research-kit, then run "
                     "rk-sync and rk-doctor"
                 ) from None
@@ -518,10 +497,10 @@ def _fold(
             raise _bad(n, "needs string ts, who, id and an object f")
         if kind not in EVENTS:
             raise _bad(n, f"unknown ev {kind!r}", NEWER)
-        if not ID_RE.match(eid):
+        if not ledger.constants.ID_RE.match(eid):
             raise _bad(n, f"bad id {eid!r}")
         status: object = f.get("status")
-        if status is not None and status not in STATUSES:
+        if status is not None and status not in ledger.constants.STATUSES:
             raise _bad(n, f"unknown status {status!r}")
         queue: object = f.get("queue")
         if queue is not None:  # a Fraction string, read by _queue
@@ -539,7 +518,7 @@ def _fold(
         elif kind == "add":
             if eid in state:
                 raise DuplicateId(
-                    f"{LEDGER_REL}: duplicate id {eid}: lines "
+                    f"{ledger.constants.LEDGER_REL}: duplicate id {eid}: lines "
                     f"{state[eid].lines[0]} and {n}; {_hint()}"
                 )
             if not (
@@ -611,7 +590,7 @@ def next_id(state: Iterable[str], prefix: str) -> str:
     nums: list[int] = [
         int(m.group(2))
         for eid in state
-        if (m := ID_RE.match(eid)) is not None and m.group(1) == prefix
+        if (m := ledger.constants.ID_RE.match(eid)) is not None and m.group(1) == prefix
     ]
     return f"{prefix}-{max(nums, default=0) + 1}"
 
@@ -646,13 +625,13 @@ def event_harness() -> str:
     from research_kit.scripts import caps
 
     harness: str = caps.detect()
-    return "" if harness == caps.FALLBACK else harness
+    return "" if harness == constants.FALLBACK else harness
 
 
 def session_id() -> str:
     """The calling session's id: the first non-blank variable of SID_CHAIN, else ''
     (the one lookup of the core, I6)."""
-    for var in SID_CHAIN:
+    for var in constants.SID_CHAIN:
         sid: str = os.environ.get(var, "").strip()
         if sid:
             return sid
@@ -731,7 +710,7 @@ def _no_sid(run_from: str = "") -> str:
             "rk found no Vibe session, so the research-kit plugin's hooks have not "
             "run in it: link the plugin (rk guide setup) and start a new session"
         )
-    return f"no session id ({SID_NAMES} unset){run_from}"
+    return f"no session id ({ledger.constants.SID_NAMES} unset){run_from}"
 
 
 def _claim_event(
@@ -762,12 +741,12 @@ def _claim_event(
 def replace_file(src: Path, dst: Path) -> None:
     """os.replace. On Windows it fails while another process has `dst` open (an
     editor, an indexer, a virus scanner): retried for about two seconds."""
-    for _ in range(WIN_REPLACE_TRIES if WINDOWS else 0):
+    for _ in range(WIN_REPLACE_TRIES if ledger.constants.WINDOWS else 0):
         try:
             os.replace(src, dst)
             return
         except PermissionError:
-            time.sleep(WIN_POLL_S)
+            time.sleep(ledger.constants.WIN_POLL_S)
     os.replace(src, dst)
 
 
@@ -792,7 +771,7 @@ def _matches(state: dict[str, Entry], ref: str) -> list[Entry]:
                 ref == x.title
                 or (
                     ref == x.title.split("-", 1)[0]
-                    and (_imported(x) or bool(STAGE_RE.match(x.title)))
+                    and (_imported(x) or bool(ledger.constants.STAGE_RE.match(x.title)))
                 )
             )
         )
@@ -831,7 +810,7 @@ def resolve(state: dict[str, Entry], ref: str, stage: bool = False) -> str:
 
 
 def _name(value: str, flag: str) -> str:
-    if not NAME_RE.match(value):
+    if not ledger.constants.NAME_RE.match(value):
         raise LedgerError(f"{flag} '{value}': letters, digits, _ . - only")
     return value
 
@@ -840,9 +819,10 @@ def _title(value: str) -> str:
     title: str = value.strip()
     if not title or "\n" in title or "\r" in title:
         raise LedgerError("the title is one non-empty line")
-    if len(title) > TITLE_MAX:
+    if len(title) > ledger.constants.TITLE_MAX:
         raise LedgerError(
-            f"the title has {len(title)} characters (at most {TITLE_MAX}); "
+            f"the title has {len(title)} characters (at most "
+            f"{ledger.constants.TITLE_MAX}); "
             "put detail in --note"
         )
     return title
@@ -860,7 +840,7 @@ def _max_nn(state: dict[str, Entry]) -> int:
         (
             int(x.title.split("-", 1)[0].rstrip(string.ascii_lowercase))
             for x in state.values()
-            if x.type == "stage" and STAGE_RE.match(x.title)
+            if x.type == "stage" and ledger.constants.STAGE_RE.match(x.title)
         ),
         default=0,
     )
@@ -870,7 +850,7 @@ def _stage_dir(e: Entry) -> str:
     """The folder of stage `e`: pm/stages/P-<n>-<kind>-<topic>/ (n of S-n) for a
     planned title (not imported), else pm/stages/<title>/. The folder keeps the number
     the stage was planned with when it gets another one."""
-    if not _imported(e) and PLAN_RE.match(e.title):
+    if not _imported(e) and ledger.constants.PLAN_RE.match(e.title):
         first: str = (numbers_before(e) or [e.id])[0]
         return f"pm/stages/P-{_num(first)}-{e.title}/"
     return f"pm/stages/{e.title}/"
@@ -882,7 +862,7 @@ def _num(eid: str) -> int:
 
 def _is_open(e: Entry) -> bool:
     """Stored: what checks decide on (drop, stage-close, start, records)."""
-    return e.status in OPEN_STATUSES
+    return e.status in ledger.constants.OPEN_STATUSES
 
 
 def _imported(e: Entry) -> bool:

@@ -20,18 +20,10 @@ from research_kit.scripts import ledger
 
 # the subfolders of a stage, as in template/AGENTS.md 3.2
 STAGE_DIRS: tuple[str, ...] = ("deliverables", "notes", "code", "chat")
-NOTE_KEYS: str = (  # ready to paste once filled in
-    '--note "DELIVERABLE: <artifact at exact path> NOT IN SCOPE: <what to leave '
-    'alone> CHECK: <command or none>"'
-)
 TASK_NOTE: str = (
     "add task needs --note: the deliverable and its scope, one to three lines "
     "(what comes out and where, what is not in it); the title alone does not "
-    f"explain the task later; add it as:\n  {NOTE_KEYS}"
-)
-NO_DESC: str = (
-    "an entry needs --desc: full sentences for a human reader (what, why, which "
-    "files in words); --note stays the agent trace"
+    f"explain the task later; add it as:\n  {ledger.constants.NOTE_KEYS}"
 )
 # options that not every entry takes (Kind.takes), and the refusal for the others
 ONLY_SOME: dict[tuple[str, ...], str] = {
@@ -166,7 +158,7 @@ class Decision(Kind):
             raise ledger.model.LedgerError(
                 "a decision needs --owner (who decided: user, lead or a teammate name)"
             )
-        if new.status in ledger.model.OPEN_STATUSES:
+        if new.status in ledger.constants.OPEN_STATUSES:
             raise ledger.model.LedgerError(
                 "a decision is in force when logged (status done); an open question "
                 'for the user is a deferred entry: add deferred "<question>" --owner '
@@ -190,7 +182,7 @@ class Event(Kind):
         return {"next", "commit"}
 
     def check(self, new: NewEntry) -> None:
-        if new.status in ledger.model.OPEN_STATUSES:
+        if new.status in ledger.constants.OPEN_STATUSES:
             raise ledger.model.LedgerError(
                 f"--status {new.status}: an event has happened when it is logged; what "
                 'is still to do is a task: add task "<title>" --note N --desc T'
@@ -235,7 +227,7 @@ class Stage(Kind):
                 "<kind>-<topic>) or opened with --open, and closed with stage-close; "
                 "another status only with --imported"
             )
-        if not ledger.model.PLAN_RE.match(new.title):
+        if not ledger.constants.PLAN_RE.match(new.title):
             raise ledger.model.LedgerError(self._bad_name(new))
 
     @staticmethod
@@ -243,10 +235,10 @@ class Stage(Kind):
         if new.open:
             return (
                 f"stage title '{new.title}' with --open: want "
-                f"{ledger.stages.PLAN_FORM}, the NN is computed (letters, digits, "
+                f"{ledger.constants.PLAN_FORM}, the NN is computed (letters, digits, "
                 "_ . - in the topic)"
             )
-        if ledger.model.STAGE_RE.match(new.title):
+        if ledger.constants.STAGE_RE.match(new.title):
             return (
                 f"stage title '{new.title}' has an NN: use <kind>-<topic>; the NN "
                 "comes at stage-open; to open it now: rk add stage <kind>-<topic> "
@@ -254,7 +246,7 @@ class Stage(Kind):
             )
         return (
             f"stage title '{new.title}' is not a stage name; want "
-            f"{ledger.stages.PLAN_FORM} (letters, digits, _ . - in the topic)"
+            f"{ledger.constants.PLAN_FORM} (letters, digits, _ . - in the topic)"
         )
 
     def title(self, new: NewEntry, state: ledger.model.State) -> str:
@@ -375,7 +367,7 @@ def _check_new(new: NewEntry, kind: Kind) -> None:
     if past:
         raise ledger.model.LedgerError(f"{', '.join(past)}: only with --imported")
     if kind.needs_text and not ledger.inputs._desc_of(new):
-        raise ledger.model.LedgerError(NO_DESC)
+        raise ledger.model.LedgerError(ledger.constants.NO_DESC)
 
 
 def _check_status(new: NewEntry) -> None:
@@ -518,11 +510,14 @@ def options(
     p.add_argument("--desc", default="", help=ledger.options.DESC_REQUIRED)
     ledger.options.link(p)
     p.add_argument("--ref", action="append", default=[])
-    p.add_argument("--status", choices=ledger.model.STATUSES, default=None)
+    p.add_argument("--status", choices=ledger.constants.STATUSES, default=None)
     p.add_argument(
-        "--checked", default=None, metavar="TEXT",
+        "--checked",
+        default=None,
+        metavar="TEXT",
         help="with --status done: how we know it worked (a test, a run, or the user "
-        f"looked at it); without it the entry shows as `{ledger.status.NOT_CHECKED}`",
+        "looked at it); without it the entry shows as "
+        f"`{ledger.constants.NOT_CHECKED}`",
     )
     # imported history
     p.add_argument("--imported", action="store_true")
@@ -615,8 +610,8 @@ def _hints(e: ledger.model.Entry, state: ledger.model.State, new: NewEntry) -> N
     ledger.decisions._say_then(state, e, new)
     if new.imported:
         return
-    if e.type != "stage" and len(new.title.strip()) > ledger.model.TITLE_MAX:
-        print(ledger.decisions.TITLE_CUT)
+    if e.type != "stage" and len(new.title.strip()) > ledger.constants.TITLE_MAX:
+        print(ledger.constants.TITLE_CUT)
     ledger.decisions._note_replaces(state, e)
 
 
@@ -648,7 +643,11 @@ def _where(e: ledger.model.Entry, state: ledger.model.State) -> str:
         return " (planned)"
     if e.type == "event":  # named, so that the user can object at once
         return f" (event, {ledger.model._stage_word(e)})"
-    if not e.stage and e.type != "stage" and e.status not in ledger.model.OPEN_STATUSES:
+    if (
+        not e.stage
+        and e.type != "stage"
+        and e.status not in ledger.constants.OPEN_STATUSES
+    ):
         for x in (state.get(i) for i in e.links):
             if x is not None and x.type == "stage" and x.status == "done":
                 return f" (no stage: {x.id} is closed)"

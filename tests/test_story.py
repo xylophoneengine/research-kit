@@ -47,6 +47,7 @@ def load(name: str, file: str) -> ModuleType:
 
 story: ModuleType = load("story", "story.py")
 ledger_git: ModuleType = load("ledger.git", "ledger/git.py")
+kit_const: ModuleType = importlib.import_module("research_kit.scripts.constants")
 os.environ.pop("CLAUDE_CODE_SESSION_ID", None)  # hermetic: no claims
 os.environ.pop("RK_SESSION_ID", None)  # read first by the core (arch1-r6 I6)
 os.environ.pop("CODEX_THREAD_ID", None)  # a Codex shell sets it; read by the core
@@ -1999,7 +2000,7 @@ def test_lines_of_a_visit() -> None:
     with fixture(strip_lines()) as (repo, _con):
         keys: list[str] = story.line_keys(repo)
         assert len(set(keys)) == len(strip_lines()) + 1, "one a line, one for the end"
-        assert {len(k) for k in keys} == {story.LINE_KEY}, keys
+        assert {len(k) for k in keys} == {kit_const.LINE_KEY}, keys
         file: Path = repo / story.visit_name(repo)
 
         def then(d: object, visit: str = VISIT) -> frozenset[str] | None:

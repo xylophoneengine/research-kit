@@ -12,7 +12,6 @@ from pathlib import Path
 
 from research_kit.scripts import ledger
 
-STAGE_RECORD: str = "LEDGER.md"  # in the stage folder, written by stage-close
 # line 2 of the record of a reopened stage: which close the record is of
 RECORD_MARK: str = "<!-- rk:stage-record {sid} close {end} -->"
 RECORD_MARK_RE: re.Pattern[str] = re.compile(
@@ -22,10 +21,6 @@ WHY_FORMS: str = (  # T-508: what a stage needs when it opens
     "--why TEXT (one or two sentences, in the user's words when they gave a reason), "
     "--why-by user|agent (whose words they are) and --from D-n[,D-n] (the decisions "
     "it comes from)"
-)
-STAGE_FIELDS: tuple[str, ...] = (  # why a stage was opened, what came of it
-    "why", "why_by", "why_from", "result", "result_by", "result_check", "check_by",
-    "turns", "unchecked", "signed_off", "corrections",
 )
 
 
@@ -102,14 +97,16 @@ def changed_since_check(
 def stage_texts(e: ledger.model.Entry) -> dict[str, str]:
     """STAGE_FIELDS of stage `e` as show prints them, those without a value left out;
     what an older kit did not ask for is NOT_RECORDED, a draft "not checked"."""
-    f: dict[str, str] = {k: str(e.extra.get(k, "")) for k in STAGE_FIELDS}
+    f: dict[str, str] = {
+        k: str(e.extra.get(k, "")) for k in ledger.constants.STAGE_FIELDS
+    }
     if e.type != "stage" or e.status not in ("open", "done"):
         return {k: v for k, v in f.items() if v}
     if f["result"] and not f["result_check"]:
         f["result_check"] = "not checked"
     if e.status == "done" and not f["result"] and not f["unchecked"]:
-        f["result"] = ledger.status.NOT_RECORDED
-    f["why"] = f["why"] or ledger.status.NOT_RECORDED
+        f["result"] = ledger.constants.NOT_RECORDED
+    f["why"] = f["why"] or ledger.constants.NOT_RECORDED
     return {k: v for k, v in f.items() if v}
 
 
@@ -288,7 +285,7 @@ def render_stage_record(
         *renamed,
         *([RECORD_MARK.format(sid=sid, end=end)] if reopens else []),
         "",
-        f"Generated from {ledger.model.LEDGER_REL} by rk.py when the stage was "
+        f"Generated from {ledger.constants.LEDGER_REL} by rk.py when the stage was "
         "closed; frozen",
         "with the stage. Do not edit: hand edits are blocked.",
         window_line,
@@ -365,7 +362,7 @@ def _record_folder(repo: Path, st: ledger.model.Entry) -> Path | None:
     """The folder for the record of stage `st`; None when its title is no folder
     name (`.`, `..`, odd characters) or an imported stage has no folder."""
     folder: Path = repo / ledger.model._stage_dir(st)
-    if st.title in (".", "..") or not ledger.model.NAME_RE.match(st.title):
+    if st.title in (".", "..") or not ledger.constants.NAME_RE.match(st.title):
         return None
     return None if ledger.model._imported(st) and not os.path.isdir(folder) else folder
 
@@ -383,15 +380,18 @@ def _write_stage_record(repo: Path, st: ledger.model.Entry) -> str:
     """Write LEDGER.md into the folder of the closed stage `st`; the receipt line.
     Only stage-close calls this; the file is never edited by hand. A file that
     is there without the generated header is not overwritten."""
-    rel: str = f"{ledger.model._stage_dir(st)}{STAGE_RECORD}"
+    rel: str = f"{ledger.model._stage_dir(st)}{ledger.constants.STAGE_RECORD}"
     folder: Path | None = _record_folder(repo, st)
     if folder is None:
-        return f"no {STAGE_RECORD}: {st.id} has no folder {ledger.model._stage_dir(st)}"
-    tmp: Path = folder / (STAGE_RECORD + ".tmp")
+        return (
+            f"no {ledger.constants.STAGE_RECORD}: {st.id} has no folder "
+            f"{ledger.model._stage_dir(st)}"
+        )
+    tmp: Path = folder / (ledger.constants.STAGE_RECORD + ".tmp")
     again: str = f"; then run rk stage-close {st.id} to write it"
     try:
         text: str = render_stage_record(ledger.store.read_events(repo), st.id)
-        have: str | None = _first_line(folder / STAGE_RECORD)
+        have: str | None = _first_line(folder / ledger.constants.STAGE_RECORD)
         # its own record under any title (a rename between closes, bughunt M1)
         own: re.Pattern[str] = re.compile(
             rf"# Ledger of stage {re.escape(st.id)} \S+ \(generated\)"
@@ -403,7 +403,7 @@ def _write_stage_record(repo: Path, st: ledger.model.Entry) -> str:
             )
         folder.mkdir(parents=True, exist_ok=True)
         ledger.model.write_utf8(tmp, text)
-        ledger.model.replace_file(tmp, folder / STAGE_RECORD)
+        ledger.model.replace_file(tmp, folder / ledger.constants.STAGE_RECORD)
     except OSError as err:
         try:
             tmp.unlink(missing_ok=True)

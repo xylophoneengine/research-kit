@@ -15,7 +15,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from research_kit.scripts import hook
+from research_kit.scripts import constants, hook
 
 # "compact" before a noun is an adjective ("prepare a compact table": hunt finding 8):
 # without "for", the word must end the clause or be followed by now / soon / the session
@@ -90,7 +90,7 @@ def _pointers(root: str, sid: str, kind: str, budget: int, text: str) -> str:
 
 def _wait() -> float:
     """RECALL_WAIT, or RK_RECALL_WAIT (`_seconds`)."""
-    return hook.base._seconds("RK_RECALL_WAIT", hook.base.RECALL_WAIT)
+    return hook.base._seconds("RK_RECALL_WAIT", hook.constants.RECALL_WAIT)
 
 
 def _recall_off(root: str) -> bool:
@@ -149,7 +149,8 @@ def _version_line(root: str) -> str:
     if rc != 0 or m is None:
         return (
             f"[research-kit] rk at {hook.base._rk_bin()} is not research-kit's rk or "
-            f"too old: ask the user to run {hook.base.INSTALL_CMD}, then start a new "
+            f"too old: ask the user to run {hook.constants.INSTALL_CMD}, then start a "
+            "new "
             "session."
         )
     pv: str = hook.base._plugin_version()
@@ -158,7 +159,7 @@ def _version_line(root: str) -> str:
         return ""
     plugin: str = (
         "the plugin: rk guide setup;"
-        if hook.base._harness() in hook.base.STDIN_CWD
+        if hook.base._harness() in hook.constants.STDIN_CWD
         else (
             "the plugin with /plugin,"  # a Claude Code command
         )
@@ -175,8 +176,6 @@ def _compact_dir(root: str) -> Path:
 
 
 # ---- session records (DB-265, D-532..D-535) ------------------------------------
-
-SESSIONS_REL: str = "pm/sessions/records.jsonl"  # ledger/sessions.py's copy (D-288)
 
 
 def _session_record(data: dict[str, object], teammate: bool) -> dict[str, object]:
@@ -267,7 +266,7 @@ def _note_session(
             if teammate:
                 hook.base._write_json(marker, {"transcript": path, "off": "no ledger"})
             return
-        store: Path = Path(main or hook.base._pm_root(root)) / SESSIONS_REL
+        store: Path = Path(main or hook.base._pm_root(root)) / constants.SESSIONS_REL
         store.parent.mkdir(exist_ok=True)
         ignore: Path = store.parent / ".gitignore"
         if not ignore.is_file():  # D-539: one mechanism, no rk sync needed
@@ -425,7 +424,7 @@ def snapshot_main(argv: list[str]) -> int:
     # a Codex, opencode or Vibe tool shell inherits a Claude Code shell's
     # CLAUDE_PROJECT_DIR (F5, S31)
     root: str = hook.base._kit_root(
-        os.getcwd() if hook.base._harness(cli=True) in hook.base.STDIN_CWD
+        os.getcwd() if hook.base._harness(cli=True) in hook.constants.STDIN_CWD
         else os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
     )
     if not (hook.base._has_ledger(root) or hook.base._worktree_ledger(root)):
@@ -433,7 +432,7 @@ def snapshot_main(argv: list[str]) -> int:
               file=sys.stderr)
         return 1
     me: str = os.path.abspath(sys.argv[0])  # the running rk is the inner rk (I3), so a
-    if hook.base.WINDOWS and os.path.isfile(
+    if hook.constants.WINDOWS and os.path.isfile(
         me + ".exe"
     ):  # a console script cuts .exe off
         me += ".exe"
@@ -509,7 +508,7 @@ def handoff(mode: str) -> int:
         return 1
     data: dict[str, object] = hook.base._hook_input()
     root: str = hook.base._kit_root(
-        hook.base._project(data) if hook.base._harness() in hook.base.STDIN_CWD
+        hook.base._project(data) if hook.base._harness() in hook.constants.STDIN_CWD
         else os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
     )
     ledger: bool = hook.base._has_ledger(root) or hook.base._worktree_ledger(root)
@@ -530,16 +529,16 @@ def handoff(mode: str) -> int:
         print(
             json.dumps(
                 {
-                    "systemMessage": hook.base.INSTALL,
+                    "systemMessage": hook.constants.INSTALL,
                     "hookSpecificOutput": {
                         "hookEventName": "SessionStart",
-                        "additionalContext": own + hook.base.INSTALL,
+                        "additionalContext": own + hook.constants.INSTALL,
                     },
                 }
             )
         )
     elif not rk:
-        sys.stdout.write(own + hook.base.INSTALL + "\n")
+        sys.stdout.write(own + hook.constants.INSTALL + "\n")
     else:
         if ledger:  # I4 (P3): the rest of the start block comes from rk
             args: list[str] = [  # rk finds the ledger from `root`, as rk list does
@@ -547,7 +546,7 @@ def handoff(mode: str) -> int:
                 "--mode",
                 mode,
                 "--budget",
-                str(hook.base.CEILING - len(own)),
+                str(constants.CEILING - len(own)),
             ]
             if mode == "start" and hook.base._field(data, "source") == "clear":
                 args.append("--clear")
@@ -622,7 +621,7 @@ def _handoff_text(mode: str, root: str, ledger: bool, sid: str, rk: str,
     if newest:
         how: str = (
             "read the handoff file and run the Resume steps of rk guide compaction"
-            if hook.base._harness() in hook.base.STDIN_CWD
+            if hook.base._harness() in hook.constants.STDIN_CWD
             else "invoke the research-kit:surviving-compaction skill "
             "with the Skill tool and run its Resume steps"
         )
@@ -675,7 +674,7 @@ MARK_SECONDS: int = 3600  # an older mark: the session was closed in between
 def _mark_path(data: dict[str, object]) -> Path | None:
     """This session's mark file; None outside Claude Code, for a subagent's call (it
     carries the lead's session id) and without a usable id or home."""
-    if hook.base._harness() in hook.base.STDIN_CWD or hook.base._field(
+    if hook.base._harness() in hook.constants.STDIN_CWD or hook.base._field(
         data, "agent_id"
     ):
         return None
@@ -878,7 +877,7 @@ def _note_kit_start(sid: str) -> None:
     A /clear starts a new session id (DB-194): the new conversation has no record
     and is told once, as it never saw the notice. Not under Codex, opencode or Vibe:
     this reads Claude Code's plugin state."""
-    if hook.base._harness() in hook.base.STDIN_CWD:
+    if hook.base._harness() in hook.constants.STDIN_CWD:
         return
     path: Path | None = _kit_state(sid)
     version: str = hook.base._plugin_version()
@@ -921,7 +920,7 @@ def _kit_notice(sid: str, transcript: str) -> str:
     a restart: the line says restart, not compact (DB-183). Not under Codex, opencode
     or Vibe: this reads Claude Code's plugin state."""
     # m15: no plugin root, no kit
-    if hook.base._harness() in hook.base.STDIN_CWD or not hook.base._plugin():
+    if hook.base._harness() in hook.constants.STDIN_CWD or not hook.base._plugin():
         return ""
     path: Path | None = _kit_state(sid)
     now, src = _kit_now()
@@ -973,7 +972,7 @@ def prompt() -> int:
     text: str = hook.base._field(data, "prompt")
     how: str = (
         "run the Prepare steps of rk guide compaction."
-        if hook.base._harness() in hook.base.STDIN_CWD
+        if hook.base._harness() in hook.constants.STDIN_CWD
         else 'invoke the Skill tool with skill "research-kit:surviving-compaction" '
         "and run its Prepare steps."
     )
@@ -986,7 +985,7 @@ def prompt() -> int:
     said = "\n".join(x for x in (said, notice, _take_mark(data)) if x)
     # R6 (D-297): the user sees the install line with each prompt
     if not hook.base._rk_bin():
-        out: dict[str, object] = {"systemMessage": hook.base.INSTALL}
+        out: dict[str, object] = {"systemMessage": hook.constants.INSTALL}
         if said:
             out["hookSpecificOutput"] = {
                 "hookEventName": "UserPromptSubmit", "additionalContext": said,

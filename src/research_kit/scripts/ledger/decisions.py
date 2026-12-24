@@ -11,14 +11,7 @@ import sys
 
 from research_kit.scripts import ledger
 
-THEN_FORMS: str = (  # D-636: what follows from a decision, one of three
-    'the entries that carry it out (T-5,DB-3), "later:<where it goes on>" or '
-    '"nothing:<why>"; --then-task "<title>" makes a task'
-)
 THEN_TYPES: tuple[str, ...] = ("task", "debt", "deferred", "stage")
-TITLE_CUT: str = (
-    f"note: title cut to {ledger.model.TITLE_MAX} chars; full text kept in the note"
-)
 
 
 # ---- what follows from a decision (D-636), how we know a task worked (D-639) --
@@ -47,7 +40,7 @@ def _why_fields(
     f: dict[str, object] = {}
     errs: list[str] = []
     if need and not a.then and not a.then_task:
-        errs.append(f"{need} needs --then: {THEN_FORMS}")
+        errs.append(f"{need} needs --then: {ledger.constants.THEN_FORMS}")
     if need and a.because is None:
         errs.append(
             f"{need} needs --because: what triggered it, in the user's words where "
@@ -88,7 +81,7 @@ def _then_fields(
                 ids += ledger.inputs._links(state, [value], "--then")
             except ledger.model.LedgerError as err:
                 raise ledger.model.LedgerError(
-                    f"{err}; --then takes {THEN_FORMS}"
+                    f"{err}; --then takes {ledger.constants.THEN_FORMS}"
                 ) from None
             continue
         text = " ".join(ledger.inputs.no_placeholder(text, "--then").split())
@@ -110,7 +103,7 @@ def _then_fields(
             "second text beside it"
         )
     if not (ids or said or a.then_task):
-        raise ledger.model.LedgerError(f"--then needs {THEN_FORMS}")
+        raise ledger.model.LedgerError(f"--then needs {ledger.constants.THEN_FORMS}")
     old: ledger.model.Entry | None = state.get(
         eid
     )  # set: the entry; add and supersede: none
@@ -123,13 +116,13 @@ def _then_fields(
     )
     evs: list[dict[str, object]] = []
     first: int = ledger.model._num(
-        ledger.model.next_id(state, ledger.model.BUILTIN_TYPES["task"])
+        ledger.model.next_id(state, ledger.constants.BUILTIN_TYPES["task"])
     )
     for k, given in enumerate(a.then_task):
         title, full = ledger.inputs._cut_title(
             ledger.inputs.no_placeholder(given, "--then-task")
         )
-        tid: str = f"{ledger.model.BUILTIN_TYPES['task']}-{first + k}"
+        tid: str = f"{ledger.constants.BUILTIN_TYPES['task']}-{first + k}"
         note: str = f"from {eid}"
         evs.append(ledger.model.make_event(who, "add", tid, {
             "type": "task", "title": title, "status": "open", "owner": "lead",
@@ -168,8 +161,8 @@ def _say_then(
         for i in ledger.model.then_ids(e)
     ]
     print(f"  then: {', '.join(now) or e.extra['then']}")
-    if any(len(t.strip()) > ledger.model.TITLE_MAX for t in a.then_task):
-        print(TITLE_CUT)  # D-549
+    if any(len(t.strip()) > ledger.constants.TITLE_MAX for t in a.then_task):
+        print(ledger.constants.TITLE_CUT)  # D-549
 
 
 # A decision's own words that it replaces another one (index link kind

@@ -21,7 +21,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, TextIO
 
-from research_kit.scripts import caps, guide, ledger
+from research_kit.scripts import caps, constants, guide, ledger
 
 COMMANDS: tuple[str, ...] = ("task-brief",)  # rk.py dispatches it
 TEMPLATE: Path = Path(__file__).resolve().parents[1] / "template" / "task-brief.md"
@@ -33,14 +33,6 @@ NAME_RE: re.Pattern[str] = re.compile(r"([a-z]+)\d+(?:-\d+)*")
 KEY_RE: re.Pattern[str] = re.compile(r"(?:^|(?<=\s))(DELIVERABLE|NOT IN SCOPE|CHECK):")
 SLOT_RE: re.Pattern[str] = re.compile(r"\[\[([a-z]+)\]\]")
 WORKING: tuple[str, ...] = ("open", "staged", "running")  # what brief-check accepts
-
-# what a harness does with no tier line of its CLI for the role (the one source:
-# rk.py's tier_of reads it too)
-NO_TIER: dict[str, str] = {
-    "codex": "Codex picks the model",
-    "opencode": "the subagent runs on the session's model",
-    "vibe": "the worker runs on the session's model",
-}
 
 # (cli, model, effort) of a role in a repo for a harness; rk.py's `repo_tier`
 Tier = Callable[[Path, str, str], tuple[str, str, str]]
@@ -283,7 +275,7 @@ def _run(a: argparse.Namespace, tier: Tier) -> int:
     if model:
         print(f"tier {role}: {cli}, {model}, effort {effort}")
     else:  # Codex, opencode or Vibe with no tier line of their CLI for the role
-        print(f"no {harness} tier line for {role}: {NO_TIER[harness]}")
+        print(f"no {harness} tier line for {role}: {constants.NO_TIER[harness]}")
     rc: int = 0
     if extra:  # T-422: the appended text is checked as rk brief-check checks a brief
         rc = ledger.cli.main(

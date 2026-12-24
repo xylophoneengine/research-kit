@@ -96,9 +96,9 @@ def _check_values(row: dict[str, Any]) -> None:
         val: object = row.get(key, [])
         if not isinstance(val, list) or not all(isinstance(v, str) for v in val):
             raise ledger.model.LedgerError(f"{key} must be a list of strings")
-    if row.get("status", "open") not in ledger.model.STATUSES:
+    if row.get("status", "open") not in ledger.constants.STATUSES:
         raise ledger.model.LedgerError(
-            f"status '{row['status']}': one of {', '.join(ledger.model.STATUSES)}"
+            f"status '{row['status']}': one of {', '.join(ledger.constants.STATUSES)}"
         )
     if "key" in row:
         ledger.model._name(row["key"], "key")
@@ -218,7 +218,7 @@ class Batch:
             rows: list[dict[str, Any]] = [e for e in events if e["f"]["type"] == typ]
             count: Counter[str] = Counter(e["f"]["status"] for e in rows)
             said: str = ", ".join(
-                f"{s} {count[s]}" for s in ledger.model.STATUSES if count[s]
+                f"{s} {count[s]}" for s in ledger.constants.STATUSES if count[s]
             )
             out.append(f"{typ}: {len(rows)} ({said}) {rows[0]['id']}..{rows[-1]['id']}")
         done: str = (

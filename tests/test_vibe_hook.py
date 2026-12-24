@@ -60,6 +60,8 @@ delete: ModuleType = importlib.import_module("research_kit.scripts.hook.delete")
 hook_session: ModuleType = importlib.import_module("research_kit.scripts.hook.session")
 team: ModuleType = importlib.import_module("research_kit.scripts.hook.team")
 vibe: ModuleType = importlib.import_module("research_kit.scripts.hook.vibe")
+hook_const: ModuleType = importlib.import_module("research_kit.scripts.hook.constants")
+kit_const: ModuleType = importlib.import_module("research_kit.scripts.constants")
 LAUNCHER: Path = cx.PLUGIN / "hooks" / "rk-hook.sh"
 NO_PARENTS: str = "rk finds Vibe's process with ps, which Windows has not"
 IDS: dict[str, str] = {
@@ -251,7 +253,7 @@ def test_fixture_is_neutral_and_complete() -> None:
             "session_id"].startswith("child-"), name
         if r["event"] == "pre-tool":
             tools.add(s["tool_name"])
-    assert set(vibe.VIBE_TOOLS) <= tools, set(vibe.VIBE_TOOLS) - tools
+    assert set(hook_const.VIBE_TOOLS) <= tools, set(hook_const.VIBE_TOOLS) - tools
     assert set(WANT) == {n for n, r in FIXTURES.items() if r["event"] == "pre-tool"}
 
 
@@ -330,7 +332,7 @@ def test_asks_are_denied_with_the_vibe_line() -> None:
         assert "approve it" not in got, got[-300:]
     waste: str = f'bash {shlex.quote(base.shipped("waste.sh"))} lead "old" a.txt'
     assert why(sh(r, waste)) == ""  # D-460: the lead asked first
-    assert why(sh(r, waste, child=True)).startswith(delete.TO_WASTE)
+    assert why(sh(r, waste, child=True)).startswith(hook_const.TO_WASTE)
     changed: Path = cx.changed_repo()  # DB-260; K3: process.start's cwd is the folder
     line: dict[str, Any] = {"command": "git checkout a.txt"}  # a path only there
     assert why(call(cx.NOLEDGER, "process.start", line)) == ""
@@ -438,13 +440,13 @@ def test_process_write() -> None:
                      "\x1b[200~rm -rf x\x1b[201~", "\x1b[;rm x"):
             for where in (r, cx.NOLEDGER):
                 assert why(typed(where, text, b64)).startswith(
-                    delete.TO_WASTE), (text, b64)
+                    hook_const.TO_WASTE), (text, b64)
         # an open quote makes the text unreadable: then a delete word alone decides,
         # also in a harmless sentence (the cost); without one it passes
         for text in ("rm -rf x; echo it's\n", "it's done\nrm -rf x\n", "it's clean\n"):
             for where in (r, cx.NOLEDGER):
                 assert why(typed(where, text, b64)).startswith(
-                    delete.TO_WASTE), (text, b64)
+                    hook_const.TO_WASTE), (text, b64)
         for text in ("it's done", "don't", "y"):
             assert why(typed(r, text, b64)) == "", (text, b64)
         assert "written only by the ledger tool" in why(
@@ -551,8 +553,8 @@ def test_start_output() -> None:
     assert "the plugin is 0.0.1 but rk is" in context(out), out
     assert out["system_message"].startswith("research-kit 0.0.1: "), out
     out = vb("start", rec("start", r), RK_BIN=str(cx.TMP / "gone"), HOME=str(cx.TMP))
-    assert out["system_message"] == base.INSTALL, out  # not "loaded"
-    assert base.INSTALL in context(out), out
+    assert out["system_message"] == hook_const.INSTALL, out  # not "loaded"
+    assert hook_const.INSTALL in context(out), out
 
 
 def test_prompt_after_compaction() -> None:  # W5, D-511
@@ -710,7 +712,7 @@ def test_start_drops_dead_pids() -> None:
     os.utime(d / f"{os.getpid()}.json", (1, 1))  # an old record of a live process
     vb("start", rec("start", r), XDG_CACHE_HOME=str(cache))
     stay: tuple[int | str, ...] = (live, os.getpid(), "count-new")
-    if hook_mod.hook.base.WINDOWS:
+    if hook_mod.hook.constants.WINDOWS:
         print("left out: the records of dead processes go: the hook cannot ask there")
         stay += dead
     assert sorted(p.name for p in d.iterdir()) == sorted(f"{x}.json" for x in stay)
@@ -725,7 +727,7 @@ def test_inherited_env_changes_nothing() -> None:  # Review Focus 1
     assert why(call(r, "file_system.edit", ledger), CLAUDE_PROJECT_DIR=str(bare))
     # an inherited id is not this session: not in the start block, and not for an
     # input that names no session
-    stale: dict[str, str] = dict.fromkeys(base.SID_CHAIN, "stale-parent")
+    stale: dict[str, str] = dict.fromkeys(kit_const.SID_CHAIN, "stale-parent")
     p: subprocess.CompletedProcess[str] = cx.run_rk(
         ["stage-claim", "S-1"], r, RK_SESSION_ID="stale-parent")
     assert p.returncode == 0, p.stderr
@@ -755,7 +757,7 @@ def test_odd_input_is_silent() -> None:  # Review Focus 4
             p: subprocess.CompletedProcess[str] = run([event, "vibe"], text)
             assert (p.returncode, p.stdout, p.stderr) == (0, "", ""), (event, text, p)
     other: tuple[Any, ...] = ("vibe.todo", "Bash", "Edit", "shell", "", None, 7)
-    for tool in (*vibe.VIBE_TOOLS, *other):
+    for tool in (*hook_const.VIBE_TOOLS, *other):
         for inp in (None, "rm x", [], {}, {"command": 1, "text": 2, "file_path": 3}):
             d: dict[str, Any] = {**rec("bash", r), "tool_name": tool, "tool_input": inp}
             assert vb("pre-tool", d) == {}, (tool, inp)
@@ -806,7 +808,7 @@ def test_launcher_without_rk_refuses_edits_and_shell_lines() -> None:  # D-537
     read tool pass; the start notice leads with the install line."""
     r: Path = cx.ledger_repo()
     none: dict[str, str] = {"RK_BIN": "", "HOME": str(cx.TMP / "nohome")}
-    head, _, tail = base.INSTALL.partition(" Until then")
+    head, _, tail = hook_const.INSTALL.partition(" Until then")
     for d in (sh(r, "rm x"), typed(r, "rm x\n"), sh(r, "git worktree remove x"),
               call(r, "file_system.edit", {"file_path": "README.md"})):
         # D-555: the install line, then the way to turn the plugin off, then rk's tail

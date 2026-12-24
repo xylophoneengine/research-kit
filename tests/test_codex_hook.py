@@ -79,6 +79,7 @@ files: ModuleType = importlib.import_module("research_kit.scripts.hook.files")
 hook_base: ModuleType = importlib.import_module("research_kit.scripts.hook.base")
 hook_session: ModuleType = importlib.import_module("research_kit.scripts.hook.session")
 team: ModuleType = importlib.import_module("research_kit.scripts.hook.team")
+hook_const: ModuleType = importlib.import_module("research_kit.scripts.hook.constants")
 BASH: str = stand.BASH
 
 
@@ -627,7 +628,7 @@ def test_launcher_without_rk_refuses_a_patch() -> None:  # D-537
         if want == "deny":
             # D-555: the install line, then the way to turn the plugin off, then rk's tail
             why: str = reason(p.stdout)
-            head, _, tail = hook_base.INSTALL.partition(" Until then")
+            head, _, tail = hook_const.INSTALL.partition(" Until then")
             assert head in why and why.endswith(" Until then" + tail), p.stdout
             assert 'turn research-kit off: run "codex plugin remove research-kit@research-kit"' in why
 

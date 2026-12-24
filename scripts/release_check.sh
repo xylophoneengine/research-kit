@@ -193,7 +193,7 @@ for a in $adapters; do
 done
 echo "release_check: version ok"
 
-# 2. stamp rule (stamp line format: STAMP_RE in src/research_kit/scripts/ledger/rules.py)
+# 2. stamp rule (stamp line format: STAMP_RE in src/research_kit/scripts/ledger/constants.py)
 tpl=src/research_kit/template
 stamp() { # <rev:path> -> stamp line, or nothing
   git show "$1" 2>/dev/null |

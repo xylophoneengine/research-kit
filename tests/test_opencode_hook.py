@@ -72,6 +72,7 @@ hook_shell: ModuleType = importlib.import_module("research_kit.scripts.hook.shel
 team: ModuleType = importlib.import_module("research_kit.scripts.hook.team")
 plainshell: ModuleType = cx.load("plainshell_t", "plainshell.py")
 caps: ModuleType = cx.load("caps_t", "caps.py")
+hook_const: ModuleType = importlib.import_module("research_kit.scripts.hook.constants")
 
 
 def _recorded_id(m: re.Match[str]) -> str:
@@ -465,7 +466,7 @@ def test_launcher_without_rk_refuses_edits_and_shell_lines() -> None:  # D-537
         if want == "deny":
             # D-555: the install line, then the way to turn the plugin off, then rk's tail
             why: str = cx.reason(p.stdout)
-            head, _, tail = base.INSTALL.partition(" Until then")
+            head, _, tail = hook_const.INSTALL.partition(" Until then")
             assert head in why and why.endswith(" Until then" + tail), p.stdout
             assert "turn research-kit off: delete the link ~/.config/opencode/plugins" in why
 
@@ -602,7 +603,7 @@ def test_slow_rk_text_names_the_tool() -> None:  # DB-255; in-process
 def test_harness_reader_mirrors_caps_detect() -> None:  # R9, I3
     cp: ModuleType = cx.load("caps_rd", "caps.py")
     assert base.HOOK_DETECT == cp.DETECT  # drift: the hooks keep a copy (D-288)
-    assert base.STDIN_CWD == frozenset({"codex", "opencode", "vibe"})
+    assert hook_const.STDIN_CWD == frozenset({"codex", "opencode", "vibe"})
     with env(RK_HARNESS=None, OPENCODE_SESSION_ID="ses_x", CODEX_THREAD_ID="t",
              VIBE_SESSION=None):
         assert base._harness() == "" and base._harness(cli=True) == "opencode"
@@ -679,7 +680,7 @@ def test_token_rule_texts_name_the_opencode_tail() -> None:  # D-497, blind9 B1,
 # ---- T4: opencode guards, the ask split, DB-242 ---------------------------------
 
 # over MAX_CMD: the guard cannot read it
-UNREAD: str = "echo " + "a" * hook_shell.MAX_CMD
+UNREAD: str = "echo " + "a" * hook_const.MAX_CMD
 
 
 def oc_tool(r: Path, tool: str, inp: dict[str, Any], child: bool = False,

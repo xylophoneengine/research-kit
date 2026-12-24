@@ -63,7 +63,7 @@ if not __package__:
     _kit.__path__ = [str(Path(__file__).resolve().parents[1])]
     sys.modules.setdefault("research_kit", _kit)
 
-from research_kit.scripts import ledger, notes
+from research_kit.scripts import constants, ledger, notes
 
 DIST: Path = Path(__file__).resolve().parent.parent / "ui" / "dist"
 # One <port>.json per running viewer, for --status and --statusline.
@@ -133,7 +133,7 @@ WRITE_ROUTES: dict[str, dict[str, type]] = {
 def _write(repo: Path, path: str, b: dict[str, Any]) -> None:
     """The route's write through notes.py; every viewer write is by `user`."""
     if path == "/api/notes/add":
-        notes.add_note(repo, notes.USER, b["text"], b["links"])
+        notes.add_note(repo, constants.USER, b["text"], b["links"])
     elif path == "/api/notes/edit":
         notes.edit_note(repo, b["id"], b["text"])
     elif path == "/api/notes/remove":
@@ -141,7 +141,9 @@ def _write(repo: Path, path: str, b: dict[str, Any]) -> None:
     elif path == "/api/inbox/withdraw":
         notes.withdraw_item(repo, b["id"])
     else:
-        notes.add_item(repo, notes.USER, b["type"], b["title"], b["text"], b["links"])
+        notes.add_item(
+            repo, constants.USER, b["type"], b["title"], b["text"], b["links"]
+        )
 
 
 def _read(
@@ -211,11 +213,11 @@ def head(repo: Path) -> dict[str, str]:
     """GET /api/head (B1): a few stat calls the open viewer polls, so it fetches
     /api/ledger or /api/notes again only when what they read has changed."""
     kinds: Path = repo / "pm" / "kinds"
-    lp: list[Path] = [repo / ledger.model.LEDGER_REL]
+    lp: list[Path] = [repo / ledger.constants.LEDGER_REL]
     lp += sorted(kinds.glob("*.md")) if kinds.is_dir() else []
     return {
         "ledger": _stamp(lp),
-        "notes": _stamp([repo / notes.NOTES_REL, repo / notes.INBOX_REL]),
+        "notes": _stamp([repo / constants.NOTES_REL, repo / constants.INBOX_REL]),
     }
 
 
@@ -317,7 +319,7 @@ def _visit(repo: Path) -> bool:
         except (ValueError, RecursionError):
             old = {}
         was: dict[str, Any] = old if isinstance(old, dict) else {}
-        n: int = story.LINE_KEY
+        n: int = constants.LINE_KEY
         text, had = was.get("lines"), was.get("had")
         if not isinstance(text, str) or len(text) % n or not isinstance(had, dict):
             text, had = "", {}  # an older file, or a broken one
@@ -596,7 +598,7 @@ def _diff_payload(repo: Path, query: str) -> tuple[int, dict[str, object]]:
         done: list[tuple[str, list[bytes]]] = []  # commit, change of each block
         blocks: list[list[dict[str, object]]] = []
         for commit in entry.commits:
-            if not ledger.git.HASH_RE.fullmatch(commit):
+            if not ledger.constants.HASH_RE.fullmatch(commit):
                 missing.append(commit)
                 continue
             selected: list[dict[str, object]] = [
@@ -639,7 +641,7 @@ def _diff_payload(repo: Path, query: str) -> tuple[int, dict[str, object]]:
         ref: str = f"refs/heads/{branch}"
         exists = (
             ledger.git._git(repo, ["rev-parse", "--verify", "--quiet", ref])
-            if ledger.rules.GITNAME_RE.fullmatch(branch) else None
+            if ledger.constants.GITNAME_RE.fullmatch(branch) else None
         )
         if exists is None or exists.returncode != 0:
             data["note"] = f"branch {branch} not found"

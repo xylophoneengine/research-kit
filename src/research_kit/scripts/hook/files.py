@@ -11,7 +11,7 @@ import re
 import shlex
 from pathlib import Path
 
-from research_kit.scripts import hook, ledger
+from research_kit.scripts import constants, hook, ledger
 
 
 def _repo_rel(root: str, base: str, path: str) -> str:
@@ -53,7 +53,7 @@ def _counts_for(sid: str) -> bool:
     )
     return all(
         os.environ.get(var, "").strip() in ("", sid)
-        for var in hook.base.SID_CHAIN[:hook.base.SID_CHAIN.index(own)]
+        for var in constants.SID_CHAIN[:constants.SID_CHAIN.index(own)]
     )
 
 
@@ -109,7 +109,7 @@ def guard_delete(data: dict[str, object] | None) -> int:
         return hook.base._deny(
             f"{why} A teammate/subagent gets no prompt: denied. "
             + (
-                hook.delete.TO_WASTE
+                hook.constants.TO_WASTE
                 if waste
                 else "Hand the command to the lead as a plain line."
             )
@@ -127,7 +127,7 @@ def guard_delete(data: dict[str, object] | None) -> int:
     ) and (powershell or not hook.delete._waste_read_only(cmd))
     if agent and runs_waste:
         return hook.base._deny(
-            f"{hook.delete.TO_WASTE} Never rephrase the delete to get around this."
+            f"{hook.constants.TO_WASTE} Never rephrase the delete to get around this."
         )
     # C5: opencode's default rules never ask, so the lead's run gets rk's ask (the
     # user's yes); ponytail: under --auto it runs unasked (named ceiling, D-485)
@@ -161,13 +161,6 @@ def _waste_ask(cmd: str) -> str:
 
 # ---- Codex: apply_patch and the task-name guard (W3) ---------------------------
 
-# the file headers of a Codex patch; a "+" body line is never one (Add File content).
-# codex-rs reads each line trimmed (padding around a marker, Unicode whitespace too),
-# so the padding is allowed here and kept out of the path (fails closed)
-PATCH_HEAD_RE: re.Pattern[str] = re.compile(
-    r"^[^\S\n]*\*\*\* (Add File|Update File|Delete File|Move to): (.+?)[^\S\n]*$",
-    re.M,
-)
 # a shell line that runs apply_patch (codex-rs also takes applypatch and its arg0 flag
 # --codex-run-as-apply-patch), e.g. a heredoc
 APPLY_PATCH_RE: re.Pattern[str] = re.compile(r"\bapply[_-]?patch\b")
@@ -187,7 +180,9 @@ def opencode_patch_guard(data: dict[str, object] | None) -> int:
     if data is None:
         return 0
     inp: object = data.get("tool_input")
-    text: str = "\n".join(s for s in hook.base._strings(inp) if PATCH_HEAD_RE.search(s))
+    text: str = "\n".join(
+        s for s in hook.base._strings(inp) if hook.constants.PATCH_HEAD_RE.search(s)
+    )
     if text:
         _patch_deny({**data, "tool_input": {
             **(inp if isinstance(inp, dict) else {}), "command": text,
@@ -195,8 +190,6 @@ def opencode_patch_guard(data: dict[str, object] | None) -> int:
     return 0
 
 
-# C17: Code Mode's automation tool (S49), by its name (fullmatch)
-AUTOMATION_RE: re.Pattern[str] = re.compile(r"automation[_.]create")
 AUTOMATION_DENY: str = (
     "An automation runs a prompt, script or shell command later, outside any check rk "
     "can make now, so rk refuses automation_create in a ledger repo. The user "
@@ -219,7 +212,7 @@ def opencode_codemode_guard(data: dict[str, object] | None) -> int:
     # ponytail: C17 holds in a ledger repo only; outside one an automation's later
     # prompt or command passes unchecked (a deny everywhere if that ever matters)
     if (
-        AUTOMATION_RE.fullmatch(tool)
+        hook.constants.AUTOMATION_RE.fullmatch(tool)
         and hook.base._ledger_root(hook.base._project(data)) is not None
     ):
         return hook.base._deny(AUTOMATION_DENY)
@@ -235,7 +228,9 @@ def _patch_deny(data: dict[str, object], shell: bool = False) -> bool:
     one, a relative path whose file name is one only rk writes counts as that file
     (fails closed)."""
     cwd: str = hook.base._field(data, "cwd") or os.getcwd()
-    heads: list[tuple[str, str]] = PATCH_HEAD_RE.findall(hook.base._command(data))
+    heads: list[tuple[str, str]] = hook.constants.PATCH_HEAD_RE.findall(
+        hook.base._command(data)
+    )
     if hook.base._ledger_root(hook.base._project(data)) is not None:
         bases, unread = _patch_bases(data, cwd, shell)
         team: bool = bool(heads) and hook.base._teammate(data)
@@ -328,11 +323,6 @@ def _patch_bases(
 # D-451, D-456: a Codex spawn names its task (Codex allows only [a-z0-9_] in a name);
 # the hook reads only task_name and target (message is encrypted, S7, S24)
 TASK_NAME_RE: re.Pattern[str] = re.compile(r"t_([0-9]+)(_[a-z0-9_]+)?")  # fullmatch
-CODEX_TEAM_TOOLS: dict[str, str] = {
-    "collaborationspawn_agent": "task_name",
-    "collaborationfollowup_task": "target",
-    "collaborationsend_message": "target",
-}
 SPAWN_FORM: str = (
     "Codex spawns name their task: task_name t_<n> or t_<n>_<name> ([a-z0-9_] only, "
     "e.g. t_357_jr1) for an open task T-<n>; write the brief first with rk "
@@ -353,7 +343,7 @@ def codex_team_guard(data: dict[str, object] | None) -> int:
     if root is None or hook.base._field(data, "agent_id"):
         return 0
     tool: str = hook.base._field(data, "tool_name")
-    key: str = CODEX_TEAM_TOOLS[tool]
+    key: str = hook.constants.CODEX_TEAM_TOOLS[tool]
     name: str = hook.base._field(data, "tool_input", key)
     if key == "target":
         if name in ("root", "/root"):
@@ -406,7 +396,7 @@ def ledger_guard(data: dict[str, object] | None) -> int:
         return 0
     tool: str = hook.base._field(data, "tool_name")
     # row 1b: stdin cwd, stdin session
-    cwd_project: bool = hook.base._harness() in hook.base.STDIN_CWD
+    cwd_project: bool = hook.base._harness() in hook.constants.STDIN_CWD
     root: str = (
         hook.base._project(data) if cwd_project
         else os.environ.get("CLAUDE_PROJECT_DIR") or hook.base._field(data, "cwd")
@@ -480,7 +470,9 @@ def _brief_check(
     answer (fails closed, as with rk missing: D-284; crit1 m1). With `follow_up`
     (`--follow-up`, D-499) a staged or running task is checked, not moved."""
     if not hook.base._rk_bin():
-        why: str = f"A team brief is checked by rk brief-check. {hook.base.INSTALL}"
+        why: str = (
+            f"A team brief is checked by rk brief-check. {hook.constants.INSTALL}"
+        )
     else:
         rc, out = hook.base._rk_run(
             ["brief-check", "--who", "hook"] + (["--follow-up"] if follow_up else []),

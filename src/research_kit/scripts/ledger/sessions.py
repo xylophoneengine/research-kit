@@ -15,12 +15,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from research_kit.scripts import ledger
+from research_kit.scripts import constants, ledger
 
-# one record per session and teammate, appended by the hooks (hook/session.py
-# SESSIONS_REL); never in git: its folder holds its own .gitignore (`*`), its paths name
-# the home folder (D-539)
-SESSIONS_REL: str = "pm/sessions/records.jsonl"
 BIG_TRANSCRIPT: int = 100_000_000  # bytes: the close guide's size check (push limit)
 
 
@@ -32,7 +28,7 @@ def session_records(repo: Path) -> list[dict[str, object]]:
     teammate at its start, hook/session.py `_note_session`), in file order; [] for no
     file. A line that is no JSON object is skipped."""
     try:
-        raw: bytes = (repo / SESSIONS_REL).read_bytes()
+        raw: bytes = (repo / constants.SESSIONS_REL).read_bytes()
     except FileNotFoundError:
         return []
     out: list[dict[str, object]] = []
@@ -350,7 +346,7 @@ def _cmd_stage_sessions(a: argparse.Namespace) -> int:
         if not records_of("lead", h, s) and records_of("teammate", h, s)
     )
     print(f"{stage}: {len(pairs) - lone} sessions (its claims and events); records: "
-          f"{SESSIONS_REL}")
+          f"{constants.SESSIONS_REL}")
     for h, sid in pairs:
         leads: list[dict[str, object]] = records_of("lead", h, sid)
         if not leads:
@@ -374,7 +370,11 @@ def _cmd_stage_sessions(a: argparse.Namespace) -> int:
 
 def _code(st: ledger.model.Entry) -> str:
     """A stage's code (`03b` of `03b-paper-x`); its id for a title without one."""
-    return st.title.split("-", 1)[0] if ledger.model.STAGE_RE.match(st.title) else st.id
+    return (
+        st.title.split("-", 1)[0]
+        if ledger.constants.STAGE_RE.match(st.title)
+        else st.id
+    )
 
 
 def token(state: dict[str, ledger.model.Entry], sess: str) -> str:
