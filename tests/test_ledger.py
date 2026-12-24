@@ -14915,6 +14915,62 @@ def test_read_while_git_writes_the_ledger() -> None:
             time.sleep = sleep
 
 
+def test_reads_wait_once_for_a_killed_git() -> None:
+    """git was killed half way: its lock stays and the ledger ends in half a line. The
+    first read waits, the next ones of this process do not (T-715). A lock or a ledger
+    that has changed is a git at work: waited for again. A write waits each time."""
+    sleep: Callable[[float], None] = time.sleep
+    now: Callable[[], float] = time.monotonic
+    waits: list[float] = []  # for git only; each uses up the whole time
+
+    def waiting(seconds: float) -> None:
+        if sys._getframe(1).f_code.co_name == "_let_git_finish":
+            waits.append(seconds)
+        else:
+            sleep(seconds)
+
+    def later() -> float:
+        return now() + 60 * len(waits)
+
+    def waited(call: Callable[[], object]) -> int:
+        """How often `call`, which must refuse the half line, waited for git."""
+        waits.clear()
+        try:
+            call()
+        except MODEL.LedgerError:
+            return len(waits)
+        raise AssertionError("half a line was read")
+
+    with tempfile.TemporaryDirectory() as d:
+        repo, _ = two_computers(Path(d))
+        log_task(repo, "one")
+        path: Path = repo / CONST.LEDGER_REL
+        lock: Path = repo / ".git/index.lock"
+        whole: bytes = ledger_bytes(repo)
+        lock.touch()
+        put_file(path, whole[:-20])
+
+        def read() -> object:
+            return STORE.load(repo)
+
+        def write() -> object:
+            return STORE.append(repo, lambda _: [])
+
+        time.sleep, time.monotonic = waiting, later
+        try:
+            counts: list[int] = [waited(read) for _ in range(3)]
+            assert counts == [1, 0, 0], counts
+            assert waited(write) == 1 and waited(read) == 0
+            lock.write_bytes(b"new")
+            assert [waited(read) for _ in range(2)] == [1, 0], "another lock"
+            put_file(path, whole[:-10])
+            assert [waited(read) for _ in range(2)] == [1, 0], "git wrote more"
+        finally:
+            time.sleep, time.monotonic = sleep, now
+        put_file(path, whole)
+        assert STORE.load(repo)["T-1"].title == "one"
+
+
 def test_add_done_takes_checked() -> None:
     """Work that is logged as done when it is added says how it was checked, stored
     and shown as close does it (DB-303)."""

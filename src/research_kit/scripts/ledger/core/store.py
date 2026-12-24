@@ -9,6 +9,7 @@ and looks whether git or a sync service has put another file in the ledger's pla
 from __future__ import annotations
 
 import errno
+import functools
 import hashlib
 import importlib
 import json
@@ -71,7 +72,7 @@ def read_events(repo: Path) -> list[core.model.Line]:
     except core.model.LedgerError:
         if not _git_at_work(repo):  # a line broken by hand: said at once
             raise
-        _let_git_finish(repo, time.monotonic() + GIT_MAX_S)  # git wrote half a file
+        _wait_once(repo, _git_traces(repo))  # git wrote half a file
         events = _read(repo)
     return _read(repo) if mended(repo, events) else events
 
@@ -390,6 +391,28 @@ def _let_git_finish(repo: Path, until: float) -> bool:
             return False
         time.sleep(ledger.constants.WIN_POLL_S)
     return True
+
+
+def _git_traces(repo: Path) -> tuple[int, ...]:
+    """What a git at work changes: file number, size and time of the last change of its
+    folder, of index.lock and of the ledger; zeros for one that is not there."""
+    folder: Path = core.model._git_folder(repo) or repo
+    out: list[int] = []
+    for path in (folder, folder / "index.lock", repo / ledger.constants.LEDGER_REL):
+        try:
+            st: os.stat_result = path.lstat()
+            out += [st.st_ino, st.st_size, st.st_mtime_ns]
+        except OSError:
+            out += [0, 0, 0]
+    return tuple(out)
+
+
+@functools.lru_cache
+def _wait_once(repo: Path, traces: tuple[int, ...]) -> None:
+    """Waits for git before a second read, GIT_MAX_S at most. The cache is the point:
+    a killed git leaves its lock for ever, so a process waits once for the same
+    `traces`, and again only when git has changed something since (T-715)."""
+    _let_git_finish(repo, time.monotonic() + GIT_MAX_S)
 
 
 def _both(raw: bytes, own: list[bytes]) -> bytes:
