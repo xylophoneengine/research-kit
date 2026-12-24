@@ -302,19 +302,21 @@ test("notes left by an earlier load are gone at the first prompt", async () => {
 test("two calls at once: the slower write does not win over the newer text", async () => {
   const f = await start();
   const put = f.entry.put;
-  let slow = 60;
+  let begun;
+  const writing = new Promise((r) => { begun = r; });
+  let slow = true;
   f.entry.put = async (a) => {
-    const wait = slow;
-    slow = 0;
-    await new Promise((r) => setTimeout(r, wait));
+    if (slow) { // the first write lands after the next call's rk has answered
+      slow = false;
+      begun();
+      await f.called("pre-tool", 1);
+      await pause(200);
+    }
     await put(a);
   };
   f.answer("prompt", "RECALL one");
   const first = f.prompt();
-  while (!f.calls().some((c) => c.event === "prompt")) {
-    await new Promise((r) => setTimeout(r, 5));
-  }
-  await new Promise((r) => setTimeout(r, 20));
+  await writing;
   f.answer("pre-tool", json({ systemMessage: "rk failed." }));
   await Promise.all([first, f.before()]);
   assert.equal(f.notes(), "RECALL one\n\nTell the user: rk failed.");

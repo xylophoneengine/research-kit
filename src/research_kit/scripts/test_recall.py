@@ -1692,32 +1692,41 @@ def _shown_rows(repo: Path) -> int:
 
 
 def test_a_late_recall_marks_nothing_as_shown() -> None:  # DB-131
-    import time
+    import threading
 
     hook: ModuleType = _session()
     wait: float = hook.RECALL_WAIT
     hook.RECALL_WAIT = 0.3
     ix: ModuleType = recall._index()
     real: Callable[..., object] = ix.search
+    given_up: threading.Event = threading.Event()
 
     def slow(*a: object, **k: object) -> object:
-        time.sleep(0.6)  # past rk's wait
+        given_up.wait(60)  # past rk's wait, however long that takes
         return real(*a, **k)
 
     try:
         with repo_dir() as repo:
             seeded(repo)
             ix.search = slow
+            before: list[threading.Thread] = threading.enumerate()
             try:
                 got: tuple[str, object] = hook._recall(
                     "pointers", 600, repo, S1, PROMPT, "prompt"
                 )
                 assert got == ("", None) and hook._LATE[0], got
-                time.sleep(0.8)  # the abandoned call has finished by now
+                given_up.set()
+                for t in threading.enumerate():
+                    if t not in before:
+                        t.join(60)  # the abandoned call goes on to its end
+                        assert not t.is_alive()
             finally:
+                given_up.set()
                 ix.search = real
                 hook._LATE[0] = False
             assert _shown_rows(repo) == 0  # nothing was printed: nothing is shown
+            assert recall.PENDING, "the abandoned call found nothing to mark"
+            hook.RECALL_WAIT = 60  # from here on recall is in time on any machine
             # in time: rk has the text; the entries count as shown once rk confirms
             # (after writing it out, R9)
             text, confirm = hook._recall("pointers", 600, repo, S1, PROMPT, "prompt")
