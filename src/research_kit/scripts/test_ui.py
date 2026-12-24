@@ -4049,11 +4049,11 @@ def test_two_requests_at_once_get_a_whole_module() -> None:
 
 
 def test_a_failed_load_is_not_kept() -> None:
-    """The next request loads the module again."""
+    """The viewer's next request loads the module again."""
     with story_loads_anew(lambda: 1 / 0):
         for _ in range(2):
             try:
-                importlib.import_module("research_kit.scripts.story")
+                ui._story_data(Path("nowhere"), "")
             except ZeroDivisionError:
                 continue
             raise AssertionError("a half module was handed out")

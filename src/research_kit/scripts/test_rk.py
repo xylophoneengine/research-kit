@@ -2916,9 +2916,9 @@ def test_modules_load_siblings_through_rk() -> None:  # DB-199
     for file in (p.name for p in RK_PY.parent.glob("*.py") if p.name[:5] != "test_"):
         src: str = RK_PY.with_name(file).read_text(encoding="utf-8")
         assert "spec_from_file_location" not in src, file
-    for file in ("recall.py", "story.py", "semantic.py", "session.py"):
-        mod: ModuleType = importlib.import_module(f"research_kit.scripts.{file[:-3]}")
-        assert (mod.led if file == "recall.py" else mod.ledger) is rk.ledger, file
+    for name in ("guide", "recall", "semantic", "session", "story", "taskbrief"):
+        mod: ModuleType = importlib.import_module(f"research_kit.scripts.{name}")
+        assert (mod.led if name == "recall" else mod.ledger) is rk.ledger, name
 
 
 def test_ledger_and_rkindex_load_through_rk() -> None:  # DB-213
