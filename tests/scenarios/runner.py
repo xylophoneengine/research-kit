@@ -85,6 +85,8 @@ class ScenarioError(Exception):
 
 @dataclass
 class Result:
+    """How one scenario ended."""
+
     id: str
     title: str
     status: str  # pass | fail | xfail | xpass | skip
@@ -99,6 +101,8 @@ class Result:
 
 @dataclass
 class Out:
+    """What one process gave back, with the command and env to print on a failure."""
+
     rc: int
     out: str
     err: str
@@ -142,7 +146,10 @@ def resolve_plugin_root(arg: str | None, env: Mapping[str, str]) -> Path:
 
 
 def remove_tree(path: Path) -> None:
+    """Deletes a temp dir, read-only files included; what still fails stays."""
+
     def onerr(func: Callable[..., object], p: str, _exc: object) -> None:
+        """Makes the path writable and tries the failed call once more."""
         # read-only files (git objects)
         try:
             os.chmod(p, stat.S_IWRITE)
@@ -263,6 +270,7 @@ def load_scenarios_dir(folder: Path) -> list[tuple[dict[str, Any], Path]]:
 
 
 def _load_files(files: list[str]) -> list[tuple[dict[str, Any], Path]]:
+    """(scenario, file) of each file, variants expanded."""
     found: list[tuple[dict[str, Any], Path]] = []
     for name in files:
         path: Path = Path(name)
@@ -289,12 +297,14 @@ def _load_files(files: list[str]) -> list[tuple[dict[str, Any], Path]]:
 
 
 def _check_keys(what: str, got: object, allowed: frozenset[str]) -> list[str]:
+    """A complaint per key that is not allowed, or one that `got` is no dict."""
     if not isinstance(got, dict):
         return [f"{what} must be a dict"]
     return [f"{what}: unknown key '{k}'" for k in got if k not in allowed]
 
 
 def _validate_step(step: dict[str, Any], where: str) -> list[str]:
+    """What is wrong with one step, the inner steps of `par` included."""
     errs: list[str] = _check_keys(where, step, STEP_KEYS)
     if errs and not isinstance(step, dict):
         return errs
@@ -343,6 +353,8 @@ class Play:
 
     def __init__(self, scn: dict[str, Any], root: Path, via: str,
                  source: Path | None) -> None:
+        """Makes the temp dir and the rk stand-in the hooks call; `source`: the
+        scenario's file."""
         self.scn: dict[str, Any] = scn
         self.root: Path = root
         self.via: str = scn.get("via") or via
@@ -376,6 +388,7 @@ class Play:
         self.trace: list[str] = []
 
     def _session_names(self) -> set[str]:
+        """The session names a scenario mentions, as actor or in {sid_X}."""
         text: str = json.dumps(self.scn)
         names: set[str] = set(re.findall(r'"as": "(\w+)"', text))
         names |= set(re.findall(r"\{sid8?_(\w+)\}", text))
@@ -384,6 +397,7 @@ class Play:
     # -- environment and processes
 
     def env(self, extra: dict[str, str] | None = None, sid: str = "") -> dict[str, str]:
+        """A clean environment whose state folders all lie in the temp dir."""
         e: dict[str, str] = {k: os.environ[k] for k in BASE_ENV if k in os.environ}
         e["RK_INDEX_DIR"] = str(self.tmp / "index")  # design: never the home cache
         e["XDG_CACHE_HOME"] = str(self.tmp / "cache")  # R18 session state, same
@@ -396,6 +410,7 @@ class Play:
         return e
 
     def git_env(self) -> dict[str, str]:
+        """`env` with git's config off and a fixed identity."""
         e: dict[str, str] = self.env()
         e.update({
             "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
@@ -406,6 +421,7 @@ class Play:
         return e
 
     def inside(self, path: Path) -> bool:
+        """Whether `path`, links followed, lies in the temp dir."""
         try:
             path.resolve().relative_to(self.tmp)
             return True
@@ -413,6 +429,8 @@ class Play:
             return False
 
     def cwd_of(self, step: dict[str, Any]) -> Path:
+        """The folder a step runs in: repo, the worktree, or a path below the temp
+        dir."""
         c: str = step.get("cwd") or "repo"
         if c == "repo":
             return self.repo
@@ -423,6 +441,8 @@ class Play:
 
     def run(self, cmd: list[str], cwd: Path, env: dict[str, str], stdin: str,
             timeout: float) -> tuple[int, str, str, float]:
+        """(exit, stdout, stderr, seconds); refuses a cwd outside the temp dir. A
+        process that hangs ends as HUNG."""
         if not self.inside(cwd):
             raise ScenarioError(f"cwd {cwd} is outside the temp dir {self.tmp}")
         t0: float = time.monotonic()
@@ -440,6 +460,7 @@ class Play:
         secs: float = time.monotonic() - t0
 
         def fix(b: bytes) -> str:
+            """Text with Unix line ends."""
             return b.decode("utf-8", "replace").replace("\r\n", "\n")
 
         return r.returncode, fix(r.stdout), fix(r.stderr), secs
@@ -447,6 +468,7 @@ class Play:
     # -- setup
 
     def fixture(self, name: str) -> Path:
+        """A fixture beside the scenario file first, else of the built-in ones."""
         cands: list[Path] = [HERE / "fixtures" / name]
         if self.source is not None:
             cands[:0] = [
@@ -458,6 +480,7 @@ class Play:
         raise ScenarioError(f"fixture {name} not found in {[str(c) for c in cands]}")
 
     def git(self, *args: str) -> None:
+        """git in the repo; a failure is a scenario error."""
         r: subprocess.CompletedProcess[bytes] = subprocess.run(
             ["git", *args], cwd=str(self.repo), env=self.git_env(),
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -467,29 +490,38 @@ class Play:
                 f"git {' '.join(args)}: {r.stdout.decode('utf-8', 'replace')}"
             )
 
-    def setup(self) -> None:
-        cfg: dict[str, Any] = self.scn.get("setup") or {}
-        (self.repo / "pm" / "kinds").mkdir(parents=True)
-        ledger: Path = self.repo / "pm" / "ledger.jsonl"
-        preset: Any = cfg.get("preset", "empty")
+    def _write_ledger(self, preset: object, ledger: Path) -> None:
+        """The ledger a preset asks for; an unknown preset is a scenario error."""
         if isinstance(preset, dict) and "fixture" in preset:
             shutil.copyfile(self.fixture(preset["fixture"]), ledger)
         elif isinstance(preset, dict) and "big" in preset:
             write_big_ledger(ledger, int(preset["big"]))
         elif isinstance(preset, dict) and "ledger_file" in preset:
-            src: Path = Path(preset["ledger_file"])
-            if not src.is_absolute() and self.source is not None:
-                src = self.source.parent / src
-            if not src.is_file():
-                raise ScenarioError(f"ledger_file {src} is not a file")
-            try:
-                cut_ledger(src, ledger, preset.get("cut_at"))
-            except ValueError as e:
-                raise ScenarioError(f"cut_at {preset.get('cut_at')!r}: {e}") from e
+            self._cut_from_file(preset, ledger)
         elif preset in ("empty", "stage-open"):
             ledger.write_text("", encoding="utf-8")
         else:
             raise ScenarioError(f"unknown preset {preset!r}")
+
+    def _cut_from_file(self, preset: dict[str, str], ledger: Path) -> None:
+        """A copy of `ledger_file`, cut at `cut_at`."""
+        src: Path = Path(preset["ledger_file"])
+        if not src.is_absolute() and self.source is not None:
+            src = self.source.parent / src
+        if not src.is_file():
+            raise ScenarioError(f"ledger_file {src} is not a file")
+        try:
+            cut_ledger(src, ledger, preset.get("cut_at"))
+        except ValueError as e:
+            raise ScenarioError(f"cut_at {preset.get('cut_at')!r}: {e}") from e
+
+    def setup(self) -> None:
+        """Makes the repo as the scenario's `setup` says."""
+        cfg: dict[str, Any] = self.scn.get("setup") or {}
+        (self.repo / "pm" / "kinds").mkdir(parents=True)
+        ledger: Path = self.repo / "pm" / "ledger.jsonl"
+        preset: Any = cfg.get("preset", "empty")
+        self._write_ledger(preset, ledger)
         if cfg.get("git") or cfg.get("worktree"):
             self.git("init", "-q")
             self.git("commit", "-q", "--allow-empty", "-m", "scenario base")
@@ -504,6 +536,8 @@ class Play:
     def rk_call(self, argv: list[str], who: str = "", sid: str = "",
                 cwd: Path | None = None, repo_flag: bool = True,
                 timeout: float = DEFAULT_TIMEOUT_S) -> Out:
+        """One rk call of this checkout; adds --repo, --who and a stage's origin
+        where they are missing."""
         if argv[:2] == ["add", "stage"] and "--open" in argv and "--why" not in argv:
             argv = [*argv, *self.stage_origin()]
         cmd: list[str] = [sys.executable, "-I", str(self.rk_py), *argv]
@@ -532,6 +566,7 @@ class Play:
         return ["--why", "The scenario needs it.", "--why-by", "agent", "--from", "E-1"]
 
     def show(self, cmd: list[str]) -> str:
+        """`cmd` for a report, without this machine's paths."""
         text: str = shlex.join(cmd[2:] if cmd[:1] == [sys.executable] else cmd)
         for real, name in ((str(self.root), "<plugin>"),
                            (str(self.rk_py.parent), "<core>"),
@@ -542,6 +577,7 @@ class Play:
     # -- steps
 
     def invoke(self, step: dict[str, Any], run_no: int | None) -> Out:
+        """Runs an rk or hook step, without judging it."""
         do: str = step["do"]
         who: str = step.get("as", "")
         sid: str = session_id(who) if who else ""
@@ -580,6 +616,7 @@ class Play:
         return Out(rc, out, err, secs, self.show(cmd), self.env_note(step, sid))
 
     def env_note(self, step: dict[str, Any], sid: str) -> str:
+        """The part of the environment a report shows."""
         bits: list[str] = ["RK_INDEX_DIR=<T>/index"]
         if sid:
             bits.append(f"{SESSION_ENV}={sid[:8]}...")
@@ -587,12 +624,15 @@ class Play:
         return " ".join(bits)
 
     def ledger_bytes(self) -> bytes:
+        """The ledger as it is, empty when it cannot be read."""
         try:
             return (self.repo / "pm" / "ledger.jsonl").read_bytes()
         except OSError:
             return b""
 
     def check(self, step: dict[str, Any], o: Out, before: bytes) -> list[str]:
+        """What a step's result misses of its `expect`, and of the rules every hook
+        keeps unless `global` is false."""
         exp: dict[str, Any] = step.get("expect") or {}
         bad: list[str] = []
         hook: bool = step.get("do") == "hook"
@@ -618,8 +658,25 @@ class Play:
         return bad
 
     def check_text(self, exp: dict[str, Any], o: Out) -> list[str]:
-        bad: list[str] = []
+        """What stdout, stderr and the time miss of `exp`."""
         out: str = o.out
+        bad: list[str] = self.check_content(exp, out)
+        bad += self.check_size(exp, o)
+        bad += self.check_errors(exp, o)
+        if any(k in exp for k in ("decision", "reason_has", "context_has")):
+            bad += self.check_decision(exp, out)
+        if "same_as" in exp:
+            ref: str | None = self.outs.get(str(exp["same_as"]))
+            if ref is None:
+                bad.append(f"same_as: step {exp['same_as']} has no output (yet)")
+            elif ref != out:
+                bad.append(f"same_as: output differs from step {exp['same_as']}")
+        return bad
+
+    @staticmethod
+    def check_content(exp: dict[str, Any], out: str) -> list[str]:
+        """The texts and patterns stdout must or must not have."""
+        bad: list[str] = []
         for s in exp.get("out_has", []):
             if s not in out:
                 bad.append(f"out_has {s!r} not found")
@@ -629,6 +686,13 @@ class Play:
         for p in exp.get("out_re", []):
             if not re.search(p, out, re.M):
                 bad.append(f"out_re {p!r} does not match")
+        return bad
+
+    @staticmethod
+    def check_size(exp: dict[str, Any], o: Out) -> list[str]:
+        """The limits on how much stdout has and how fast it came."""
+        bad: list[str] = []
+        out: str = o.out
         nbytes: int = len(out.encode("utf-8"))
         if "out_bytes_max" in exp and nbytes > exp["out_bytes_max"]:
             bad.append(f"out_bytes_max: {nbytes} > {exp['out_bytes_max']}")
@@ -646,6 +710,12 @@ class Play:
             bad.append(
                 f"out_max_lines: {len(out.splitlines())} > {exp['out_max_lines']}"
             )
+        return bad
+
+    @staticmethod
+    def check_errors(exp: dict[str, Any], o: Out) -> list[str]:
+        """What stderr must say and the run time limit in seconds."""
+        bad: list[str] = []
         if exp.get("err_empty") and o.err.strip():
             bad.append(f"err_empty: stderr has {o.err.strip()[:80]!r}")
         for s in exp.get("err_has", []):
@@ -653,18 +723,11 @@ class Play:
                 bad.append(f"err_has {s!r} not found")
         if _timed() and "max_s" in exp and o.secs > exp["max_s"]:
             bad.append(f"max_s: {o.secs:.2f} s > {exp['max_s']} s")
-        if any(k in exp for k in ("decision", "reason_has", "context_has")):
-            bad += self.check_decision(exp, out)
-        if "same_as" in exp:
-            ref: str | None = self.outs.get(str(exp["same_as"]))
-            if ref is None:
-                bad.append(f"same_as: step {exp['same_as']} has no output (yet)")
-            elif ref != out:
-                bad.append(f"same_as: output differs from step {exp['same_as']}")
         return bad
 
     @staticmethod
     def check_decision(exp: dict[str, Any], out: str) -> list[str]:
+        """The permission decision, reason and context of the hook's JSON answer."""
         bad: list[str] = []
         spec: dict[str, Any] = {}
         for line in out.splitlines():
@@ -690,6 +753,7 @@ class Play:
         return bad
 
     def check_files(self, spec: dict[str, str]) -> list[str]:
+        """Per glob in the repo: exists, absent, has:TEXT or lacks:TEXT."""
         bad: list[str] = []
         for pat, want in spec.items():
             hits: list[str] = glob.glob(os.path.join(str(self.repo), pat))
@@ -712,7 +776,8 @@ class Play:
         return bad
 
     def check_ledger(self, spec: dict[str, Any], before: bytes) -> list[str]:
-        bad: list[str] = []
+        """What the ledger file misses of `spec`; `before`: its bytes before the
+        step."""
         data: bytes = self.ledger_bytes()
         lines: list[str] = [x for x in data.decode("utf-8", "replace").splitlines()
                             if x.strip()]
@@ -726,6 +791,24 @@ class Play:
                 events.append(ev)
             except ValueError:
                 broken.append(i)
+        bad: list[str] = self.check_ids(spec, lines, broken, events)
+        bad += self.check_events(spec, events)
+        if "status" in spec:
+            rows: dict[str, str] = self.status_rows()
+            for i, st in spec["status"].items():
+                if rows.get(i) != st:
+                    bad.append(f"ledger.status[{i}]: {rows.get(i)!r}, want {st!r}")
+        if spec.get("unchanged") and data != before:
+            bad.append("ledger.unchanged: the ledger bytes changed")
+        return bad
+
+    @staticmethod
+    def check_ids(
+        spec: dict[str, Any], lines: list[str], broken: list[int],
+        events: list[dict[str, Any]],
+    ) -> list[str]:
+        """Line count, whether every line parses, and the ids that were added."""
+        bad: list[str] = []
         adds: list[str] = [str(e.get("id")) for e in events if e.get("ev") == "add"]
         if "lines" in spec and len(lines) != spec["lines"]:
             bad.append(f"ledger.lines: {len(lines)}, want {spec['lines']}")
@@ -738,6 +821,15 @@ class Play:
             dup: list[str] = sorted({i for i in adds if adds.count(i) > 1})
             if dup:
                 bad.append(f"ledger.unique_ids: duplicate ids {dup}")
+        return bad
+
+    @staticmethod
+    def check_events(
+        spec: dict[str, Any], events: list[dict[str, Any]]
+    ) -> list[str]:
+        """Events counted by kind, the session on an add, and one that must not be
+        there."""
+        bad: list[str] = []
         for ev_name, n in (spec.get("events") or {}).items():
             got: int = sum(1 for e in events if e.get("ev") == ev_name)
             if got != n:
@@ -760,16 +852,10 @@ class Play:
                 if ok:
                     bad.append(f"ledger.no_event: found {json.dumps(e)[:160]}")
                     break
-        if "status" in spec:
-            rows: dict[str, str] = self.status_rows()
-            for i, st in spec["status"].items():
-                if rows.get(i) != st:
-                    bad.append(f"ledger.status[{i}]: {rows.get(i)!r}, want {st!r}")
-        if spec.get("unchanged") and data != before:
-            bad.append("ledger.unchanged: the ledger bytes changed")
         return bad
 
     def status_rows(self) -> dict[str, str]:
+        """id -> status, as `rk list --all` shows them."""
         o: Out = self.rk_call(["list", "--all"])
         rows: dict[str, str] = {}
         for line in o.out.splitlines():
@@ -779,6 +865,7 @@ class Play:
         return rows
 
     def do_edit(self, step: dict[str, Any]) -> None:
+        """A hand edit of a repo file: append, write or replace once."""
         p: Path = self.repo / step["path"]
         if not self.inside(p):
             raise ScenarioError(f"edit path {p} is outside the temp dir")
@@ -862,6 +949,7 @@ class Play:
         return label, []
 
     def check_state(self, exp: dict[str, Any], before: bytes) -> list[str]:
+        """What of `exp` needs no process output: ledger and files."""
         bad: list[str] = []
         if "ledger" in exp:
             bad += self.check_ledger(exp["ledger"], before)
@@ -870,12 +958,15 @@ class Play:
         return bad
 
     def par(self, step: dict[str, Any], label: str) -> tuple[str, list[str]]:
+        """Runs the inner steps at the same time; reports the first that fails, else
+        what the step expects of them all."""
         inner: list[dict[str, Any]] = step["steps"]
         done: dict[int, tuple[Out, list[str]]] = {}
         errors: dict[int, str] = {}
         before: bytes = self.ledger_bytes()
 
         def work(k: int, s: dict[str, Any]) -> None:
+            """One inner step, its result kept by number."""
             try:
                 s = subst(s, self.vals)
                 o: Out = self.invoke(s, None)
@@ -908,6 +999,7 @@ class Play:
     # -- report
 
     def report(self, where: str, bad: list[str]) -> str:
+        """The failure text: step, command, output and ledger size."""
         head: str = (f"FAIL {self.scn['id']} {self.scn['title']}\n  step {where} of "
                      f"{self.total}: " + bad[0])
         lines: list[str] = [head] + [f"    also: {b}" for b in bad[1:]]
@@ -928,9 +1020,33 @@ class Play:
         return "\n".join(lines)
 
 
+def missing_tool(scn: dict[str, Any], via: str) -> str | None:
+    """The first program the scenario needs that is not installed."""
+    needs: list[str] = list(scn.get("needs") or [])
+    setup: dict[str, Any] = scn.get("setup") or {}
+    if setup.get("git") or setup.get("worktree"):
+        needs.append("git")
+    if (scn.get("via") or via) == "sh":
+        needs.append("bash")
+    return next((t for t in needs if shutil.which(t) is None), None)
+
+
+def play_out(p: Play) -> tuple[str, list[str]]:
+    """Sets the scenario up and plays it; a crash counts as a failure, too."""
+    try:
+        p.setup()
+        return p.play()
+    except ScenarioError as e:
+        return "setup", [str(e)]
+    except Exception:
+        return "runner", ["runner crashed: " + traceback.format_exc(limit=4)]
+
+
 def run_scenario(scn: dict[str, Any], plugin_root: Path, via: str = "py",
                  keep: bool = False, source: Path | None = None,
                  discard: bool = False) -> Result:
+    """One scenario from its check to its status; the temp dir stays when it failed
+    (unless `discard`) or `keep` is set."""
     sid: str = str(scn.get("id", "?"))
     title: str = str(scn.get("title", ""))
     tags: list[str] = list(scn.get("tags") or [])
@@ -940,26 +1056,13 @@ def run_scenario(scn: dict[str, Any], plugin_root: Path, via: str = "py",
         res.report = f"FAIL {sid} {title}\n  scenario is wrong: " + "\n  ".join(errs)
         res.reason = errs[0]
         return res
-    needs: list[str] = list(scn.get("needs") or [])
-    setup: dict[str, Any] = scn.get("setup") or {}
-    if setup.get("git") or setup.get("worktree"):
-        needs.append("git")
-    if (scn.get("via") or via) == "sh":
-        needs.append("bash")
-    for tool in needs:
-        if shutil.which(tool) is None:
-            res.status, res.reason = "skip", f"needs {tool}"
-            return res
+    tool: str | None = missing_tool(scn, via)
+    if tool is not None:
+        res.status, res.reason = "skip", f"needs {tool}"
+        return res
     t0: float = time.monotonic()
     p: Play = Play(scn, plugin_root, via, source)
-    where, bad = "", []
-    try:
-        p.setup()
-        where, bad = p.play()
-    except ScenarioError as e:
-        where, bad = "setup", [str(e)]
-    except Exception:
-        where, bad = "runner", ["runner crashed: " + traceback.format_exc(limit=4)]
+    where, bad = play_out(p)
     res.elapsed = time.monotonic() - t0
     res.prompt_times = p.prompt_times
     res.trace = p.trace
@@ -988,6 +1091,7 @@ def run_scenario(scn: dict[str, Any], plugin_root: Path, via: str = "py",
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
+    """The options of test_scenarios.py; --only takes comma lists."""
     ap: argparse.ArgumentParser = argparse.ArgumentParser(
         prog="test_scenarios.py", description="Scenario suite (see README.md)."
     )
@@ -1046,26 +1150,9 @@ def run_all(root: Path, opts: argparse.Namespace) -> int:
     for scn, path in found:
         r: Result = run_scenario(scn, plugin, opts.via, opts.keep, path, opts.discard)
         results.append(r)
-        tail: str = f" ({r.elapsed:.1f} s)"
         if opts.trace is not None:
-            print(f"--- {r.id} {r.title}")
-            for block in r.trace:
-                rows: list[str] = block.split("\n")
-                print("\n".join(
-                    [rows[0]] + [x[:400] for x in rows[1:1 + opts.trace]]
-                    + (["      ..."] if len(rows) - 1 > opts.trace else [])
-                ))
-        if r.status == "pass":
-            print(f"PASS scenario {r.id} {r.title}{tail}")
-        elif r.status == "fail":
-            print(r.report)
-        elif r.status == "xfail":
-            print(f"XFAIL scenario {r.id} {r.title}: {r.reason[:200]}")
-        elif r.status == "xpass":
-            print(f"XPASS scenario {r.id} {r.title}: target behaviour is present; "
-                  f"change the tag to current{tail}")
-        else:
-            print(f"SKIP scenario {r.id} {r.title}: {r.reason}")
+            print_trace(r, opts.trace)
+        print_result(r)
     count: dict[str, int] = {}
     for r in results:
         count[r.status] = count.get(r.status, 0) + 1
@@ -1073,16 +1160,48 @@ def run_all(root: Path, opts: argparse.Namespace) -> int:
                                     ("pass", "fail", "xfail", "xpass", "skip"))
           + f" ({time.monotonic() - t0:.1f} s, plugin {plugin.name})")
     if opts.timing:
-        times: list[float] = [t for r in results for t in r.prompt_times]
-        if times:
-            print(f"timing: {len(times)} prompt-hook runs, median "
-                  f"{statistics.median(times) * 1000:.0f} ms (design R13 target 150 ms "
-                  f"on a 1,500-event ledger)")
-        else:
-            print("timing: no prompt-hook step ran")
-        for r in results:
-            if "target" in r.tags and "current" not in r.tags:
-                now: str = "WOULD PASS NOW" if r.status == "xpass" else "still fails"
-                print(f"target {r.id}: {now}" + (f" ({r.reason[:120]})"
-                                                 if r.status == "xfail" else ""))
+        print_timing(results)
     return count.get("fail", 0) + (count.get("xpass", 0) if opts.strict_xpass else 0)
+
+
+def print_trace(r: Result, lines: int) -> None:
+    """Each step's head and the first `lines` lines of its output."""
+    print(f"--- {r.id} {r.title}")
+    for block in r.trace:
+        rows: list[str] = block.split("\n")
+        print("\n".join(
+            [rows[0]] + [x[:400] for x in rows[1:1 + lines]]
+            + (["      ..."] if len(rows) - 1 > lines else [])
+        ))
+
+
+def print_result(r: Result) -> None:
+    """The one line of a scenario, or its whole failure report."""
+    tail: str = f" ({r.elapsed:.1f} s)"
+    if r.status == "pass":
+        print(f"PASS scenario {r.id} {r.title}{tail}")
+    elif r.status == "fail":
+        print(r.report)
+    elif r.status == "xfail":
+        print(f"XFAIL scenario {r.id} {r.title}: {r.reason[:200]}")
+    elif r.status == "xpass":
+        print(f"XPASS scenario {r.id} {r.title}: target behaviour is present; "
+              f"change the tag to current{tail}")
+    else:
+        print(f"SKIP scenario {r.id} {r.title}: {r.reason}")
+
+
+def print_timing(results: list[Result]) -> None:
+    """The median prompt-hook time and whether each target scenario would pass."""
+    times: list[float] = [t for r in results for t in r.prompt_times]
+    if times:
+        print(f"timing: {len(times)} prompt-hook runs, median "
+              f"{statistics.median(times) * 1000:.0f} ms (design R13 target 150 ms "
+              f"on a 1,500-event ledger)")
+    else:
+        print("timing: no prompt-hook step ran")
+    for r in results:
+        if "target" in r.tags and "current" not in r.tags:
+            now: str = "WOULD PASS NOW" if r.status == "xpass" else "still fails"
+            print(f"target {r.id}: {now}" + (f" ({r.reason[:120]})"
+                                             if r.status == "xfail" else ""))

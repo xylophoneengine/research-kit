@@ -176,6 +176,7 @@ SKIP: Callable[[str, list[str]], set[str]] = shutil.ignore_patterns(
 
 
 def copy_tree(dest: Path) -> None:
+    """The new side's src/ and adapters/ as they stand, uncommitted changes in."""
     for name in ("src", "adapters"):
         shutil.copytree(ROOT / name, dest / name, ignore=SKIP)
 
@@ -250,13 +251,16 @@ def flat_text(text: str, modules: set[str]) -> str:
     )
 
     def any_of(sep: str) -> str:
+        """A group that matches one of the folders, written with `sep`."""
         return "(" + "|".join(re.escape(f.replace("/", sep)) for f in folders) + ")"
 
     def flat(folder: str, stem: str) -> str:
+        """The flat name of folder/stem, "" when it is none of `modules`."""
         path: str = re.sub(r'\.|" / "', "/", folder) + f"/{stem}"
         return flat_stem(path) if path in modules else ""
 
     def imported(m: re.Match[str]) -> str:
+        """An import of flat modules, each still bound to its old name."""
         return "from research_kit.scripts import " + re.sub(
             r"(\w+)( as \w+)?",
             lambda n: (flat(m[1], n[1]) + (n[2] or f" as {n[1]}"))
@@ -265,6 +269,7 @@ def flat_text(text: str, modules: set[str]) -> str:
         )
 
     def named(m: re.Match[str]) -> str:
+        """The match with its folder and stem as one flat name, or unchanged."""
         new: str = flat(m[2], m[3])
         return f"{m[1]}{new}{m[4]}" if new else m[0]
 
@@ -337,6 +342,7 @@ def first_diff(old: str, new: str) -> str:
     )
 
     def at(lines: list[str]) -> str:
+        """The differing line around the first differing column."""
         line: str = lines[n] if n < len(lines) else "<no line>"
         return repr(line[max(0, col - 60):col + 100])
 
@@ -347,6 +353,7 @@ class Side:
     """One rk, installed in `base`/side with a HOME, caches and a project of its own."""
 
     def __init__(self, base: Path, code: Path, way: str) -> None:
+        """Copies `code` under `base`/side; `way` is one of WAYS."""
         self.dir: Path = base / "side"
         self.code: Path = self.dir / "code"
         shutil.copytree(code, self.code)
@@ -388,6 +395,8 @@ class Side:
     def run(
         self, argv: list[str], extra: dict[str, str], stdin: str = "",
     ) -> subprocess.CompletedProcess[str]:
+        """Runs `argv` in the side's project with its environment; a failure is the
+        caller's to judge."""
         return subprocess.run(
             argv, cwd=self.repo, env=self.env(extra), input=stdin,
             capture_output=True, encoding="utf-8", errors="replace", timeout=120,
@@ -455,6 +464,7 @@ def compare(tag: str, old: Results, new: Results) -> list[str]:
     rules: list[tuple[re.Pattern[str], str]] = varies()
 
     def fixed(text: str) -> str:
+        """`text` with what differs between two runs replaced."""
         for pat, word in rules:
             text = pat.sub(word, text)
         return text
@@ -508,6 +518,7 @@ def choices(text: str) -> list[str]:
 
 
 def help_texts(side: Side) -> Results:
+    """--help of rk, of each command and of each of their subcommands."""
     top: str = side.rk(["--help"], {})
     out: Results = [("rk --help", top)]
     for name in choices(top):
@@ -524,6 +535,8 @@ def help_texts(side: Side) -> Results:
 
 
 class Line(NamedTuple):
+    """One line of the command list: an rk call or a shell line."""
+
     number: int
     env: dict[str, str]
     args: list[str]
@@ -554,7 +567,10 @@ def command_list(text: str) -> list[Line]:
 
 
 def replay_run(lines: list[Line]) -> Callable[[Side], Results]:
+    """A run of `lines` on a side, ending with the files it left."""
+
     def run(side: Side) -> Results:
+        """Output of each line, then each file."""
         out: Results = []
         for ln in lines:
             env: dict[str, str] = {"CLAUDE_CODE_SESSION_ID": SID, **ln.env}
@@ -603,6 +619,8 @@ def missing_commands(
 
 
 class Call(NamedTuple):
+    """One hook call: who hands what to which event."""
+
     label: str
     harness: str
     event: str
@@ -634,6 +652,7 @@ SHELL_TOOL: dict[str, str] = {
 
 
 def rows(path: Path) -> Iterator[dict[str, Any]]:
+    """The objects of a JSON-lines file; blank lines are skipped."""
     for line in path.read_text(encoding="utf-8").split("\n"):
         if line.strip():
             yield json.loads(line)
@@ -650,6 +669,8 @@ def with_ids(text: str, forms: dict[str, str]) -> str:
 def shell_call(
     harness: str, command: str, label: str, child: bool = False, **more: str
 ) -> Call:
+    """The pre-tool call of `harness` for one shell command; `child`: by a
+    teammate."""
     stdin: dict[str, Any] = {
         "session_id": SID, "cwd": "{cwd}", "tool_name": SHELL_TOOL[harness],
         "hook_event_name": "pre_tool" if harness == "vibe" else "PreToolUse",
@@ -661,7 +682,8 @@ def shell_call(
     return Call(label, harness, "pre-tool", json.dumps(stdin))
 
 
-def hook_calls() -> list[Call]:
+def _fixture_calls() -> list[Call]:
+    """The inputs of the fixture files; Codex rows also as Claude Code's."""
     out: list[Call] = []
     for harness, rel in FIXTURE_FILES.items():
         for row in rows(ROOT / rel):
@@ -676,6 +698,12 @@ def hook_calls() -> list[Call]:
                 out.append(
                     Call(f"claude-code {row['name']}", "claude-code", event, text)
                 )
+    return out
+
+
+def _heredoc_calls() -> list[Call]:
+    """Each heredoc line per harness, and once as a teammate's."""
+    out: list[Call] = []
     for row in rows(ROOT / HEREDOC):
         for harness in SHELL_TOOL:
             out.append(
@@ -685,12 +713,24 @@ def hook_calls() -> list[Call]:
             "claude-code", row["cmd"], f"claude-code teammate heredoc {row['name']}",
             child=True,
         ))
+    return out
+
+
+def _delete_calls() -> list[Call]:
+    """A delete, a commit and a push per harness, by the lead and a teammate."""
+    out: list[Call] = []
     for harness in SHELL_TOOL:  # one delete per harness, lead and teammate
         for command in ("rm notes.txt", "git commit -m x", "git push"):
             for child in (False, True):
                 out.append(shell_call(
                     harness, command, f"{harness} child={child} {command}", child
                 ))
+    return out
+
+
+def _made_calls() -> list[Call]:
+    """Events and tools that no fixture file has, then two bad inputs."""
+    out: list[Call] = []
     for harness, sid in (  # events no fixture file has; two ids, two handoff files
         ("claude-code", SID), ("codex", "c0de0000-0000-4000-8000-000000000002"),
     ):
@@ -723,6 +763,11 @@ def hook_calls() -> list[Call]:
     return out
 
 
+def hook_calls() -> list[Call]:
+    """Every hook input of the run, in the order both sides get them."""
+    return [*_fixture_calls(), *_heredoc_calls(), *_delete_calls(), *_made_calls()]
+
+
 def hook_env(side: Side, harness: str) -> dict[str, str]:
     """What the plugin of `harness` hands its hooks."""
     plugin: str = str(side.code / "adapters" / "plugin")
@@ -752,7 +797,10 @@ HOOK_REPO: tuple[list[str], ...] = (
 def hooks_run(
     calls: list[Call], parts: dict[str, str]
 ) -> Callable[[Side], Results]:
+    """A run of `calls` on a side with a ledger repo; `parts`: see `part_of`."""
+
     def run(side: Side) -> Results:
+        """Set-up outputs, the answer of each call, then each file."""
         sid: dict[str, str] = {"CLAUDE_CODE_SESSION_ID": SID}
         side.run(["git", "init", "-q", "-b", "main"], {})
         out: Results = [
@@ -845,6 +893,8 @@ def time_mode(base: Path, codes: dict[str, Path]) -> list[str]:
 
 
 class Item(NamedTuple):
+    """One piece of a program file that `moved` compares."""
+
     kind: str  # function, class, value
     name: str
     file: str
@@ -888,15 +938,18 @@ class Unprefix(ast.NodeTransformer):
     """`module.name` -> `name`; an import of an rk module goes."""
 
     def __init__(self, modules: set[str]) -> None:
+        """`modules`: the names that stand for an rk module."""
         self.modules: set[str] = modules
 
     def visit_Attribute(self, node: ast.Attribute) -> ast.expr:
+        """Drops the module in front of a name."""
         self.generic_visit(node)
         if isinstance(node.value, ast.Name) and node.value.id in self.modules:
             return ast.Name(id=node.attr, ctx=node.ctx)
         return node
 
     def visit_ImportFrom(self, node: ast.ImportFrom) -> ast.stmt:
+        """An import of rk becomes `pass`, which `normal` takes out."""
         if (node.module or "").startswith("research_kit"):
             return ast.Pass()
         return node
@@ -1041,6 +1094,7 @@ class Canon(ast.NodeTransformer):
         self, names: dict[str, str], wrappers: dict[str, str], bound: set[str],
         look: Look, home: str,
     ) -> None:
+        """The names of one scope; `home`: the old module of the file."""
         self.names: dict[str, str] = names  # local name -> module
         self.wrappers: dict[str, str] = wrappers
         self.bound: set[str] = bound  # names that are something else here
@@ -1055,27 +1109,33 @@ class Canon(ast.NodeTransformer):
         return self.generic_visit(node)
 
     def visit_Assign(self, node: ast.Assign) -> ast.AST:
+        """A plain `x = <load x>` goes."""
         if len(node.targets) != 1:
             return self.generic_visit(node)
         return self.taking(node, node.targets[0], node.value)
 
     def visit_AnnAssign(self, node: ast.AnnAssign) -> ast.AST:
+        """A typed `x: T = <load x>` goes."""
         if node.value is None:
             return self.generic_visit(node)
         return self.taking(node, node.target, node.value)
 
     def visit_Call(self, node: ast.Call) -> ast.AST:
+        """A loader call reads as the module's name."""
         name: str = loaded(node, self.wrappers)
         return ast.Name(id=name, ctx=ast.Load()) if name else self.generic_visit(node)
 
     def visit_Subscript(self, node: ast.Subscript) -> ast.AST:
+        """sys.modules["rk_x"] reads as `x`."""
         name: str = loaded(node, self.wrappers)
         return ast.Name(id=name, ctx=node.ctx) if name else self.generic_visit(node)
 
     def visit_Name(self, node: ast.Name) -> ast.Name:
+        """A local name of a module reads as the module."""
         return ast.Name(id=self.names.get(node.id, node.id), ctx=node.ctx)
 
     def visit_Attribute(self, node: ast.Attribute) -> ast.AST:
+        """Drops the module in front of a name it has, or names its old module."""
         value: ast.expr = node.value
         module: str = loaded(value, self.wrappers)
         if isinstance(value, ast.Name):
@@ -1092,6 +1152,7 @@ class Canon(ast.NodeTransformer):
 
 
 def comment_lines(source: str) -> dict[int, str]:
+    """Line number -> the text of the comment on it, without #."""
     return {
         t.start[0]: t.string.lstrip("#")
         for t in tokenize.generate_tokens(io.StringIO(source).readline)
@@ -1120,6 +1181,7 @@ def constants(tree: ast.AST, loaders: set[str]) -> list[str]:
 
 
 def file_items(path: Path, look: Look) -> list[Item]:
+    """The functions, classes, values and statements of one program file."""
     source: str = path.read_text(encoding="utf-8")
     notes: dict[int, str] = comment_lines(source)
     parsed: ast.Module = ast.parse(source)
@@ -1131,6 +1193,7 @@ def file_items(path: Path, look: Look) -> list[Item]:
         kind: str, name: str, node: ast.stmt, shown: ast.AST,
         names: dict[str, str], bound: set[str],
     ) -> None:
+        """Adds one piece: its text in one form, plus the comments inside it."""
         lines: range = range(node.lineno, (node.end_lineno or node.lineno) + 1)
         said: str = "".join(
             f"\n# {' '.join(notes[i].split())}" for i in lines
@@ -1146,6 +1209,7 @@ def file_items(path: Path, look: Look) -> list[Item]:
     def visit(
         node: ast.AST, names: dict[str, str], bound: set[str], within: str
     ) -> None:
+        """Adds the functions and classes below `node`, named with their parents."""
         for child in ast.iter_child_nodes(node):
             if isinstance(child, FUNCTIONS):
                 inside: list[ast.AST] = list(ast.walk(child))
@@ -1196,6 +1260,7 @@ def file_items(path: Path, look: Look) -> list[Item]:
 
 
 def items(tree: Path, look: Look) -> list[Item]:
+    """`file_items` of every program file under `tree`."""
     return [i for p in program_files(tree) for i in file_items(p, look)]
 
 
@@ -1303,20 +1368,13 @@ def changed(old: str, new: str) -> str:
 NEW_PART: str = "moved: new part: "
 
 
-def moved(codes: dict[str, Path]) -> list[str]:
-    defs: dict[str, dict[str, set[str]]] = {
-        w: definitions(tree) for w, tree in codes.items()
-    }
-    parts: dict[str, str] = part_of(defs["old"], defs["new"])
-    twice: set[str] = {  # a name two files define keeps its module in front
-        name for side in defs.values()
-        for name, n in collections.Counter(
-            x for names in side.values() for x in names
-        ).items() if n > 1
-    }
-    old, new = (
-        items(codes[w], Look(exports(codes[w]), twice, parts)) for w in ("old", "new")
-    )
+Key = tuple[str, str, str]  # (kind, name, module or ""), see `_keys`
+
+
+def _keys(
+    old: list[Item], new: list[Item], parts: dict[str, str]
+) -> Callable[[Item], Key]:
+    """What an item of either side is paired by."""
 
     def home(i: Item) -> str:
         """The old module of the file `i` stands in."""
@@ -1329,30 +1387,45 @@ def moved(codes: dict[str, Path]) -> list[str]:
             homes.setdefault((i.kind, i.name), set()).add(home(i))
         spread |= {k for k, v in homes.items() if len(v) > 1}
 
-    def key(i: Item) -> tuple[str, str, str]:
+    def key(i: Item) -> Key:
         """What `i` is paired by: with its module where the name alone does not tell
         (and for a statement, which has none), so that two cannot change places."""
         here: bool = i.kind == "statement" or (i.kind, i.name) in spread
         return i.kind, i.name, home(i) if here else ""
 
-    def rest(mine: list[Item], theirs: list[Item]) -> list[Item]:
-        """`mine` without those `theirs` has with the same key and text."""
-        left: collections.Counter[tuple[tuple[str, str, str], str]] = (
-            collections.Counter((key(i), i.text) for i in theirs)
-        )
-        out: list[Item] = []
-        for i in mine:
-            if left[(key(i), i.text)]:
-                left[(key(i), i.text)] -= 1
-            else:
-                out.append(i)
-        return out
+    return key
 
-    gone: list[Item] = rest(old, new)
-    added: list[Item] = rest(new, old)
-    out: list[str] = [f"{NEW_PART}{n}.py, of {m}.py" for n, m in sorted(parts.items())]
-    lone: dict[tuple[str, str, str], list[str]] = {}
+
+def _rest(
+    mine: list[Item], theirs: list[Item], key: Callable[[Item], Key]
+) -> list[Item]:
+    """`mine` without those `theirs` has with the same key and text."""
+    left: collections.Counter[tuple[Key, str]] = collections.Counter(
+        (key(i), i.text) for i in theirs
+    )
+    out: list[Item] = []
+    for i in mine:
+        if left[(key(i), i.text)]:
+            left[(key(i), i.text)] -= 1
+        else:
+            out.append(i)
+    return out
+
+
+class Pairs(NamedTuple):
+    """What pairing the pieces that differ gave."""
+
+    lines: list[str]
     # strings that the lines of a `differs` entry show already
+    seen_gone: collections.Counter[str]
+    seen_new: collections.Counter[str]
+
+
+def _pair(gone: list[Item], added: list[Item], key: Callable[[Item], Key]) -> Pairs:
+    """A `differs` line for each gone piece that has a new one, else one line per
+    name that is gone or new. Takes the paired ones out of `added`."""
+    out: list[str] = []
+    lone: dict[tuple[str, str, str], list[str]] = {}
     seen_gone: collections.Counter[str] = collections.Counter()
     seen_new: collections.Counter[str] = collections.Counter()
     for a in gone:
@@ -1381,15 +1454,46 @@ def moved(codes: dict[str, Path]) -> list[str]:
         f"moved: {what}: {kind} {name} ({', '.join(files)})"
         for (what, kind, name), files in lone.items()
     ]
+    return Pairs(out, seen_gone, seen_new)
+
+
+def _string_lines(codes: dict[str, Path], pairs: Pairs) -> list[str]:
+    """The string constants gone or new over all files, not shown already."""
     was: collections.Counter[str] = strings(codes["old"])
     now: collections.Counter[str] = strings(codes["new"])
+    out: list[str] = []
     for word, left in (
-        ("gone", was - now - seen_gone), ("new", now - was - seen_new)
+        ("gone", was - now - pairs.seen_gone), ("new", now - was - pairs.seen_new)
     ):
         out += [
             f"moved: string {word} ({n}x): {text[:120]!r}" for text, n in left.items()
         ]
     return out
+
+
+def moved(codes: dict[str, Path]) -> list[str]:
+    """One entry per difference in the program text of `codes` old and new."""
+    defs: dict[str, dict[str, set[str]]] = {
+        w: definitions(tree) for w, tree in codes.items()
+    }
+    parts: dict[str, str] = part_of(defs["old"], defs["new"])
+    twice: set[str] = {  # a name two files define keeps its module in front
+        name for side in defs.values()
+        for name, n in collections.Counter(
+            x for names in side.values() for x in names
+        ).items() if n > 1
+    }
+    old, new = (
+        items(codes[w], Look(exports(codes[w]), twice, parts)) for w in ("old", "new")
+    )
+
+    key: Callable[[Item], Key] = _keys(old, new, parts)
+    pairs: Pairs = _pair(_rest(old, new, key), _rest(new, old, key), key)
+    return [
+        *(f"{NEW_PART}{n}.py, of {m}.py" for n, m in sorted(parts.items())),
+        *pairs.lines,
+        *_string_lines(codes, pairs),
+    ]
 
 
 # ---- main -------------------------------------------------------------------------
@@ -1422,6 +1526,7 @@ def jobs(
 
 
 def main(argv: list[str]) -> int:
+    """Exit 0 without a difference, 1 with some, 2 on a wrong call."""
     if not argv or len(argv) > 2 or argv[0].startswith("-") or (
         argv[1:] and argv[1] not in MODES
     ):

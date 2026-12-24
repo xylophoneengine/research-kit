@@ -80,11 +80,6 @@ mccabe.max-complexity = 10
 
 [tool.ruff.lint.per-file-ignores]
 "__init__.py" = ["F401"]  # the names of the parts, for the type checker
-# written before these rules. A file that is rewritten leaves this list; none is added
-"scripts/anon_check.py" = ["C901", "D", "PLR0915"]
-"scripts/same_rk.py" = ["C901", "D"]
-"scripts/same_tests.py" = ["C901", "D", "PLR0915"]
-"tests/scenarios/runner.py" = ["ANN401", "C901", "D"]
 "tests/scenarios/**/*.py" = ["D100"]  # each says in its first comment what it shows
 
 [tool.pyrefly]
