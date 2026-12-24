@@ -18,6 +18,9 @@ open, in STATE_DIR. Never writes the ledger or STATUS.md, except for the repair 
 a number that two computers used (`core.store.mended`, as every rk command that reads
 the ledger).
 
+GET_ROUTES and POST_ROUTES are the tables of addresses: a new one is a line there and a
+function that gives the data. `Handler` checks each request and sends the answers.
+
 Usage:
   rk ui [--repo DIR] [--port N] [--no-open]
   rk ui --status       list running viewers
@@ -48,6 +51,7 @@ import sys
 import threading
 import time
 import webbrowser
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from email.message import Message
 from http.server import BaseHTTPRequestHandler
@@ -70,86 +74,69 @@ DIST: Path = Path(__file__).resolve().parents[3] / "ui" / "dist"
 # One <port>.json per running viewer, for --status and --statusline.
 STATE_DIR: Path = Path.home() / ".cache" / "research-kit" / "ui"
 RK_PATH_FILE: str = "rk_path"  # in STATE_DIR: absolute path of rk.py, one line
-# Fixed types for what the bundle holds: on Windows mimetypes reads the registry,
-# where .js is often text/plain, and a browser refuses that as a module script.
-BUNDLE_TYPES: dict[str, str] = {
-    ".html": "text/html", ".js": "text/javascript", ".css": "text/css",
-    ".svg": "image/svg+xml", ".woff2": "font/woff2",
-}
-MAX_REPO_CHARS: int = 4096  # longest repo path --status will print
 STATE_BYTES: int = 1 << 16  # a state file is a few hundred bytes; read at most this
+MAX_REPO_CHARS: int = 4096  # longest repo path --status will print
 DEFAULT_PORT: int = 8765  # first port tried when no --port is given
 PORT_TRIES: int = 10  # ports tried from DEFAULT_PORT upward without --port
-DIFF_BLOCK_BYTES: int = 100_000
-# all blocks of one /api/diff answer (DB-108 F5); git's own output is still read
-# whole per commit (git.reading._git captures it)
-DIFF_TOTAL_BYTES: int = 2_000_000
-DIFF_OPTIONS: tuple[str, ...] = (
-    "--no-color", "--no-textconv", "--no-ext-diff", "--relative", "-M",
-    "--src-prefix=a/", "--dst-prefix=b/",
-)
-# lines of a file's diff that a rebase changes though the change is the same: which
-# contents, how alike after a rename, where in the file
-DIFF_PLACE: re.Pattern[bytes] = re.compile(
-    rb"^(?:index |(?:dis)?similarity index |(@@) ).*", re.MULTILINE
-)
-# A write to a socket whose peer is gone. macOS is said to report EPROTOTYPE or
-# EINVAL for it instead of EPIPE / ECONNRESET (not reproduced here; covered by
-# a unit test); ConnectionError covers the usual two.
-HANGUP_ERRNOS: frozenset[int] = frozenset(
-    {errno.EPIPE, errno.ECONNRESET, errno.EPROTOTYPE, errno.EINVAL}
-)
+
+Data = dict[str, Any]  # an answer, or the body of a POST
+Answer = tuple[int, Data]  # HTTP status and data
 
 
-class ThreadingHTTPServer(http.server.ThreadingHTTPServer):
-    """The standard one, with room for more connections that wait to be taken: at its
-    default of 5 some are reset when several tabs load at once."""
+# ---- what an address asks for -------------------------------------------------------
 
-    request_queue_size: int = 128
-    # on Windows it would let a second viewer take a port that is in use
-    allow_reuse_address: bool = sys.platform != "win32"
-
-    def server_bind(self) -> None:
-        """As the standard one, but without looking up the computer's name: nothing
-        here needs it, and where nobody answers the start waits for it."""
-        socketserver.TCPServer.server_bind(self)
-        # pyrefly: ignore[bad-assignment] -- the address of a TCP server is (str, int)
-        self.server_name, self.server_port = self.server_address[:2]
+ENTRY_ID: re.Pattern[str] = re.compile(r"[A-Z]+-[0-9]+")
 
 
-# searches by meaning in turn: ten at once took 6 s, ten in a row take 1 s
-FIND_LOCK: threading.Lock = threading.Lock()
-BODY_MAX: int = 65536  # WRITE-GUARD (e): the largest POST body read
-# WRITE-GUARD (f): each POST route and the exact keys and types of its body
-WRITE_ROUTES: dict[str, dict[str, type]] = {
-    "/api/notes/add": {"text": str, "links": list},
-    "/api/notes/edit": {"id": str, "text": str},  # an edit keeps the links
-    "/api/notes/remove": {"id": str},
-    "/api/inbox/add": {"type": str, "title": str, "text": str, "links": list},
-    "/api/inbox/withdraw": {"id": str},  # D-211
-    "/api/visit": {},  # when the overview was last open; no file of the project
-}
+class BadQuery(ValueError):
+    """A query that its address does not take (400); the text says what it wants."""
 
 
-def _write(repo: Path, path: str, b: dict[str, Any]) -> None:
-    """The route's write through notes.py; every viewer write is by `user`."""
-    if path == "/api/notes/add":
-        viewer.notes.add_note(repo, constants.USER, b["text"], b["links"])
-    elif path == "/api/notes/edit":
-        viewer.notes.edit_note(repo, b["id"], b["text"])
-    elif path == "/api/notes/remove":
-        viewer.notes.remove_note(repo, b["id"])
-    elif path == "/api/inbox/withdraw":
-        viewer.notes.withdraw_item(repo, b["id"])
-    else:
-        viewer.notes.add_item(
-            repo, constants.USER, b["type"], b["title"], b["text"], b["links"]
+def _query(query: str) -> dict[str, list[str]]:
+    """The values of each key; a key without a value has an empty one."""
+    return parse_qs(query, keep_blank_values=True)
+
+
+def _one(
+    q: dict[str, list[str]],
+    key: str,
+    fits: Callable[[str], object],
+    want: str,
+    needed: bool = False,
+) -> str:
+    """The value of `key`, "" when it was not given. BadQuery with `want` when it was
+    given twice, does not fit, or is `needed` and missing."""
+    values: list[str] = q.get(key, [])
+    if len(values) > 1 or (needed and not values) or not all(map(fits, values)):
+        raise BadQuery(want)
+    return values[0] if values else ""
+
+
+def _is_day(text: str) -> bool:
+    """Whether `text` is a day of the calendar, written YYYY-MM-DD."""
+    try:
+        datetime.date.fromisoformat(text)
+    except ValueError:
+        return False
+    return re.fullmatch(r"\d{4}-\d{2}-\d{2}", text) is not None
+
+
+def _moment(text: object) -> datetime.datetime | None:
+    """The time an ISO text with its zone names; None for anything else, also for one
+    that this computer's calendar cannot hold."""
+    try:
+        t: datetime.datetime | None = (
+            datetime.datetime.fromisoformat(text) if isinstance(text, str) else None
         )
+        return t.astimezone() if t is not None and t.tzinfo is not None else None
+    except (ValueError, OverflowError, OSError):
+        return None
 
 
-def _read(
-    repo: Path,
-) -> tuple[list[tuple[int, dict[str, object]]], dict[str, Any]]:
+# ---- the ledger ---------------------------------------------------------------------
+
+
+def _read(repo: Path) -> tuple[list[tuple[int, dict[str, object]]], dict[str, Any]]:
     """Events and folded state (values are core.model.Entry)."""
     events: list[tuple[int, dict[str, object]]] = core.store.read_events(repo)
     return events, core.model.fold(events)
@@ -157,10 +144,9 @@ def _read(
 
 def _meta(ev: dict[str, object]) -> dict[str, object]:
     """kit, sid, rules of a ledger event; a key of the wrong type is left out."""
-    out: dict[str, object] = {}
-    for k in ("kit", "sid"):
-        if isinstance(ev.get(k), str):
-            out[k] = ev[k]
+    out: dict[str, object] = {
+        k: ev[k] for k in ("kit", "sid") if isinstance(ev.get(k), str)
+    }
     r: object = ev.get("rules")
     if isinstance(r, dict) and all(isinstance(v, str) for v in r.values()):
         out["rules"] = r
@@ -211,7 +197,7 @@ def _stamp(paths: list[Path]) -> str:
 
 
 def head(repo: Path) -> dict[str, str]:
-    """GET /api/head (B1): a few stat calls the open viewer polls, so it fetches
+    """/api/head (B1): a few stat calls the open viewer polls, so it fetches
     /api/ledger or /api/notes again only when what they read has changed."""
     kinds: Path = repo / "pm" / "kinds"
     lp: list[Path] = [repo / ledger.constants.LEDGER_REL]
@@ -222,61 +208,114 @@ def head(repo: Path) -> dict[str, str]:
     }
 
 
-def _story_data(repo: Path, query: str) -> tuple[int, dict[str, Any]]:
-    """The story for /api/story: `?stage=S-n` (one stage),
-    `?since=YYYY-MM-DD` and `?visit=<ISO time or nothing>` (the visit an open page
-    was loaded with, in place of the stored one), each at most once. Reads the
-    derived index (search.index.index_dir: pm/.index, made on first use). story.py and
-    search/index.py load on first use, so a viewer without them still serves everything
-    else."""
-    q: dict[str, list[str]] = parse_qs(query, keep_blank_values=True)
-    stages: list[str] = q.get("stage", [])
-    sinces: list[str] = q.get("since", [])
-    visits: list[str] = q.get("visit", [])
-    if len(stages) > 1 or (stages and not re.fullmatch(r"[A-Z]+-[0-9]+", stages[0])):
-        return 400, {"error": "expected one stage id"}
-    if len(sinces) > 1 or (sinces and not _is_day(sinces[0])):
-        return 400, {"error": "expected since=YYYY-MM-DD"}
-    if len(visits) > 1 or (visits and visits[0] and _moment(visits[0]) is None):
-        return 400, {"error": "expected visit=<ISO time with its zone>"}
-    since: str = sinces[0] if sinces else ""
-    stage: str = stages[0] if stages else ""
-    visit: str = visits[0] if visits else story.story.last_visit(repo, STATE_DIR)
+# ---- story, thread, trace, find -----------------------------------------------------
+
+# searches by meaning in turn: ten at once took 6 s, ten in a row take 1 s
+FIND_LOCK: threading.Lock = threading.Lock()
+
+
+def _story_data(repo: Path, query: str) -> Answer:
+    """/api/story: `?stage=S-n` (one stage), `?since=YYYY-MM-DD` and
+    `?visit=<ISO time or nothing>` (the visit an open page was loaded with, in place of
+    the stored one), each at most once. Reads the derived index (search.index.index_dir:
+    pm/.index, made on first use). story.py and search/index.py load on first use, so a
+    viewer without them still serves everything else."""
+    q: dict[str, list[str]] = _query(query)
+    stage: str = _one(q, "stage", ENTRY_ID.fullmatch, "expected one stage id")
+    since: str = _one(q, "since", _is_day, "expected since=YYYY-MM-DD")
+    visit: str = _one(
+        q, "visit", lambda v: not v or _moment(v),
+        "expected visit=<ISO time with its zone>",
+    )
+    if "visit" not in q:
+        visit = story.story.last_visit(repo, STATE_DIR)
     had: frozenset[str] | None = story.story.lines_then(repo, STATE_DIR, visit)
-    data: dict[str, Any] = {}
+    data: Data = {}
     for attempt in (0, 1):
-        con: Any = search.index.open_index(repo)
-        try:
-            data = story.story.build(con, stage, since, repo=repo, visit=visit, had=had)
-            break
-        except core.model.LedgerError:
-            if attempt:
-                raise
-            time.sleep(0.05)  # a half-written last line, as in payload()
-        finally:
-            con.close()
+        with contextlib.closing(search.index.open_index(repo)) as con:
+            try:
+                data = story.story.build(
+                    con, stage, since, repo=repo, visit=visit, had=had
+                )
+                break
+            except core.model.LedgerError:
+                if attempt:
+                    raise
+                time.sleep(0.05)  # a half-written last line, as in payload()
     if stage and not data["stages"]:
         return 404, {"error": f"no such stage {stage}"}
     return 200, data
 
 
-def _thread_data(repo: Path, query: str) -> tuple[int, dict[str, Any]]:
+def _thread_data(repo: Path, query: str) -> Answer:
     """/api/thread: `?stage=S-n`, or `?stage=` for what stands outside a stage: its
     decisions, their work and the proof (story.story.thread; may run git)."""
-    stages: list[str] = parse_qs(query, keep_blank_values=True).get("stage", [])
-    if len(stages) != 1 or not re.fullmatch(r"([A-Z]+-[0-9]+)?", stages[0]):
-        return 400, {"error": "expected one stage id, or stage= for outside a stage"}
-    sid: str = stages[0]
-    con: Any = search.index.open_index(repo)
-    try:
+    sid: str = _one(
+        _query(query), "stage", lambda s: not s or ENTRY_ID.fullmatch(s),
+        "expected one stage id, or stage= for outside a stage", needed=True,
+    )
+    with contextlib.closing(search.index.open_index(repo)) as con:
         if sid and not con.execute(
             "SELECT 1 FROM entries WHERE id = ? AND type = 'stage'", (sid,)
         ).fetchone():
             return 404, {"error": f"no such stage {sid}"}
         return 200, story.story.thread(con, repo, sid)
-    finally:
-        con.close()
 
+
+def _trace_query(query: str) -> tuple[str, int, str]:
+    """Root, depth and side of a trace: `?root=<what rk trace takes>`, `?id=<ID>` or
+    `?path=<PATH>` (exactly one), optional `depth` (1 to 6, default 2) and `side` (up,
+    down, both). BadQuery says what else was expected."""
+    q: dict[str, list[str]] = _query(query)
+    roots: list[str] = [x for key in ("id", "path", "root") for x in q.get(key, [])]
+    if len(roots) != 1:
+        raise BadQuery("expected one of root, id or path")
+    root: str = roots[0]
+    if "id" in q and not re.fullmatch(r"[A-Z]{1,3}-[1-9][0-9]*", root):
+        raise BadQuery("expected one entry id")
+    if not root.strip() or len(root) > 500 or "\x00" in root:
+        raise BadQuery("expected one path")
+    depth: str = _one(
+        q, "depth", re.compile(r"[1-6]").fullmatch, "expected depth 1 to 6"
+    )
+    side: str = _one(
+        q, "side", ("up", "down", "both").__contains__, "expected side up, down or both"
+    )
+    return root, int(depth or 2), side or "both"
+
+
+def _trace_data(repo: Path, query: str) -> Answer:
+    """/api/trace (_trace_query): the lineage of story.trace.trace."""
+    root, depth, side = _trace_query(query)
+    with contextlib.closing(search.index.open_index(repo)) as con:
+        try:
+            return 200, story.trace.trace(con, root, depth, side, repo=repo)
+        except KeyError:
+            return 404, {"error": f"no such entry {root}"}
+
+
+def _find_data(repo: Path, query: str) -> Answer:
+    """/api/find: `?q=<words>&limit=<1..100>` answers with what `rk find --json`
+    prints (lookup.py is the one implementation of the lookup)."""
+    q: dict[str, list[str]] = _query(query)
+    text: str = _one(
+        q, "q", lambda x: x.strip() and len(x) <= 200 and "\x00" not in x,
+        "expected one q (1 to 200 characters)", needed=True,
+    )
+    limit: str = _one(
+        q, "limit", lambda x: re.fullmatch(r"[0-9]{1,3}", x) and 1 <= int(x) <= 100,
+        "expected limit 1 to 100",
+    )
+    try:  # DB-132: returned, not printed: stdout is process-wide, a lock is not
+        with FIND_LOCK:
+            return 200, search.lookup.find_data(
+                repo, " ".join(text.split()), int(limit or 10)
+            )
+    except search.lookup.RecallError as e:
+        return 500, {"error": str(e) or "find failed"}
+
+
+# ---- the user's visits --------------------------------------------------------------
 
 VISIT_LOCK: threading.Lock = threading.Lock()  # two tabs that post at once
 VISITS_KEPT: int = 100  # visits whose lines are known: for a page that stays open
@@ -285,55 +324,58 @@ VISITS_KEPT: int = 100  # visits whose lines are known: for a page that stays op
 VISIT_BYTES: int = 1 << 22
 
 
-def _moment(text: object) -> datetime.datetime | None:
-    """The time an ISO text with its zone names; None for anything else, also for one
-    that this computer's calendar cannot hold."""
+def _visits(name: str) -> Data:
+    """The visit file `name` of STATE_DIR. A broken file counts as no earlier visit; in
+    an older one, or when they are broken, `lines` and `had` are empty."""
     try:
-        t: datetime.datetime | None = (
-            datetime.datetime.fromisoformat(text) if isinstance(text, str) else None
-        )
-        return t.astimezone() if t is not None and t.tzinfo is not None else None
-    except (ValueError, OverflowError, OSError):
-        return None
+        old: object = json.loads(_read_small(STATE_DIR / name, VISIT_BYTES) or b"{}")
+    except (ValueError, RecursionError):
+        old = {}
+    was: Data = old if isinstance(old, dict) else {}
+    text, had = was.get("lines"), was.get("had")
+    if (
+        isinstance(text, str)
+        and len(text) % constants.LINE_KEY == 0
+        and isinstance(had, dict)
+    ):
+        return was
+    return {**was, "lines": "", "had": {}}
+
+
+def _lines_now(repo: Path, text: str) -> str:
+    """`text`, the line keys known so far, and behind them those that are new in the
+    ledger, each once."""
+    n: int = constants.LINE_KEY
+    try:
+        keys: list[str] = story.story.line_keys(repo)
+    except OSError:  # no ledger to read just now
+        keys = []
+    known: list[str] = [text[k : k + n] for k in range(0, len(text), n)]
+    return "".join(dict.fromkeys([*known, *keys]))
 
 
 def _visit(repo: Path) -> bool:
-    """POST /api/visit: the user has the overview open now. Per computer and project
+    """/api/visit: the user has the overview open now. Per computer and project
     STATE_DIR keeps `last`, the newest such moment, and `before`, where "since your
     last visit" starts: the old `last` once that visit is over
     (story.story.visit_over), so a reload or a page left open moves nothing. Beside the
     times stand the ledger's lines, since those of a second computer come later than
     they are dated: `lines` all of them in the order in which they came, `had` how many
-    there were at each visit (story.story.lines_then). A broken file counts as no
-    earlier visit. Whether it could be stored."""
+    there were at each visit (story.story.lines_then). Whether it could be stored."""
     name: str = story.story.visit_name(repo)
     with VISIT_LOCK:
-        try:
-            old: object = json.loads(
-                _read_small(STATE_DIR / name, VISIT_BYTES) or b"{}")
-        except (ValueError, RecursionError):
-            old = {}
-        was: dict[str, Any] = old if isinstance(old, dict) else {}
-        n: int = constants.LINE_KEY
-        text, had = was.get("lines"), was.get("had")
-        if not isinstance(text, str) or len(text) % n or not isinstance(had, dict):
-            text, had = "", {}  # an older file, or a broken one
+        was: Data = _visits(name)
+        had: dict[str, Any] = was["had"]
         now: datetime.datetime = datetime.datetime.now().astimezone()
         before: object = was.get("before")
-        if _moment(was.get("last")) and story.story.visit_over(
-            {**was, "had": had}, now
-        ):
+        if _moment(was.get("last")) and story.story.visit_over(was, now):
             before = was["last"]
         else:
             had.pop(str(was.get("last")), None)  # the same visit goes on
-        try:
-            keys: list[str] = story.story.line_keys(repo)
-        except OSError:  # no ledger to read just now
-            keys = []
-        text = "".join(dict.fromkeys(
-            [*(text[k:k + n] for k in range(0, len(text), n)), *keys]))
+        text: str = _lines_now(repo, was["lines"])
         stamp: str = now.isoformat(timespec="seconds")
-        had = dict([*had.items(), (stamp, len(text) // n)][-VISITS_KEPT:])
+        count: int = len(text) // constants.LINE_KEY
+        had = dict([*had.items(), (stamp, count)][-VISITS_KEPT:])
         if len(text) + 100 * VISITS_KEPT > VISIT_BYTES:
             text, had = "", {}
         return _write_in_state_dir(name, json.dumps({
@@ -342,69 +384,22 @@ def _visit(repo: Path) -> bool:
         })) is not None
 
 
-def _trace_query(query: str) -> tuple[str, int, str]:
-    """Root, depth and side of a trace: `?root=<what rk trace takes>`, `?id=<ID>` or
-    `?path=<PATH>` (exactly one), optional `depth` (1 to 6, default 2) and `side` (up,
-    down, both). ValueError says what else was expected."""
-    q: dict[str, list[str]] = parse_qs(query, keep_blank_values=True)
-    ids, paths, roots = q.get("id", []), q.get("path", []), q.get("root", [])
-    depths, sides = q.get("depth", []), q.get("side", [])
-    if len(ids) + len(paths) + len(roots) != 1:
-        raise ValueError("expected one of root, id or path")
-    root: str = (ids or paths or roots)[0]
-    if ids and not re.fullmatch(r"[A-Z]{1,3}-[1-9][0-9]*", root):
-        raise ValueError("expected one entry id")
-    if not root.strip() or len(root) > 500 or "\x00" in root:
-        raise ValueError("expected one path")
-    if len(depths) > 1 or (depths and not re.fullmatch(r"[1-6]", depths[0])):
-        raise ValueError("expected depth 1 to 6")
-    if len(sides) > 1 or (sides and sides[0] not in ("up", "down", "both")):
-        raise ValueError("expected side up, down or both")
-    return root, int(depths[0]) if depths else 2, sides[0] if sides else "both"
+# ---- what git shows of an entry -----------------------------------------------------
 
-
-def _trace_data(repo: Path, query: str) -> tuple[int, dict[str, Any]]:
-    """/api/trace (_trace_query): the lineage of story.trace.trace."""
-    try:
-        root, depth, side = _trace_query(query)
-    except ValueError as e:
-        return 400, {"error": str(e)}
-    con: Any = search.index.open_index(repo)
-    try:
-        return 200, story.trace.trace(con, root, depth, side, repo=repo)
-    except KeyError:
-        return 404, {"error": f"no such entry {root}"}
-    finally:
-        con.close()
-
-
-def _find_data(repo: Path, query: str) -> tuple[int, dict[str, Any]]:
-    """/api/find: `?q=<words>&limit=<1..100>` answers with what `rk find --json`
-    prints (lookup.py is the one implementation of the lookup)."""
-    q: dict[str, list[str]] = parse_qs(query, keep_blank_values=True)
-    texts, limits = q.get("q", []), q.get("limit", [])
-    if len(texts) != 1 or not texts[0].strip() or len(texts[0]) > 200 \
-            or "\x00" in texts[0]:
-        return 400, {"error": "expected one q (1 to 200 characters)"}
-    if len(limits) > 1 or (limits and not (
-            re.fullmatch(r"[0-9]{1,3}", limits[0]) and 1 <= int(limits[0]) <= 100)):
-        return 400, {"error": "expected limit 1 to 100"}
-    try:  # DB-132: returned, not printed: stdout is process-wide, a lock is not
-        with FIND_LOCK:
-            data: dict[str, Any] = search.lookup.find_data(
-                repo, " ".join(texts[0].split()), int(limits[0]) if limits else 10
-            )
-    except search.lookup.RecallError as e:
-        return 500, {"error": str(e) or "find failed"}
-    return 200, data
-
-
-def _is_day(text: str) -> bool:
-    try:
-        datetime.date.fromisoformat(text)
-    except ValueError:
-        return False
-    return re.fullmatch(r"\d{4}-\d{2}-\d{2}", text) is not None
+DIFF_BLOCK_BYTES: int = 100_000
+# all blocks of one /api/diff answer (DB-108 F5); git's own output is still read
+# whole per commit (git.reading._git captures it)
+DIFF_TOTAL_BYTES: int = 2_000_000
+DIFF_OPTIONS: tuple[str, ...] = (
+    "--no-color", "--no-textconv", "--no-ext-diff", "--relative", "-M",
+    "--src-prefix=a/", "--dst-prefix=b/",
+)
+# lines of a file's diff that a rebase changes though the change is the same: which
+# contents, how alike after a rename, where in the file
+DIFF_PLACE: re.Pattern[bytes] = re.compile(
+    rb"^(?:index |(?:dis)?similarity index |(@@) ).*", re.MULTILINE
+)
+Block = dict[str, object]  # the diff of one file, as the viewer gets it
 
 
 def _usable(path: str) -> bool:
@@ -447,20 +442,20 @@ def _unquote_head(block: bytes) -> bytes:
     """`block` with the paths of its head lines as the files are named: git writes
     one with a quote, a backslash, a tab or a non-ASCII byte as a C string
     (core.quotePath switches off the last case only). The hunks stay as they are."""
-    head, mark, hunks = block.partition(b"\n@@")
-    head = re.sub(
+    start, mark, hunks = block.partition(b"\n@@")
+    start = re.sub(
         rb'"((?:[^"\\\n]|\\.)*)"',
         lambda m: re.sub(rb"\\([0-7]{3}|.)", _unescape, m[1]),
-        head,
+        start,
     )
-    return head + mark + hunks
+    return start + mark + hunks
 
 
-def _diff_blocks(raw: bytes, commit: str) -> list[dict[str, object]]:
+def _diff_blocks(raw: bytes, commit: str) -> list[Block]:
     """One block per file of git's output, its paths unquoted (`_unquote_head`), each
     cut at DIFF_BLOCK_BYTES on a character boundary: its UTF-8 form never exceeds
     the cap (DB-108 cap edge)."""
-    blocks: list[dict[str, object]] = []
+    blocks: list[Block] = []
     starts: list[int] = [
         m.start() for m in re.finditer(rb"^diff --git ", raw, re.MULTILINE)
     ]
@@ -481,6 +476,11 @@ def _diff_blocks(raw: bytes, commit: str) -> list[dict[str, object]]:
     return blocks
 
 
+def _size(block: Block) -> int:
+    """The bytes of a block that count for DIFF_TOTAL_BYTES."""
+    return len(str(block["patch"]).encode("utf-8"))
+
+
 def _diff_changes(raw: bytes) -> list[bytes]:
     """A fingerprint of the change in each block of `_diff_blocks`: its path, status
     and hunks, not where in the file they are. A binary file has no hunks: there the
@@ -493,11 +493,16 @@ def _diff_changes(raw: bytes) -> list[bytes]:
     return out
 
 
+def _base(repo: Path) -> str:
+    """The branch that work lands on."""
+    return str(core.config.read_config(repo).get("base", "main"))
+
+
 def _not_on_base(repo: Path, commits: list[str]) -> set[str]:
     """Those of `commits` that the base branch does not have; none when git cannot
     tell (no such branch here, an unreadable config)."""
     try:
-        base: str = str(core.config.read_config(repo).get("base", "main"))
+        base: str = _base(repo)
     except core.model.LedgerError:
         return set()
     r = git.reading._git(repo, [
@@ -508,6 +513,16 @@ def _not_on_base(repo: Path, commits: list[str]) -> set[str]:
     full: list[str] = r.stdout.decode("ascii", "replace").split()
     starts: set[str] = {h[:n] for n in {len(c) for c in commits} for h in full}
     return {c for c in commits if c.lower() in starts}
+
+
+def _sides(repo: Path, commit: str, later: str) -> set[bytes]:
+    """Which of the two has commits that the other lacks: b"<" the first, b">" the
+    second. Empty when git cannot tell."""
+    r = git.reading._git(repo, [
+        "log", "--no-show-signature", "--left-right", "--format=%m",
+        f"{commit}...{later}", "--",
+    ])  # fmt: skip
+    return set(r.stdout.split()) if r and r.returncode == 0 else set()
 
 
 def _held_later(
@@ -529,13 +544,7 @@ def _held_later(
             for later in holders[change] if commit in old else ():
                 pair: tuple[str, str] = (commit, later)
                 if later not in after[commit] and pair not in apart:
-                    r = git.reading._git(repo, [
-                        "log", "--no-show-signature", "--left-right", "--format=%m",
-                        f"{commit}...{later}", "--",
-                    ])  # fmt: skip
-                    sides: set[bytes] = (
-                        set(r.stdout.split()) if r and r.returncode == 0 else set()
-                    )
+                    sides: set[bytes] = _sides(repo, commit, later)
                     apart[pair] = len(sides) == 2  # each has commits the other lacks
                     if sides == {b">"}:
                         after[commit] |= {later, *after[later]}
@@ -547,321 +556,445 @@ def _held_later(
     return out
 
 
-def _diff_payload(repo: Path, query: str) -> tuple[int, dict[str, object]]:
-    ids: list[str] = parse_qs(query, keep_blank_values=True).get("id", [])
-    if len(ids) != 1 or not re.fullmatch(r"[A-Z]+-[0-9]+", ids[0]):
-        return 400, {"error": "expected one entry id"}
-    entry_id: str = ids[0]
-    entry: core.model.Entry | None = core.store.load(repo).get(entry_id)
-    if entry is None:
-        return 404, {"error": f"no such entry {entry_id}"}
+def _rebased(again: dict[tuple[str, bytes], str]) -> str:
+    """The note on the changes that `_held_later` found, in the entry's order: `again`
+    was filled from the last commit on."""
+    old: list[str] = list(dict.fromkeys(c for c, _ in reversed(again)))
+    new: list[str] = list(dict.fromkeys(reversed(again.values())))
+    return (
+        f"{', '.join(old)} left out where {', '.join(new)} "
+        f"hold{'s' * (len(new) == 1)} the same change (rebased)"
+    )
 
-    files: list[dict[str, object]] = []
-    missing: list[str] = []
-    note: str = git.reading._git_skip(repo)
-    data: dict[str, object] = {
-        "id": entry_id, "source": "none", "files": files, "missing": missing,
-        "note": note,
-    }
-    if note:
-        return 200, data
 
-    skipped: dict[str, None] = {}  # recorded paths git cannot use (DB-108 F4, F7)
-    notes: list[str] = []
-    used: int = 0
+class _Diff:
+    """What git shows of the commits of an entry, or of its branch when it has none."""
 
-    def fits(blocks: list[dict[str, object]]) -> bool:
-        """Add `blocks` while the answer stays within DIFF_TOTAL_BYTES; False at
-        the first that does not fit: it and all later changes are left out."""
-        nonlocal used
-        for b in blocks:
-            size: int = len(str(b["patch"]).encode("utf-8"))
-            if used + size > DIFF_TOTAL_BYTES:
-                notes.append(
-                    f"diff cut: more changes than {DIFF_TOTAL_BYTES} bytes; "
-                    f"{len(files)} files shown"
-                )
-                return False
-            used += size
-            files.append(b)
-        return True
+    def __init__(self, repo: Path, entry: core.model.Entry) -> None:
+        """Asks git for all of it, but where git cannot be used at all."""
+        self.repo: Path = repo
+        self.entry: core.model.Entry = entry
+        self.source: str = "none"
+        self.files: list[Block] = []
+        self.missing: list[str] = []  # commits git does not have
+        self.skipped: dict[str, None] = {}  # paths git cannot use (DB-108 F4, F7)
+        self.notes: list[str] = []
+        if note := git.reading._git_skip(repo):
+            self.notes.append(note)
+        elif entry.commits:
+            self._read_commits()
+        elif entry.branch:
+            self._read_branch(entry.branch)
 
-    if entry.commits:
-        data["source"] = "commits"
-        done: list[tuple[str, list[bytes]]] = []  # commit, change of each block
-        blocks: list[list[dict[str, object]]] = []
-        for commit in entry.commits:
-            if not ledger.constants.HASH_RE.fullmatch(commit):
-                missing.append(commit)
-                continue
-            selected: list[dict[str, object]] = [
-                f for f in entry.files if f["commit"] == commit
-            ] or entry.files
-            paths: list[str] = _diff_paths(selected, skipped)
-            if selected and not paths:
-                continue  # an unusable recorded path must not select the whole commit
-            args: list[str] = [
-                "show", "--format=", "--patch", "--diff-merges=first-parent",
-                *DIFF_OPTIONS, commit, "--", *paths,
-            ]
-            result = git.reading._git(repo, args)
-            if result is None or result.returncode != 0:
-                missing.append(commit)
-            else:
-                done.append((commit, _diff_changes(result.stdout)))
-                blocks.append(_diff_blocks(result.stdout, commit))
-        again: dict[tuple[str, bytes], str] = _held_later(repo, done)
-        once: list[list[dict[str, object]]] = [
-            [b for b, x in zip(found, changes) if (commit, x) not in again]
-            for (commit, changes), found in zip(done, blocks)
-        ]
-        if again and sum(
-            len(str(b["patch"]).encode("utf-8")) for found in once for b in found
-        ) > DIFF_TOTAL_BYTES:  # fmt: skip
-            again, once = {}, blocks  # the later commit may be behind the cut
-        for found in once:
-            if not fits(found):
-                break
-        if again:  # in the entry's order: it was filled from the last commit on
-            old: list[str] = list(dict.fromkeys(c for c, _ in reversed(again)))
-            new: list[str] = list(dict.fromkeys(reversed(again.values())))
-            notes.append(
-                f"{', '.join(old)} left out where {', '.join(new)} "
-                f"hold{'s' * (len(new) == 1)} the same change (rebased)"
+    def data(self) -> Data:
+        """The answer of /api/diff."""
+        if self.skipped:
+            self.notes.insert(
+                0, "skipped recorded paths git cannot use: " + ", ".join(self.skipped)
             )
-    elif entry.branch:
-        branch: str = entry.branch
+        return {
+            "id": self.entry.id, "source": self.source, "files": self.files,
+            "missing": self.missing, "note": "; ".join(self.notes),
+        }
+
+    def _read_commits(self) -> None:
+        """The changes of each commit; one that a later commit has too is left out."""
+        self.source = "commits"
+        done: list[tuple[str, list[bytes]]] = []  # commit, change of each block
+        blocks: list[list[Block]] = []
+        for commit in self.entry.commits:
+            raw: bytes | None = self._patch(commit)
+            if raw is not None:
+                done.append((commit, _diff_changes(raw)))
+                blocks.append(_diff_blocks(raw, commit))
+        every: list[Block] = [b for found in blocks for b in found]
+        again: dict[tuple[str, bytes], str] = _held_later(self.repo, done)
+        once: list[Block] = [
+            b
+            for (commit, changes), found in zip(done, blocks)
+            for b, change in zip(found, changes)
+            if (commit, change) not in again
+        ]
+        if again and sum(map(_size, once)) > DIFF_TOTAL_BYTES:
+            again, once = {}, every  # the later commit may be behind the cut
+        self._add(once)
+        if again:
+            self.notes.append(_rebased(again))
+
+    def _patch(self, commit: str) -> bytes | None:
+        """What git shows of `commit` in the recorded files; None when it does not have
+        the commit (then `missing` names it) or can use none of the paths."""
+        if not ledger.constants.HASH_RE.fullmatch(commit):
+            self.missing.append(commit)
+            return None
+        selected: list[dict[str, object]] = [
+            f for f in self.entry.files if f["commit"] == commit
+        ] or self.entry.files
+        paths: list[str] = _diff_paths(selected, self.skipped)
+        if selected and not paths:
+            return None  # an unusable recorded path must not select the whole commit
+        result = git.reading._git(self.repo, [
+            "show", "--format=", "--patch", "--diff-merges=first-parent",
+            *DIFF_OPTIONS, commit, "--", *paths,
+        ])  # fmt: skip
+        if result is None or result.returncode != 0:
+            self.missing.append(commit)
+            return None
+        return result.stdout
+
+    def _read_branch(self, branch: str) -> None:
+        """The changes of `branch` since it left the base branch."""
         ref: str = f"refs/heads/{branch}"
         exists = (
-            git.reading._git(repo, ["rev-parse", "--verify", "--quiet", ref])
+            git.reading._git(self.repo, ["rev-parse", "--verify", "--quiet", ref])
             if ledger.constants.GITNAME_RE.fullmatch(branch) else None
         )
         if exists is None or exists.returncode != 0:
-            data["note"] = f"branch {branch} not found"
-            return 200, data
-        base: str = str(core.config.read_config(repo).get("base", "main"))
-        data["source"] = "branch"
-        paths = _diff_paths(entry.files, skipped)
-        if paths or not entry.files:
-            result = git.reading._git(
-                repo, ["diff", *DIFF_OPTIONS, f"{base}...{ref}", "--", *paths]
-            )
-            if result is None or result.returncode != 0:  # DB-108 F3
-                notes.append(f"git cannot diff {base}...{branch}")
-            else:
-                fits(_diff_blocks(result.stdout, ""))
-    if skipped:
-        notes.insert(0, "skipped recorded paths git cannot use: " + ", ".join(skipped))
-    data["note"] = "; ".join(notes)
-    return 200, data
+            self.notes.append(f"branch {branch} not found")
+            return
+        base: str = _base(self.repo)
+        self.source = "branch"
+        paths: list[str] = _diff_paths(self.entry.files, self.skipped)
+        if self.entry.files and not paths:
+            return  # as in _patch: not the whole branch instead
+        result = git.reading._git(
+            self.repo, ["diff", *DIFF_OPTIONS, f"{base}...{ref}", "--", *paths]
+        )
+        if result is None or result.returncode != 0:  # DB-108 F3
+            self.notes.append(f"git cannot diff {base}...{branch}")
+        else:
+            self._add(_diff_blocks(result.stdout, ""))
+
+    def _add(self, blocks: list[Block]) -> None:
+        """Adds `blocks` while the answer stays within DIFF_TOTAL_BYTES: the first that
+        does not fit and all after it are left out, and a note says so."""
+        used: int = 0
+        for b in blocks:
+            used += _size(b)
+            if used > DIFF_TOTAL_BYTES:
+                self.notes.append(
+                    f"diff cut: more changes than {DIFF_TOTAL_BYTES} bytes; "
+                    f"{len(self.files)} files shown"
+                )
+                return
+            self.files.append(b)
+
+
+def _diff_payload(repo: Path, query: str) -> Answer:
+    """/api/diff: `?id=<ID>`, what git shows of that entry."""
+    eid: str = _one(
+        _query(query), "id", ENTRY_ID.fullmatch, "expected one entry id", needed=True
+    )
+    entry: core.model.Entry | None = core.store.load(repo).get(eid)
+    if entry is None:
+        return 404, {"error": f"no such entry {eid}"}
+    return 200, _Diff(repo, entry).data()
+
+
+# ---- the addresses ------------------------------------------------------------------
+
+OLD_PAGES: tuple[str, ...] = ("/story", "/trace")  # once pages of their own
+# address: its answer for the project and the query. The lambdas find their function at
+# each request: a module loads when it is first used, a test puts another in its place
+GET_ROUTES: dict[str, Callable[[Path, str], Answer]] = {
+    "/api/ledger": lambda repo, query: (200, payload(repo)),
+    "/api/head": lambda repo, query: (200, head(repo)),
+    "/api/notes": lambda repo, query: (200, viewer.notes.payload(repo)),
+    "/api/diff": lambda repo, query: _diff_payload(repo, query),
+    "/api/story": _story_data,
+    "/api/thread": _thread_data,
+    "/api/trace": _trace_data,
+    "/api/find": _find_data,
+}
+
+
+def _noted(write: Callable[[Path, Data], object]) -> Callable[[Path, Data], Data]:
+    """`write`, a change through notes.py, answering with all notes and items after
+    it. Every write of the viewer is by `user`."""
+
+    def answer(repo: Path, b: Data) -> Data:
+        """Writes `b`; the notes and items as they are now."""
+        write(repo, b)
+        return viewer.notes.payload(repo)
+
+    return answer
+
+
+# address: the exact keys and types of its body (WRITE-GUARD (f)), and its answer
+POST_ROUTES: dict[str, tuple[dict[str, type], Callable[[Path, Data], Data]]] = {
+    "/api/notes/add": (
+        {"text": str, "links": list},
+        _noted(lambda repo, b: viewer.notes.add_note(
+            repo, constants.USER, b["text"], b["links"])),
+    ),
+    "/api/notes/edit": (  # an edit keeps the links
+        {"id": str, "text": str},
+        _noted(lambda repo, b: viewer.notes.edit_note(repo, b["id"], b["text"])),
+    ),
+    "/api/notes/remove": (
+        {"id": str}, _noted(lambda repo, b: viewer.notes.remove_note(repo, b["id"]))
+    ),
+    "/api/inbox/add": (
+        {"type": str, "title": str, "text": str, "links": list},
+        _noted(lambda repo, b: viewer.notes.add_item(
+            repo, constants.USER, b["type"], b["title"], b["text"], b["links"])),
+    ),
+    "/api/inbox/withdraw": (  # D-211
+        {"id": str}, _noted(lambda repo, b: viewer.notes.withdraw_item(repo, b["id"]))
+    ),
+    # when the overview was last open; touches no file of the project
+    "/api/visit": ({}, lambda repo, b: {"stored": _visit(repo)}),
+}
+
+
+# ---- the server ---------------------------------------------------------------------
+
+BODY_MAX: int = 65536  # WRITE-GUARD (e): the largest POST body read
+# Fixed types for what the bundle holds: on Windows mimetypes reads the registry,
+# where .js is often text/plain, and a browser refuses that as a module script.
+BUNDLE_TYPES: dict[str, str] = {
+    ".html": "text/html", ".js": "text/javascript", ".css": "text/css",
+    ".svg": "image/svg+xml", ".woff2": "font/woff2",
+}
+PLAIN: str = "text/plain; charset=utf-8"
+# A write to a socket whose peer is gone. macOS is said to report EPROTOTYPE or
+# EINVAL for it instead of EPIPE / ECONNRESET (not reproduced here; covered by
+# a unit test); ConnectionError covers the usual two.
+HANGUP_ERRNOS: frozenset[int] = frozenset(
+    {errno.EPIPE, errno.ECONNRESET, errno.EPROTOTYPE, errno.EINVAL}
+)
+
+
+class ThreadingHTTPServer(http.server.ThreadingHTTPServer):
+    """The standard one, with room for more connections that wait to be taken: at its
+    default of 5 some are reset when several tabs load at once."""
+
+    request_queue_size: int = 128
+    # on Windows it would let a second viewer take a port that is in use
+    allow_reuse_address: bool = sys.platform != "win32"
+
+    def server_bind(self) -> None:
+        """As the standard one, but without looking up the computer's name: nothing
+        here needs it, and where nobody answers the start waits for it."""
+        socketserver.TCPServer.server_bind(self)
+        # pyrefly: ignore[bad-assignment] -- the address of a TCP server is (str, int)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
+class Handler(BaseHTTPRequestHandler):
+    """Checks a request, finds its address in the tables and sends the answer."""
+
+    project: Path  # the repo that is shown; make_handler sets both
+    bundle: Path  # the folder of the built frontend, resolved
+
+    # -- sending
+
+    def log_message(self, format: str, *args: object) -> None:
+        """Logs nothing: the terminal belongs to the user."""
+
+    def handle_one_request(self) -> None:
+        """A client that hangs up early (a probing second rk ui) is not an
+        error on any path, send_error's 403 / 404 / 405 included."""
+        try:
+            super().handle_one_request()
+        except OSError as e:
+            if not (isinstance(e, ConnectionError) or e.errno in HANGUP_ERRNOS):
+                raise  # e.g. a failing file read is not a hang-up
+            self.close_connection = True
+
+    def send_error(
+        self, code: int, message: str | None = None, explain: str | None = None
+    ) -> None:
+        """Takes in the body of the refused request first: Windows cuts a
+        connection closed on unread data, and the answer is lost with it."""
+        headers: Message | None = getattr(self, "headers", None)  # a bad first line
+        size: str = headers.get("Content-Length", "") if headers else ""
+        if re.fullmatch(r"[0-9]{1,5}", size) and int(size) <= BODY_MAX:
+            self.connection.settimeout(1)  # one that never comes
+            with contextlib.suppress(OSError):
+                self.rfile.read(int(size))
+        super().send_error(code, message, explain)
+
+    def _send(
+        self, code: int, ctype: str, body: bytes,
+        extra: tuple[tuple[str, str], ...] = (),
+    ) -> None:
+        """Sends a whole answer, which no browser keeps; `extra`: more headers."""
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        for name, value in extra:
+            self.send_header(name, value)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _json(self, code: int, obj: object) -> None:
+        """Sends `obj` as JSON."""
+        self._send(code, "application/json; charset=utf-8", json.dumps(obj).encode())
+
+    def _answer(self, ask: Callable[[], Answer], refused: int) -> None:
+        """Sends what `ask` gives, or its error as JSON. `refused`: the status of a
+        LedgerError, 500 for a ledger that cannot be read, 400 for a value that cannot
+        be written."""
+        try:
+            code, data = ask()
+        except BadQuery as e:
+            code, data = 400, {"error": str(e)}
+        except viewer.notes.StoreError as e:  # R8: a store that does not parse
+            code, data = 500, {"error": str(e)}
+        except core.model.LedgerError as e:
+            code, data = refused, {"error": str(e)}
+        except Exception as e:  # e.g. a non-UTF-8 pm/kinds file, pm/ not writable
+            code, data = 500, {"error": f"{type(e).__name__}: {e}"}
+        self._json(code, data)
+
+    # -- checks
+
+    def _host_ok(self) -> bool:
+        """Host is 127.0.0.1:<port> or localhost:<port>: blocks DNS rebinding.
+        Answers 403 when it is not."""
+        port: int = self.connection.getsockname()[1]
+        ok: bool = self.headers.get("Host") in (
+            f"127.0.0.1:{port}",
+            f"localhost:{port}",
+        )
+        if not ok:
+            self.send_error(403, "bad Host header")
+        return ok
+
+    def _guard(self, keys: dict[str, type]) -> Data | None:
+        """WRITE-GUARD (a)-(f) in order; the first failure answers and gives
+        None. Nothing under pm/ is opened before it passes."""
+        if not self._host_ok():  # (a) 403
+            return None
+        h = self.headers
+        size: str = h.get("Content-Length", "")
+        if h.get("Origin") != f"http://{h.get('Host')}":  # (b)
+            self.send_error(403, "bad Origin header")
+        elif h.get("Sec-Fetch-Site", "same-origin") != "same-origin":  # (c)
+            self.send_error(403, "not a same-origin request")
+        elif (
+            h.get("Content-Type", "").split(";")[0].strip().lower()
+            != "application/json"
+        ):  # (d)
+            self.send_error(415, "want application/json")
+        elif "Transfer-Encoding" in h or not re.fullmatch(r"[0-9]+", size):  # (e)
+            self.send_error(411, "want a Content-Length, no chunked body")
+        elif int(size) > BODY_MAX:
+            self.send_error(413, f"body over {BODY_MAX} bytes")
+        else:
+            return self._body(int(size), keys)  # (f)
+        return None
+
+    def _body(self, size: int, keys: dict[str, type]) -> Data | None:
+        """The body, a JSON object with exactly `keys`; answers 400 to any other."""
+        try:
+            body: object = json.loads(self.rfile.read(size).decode("utf-8"))
+        except (UnicodeDecodeError, ValueError, RecursionError):  # crit2 m1
+            body = None
+        if (
+            isinstance(body, dict)
+            and set(body) == set(keys)
+            and all(isinstance(body[k], t) for k, t in keys.items())
+        ):
+            return body
+        want: str = ", ".join(f"{k} ({t.__name__})" for k, t in keys.items())
+        self._json(
+            400, {"error": f"want a JSON object with exactly {want or 'no keys'}"}
+        )
+        return None
+
+    # -- the methods
+
+    def do_GET(self) -> None:
+        """Data (GET_ROUTES), the way on from an old page, or a file of the bundle."""
+        if not self._host_ok():
+            return
+        path, _, query = self.path.split("#", 1)[0].partition("?")
+        site: str = self.headers.get("Sec-Fetch-Site", "none")
+        asks_data: bool = path.startswith("/api/") or path in OLD_PAGES
+        if asks_data and site not in ("same-origin", "none"):
+            # DB-108 F6: another site's page must not make git run (no-cors);
+            # /story and /trace lead to views that ask for the same data
+            self.send_error(403, "cross-site request")
+        elif path in OLD_PAGES:
+            self._to_view(path, query)
+        elif path in GET_ROUTES:
+            self._answer(lambda: GET_ROUTES[path](self.project, query), refused=500)
+        else:
+            self._send_file(path)
+
+    def do_POST(self) -> None:
+        """A write (POST_ROUTES), once `_guard` has let it through."""
+        if self.path not in POST_ROUTES:
+            self._not_allowed()
+            return
+        keys, write = POST_ROUTES[self.path]
+        body: Data | None = self._guard(keys)
+        if body is not None:
+            given: Data = body
+            self._answer(lambda: (200, write(self.project, given)), refused=400)
+
+    def _not_allowed(self) -> None:
+        """Refuses a method, or a POST to an address that takes none."""
+        if self._host_ok():
+            self.send_error(405)
+
+    do_PUT = do_DELETE = do_PATCH = do_HEAD = do_OPTIONS = _not_allowed
+
+    def _to_view(self, path: str, query: str) -> None:
+        """From an old page on to the view that tells the same, the overview (D-661) or
+        the chart (T-546), which says when the root is unknown."""
+        view: str = "overview"
+        if path == "/trace":
+            try:
+                view = "trace?root=" + quote(_trace_query(query)[0], safe="")
+            except BadQuery as e:
+                self._send(400, PLAIN, f"{e}\n".encode())
+                return
+        self._send(302, PLAIN, b"", (("Location", f"/#/{view}"),))
+
+    def _send_file(self, path: str) -> None:
+        """Sends a file of the bundle, 404 when it has none at `path`."""
+        file: Path | None = self._bundled(unquote(path).lstrip("/") or "index.html")
+        if file is None:
+            self.send_error(404)
+            return
+        ctype: str | None = (
+            BUNDLE_TYPES.get(file.suffix.lower()) or mimetypes.guess_type(file.name)[0]
+        )
+        self._send(200, ctype or "application/octet-stream", file.read_bytes())
+
+    def _bundled(self, rel: str) -> Path | None:
+        """The file `rel` of the bundle; None for one that is not there or lies outside
+        of it."""
+        if Path(rel).anchor:  # Windows: \\host\share\x would ask that host
+            return None
+        try:
+            file: Path = (self.bundle / rel).resolve()
+            ok: bool = file.is_file() and file.is_relative_to(self.bundle)
+        except (OSError, ValueError):  # e.g. an embedded NUL byte
+            return None
+        return file if ok else None
 
 
 def make_handler(repo: Path, dist: Path) -> type[BaseHTTPRequestHandler]:
-    root: Path = dist.resolve()
+    """The handler that shows `repo` with the frontend bundle in `dist`."""
 
-    class Handler(BaseHTTPRequestHandler):
-        def log_message(self, format: str, *args: object) -> None:
-            pass
+    class Bound(Handler):
+        """Handler for this one project: the server makes one per connection."""
 
-        def handle_one_request(self) -> None:
-            """A client that hangs up early (a probing second rk ui) is not an
-            error on any path, send_error's 403 / 404 / 405 included."""
-            try:
-                super().handle_one_request()
-            except OSError as e:
-                if not (isinstance(e, ConnectionError) or e.errno in HANGUP_ERRNOS):
-                    raise  # e.g. a failing file read is not a hang-up
-                self.close_connection = True
+        project = repo
+        bundle = dist.resolve()
 
-        def send_error(
-            self, code: int, message: str | None = None, explain: str | None = None
-        ) -> None:
-            """Takes in the body of the refused request first: Windows cuts a
-            connection closed on unread data, and the answer is lost with it."""
-            headers: Message | None = getattr(self, "headers", None)  # a bad first line
-            size: str = headers.get("Content-Length", "") if headers else ""
-            if re.fullmatch(r"[0-9]{1,5}", size) and int(size) <= BODY_MAX:
-                self.connection.settimeout(1)  # one that never comes
-                with contextlib.suppress(OSError):
-                    self.rfile.read(int(size))
-            super().send_error(code, message, explain)
+    return Bound
 
-        def _send(
-            self, code: int, ctype: str, body: bytes,
-            extra: tuple[tuple[str, str], ...] = (),
-        ) -> None:
-            self.send_response(code)
-            self.send_header("Content-Type", ctype)
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
-            for name, value in extra:
-                self.send_header(name, value)
-            self.end_headers()
-            self.wfile.write(body)
 
-        def _json(self, code: int, obj: object) -> None:
-            body: bytes = json.dumps(obj).encode()
-            self._send(code, "application/json; charset=utf-8", body)
+# ---- who holds a port ---------------------------------------------------------------
 
-        def _host_ok(self) -> bool:
-            """Host is 127.0.0.1:<port> or localhost:<port>: blocks DNS rebinding."""
-            port: int = self.connection.getsockname()[1]
-            ok: bool = self.headers.get("Host") in (
-                f"127.0.0.1:{port}",
-                f"localhost:{port}",
-            )
-            if not ok:
-                self.send_error(403, "bad Host header")
-            return ok
-
-        def do_GET(self) -> None:
-            if not self._host_ok():
-                return
-            path, _, query = self.path.split("#", 1)[0].partition("?")
-            site: str = self.headers.get("Sec-Fetch-Site", "none")
-            if (path.startswith("/api/") or path in ("/story", "/trace")) and (
-                site not in ("same-origin", "none")
-            ):
-                # DB-108 F6: another site's page must not make git run (no-cors);
-                # /story and /trace lead to views that ask for the same data
-                self.send_error(403, "cross-site request")
-                return
-            if path in ("/story", "/trace"):
-                self._to_view(path, query)
-                return
-            if path in ("/api/ledger", "/api/diff", "/api/notes", "/api/story",
-                        "/api/thread", "/api/trace", "/api/find", "/api/head"):
-                try:
-                    if path == "/api/head":
-                        code, data = 200, head(repo)
-                    elif path == "/api/diff":
-                        code, data = _diff_payload(repo, query)
-                    elif path == "/api/notes":
-                        code, data = 200, viewer.notes.payload(repo)
-                    elif path == "/api/story":
-                        code, data = _story_data(repo, query)
-                    elif path == "/api/thread":
-                        code, data = _thread_data(repo, query)
-                    elif path == "/api/trace":
-                        code, data = _trace_data(repo, query)
-                    elif path == "/api/find":
-                        code, data = _find_data(repo, query)
-                    else:
-                        code, data = 200, payload(repo)
-                except core.model.LedgerError as e:
-                    self._json(500, {"error": str(e)})
-                    return
-                except Exception as e:  # e.g. a non-UTF-8 pm/kinds file
-                    self._json(500, {"error": f"{type(e).__name__}: {e}"})
-                    return
-                self._json(code, data)
-                return
-            rel: str = unquote(path).lstrip("/") or "index.html"
-            if Path(rel).anchor:  # Windows: \\host\share\x would ask that host
-                self.send_error(404)
-                return
-            try:
-                target: Path = (root / rel).resolve()
-                ok: bool = target.is_file() and target.is_relative_to(root)
-            except (OSError, ValueError):  # e.g. an embedded NUL byte
-                ok = False
-            if not ok:
-                self.send_error(404)
-                return
-            # pyrefly: ignore[unbound-name] -- ok is true only when target is set
-            guess: str | None = BUNDLE_TYPES.get(target.suffix.lower()) or (
-                mimetypes.guess_type(target.name)[0]
-            )
-            ctype: str = guess or "application/octet-stream"
-            self._send(200, ctype, target.read_bytes())
-
-        def _to_view(self, path: str, query: str) -> None:
-            """GET /story and /trace, once pages of their own: on to the view that
-            tells the same, the overview (D-661) or the chart (T-546), which says
-            when the root is unknown."""
-            plain: str = "text/plain; charset=utf-8"
-            view: str = "overview"
-            if path == "/trace":
-                try:
-                    view = "trace?root=" + quote(_trace_query(query)[0], safe="")
-                except ValueError as e:
-                    self._send(400, plain, f"{e}\n".encode())
-                    return
-            self._send(302, plain, b"", (("Location", f"/#/{view}"),))
-
-        def _not_allowed(self) -> None:
-            if self._host_ok():
-                self.send_error(405)
-
-        do_PUT = do_DELETE = do_PATCH = do_HEAD = do_OPTIONS = _not_allowed
-
-        def _guard(self, keys: dict[str, type]) -> dict[str, Any] | None:
-            """WRITE-GUARD (a)-(f) in order; the first failure answers and gives
-            None. Nothing under pm/ is opened before it passes."""
-            if not self._host_ok():  # (a) 403
-                return None
-            h = self.headers
-            if h.get("Origin") != f"http://{h.get('Host')}":  # (b)
-                self.send_error(403, "bad Origin header")
-                return None
-            if h.get("Sec-Fetch-Site", "same-origin") != "same-origin":  # (c)
-                self.send_error(403, "not a same-origin request")
-                return None
-            ctype: str = h.get("Content-Type", "").split(";")[0].strip().lower()
-            if ctype != "application/json":  # (d)
-                self.send_error(415, "want application/json")
-                return None
-            size: str = h.get("Content-Length", "")
-            if "Transfer-Encoding" in h or not re.fullmatch(r"[0-9]+", size):  # (e)
-                self.send_error(411, "want a Content-Length, no chunked body")
-                return None
-            if int(size) > BODY_MAX:
-                self.send_error(413, f"body over {BODY_MAX} bytes")
-                return None
-            try:  # (f)
-                body: object = json.loads(self.rfile.read(int(size)).decode("utf-8"))
-            except (UnicodeDecodeError, ValueError, RecursionError):  # crit2 m1
-                body = None
-            if not (
-                isinstance(body, dict)
-                and set(body) == set(keys)
-                and all(isinstance(body[k], t) for k, t in keys.items())
-            ):
-                want: str = (
-                    ", ".join(f"{k} ({t.__name__})" for k, t in keys.items())
-                    or "no keys"
-                )
-                self._json(400, {"error": f"want a JSON object with exactly {want}"})
-                return None
-            return body
-
-        def do_POST(self) -> None:
-            path: str = self.path
-            if path not in WRITE_ROUTES:
-                self._not_allowed()
-                return
-            body: dict[str, Any] | None = self._guard(WRITE_ROUTES[path])
-            if body is None:
-                return
-            data: dict[str, Any]
-            try:
-                if path == "/api/visit":  # touches no file of the project
-                    data = {"stored": _visit(repo)}
-                else:
-                    _write(repo, path, body)
-                    data = viewer.notes.payload(repo)
-            except viewer.notes.StoreError as e:  # R8: a store that does not parse
-                self._json(500, {"error": str(e)})
-                return
-            except core.model.LedgerError as e:  # a refused value
-                self._json(400, {"error": str(e)})
-                return
-            except Exception as e:  # e.g. pm/ not writable
-                self._json(500, {"error": f"{type(e).__name__}: {e}"})
-                return
-            self._json(200, data)
-
-    return Handler
+PROBE_BYTES: int = 1 << 20  # read at most this much of a holder's answer
+PROBE_SECONDS: float = 2.0  # one deadline over connect and all reads
 
 
 def _taken(port: int) -> bool:
@@ -875,8 +1008,31 @@ def _taken(port: int) -> bool:
     return True
 
 
-PROBE_BYTES: int = 1 << 20  # read at most this much of a holder's answer
-PROBE_SECONDS: float = 2.0  # one deadline over connect and all reads
+def _first_bytes(port: int, enough: int) -> bytes:
+    """The start of what 127.0.0.1:port answers to GET /api/ledger, up to more than
+    `enough` bytes of the body; b"" on any failure. A raw socket, so no redirect is
+    followed and the one deadline (PROBE_SECONDS, checked between reads, each waits at
+    most for what is left of it) also covers a holder that drips header bytes."""
+    deadline: float = time.monotonic() + PROBE_SECONDS
+    buf: bytearray = bytearray()
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=1) as s:
+            s.sendall(
+                f"GET /api/ledger HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\n\r\n".encode()
+            )
+            while len(buf) < PROBE_BYTES:
+                left: float = deadline - time.monotonic()
+                if left <= 0:
+                    return b""
+                s.settimeout(left)
+                chunk: bytes = s.recv(65536)
+                buf += chunk
+                end: int = buf.find(b"\r\n\r\n")
+                if not chunk or (end >= 0 and len(buf) > end + 4 + enough):
+                    break
+    except (OSError, OverflowError, ValueError):
+        return b""
+    return bytes(buf)
 
 
 def _is_viewer_of(port: int, repo: Path) -> bool:
@@ -884,40 +1040,16 @@ def _is_viewer_of(port: int, repo: Path) -> bool:
 
     The holder is untrusted and nothing it sends is kept: the answer must be a
     200 whose body starts with the exact bytes our own payload() would start
-    with for this repo (`{"repo": "<str(repo)>"` then `,` or `}`). A raw socket,
-    so no redirect is followed and the one deadline (PROBE_SECONDS, checked
-    between reads, each waits at most for what is left of it) also covers a holder
-    that drips header bytes. Any failure is False."""
+    with for this repo (`{"repo": "<str(repo)>"` then `,` or `}`). Any failure is
+    False."""
     want: bytes = b'{"repo": ' + json.dumps(str(repo)).encode()
-    req: bytes = (
-        f"GET /api/ledger HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\n\r\n".encode()
+    answer: bytes = _first_bytes(port, len(want))
+    body: bytes = answer.partition(b"\r\n\r\n")[2]
+    return (
+        answer.startswith(b"HTTP/1.")
+        and answer[8:13] == b" 200 "
+        and body.startswith((want + b",", want + b"}"))
     )
-    deadline: float = time.monotonic() + PROBE_SECONDS
-    buf: bytearray = bytearray()
-    try:
-        with socket.create_connection(("127.0.0.1", port), timeout=1) as s:
-            s.sendall(req)
-            while len(buf) < PROBE_BYTES:
-                left: float = deadline - time.monotonic()
-                if left <= 0:
-                    return False
-                s.settimeout(left)
-                chunk: bytes = s.recv(65536)
-                if not chunk:
-                    break
-                buf += chunk
-                end: int = buf.find(b"\r\n\r\n")
-                if end >= 0 and len(buf) > end + 4 + len(want):
-                    break
-    except (OSError, OverflowError, ValueError):
-        return False
-    end = buf.find(b"\r\n\r\n")
-    if end < 0 or not bytes(buf[:12]).startswith(b"HTTP/1."):
-        return False
-    if bytes(buf[8:13]) != b" 200 ":
-        return False
-    body: bytes = bytes(buf[end + 4 :])
-    return body.startswith(want) and body[len(want) : len(want) + 1] in (b",", b"}")
 
 
 def _port_taken_message(port: int, ours: bool) -> str:
@@ -926,13 +1058,16 @@ def _port_taken_message(port: int, ours: bool) -> str:
     viewer of this repo and a path spelled differently."""
     if ours:
         return (
-            "error: a ledger viewer for this repo already runs at "
+            "a ledger viewer for this repo already runs at "
             f"http://127.0.0.1:{port}/; pick another --port for a second one"
         )
     return (
-        f"error: 127.0.0.1:{port} is taken, and what holds it was not confirmed "
+        f"127.0.0.1:{port} is taken, and what holds it was not confirmed "
         "as this repo's ledger viewer; pick another --port"
     )
+
+
+# ---- the files in STATE_DIR ---------------------------------------------------------
 
 
 def _own_private_dir(d: Path) -> bool:
@@ -977,9 +1112,8 @@ def _write_in_state_dir(name: str, text: str) -> Path | None:
         data: bytes = os.fsencode(text)  # before the create: nothing to clean up
         cache: Path = STATE_DIR.parent.parent  # ~/.cache: private if we create it
         cache.parent.mkdir(parents=True, exist_ok=True)
-        _mkdir_private(cache)
-        _mkdir_private(STATE_DIR.parent)
-        _mkdir_private(STATE_DIR)
+        for d in (cache, STATE_DIR.parent, STATE_DIR):
+            _mkdir_private(d)
         if not _state_dir_ok():
             return None
         tmp: Path = STATE_DIR / f".{name}.{os.getpid()}.tmp"
@@ -1016,20 +1150,6 @@ def _write_state(port: int, repo: Path) -> Path | None:
     return final
 
 
-def _pid_alive(pid: int) -> bool:
-    if pid <= 0:  # os.kill(0, 0) would address a whole process group
-        return False
-    if sys.platform == "win32":  # os.kill terminates the process there
-        return True  # ponytail: no liveness check on Windows; --status still probes
-    try:
-        os.kill(pid, 0)
-    except PermissionError:
-        return True  # it exists, another user owns it
-    except (OSError, OverflowError):
-        return False
-    return True
-
-
 def _read_small(f: Path, most: int = STATE_BYTES) -> bytes | None:
     """Content of a regular file of at most `most` bytes, else None. A symlink is
     not followed and a FIFO or device is never read, so this cannot block."""
@@ -1049,6 +1169,21 @@ def _read_small(f: Path, most: int = STATE_BYTES) -> bytes | None:
     finally:
         os.close(fd)
     return data if len(data) <= most else None
+
+
+def _pid_alive(pid: int) -> bool:
+    """Whether a process `pid` runs, whoever owns it; always true on Windows."""
+    if pid <= 0:  # os.kill(0, 0) would address a whole process group
+        return False
+    if sys.platform == "win32":  # os.kill terminates the process there
+        return True  # ponytail: no liveness check on Windows; --status still probes
+    try:
+        os.kill(pid, 0)
+    except PermissionError:
+        return True  # it exists, another user owns it
+    except (OSError, OverflowError):
+        return False
+    return True
 
 
 def _valid_state(d: object, name: str) -> tuple[int, int, str] | None:
@@ -1076,23 +1211,22 @@ def _read_states(prune: bool) -> list[tuple[int, int, str]]:
     if not _state_dir_ok():
         return out
     for f in STATE_DIR.glob("*.json"):
-        raw: bytes | None = _read_small(f)
         try:
-            d: object = None if raw is None else json.loads(raw)
+            d: object = json.loads(_read_small(f) or b"null")
         except (ValueError, RecursionError):
             continue
         valid: tuple[int, int, str] | None = _valid_state(d, f.name)
         if valid is None:
             continue
-        port, pid, repo = valid
-        if _pid_alive(pid):
-            out.append((port, pid, repo))
+        if _pid_alive(valid[1]):
+            out.append(valid)
         elif prune:
-            try:
+            with contextlib.suppress(OSError):
                 f.unlink()
-            except OSError:
-                pass
     return sorted(out)
+
+
+# ---- rk ui --status, rk ui --statusline ---------------------------------------------
 
 
 def _say(text: str) -> None:
@@ -1118,40 +1252,41 @@ def _status() -> int:
     return 0
 
 
+def _waiting(fd: int) -> bytes | None:
+    """What lies ready in the pipe `fd`, after half a second at most. None for an open
+    pipe nobody writes to: no wait for its end."""
+    got: list[bytes] = []
+
+    def read() -> None:
+        """Takes what is there; no wait for EOF."""
+        with contextlib.suppress(OSError):
+            got.append(os.read(fd, 1 << 20))
+
+    if sys.platform == "win32":  # select takes only sockets there
+        t: threading.Thread = threading.Thread(target=read, daemon=True)
+        t.start()
+        t.join(0.5)
+    else:
+        with contextlib.suppress(OSError):
+            if select.select([fd], [], [], 0.5)[0]:
+                read()
+    return got[0] if got else None
+
+
 def _stdin_dir() -> Path | None:
     """workspace.current_dir or cwd of the JSON a status line command gets on
     stdin (Claude Code pipes it); None for a tty, no data, or anything else."""
     if sys.stdin is None or sys.stdin.isatty():
         return None
-    raw: str | bytes
+    raw: str | bytes | None
     try:
         fd: int = sys.stdin.fileno()
     except (OSError, ValueError):  # not a real file descriptor (a test double)
         raw = sys.stdin.read(1 << 20)
     else:
-        got: list[bytes] = []
-
-        def read() -> None:
-            try:
-                got.append(os.read(fd, 1 << 20))  # what is there; no wait for EOF
-            except OSError:
-                pass
-
-        if sys.platform == "win32":  # select takes only sockets there
-            t: threading.Thread = threading.Thread(target=read, daemon=True)
-            t.start()
-            t.join(0.5)
-        else:
-            try:
-                if select.select([fd], [], [], 0.5)[0]:
-                    read()
-            except OSError:
-                pass
-        if not got:
-            return None  # an open pipe nobody writes to: do not wait for it
-        raw = got[0]
+        raw = _waiting(fd)
     try:
-        data: object = json.loads(raw)
+        data: object = json.loads(raw or "null")
     except (ValueError, RecursionError):
         return None
     if not isinstance(data, dict):
@@ -1183,11 +1318,11 @@ def _statusline(repo_arg: Path | None) -> int:
     return 0
 
 
-def _on_term(signum: int, frame: FrameType | None) -> None:
-    raise KeyboardInterrupt  # SIGTERM / SIGHUP end serve_forever like Ctrl-C
+# ---- rk ui --------------------------------------------------------------------------
 
 
-def main(argv: list[str]) -> int:
+def _options() -> argparse.ArgumentParser:
+    """The options of rk ui."""
     p: argparse.ArgumentParser = argparse.ArgumentParser(
         prog="rk ui",
         description="Serve a browser view of pm/ledger.jsonl on 127.0.0.1. It opens "
@@ -1210,7 +1345,116 @@ def main(argv: list[str]) -> int:
         action="store_true",
         help="print the status line segment for this repo's viewer, or nothing",
     )
-    a: argparse.Namespace = p.parse_args(argv)
+    return p
+
+
+def _listen(repo: Path, wanted: int | None) -> ThreadingHTTPServer:
+    """The server for `repo` on the port `wanted`, else on the first free one of
+    PORT_TRIES. Refuses when none is free, or when a viewer of this repo runs on one of
+    them: never a second viewer by accident."""
+    explicit: bool = wanted is not None  # an explicit port means that port
+    ports: list[int] = (
+        [DEFAULT_PORT + i for i in range(PORT_TRIES)] if wanted is None else [wanted]
+    )
+    # check and probe all ports at once: about one deadline, not one per port
+    with ThreadPoolExecutor(max_workers=len(ports)) as pool:
+        taken: list[int] = [q for q, t in zip(ports, pool.map(_taken, ports)) if t]
+        found: list[bool] = list(pool.map(_is_viewer_of, taken, [repo] * len(taken)))
+    viewers: list[int] = [q for q, ok in zip(taken, found) if ok]
+    if viewers or (explicit and taken):
+        shown: int = viewers[0] if viewers else taken[0]  # ports ascend
+        raise core.model.LedgerError(_port_taken_message(shown, bool(viewers)))
+    for port in ports:
+        if port not in taken and (server := _bind(repo, port, explicit)) is not None:
+            return server
+    raise core.model.LedgerError(
+        f"127.0.0.1:{ports[0]} to {ports[-1]} are all taken; pick a --port"
+    )
+
+
+def _bind(repo: Path, port: int, explicit: bool) -> ThreadingHTTPServer | None:
+    """The server for `repo` on `port`; None when another program has just taken it,
+    which an `explicit` port refuses, as any other failure."""
+    try:
+        return ThreadingHTTPServer(("127.0.0.1", port), make_handler(repo, DIST))
+    except (OSError, OverflowError) as e:
+        if not (isinstance(e, OSError) and e.errno == errno.EADDRINUSE):
+            why: str = (e.strerror if isinstance(e, OSError) else None) or str(e)
+            raise core.model.LedgerError(
+                f"cannot listen on 127.0.0.1:{port}: {why}; pick another --port"
+            ) from None
+    if explicit:  # taken after all (e.g. bound, not listening): say so
+        raise core.model.LedgerError(
+            _port_taken_message(port, _is_viewer_of(port, repo))
+        )
+    # ponytail: lost a race for this port; go on to the next free one with
+    # no new probe round, so a viewer of this repo that won it is not seen.
+    return None
+
+
+def _on_term(signum: int, frame: FrameType | None) -> None:
+    """SIGTERM / SIGHUP end serve_forever like Ctrl-C."""
+    raise KeyboardInterrupt
+
+
+@contextlib.contextmanager
+def _held(sigs: list[int]) -> Iterator[None]:
+    """`sigs` and Ctrl-C wait until the block has ended; one that came meanwhile raises
+    KeyboardInterrupt then. main is the only thread yet, so its mask holds the signal
+    for the process."""
+    if not hasattr(signal, "pthread_sigmask"):  # Windows
+        yield
+        return
+    old: set[int | signal.Signals] = signal.pthread_sigmask(
+        signal.SIG_BLOCK, [*sigs, signal.SIGINT]
+    )
+    try:
+        yield
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, old)
+
+
+def _serve(server: ThreadingHTTPServer, repo: Path, open_page: bool) -> None:
+    """Serves until Ctrl-C or a stop signal; the state file is there as long."""
+    url: str = f"http://127.0.0.1:{server.server_port}/"
+    # SIGTERM (a stopped background task) and SIGHUP (a closed terminal) end
+    # serve_forever like Ctrl-C; installed before the state file exists
+    sigs: list[int] = [signal.SIGTERM]
+    if hasattr(signal, "SIGHUP"):
+        sigs.append(signal.SIGHUP)
+    old: dict[int, Any] = {s: signal.signal(s, _on_term) for s in sigs}
+    state: Path | None = None
+    try:
+        # a stop signal ends the viewer only once `state` is set, so that finally
+        # removes the file (DB-224)
+        with _held(sigs):
+            state = _write_state(server.server_port, repo)
+        # what the terminal cannot encode in the repo path becomes "?" (DB-73)
+        _say(f"rk ui: {repo} at {url}")
+        if state is None:  # after the first line, which is the one that is read
+            print(
+                f"warning: cannot write a state file in {STATE_DIR}; --status "
+                "and --statusline will not list this viewer",
+                file=sys.stderr,
+            )
+        if open_page:
+            webbrowser.open(url)
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        for s, h in old.items():
+            signal.signal(s, signal.SIG_DFL if h is None else h)
+        server.server_close()
+        if state is not None:
+            with contextlib.suppress(OSError):
+                state.unlink()
+
+
+def main(argv: list[str]) -> int:
+    """rk ui: serves the viewer until it is stopped, or does what --status or
+    --statusline asks; exit 1 with one line on stderr when it cannot start."""
+    a: argparse.Namespace = _options().parse_args(argv)
     if a.status:
         return _status()
     if a.statusline:
@@ -1221,105 +1465,16 @@ def main(argv: list[str]) -> int:
             if a.repo
             else core.model.find_repo(Path.cwd())
         )
+        if not (DIST / "index.html").is_file():
+            raise core.model.LedgerError(
+                f"no built bundle in {DIST}; run: cd {DIST.parent} && npm ci && "
+                "npm run build"
+            )
+        server: ThreadingHTTPServer = _listen(repo, a.port)
     except core.model.LedgerError as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
-    if not (DIST / "index.html").is_file():
-        print(
-            f"error: no built bundle in {DIST}; run: cd {DIST.parent} && npm ci && "
-            "npm run build",
-            file=sys.stderr,
-        )
-        return 1
-    explicit: bool = a.port is not None  # an explicit port means that port
-    ports: list[int] = (
-        [a.port] if explicit else [DEFAULT_PORT + i for i in range(PORT_TRIES)]
-    )
-    # check and probe all ports at once: about one deadline, not one per port
-    with ThreadPoolExecutor(max_workers=len(ports)) as pool:
-        taken: list[int] = [q for q, t in zip(ports, pool.map(_taken, ports)) if t]
-        found: list[bool] = list(pool.map(_is_viewer_of, taken, [repo] * len(taken)))
-    viewers: list[int] = [q for q, ok in zip(taken, found) if ok]
-    if viewers or (explicit and taken):  # never a second viewer by accident
-        shown: int = viewers[0] if viewers else taken[0]  # ports ascend
-        print(_port_taken_message(shown, bool(viewers)), file=sys.stderr)
-        return 1
-    server: ThreadingHTTPServer | None = None
-    for port in ports:
-        if port in taken:
-            continue
-        try:
-            server = ThreadingHTTPServer(
-                ("127.0.0.1", port), make_handler(repo, DIST)
-            )
-            break
-        except (OSError, OverflowError) as e:
-            if not (isinstance(e, OSError) and e.errno == errno.EADDRINUSE):
-                why: str = (e.strerror if isinstance(e, OSError) else None) or str(e)
-                print(
-                    f"error: cannot listen on 127.0.0.1:{port}: {why}; "
-                    "pick another --port",
-                    file=sys.stderr,
-                )
-                return 1
-            if explicit:  # taken after all (e.g. bound, not listening): say so
-                print(
-                    _port_taken_message(port, _is_viewer_of(port, repo)),
-                    file=sys.stderr,
-                )
-                return 1
-            # ponytail: lost a race for this port; go on to the next free one with
-            # no new probe round, so a viewer of this repo that won it is not seen.
-    if server is None:
-        print(
-            f"error: 127.0.0.1:{ports[0]} to {ports[-1]} are all taken; "
-            "pick a --port",
-            file=sys.stderr,
-        )
-        return 1
-    url: str = f"http://127.0.0.1:{server.server_port}/"
-    # SIGTERM (a stopped background task) and SIGHUP (a closed terminal) end
-    # serve_forever like Ctrl-C; installed before the state file exists
-    sigs: list[int] = [signal.SIGTERM]
-    if hasattr(signal, "SIGHUP"):
-        sigs.append(signal.SIGHUP)
-    old: dict[int, Any] = {s: signal.signal(s, _on_term) for s in sigs}
-    state: Path | None = None
-    held: set[int | signal.Signals] | None = None
-    try:
-        # a stop signal or Ctrl-C waits while the state files are written, so it
-        # ends the viewer only once `state` is set and finally removes the file
-        # (DB-224);
-        # main is the only thread yet, so its mask holds the signal for the process
-        if hasattr(signal, "pthread_sigmask"):  # not on Windows
-            held = signal.pthread_sigmask(signal.SIG_BLOCK, [*sigs, signal.SIGINT])
-        try:
-            state = _write_state(server.server_port, repo)
-        finally:
-            if held is not None:  # a held signal raises KeyboardInterrupt here
-                signal.pthread_sigmask(signal.SIG_SETMASK, held)
-        # what the terminal cannot encode in the repo path becomes "?" (DB-73)
-        _say(f"rk ui: {repo} at {url}")
-        if state is None:  # after the first line, which is the one that is read
-            print(
-                f"warning: cannot write a state file in {STATE_DIR}; --status "
-                "and --statusline will not list this viewer",
-                file=sys.stderr,
-            )
-        if not a.no_open:
-            webbrowser.open(url)
-        server.serve_forever()
-    except KeyboardInterrupt:
-        pass
-    finally:
-        for s, h in old.items():
-            signal.signal(s, signal.SIG_DFL if h is None else h)
-        server.server_close()
-        if state is not None:
-            try:
-                state.unlink()
-            except OSError:
-                pass
+    _serve(server, repo, open_page=not a.no_open)
     return 0
 
 
