@@ -164,7 +164,8 @@ def write_big_ledger(path: Path, n: int) -> None:
                     "type": "decision" if decision else "task",
                     "title": f"generated entry number {i} with a title of some length",
                     "status": "open" if (i % 10 == 0 and not decision) else "done",
-                    "owner": "user" if decision else "gen", "stage": "", "note": "n" * 120,
+                    "owner": "user" if decision else "gen", "stage": "",
+                    "note": "n" * 120,
                     "links": [], "refs": [], "desc": "d" * 200,
                 },
                 "kit": "0.0",
@@ -234,7 +235,8 @@ def home_leak(out: str, root: Path, tmp: Path) -> bool:
 
 
 def expand(scn: dict[str, Any]) -> list[dict[str, Any]]:
-    """A scenario with `variants` becomes one scenario per variant (shallow override)."""
+    """A scenario with `variants` becomes one scenario per variant (shallow
+    override)."""
     variants: list[dict[str, Any]] = scn.get("variants") or []
     if not variants:
         return [scn]
@@ -269,8 +271,10 @@ def _load_files(files: list[str]) -> list[tuple[dict[str, Any], Path]]:
                 list(mod.SCENARIOS) if hasattr(mod, "SCENARIOS") else [mod.SCENARIO]
             )
         except Exception:
-            found.append(({"id": path.stem, "title": "import error", "tags": ["current"],
-                           "steps": [], "_error": traceback.format_exc(limit=3)}, path))
+            found.append(({
+                "id": path.stem, "title": "import error", "tags": ["current"],
+                "steps": [], "_error": traceback.format_exc(limit=3),
+            }, path))
             continue
         finally:
             sys.path.remove(str(path.parent))
@@ -420,7 +424,7 @@ class Play:
         try:
             r: subprocess.CompletedProcess[bytes] = subprocess.run(
                 cmd, cwd=str(cwd), env=env, input=stdin.encode("utf-8", "replace"),
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout,
+                capture_output=True, timeout=timeout,
             )
         except subprocess.TimeoutExpired as e:
             out: bytes = e.stdout or b""
@@ -440,7 +444,9 @@ class Play:
     def fixture(self, name: str) -> Path:
         cands: list[Path] = [HERE / "fixtures" / name]
         if self.source is not None:
-            cands[:0] = [self.source.parent / "fixtures" / name, self.source.parent / name]
+            cands[:0] = [
+                self.source.parent / "fixtures" / name, self.source.parent / name
+            ]
         for c in cands:
             if c.is_file():
                 return c
@@ -452,7 +458,9 @@ class Play:
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         )
         if r.returncode != 0:
-            raise ScenarioError(f"git {' '.join(args)}: {r.stdout.decode('utf-8', 'replace')}")
+            raise ScenarioError(
+                f"git {' '.join(args)}: {r.stdout.decode('utf-8', 'replace')}"
+            )
 
     def setup(self) -> None:
         cfg: dict[str, Any] = self.scn.get("setup") or {}
@@ -535,8 +543,10 @@ class Play:
         timeout: float = float(step.get("timeout_s", DEFAULT_TIMEOUT_S))
         cwd: Path = self.cwd_of(step)
         if do == "rk":
-            o: Out = self.rk_call(step["argv"], who=who, sid=sid, cwd=cwd,
-                                  repo_flag=step.get("repo_flag", True), timeout=timeout)
+            o: Out = self.rk_call(
+                step["argv"], who=who, sid=sid, cwd=cwd,
+                repo_flag=step.get("repo_flag", True), timeout=timeout,
+            )
             o.env = self.env_note(step, sid)
             return o
         # hook
@@ -618,7 +628,9 @@ class Play:
         if "out_bytes_max" in exp and nbytes > exp["out_bytes_max"]:
             bad.append(f"out_bytes_max: {nbytes} > {exp['out_bytes_max']}")
         if "out_lines_max" in exp and len(out.splitlines()) > exp["out_lines_max"]:
-            bad.append(f"out_lines_max: {len(out.splitlines())} > {exp['out_lines_max']}")
+            bad.append(
+                f"out_lines_max: {len(out.splitlines())} > {exp['out_lines_max']}"
+            )
         if _timed() and "ms_max" in exp and o.secs * 1000 > exp["ms_max"]:
             bad.append(f"ms_max: {o.secs * 1000:.0f} ms > {exp['ms_max']} ms")
         if exp.get("out_empty") and out.strip():
@@ -626,7 +638,9 @@ class Play:
         if "out_max_chars" in exp and len(out) > exp["out_max_chars"]:
             bad.append(f"out_max_chars: {len(out)} > {exp['out_max_chars']}")
         if "out_max_lines" in exp and len(out.splitlines()) > exp["out_max_lines"]:
-            bad.append(f"out_max_lines: {len(out.splitlines())} > {exp['out_max_lines']}")
+            bad.append(
+                f"out_max_lines: {len(out.splitlines())} > {exp['out_max_lines']}"
+            )
         if exp.get("err_empty") and o.err.strip():
             bad.append(f"err_empty: stderr has {o.err.strip()[:80]!r}")
         for s in exp.get("err_has", []):
@@ -654,7 +668,9 @@ class Play:
                     obj: Any = json.loads(line)
                 except ValueError:
                     continue
-                if isinstance(obj, dict) and isinstance(obj.get("hookSpecificOutput"), dict):
+                if isinstance(obj, dict) and isinstance(
+                    obj.get("hookSpecificOutput"), dict
+                ):
                     spec = obj["hookSpecificOutput"]
                     break
         got: str = str(spec.get("permissionDecision", "none"))
@@ -678,8 +694,10 @@ class Play:
                 bad.append(f"files: {pat} exists")
             elif want.startswith(("has:", "lacks:")):
                 needle: str = want.split(":", 1)[1]
-                text: str = Path(hits[0]).read_text(encoding="utf-8", errors="replace") \
+                text: str = (
+                    Path(hits[0]).read_text(encoding="utf-8", errors="replace")
                     if hits else ""
+                )
                 if not hits:
                     bad.append(f"files: {pat} does not exist")
                 elif want.startswith("has:") and needle not in text:
@@ -780,7 +798,9 @@ class Play:
         who: str = f" as {step['as']}" if step.get("as") else ""
         head: str = (f"  step {label} [{step['do']} {what}{who}] exit {o.rc}, "
                      f"{o.secs * 1000:.0f} ms, {len(o.out)} chars")
-        self.trace.append("\n".join([head] + ["      " + x for x in o.out.splitlines()]))
+        self.trace.append(
+            "\n".join([head] + ["      " + x for x in o.out.splitlines()])
+        )
 
     def one(self, step: dict[str, Any], label: str, run_no: int | None) -> list[str]:
         """Run one rk / hook step once; failure texts (empty = ok)."""
@@ -819,7 +839,9 @@ class Play:
             return label, []
         if do == "check":
             self.last = None
-            return label, self.check_state(step.get("expect") or {}, self.ledger_bytes())
+            return label, self.check_state(
+                step.get("expect") or {}, self.ledger_bytes()
+            )
         if do == "par":
             return self.par(step, label)
         for n in range(1, int(step.get("repeat", 1)) + 1):
@@ -828,7 +850,9 @@ class Play:
                 step = subst(raw, self.vals)
             bad: list[str] = self.one(step, label, n)
             if bad:
-                more: str = f" (run {n} of {step['repeat']})" if "repeat" in step else ""
+                more: str = (
+                    f" (run {n} of {step['repeat']})" if "repeat" in step else ""
+                )
                 return label + more, bad
         return label, []
 
@@ -962,23 +986,31 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     ap: argparse.ArgumentParser = argparse.ArgumentParser(
         prog="test_scenarios.py", description="Scenario suite (see README.md)."
     )
-    ap.add_argument("--only", action="append", default=[],
-                    help="scenario id, comma list ok, repeatable (skips the self-tests)")
-    ap.add_argument("--scenarios-dir", action="append", default=[],
-                    help="load <letter><nn>_*.py scenario files from this folder "
-                         "(repeatable) instead of the built-in ones; skips the self-tests")
+    ap.add_argument(
+        "--only", action="append", default=[],
+        help="scenario id, comma list ok, repeatable (skips the self-tests)",
+    )
+    ap.add_argument(
+        "--scenarios-dir", action="append", default=[],
+        help="load <letter><nn>_*.py scenario files from this folder "
+             "(repeatable) instead of the built-in ones; skips the self-tests",
+    )
     ap.add_argument("--builtin", action="store_true",
                     help="with --scenarios-dir: also load the built-in scenarios")
     ap.add_argument("--list", action="store_true", help="list scenarios and stop")
     ap.add_argument("--keep", action="store_true", help="keep every temp repo")
-    ap.add_argument("--discard", action="store_true",
-                    help="remove the temp repos of failing scenarios too (many expected "
-                         "failures, e.g. replays on a ledger copy)")
+    ap.add_argument(
+        "--discard", action="store_true",
+        help="remove the temp repos of failing scenarios too (many expected "
+             "failures, e.g. replays on a ledger copy)",
+    )
     ap.add_argument("--trace", nargs="?", type=int, const=14, default=None,
                     metavar="LINES", help="print every step's command, time and the "
                     "first LINES lines of its stdout (default 14)")
-    ap.add_argument("--timing", action="store_true",
-                    help="median prompt-hook time; would-pass state of target scenarios")
+    ap.add_argument(
+        "--timing", action="store_true",
+        help="median prompt-hook time; would-pass state of target scenarios",
+    )
     ap.add_argument("--plugin-root", default=None,
                     help="plugin under test (default: the tree this file lives in)")
     ap.add_argument("--via", choices=("py", "sh"), default="py",
@@ -1014,8 +1046,10 @@ def run_all(root: Path, opts: argparse.Namespace) -> int:
             print(f"--- {r.id} {r.title}")
             for block in r.trace:
                 rows: list[str] = block.split("\n")
-                print("\n".join([rows[0]] + [x[:400] for x in rows[1:1 + opts.trace]]
-                                + (["      ..."] if len(rows) - 1 > opts.trace else [])))
+                print("\n".join(
+                    [rows[0]] + [x[:400] for x in rows[1:1 + opts.trace]]
+                    + (["      ..."] if len(rows) - 1 > opts.trace else [])
+                ))
         if r.status == "pass":
             print(f"PASS scenario {r.id} {r.title}{tail}")
         elif r.status == "fail":

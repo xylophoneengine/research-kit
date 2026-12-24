@@ -321,6 +321,7 @@ def landlock_apply(dirs: list[Path], files: list[str]) -> None:
                              *((f, file_rights) for f in files)]:
             if not os.path.exists(path):
                 continue
+            # pyrefly: ignore[missing-attribute] -- O_PATH is Linux's, as is Landlock
             pfd: int = os.open(path, os.O_PATH | os.O_CLOEXEC)
             try:
                 rule: _PathBeneath = _PathBeneath(rights, pfd)

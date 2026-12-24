@@ -46,8 +46,9 @@ SCENARIO = {
         # the resume: a new session id, nothing carried over but the ledger
         {"do": "hook", "as": "B", "name": "handoff-start",
          "stdin": {"hook_event_name": "SessionStart", "source": "resume"},
-         "expect": {"out_has": ["S-1 claimed by {sid8_A}; take over: rk stage-claim S-1"],
-                    "out_max_chars": 6000}},
+         "expect": {
+             "out_has": ["S-1 claimed by {sid8_A}; take over: rk stage-claim S-1"],
+             "out_max_chars": 6000}},
         {"do": "rk", "as": "B", "argv": ["stage-claim", "S-1"], "expect": {"exit": 0}},
         {"do": "rk", "as": "B", "argv": ["stage-close", "S-1", "--sign-off", "D-1",
                                          "--unchecked", "d"],

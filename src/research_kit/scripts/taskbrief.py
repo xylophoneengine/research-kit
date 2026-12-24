@@ -1,4 +1,5 @@
-"""rk task-brief T-n --to <name> [--round N]: the teammate brief of one task (W8, D-417).
+"""rk task-brief T-n --to <name> [--round N]: the teammate brief of one task
+(W8, D-417).
 
 The lead in any agent tool gets the same brief without a hook: the task's note holds
 `DELIVERABLE: ... NOT IN SCOPE: ...[ CHECK: ...]`, the brief template

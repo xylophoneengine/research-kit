@@ -305,7 +305,7 @@ def _main_checkout(d: Path) -> Path:
     `d`, e.g. for a submodule, also one inside a worktree. Never runs git."""
     git: Path | None = _git_file(d)
     main: PurePath | None = _worktree_main(git) if git else None
-    return Path(main) if main and (main / LEDGER_REL).is_file() else d
+    return Path(main) if main and (Path(main) / LEDGER_REL).is_file() else d
 
 
 def _git_file(d: Path) -> Path | None:
@@ -5247,7 +5247,7 @@ def _chat_folders(repo: Path, near: Path | None = None) -> list[Path]:
     return [near, *beside] if near else beside
 
 
-@functools.lru_cache(maxsize=None)
+@functools.cache
 def _chat_head(path: Path) -> tuple[str, str, str]:
     """(team, teammate, start) of a Claude Code chat file from its first 40 lines: the
     first line with a `teamName` (line 6 to 8 in 105 files of six weeks, 2026-12-22)
@@ -5360,7 +5360,7 @@ def _helper_records(chat: Path) -> list[dict[str, object]]:
     ]
 
 
-@functools.lru_cache(maxsize=None)
+@functools.cache
 def _own_calls(log: Path) -> tuple[float, ...]:
     """When Claude Code made a recap ("The user stepped away ...") or a compact in a
     session: calls of its own that start a helper and write no chat, only lines in
@@ -5898,8 +5898,8 @@ def _show_one(
             print(f"also {e.id} until {until}: {other.id} {other.title}")
     if e.files or e.branch or e.commits:
         print(f"files: ({_work_line(e)})")
-        for x in e.files:
-            print(_file_line(x))
+        for changed in e.files:
+            print(_file_line(changed))
     linked: list[str] = _union(
         e.links, [x.id for x in state.values() if e.id in x.links]
     )
@@ -7182,7 +7182,7 @@ def _warn_unmerged(repo: Path, state: dict[str, Entry], e: Entry) -> None:
 def _trace_branch(
     repo: Path, state: dict[str, Entry], e: Entry, branch: str | None,
     base: str | None, staging: bool = False,
-) -> dict[str, object]:
+) -> dict[str, Any]:
     """Fields (files, branch, commits) from `<base>...<branch>` for entry `e`:
     branch = the argument, else that of `_task_branch`; base = the argument, else
     pm/config.json `base`, else main. {} when there is no git or no such branch; a
@@ -7722,9 +7722,13 @@ def _findings(
                 out += [(False, G_HALF, f"{e.id} {k}: rk set {e.id} {fix}")
                         for k, fix in HALF_FIX.items() if _has_half(texts.get(k, ""))]
         out += [(False, G_COPY, x) for x in _left_files(repo, raw)]
-        if gone := _gone_lines(repo, raw):
-            out.append((False, G_GONE, f"{len(gone)} line{'s' * (len(gone) != 1)} "
-                        f"({_ids_in(gone)}), text: {_wrote_file(repo, raw)}"))
+        if vanished := _gone_lines(repo, raw):
+            out.append((
+                False,
+                G_GONE,
+                f"{len(vanished)} line{'s' * (len(vanished) != 1)} "
+                f"({_ids_in(vanished)}), text: {_wrote_file(repo, raw)}",
+            ))
     if only is not None:
         for e in entries:
             if not (e.type == "decision" and e.stage == only and e.status == "done"
@@ -8060,7 +8064,9 @@ def _plain_worktrees(repo: Path) -> list[_Tree]:
     cd: subprocess.CompletedProcess[bytes] | None = _git(
         repo, ["rev-parse", "--git-common-dir"]
     )
-    common: str = os.fsdecode(cd.stdout) if cd is not None and cd.returncode == 0 else ""
+    common: str = (
+        os.fsdecode(cd.stdout) if cd is not None and cd.returncode == 0 else ""
+    )
     common = common[:-1] if common.endswith("\n") else ""
     git_dir: Path = repo / common  # an absolute answer stays as it is
     if not common or "\n" in common or git_dir.name != ".git":

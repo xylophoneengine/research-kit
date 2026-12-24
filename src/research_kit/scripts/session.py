@@ -3,8 +3,9 @@
 The hooks reach the core only through the rk command (D-288): the start block (the
 doctor --start lines, rk list, after a compaction the compare line and the newest
 entries, then recall's session block) is composed here, and so are the decision
-pointers. Moved from the hooks' rk_hook.py, now hook.py (T-275); the rules are those of 0.2.10 plus
-design 3.7. Neither command ever fails a hook: exit 0, at most `--budget` characters.
+pointers. Moved from the hooks' rk_hook.py, now hook.py (T-275); the rules are those
+of 0.2.10 plus design 3.7. Neither command ever fails a hook: exit 0, at most `--budget`
+characters.
 """
 
 from __future__ import annotations
@@ -107,7 +108,7 @@ def _recall(
     def run() -> None:
         try:
             mod: ModuleType = _sibling("rk_recall", "recall.py")
-            mod.DEFER = True
+            mod.DEFER = True  # pyrefly: ignore[missing-attribute] -- loaded by path
             getattr(mod, "PENDING", []).clear()  # a stub recall has none
             box[1] = getattr(mod, "confirm", None)
             # the printed newline counts: recall may fill up to budget - 1 characters

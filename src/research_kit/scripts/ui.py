@@ -32,11 +32,11 @@ from __future__ import annotations
 import argparse
 import contextlib
 import datetime
+import errno
 import hashlib
 import http.server
 import importlib.util
 import json
-import errno
 import mimetypes
 import os
 import re
@@ -105,6 +105,7 @@ class ThreadingHTTPServer(http.server.ThreadingHTTPServer):
         """As the standard one, but without looking up the computer's name: nothing
         here needs it, and where nobody answers the start waits for it."""
         socketserver.TCPServer.server_bind(self)
+        # pyrefly: ignore[bad-assignment] -- the address of a TCP server is (str, int)
         self.server_name, self.server_port = self.server_address[:2]
 
 
@@ -791,6 +792,7 @@ def make_handler(repo: Path, dist: Path) -> type[BaseHTTPRequestHandler]:
             if not ok:
                 self.send_error(404)
                 return
+            # pyrefly: ignore[unbound-name] -- ok is true only when target is set
             guess: str | None = BUNDLE_TYPES.get(target.suffix.lower()) or (
                 mimetypes.guess_type(target.name)[0]
             )

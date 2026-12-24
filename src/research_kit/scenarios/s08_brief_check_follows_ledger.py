@@ -1,7 +1,8 @@
 # S-08: the brief check follows the ledger as it changes. A brief that names an open
 # task passes and starts it; once the task is closed, the same brief is refused.
 BRIEF: dict = {"tool_name": "Agent",
-               "tool_input": {"prompt": "You are sr1\nDELIVERABLE: notes/x.md\nTASK: T-1"}}
+               "tool_input": {
+                   "prompt": "You are sr1\nDELIVERABLE: notes/x.md\nTASK: T-1"}}
 UNKNOWN: dict = {"tool_name": "Agent",
                  "tool_input": {"prompt": "You are sr1\nDELIVERABLE: x\nTASK: T-99"}}
 

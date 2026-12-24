@@ -1144,7 +1144,7 @@ def _json_block(
     nums: dict[str, float] = _numbers(found)
     hits: list[dict[str, object]] = []
     for x in found if limit <= 0 else found[:limit]:
-        d: dict[str, object] = asdict(x)
+        d: dict[str, Any] = asdict(x)
         d["rel"], d["score"] = round(x.rel, 4), round(nums[x.id], 2)
         d["terms"] = list(x.terms)
         # frozen keys, then optional ones

@@ -139,7 +139,7 @@ printf '%s\n' "$text" |
     }
   }' - "$msg" > "$msg.rk" && mv -f "$msg.rk" "$msg" || rm -f "$msg.rk"
 exit 0
-"""
+"""  # noqa: E501 -- the lines of a shell script, written into the repo as they stand
 COPY: str = "research-kit/commit-msg"  # HOOK's place in the common git folder
 # the line that runs it; a tracked or global hook also reaches clones without the copy,
 # and there it must not stop a commit
@@ -396,7 +396,7 @@ def _kept(held: dict[str, list[tuple[str, str]]], full: str) -> list[str]:
     return [i for h, i in held.get(full[:4], []) if full.startswith(h)]
 
 
-@functools.lru_cache(maxsize=None)
+@functools.cache
 def _numbers_at(
     repo: Path, full: str, numbers: tuple[str, ...]
 ) -> tuple[dict[str, str], set[tuple[str, str]]]:

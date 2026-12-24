@@ -1,7 +1,9 @@
-# S-07: the guards keep hands off the ledger bytes, and the allowed route (rk) stays open.
-# A denied edit or delete leaves pm/ledger.jsonl byte-identical; `rk set` still works
-# afterwards; the guards still deny after it.
-EDIT: dict = {"tool_name": "Edit", "tool_input": {"file_path": "{repo}/pm/ledger.jsonl"}}
+# S-07: the guards keep hands off the ledger bytes, and the allowed route (rk) stays
+# open. A denied edit or delete leaves pm/ledger.jsonl byte-identical; `rk set` still
+# works afterwards; the guards still deny after it.
+EDIT: dict = {
+    "tool_name": "Edit", "tool_input": {"file_path": "{repo}/pm/ledger.jsonl"}
+}
 WRITE: dict = {"tool_name": "Write",
                "tool_input": {"file_path": "{repo}/pm/ledger.jsonl", "content": "x"}}
 RM: dict = {"tool_name": "Bash", "tool_input": {"command": "rm {repo}/pm/ledger.jsonl"}}

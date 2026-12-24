@@ -174,7 +174,7 @@ def _ledger() -> ModuleType:
     return LOAD[0]("rk_ledger", "ledger.py")
 
 
-@functools.lru_cache(maxsize=None)
+@functools.cache
 def _kit() -> str:
     """The kit version (VERSION), read without loading ledger.py ('unknown' if not)."""
     try:

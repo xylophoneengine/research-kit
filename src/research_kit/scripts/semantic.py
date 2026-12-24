@@ -143,7 +143,7 @@ def _environment() -> dict[str, str]:
     import platform
 
     return {
-        "python_version": "%d.%d" % sys.version_info[:2],
+        "python_version": f"{sys.version_info[0]}.{sys.version_info[1]}",
         "sys_platform": sys.platform,
         "platform_machine": platform.machine(),
         "platform_release": platform.release(),

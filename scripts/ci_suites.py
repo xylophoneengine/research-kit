@@ -140,8 +140,10 @@ def system() -> str:
     import winreg
     path: str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion"
     try:
+        # pyrefly: ignore[missing-attribute] -- Windows only, see the return above
         with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, path) as key:
             name, version, build, update = (
+                # pyrefly: ignore[missing-attribute] -- Windows only
                 winreg.QueryValueEx(key, v)[0]
                 for v in ("ProductName", "DisplayVersion", "CurrentBuild", "UBR")
             )
@@ -153,6 +155,7 @@ def system() -> str:
 def mxc() -> str:
     """Whether this Windows has MXC's functions; they are looked up, not called."""
     try:  # winmode: LOAD_LIBRARY_SEARCH_SYSTEM32
+        # pyrefly: ignore[missing-attribute] -- WinDLL is Windows only, as this is
         dll: ctypes.WinDLL = ctypes.WinDLL(MXC_DLL, winmode=0x800)
     except OSError as e:
         return f"MXC: no, {MXC_DLL} does not load ({e})"

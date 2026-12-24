@@ -55,13 +55,16 @@ def get(url: str, headers: dict[str, str] | None = None) -> tuple[int, bytes]:
 
 
 def mcp_env_blocks() -> list[tuple[str, dict[str, str]]]:
-    """Every zotero MCP server env block: ~/.claude.json (global + per project), ./.mcp.json."""
+    """Every zotero MCP server env block: ~/.claude.json (global + per project),
+    ./.mcp.json."""
     out: list[tuple[str, dict[str, str]]] = []
     cj: Path = HOME / ".claude.json"
     if cj.exists():
         d: dict = json.loads(cj.read_text(encoding="utf-8"))
         if "zotero" in d.get("mcpServers", {}):
-            out.append(("~/.claude.json global", d["mcpServers"]["zotero"].get("env", {})))
+            out.append(
+                ("~/.claude.json global", d["mcpServers"]["zotero"].get("env", {}))
+            )
         for proj, pd in d.get("projects", {}).items():
             srv: dict = (pd.get("mcpServers") or {}).get("zotero") or {}
             if srv:
@@ -80,7 +83,7 @@ def harness() -> str:
     scripts: str = str(Path(__file__).resolve().parents[1] / "scripts")
     if scripts not in sys.path:  # -I leaves it out
         sys.path.insert(0, scripts)
-    import caps
+    import caps  # pyrefly: ignore[missing-import] -- on sys.path, see above
 
     return caps.detect()
 
@@ -110,8 +113,12 @@ def checks() -> list[tuple[str, str, str]]:
     # 1 Zotero desktop running
     desktop: dict[bool | None, tuple[str, str, str]] = {
         True: ("PASS", "desktop", "Zotero process running"),
-        False: ("FAIL", "desktop", "Zotero desktop not running: ask the user to start it"),
-        None: ("WARN", "desktop", "no pgrep/tasklist: process unchecked, see local-api"),
+        False: (
+            "FAIL", "desktop", "Zotero desktop not running: ask the user to start it"
+        ),
+        None: (
+            "WARN", "desktop", "no pgrep/tasklist: process unchecked, see local-api"
+        ),
     }
     res.append(desktop[zotero_running()])
 
@@ -140,7 +147,9 @@ def checks() -> list[tuple[str, str, str]]:
         str(Path(os.environ.get("APPDATA", HOME / "AppData/Roaming")) / win_profiles)
     )
     if not prefs:
-        res.append(("FAIL", "sync-target", "no Zotero prefs.js found: cannot see sync target"))
+        res.append(
+            ("FAIL", "sync-target", "no Zotero prefs.js found: cannot see sync target")
+        )
     for pf in prefs:
         m: re.Match[str] | None = re.search(
             r'"extensions\.zotero\.sync\.storage\.protocol",\s*"(\w+)"',
@@ -148,9 +157,17 @@ def checks() -> list[tuple[str, str, str]]:
         )
         proto: str = m.group(1) if m else "zotero (default, line absent)"
         res.append(
-            ("PASS", "sync-target", f"file sync protocol = webdav ({Path(pf).parent.name})")
+            (
+                "PASS",
+                "sync-target",
+                f"file sync protocol = webdav ({Path(pf).parent.name})",
+            )
             if proto == "webdav"
-            else ("FAIL", "sync-target", f"file sync protocol = {proto}: files would go to zotero.org")
+            else (
+                "FAIL",
+                "sync-target",
+                f"file sync protocol = {proto}: files would go to zotero.org",
+            )
         )
 
     # 4 MCP server env: web key masked, local on, sqlite backend
@@ -172,13 +189,19 @@ def checks() -> list[tuple[str, str, str]]:
         if not cc:
             where = f"Claude Code's config, not this tool's: {where}"
         if env.get("ZOTERO_API_KEY", None) == "":
-            res.append(("PASS", "mcp-key-mask", f"{where}: ZOTERO_API_KEY masked to empty"))
-        elif "ZOTERO_API_KEY" in env:
-            res.append((bad, "mcp-key-mask", f"{where}: ZOTERO_API_KEY set -> hybrid/web risk"))
-        elif shell_key:
             res.append(
-                (bad, "mcp-key-mask", f"{where}: no ZOTERO_API_KEY mask, shell exports one -> hybrid risk")
+                ("PASS", "mcp-key-mask", f"{where}: ZOTERO_API_KEY masked to empty")
             )
+        elif "ZOTERO_API_KEY" in env:
+            res.append(
+                (bad, "mcp-key-mask", f"{where}: ZOTERO_API_KEY set -> hybrid/web risk")
+            )
+        elif shell_key:
+            res.append((
+                bad,
+                "mcp-key-mask",
+                f"{where}: no ZOTERO_API_KEY mask, shell exports one -> hybrid risk",
+            ))
         else:
             res.append(("PASS", "mcp-key-mask", f"{where}: no web key anywhere"))
         local: str = env.get("ZOTERO_LOCAL", "").lower()
@@ -191,7 +214,11 @@ def checks() -> list[tuple[str, str, str]]:
         res.append(
             ("PASS", "mcp-backend", f"{where}: ZOTERO_SEARCH_BACKEND = sqlite")
             if backend == "sqlite"
-            else ("WARN", "mcp-backend", f"{where}: SEARCH_BACKEND '{backend}': search_all_libraries fails")
+            else (
+                "WARN",
+                "mcp-backend",
+                f"{where}: SEARCH_BACKEND '{backend}': search_all_libraries fails",
+            )
         )
 
     # 5 local write key held (presence only)
@@ -207,23 +234,37 @@ def checks() -> list[tuple[str, str, str]]:
         else (
             "FAIL",
             "local-write-key",
-            "no local write key: user switches to Zotero, agent calls zotero_authorize_local_writes",
+            "no local write key: user switches to Zotero, agent calls "
+            "zotero_authorize_local_writes",
         )
     )
 
     # 6 read-only web key in shell (only for the /file check)
     has_id: bool = bool(os.environ.get("ZOTERO_LIBRARY_ID"))
     res.append(
-        ("INFO", "web-check", "ZOTERO_API_KEY + ZOTERO_LIBRARY_ID in shell: --file-check possible")
+        (
+            "INFO",
+            "web-check",
+            "ZOTERO_API_KEY + ZOTERO_LIBRARY_ID in shell: --file-check possible",
+        )
         if shell_key and has_id
-        else ("INFO", "web-check", "no web key/id in shell: --file-check impossible, use WebDAV-server evidence")
+        else (
+            "INFO",
+            "web-check",
+            "no web key/id in shell: --file-check impossible, use WebDAV-server "
+            "evidence",
+        )
     )
 
     # 7 group libraries: their files always sync to zotero.org, never WebDAV
     code, body = get(f"{LOCAL_API}/groups")
     n: int = len(json.loads(body)) if code == 200 and body else 0
     res.append(
-        ("WARN", "groups", f"{n} group library(ies): attach ONLY in My Library (users/0)")
+        (
+            "WARN",
+            "groups",
+            f"{n} group library(ies): attach ONLY in My Library (users/0)",
+        )
         if n
         else ("INFO", "groups", "no group libraries")
     )
@@ -235,7 +276,9 @@ def file_check(att: str) -> int:
     key: str = os.environ.get("ZOTERO_API_KEY", "")
     lib: str = os.environ.get("ZOTERO_LIBRARY_ID", "")
     if not (key and lib):
-        print("FILE-CHECK: ASK_USER -- no ZOTERO_API_KEY / ZOTERO_LIBRARY_ID in shell env")
+        print(
+            "FILE-CHECK: ASK_USER -- no ZOTERO_API_KEY / ZOTERO_LIBRARY_ID in shell env"
+        )
         return 1
     hdr: dict[str, str] = {"Zotero-API-Key": key, "Zotero-API-Version": "3"}
     ic: int
@@ -246,7 +289,9 @@ def file_check(att: str) -> int:
     md5: bool = bool(ic == 200 and json.loads(ib).get("data", {}).get("md5"))
     print(f"FILE-CHECK {att}: item={ic} md5_set={md5} file={fc}")
     if fc in (301, 302, 303, 307):
-        print("STOP: file is on zotero.org storage. Notify the user, attach nothing more.")
+        print(
+            "STOP: file is on zotero.org storage. Notify the user, attach nothing more."
+        )
         return 1
     if ic != 200:
         print("NO EVIDENCE: item not on the server yet (sync pending). Retry later.")
@@ -255,7 +300,10 @@ def file_check(att: str) -> int:
         print("OK: file synced (md5 set) and not on zotero.org -> WebDAV.")
         return 0
     if fc == 404:
-        print("WEAK: not on zotero.org now, but file sync not finished (md5 unset). Retry.")
+        print(
+            "WEAK: not on zotero.org now, but file sync not finished (md5 unset). "
+            "Retry."
+        )
         return 1
     print("UNCLEAR: unexpected status. Notify the user.")
     return 1
@@ -277,7 +325,8 @@ def main() -> int:
            if harness() == "claude-code" else "") +
         "  zotero_write_capabilities()  -> require BOTH lines:\n"
         "    '**Mode:** local'  and  'Web API credentials: not set'\n"
-        "  Mode none/'key not held' -> zotero_authorize_local_writes (user clicks Always Allow).\n"
+        "  Mode none/'key not held' -> zotero_authorize_local_writes (user clicks "
+        "Always Allow).\n"
         "  hybrid / web / credentials set -> STOP, notify the user, ask for guidance."
     )
     if fails:

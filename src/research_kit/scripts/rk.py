@@ -1086,8 +1086,10 @@ def cmd_init(
     _install_hook(repo_dir)
     at: Path = repo_dir.resolve()
     if not any(os.path.lexists(d / ".git") for d in (at, *at.parents)):  # runs no git
-        print("no git repo: pm/ is not tracked, no worktrees, no tracing of the files a "
-              "task changed; git init adds them")
+        print(
+            "no git repo: pm/ is not tracked, no worktrees, no tracing of the files a "
+            "task changed; git init adds them"
+        )
     return 0
 
 
@@ -1360,8 +1362,8 @@ def cmd_sync(
     if drops:
         print(f"\nDROPPED: {len(drops)} line(s) only in the repo's generic text.")
         print("Old template text -> fine to drop. Repo-specific -> move to appendix.")
-        for f, ln in drops:
-            print(f"  {f} | {ln}")
+        for rel, ln in drops:
+            print(f"  {rel} | {ln}")
     if not write:
         print("\ndry run; rerun with --write to apply")
         return 0
@@ -1551,12 +1553,12 @@ def main() -> int:
     repo: Path | None = None
     if outer and argv and argv[0] not in UNTOLD_BY:
         repo = _ledger_repo(argv)
-    ledger.REPAIR = True
+    ledger.REPAIR = True  # pyrefly: ignore[missing-attribute] -- loaded by path
     try:
         return _main(repo)
     finally:
         if outer:
-            ledger.REPAIR = False
+            ledger.REPAIR = False  # pyrefly: ignore[missing-attribute] -- loaded by path
             _tell(repo, argv)
 
 

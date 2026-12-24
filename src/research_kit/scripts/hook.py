@@ -1,8 +1,8 @@
 """research-kit hooks: the one implementation of their rules (D-131), `rk hook EVENT`.
 
     rk hook pre-tool      PreToolUse, by tool_name: Agent, SendMessage, Edit, Write,
-                          MultiEdit, AskUserQuestion: the ledger guard (and recall's file
-                          pointers, its stop of a question before a search); Bash,
+                          MultiEdit, AskUserQuestion: the ledger guard (and recall's
+                          file pointers, its stop of a question before a search); Bash,
                           PowerShell: the delete guard (deny deletes, ask for some);
                           Codex's apply_patch (also run through
                           its shell): the patch guard; its spawn_agent, followup_task,
@@ -233,7 +233,8 @@ PY_ATTRS: frozenset[str] = PY_FROM | frozenset(
     "insert is_dir is_file isdigit isoformat items join keys load loads lower lstrip "
     "match mkdir name now open parent partition parts read read_bytes read_text "
     "readlines replace rfind rindex rpartition rsplit rstrip search sort split "
-    "splitlines st_mtime st_size start startswith stat stderr stdin stdout stem strftime strip "
+    "splitlines st_mtime st_size start startswith stat stderr stdin stdout stem "
+    "strftime strip "
     "sub suffix title today update upper values write write_bytes write_text "
     "writelines".split()
 )
@@ -952,7 +953,8 @@ RECALL_WAIT: float = 3.0  # seconds a hook waits for rk pointers; then it says n
 # any setting (crit13 m2)
 RECALL_WAIT_MAX: float = 12.0
 HOOK_BUDGET: float = 24.0  # seconds all rk, git and ps calls of one `rk hook` run share
-_START: list[float] = []  # set by main(); a direct call (the tests) has no shared budget
+# set by main(); a direct call (the tests) has no shared budget
+_START: list[float] = []
 RK_TIMEOUT: float = 10.0  # seconds any other rk call may take (RK_HOOK_TIMEOUT)
 _HUNG: list[bool] = [False]  # an rk call ran out of time: no further rk call
 _SPENT: list[bool] = [False]  # HOOK_BUDGET, not a call's own timeout, ran out (DB-229)
@@ -4495,15 +4497,15 @@ SESSIONS_REL: str = "pm/sessions/records.jsonl"  # ledger.SESSIONS_REL's copy (D
 
 def _session_record(data: dict[str, object], teammate: bool) -> dict[str, object]:
     """The pm/sessions/records.jsonl line of the hook input's session, named by
-    (harness, sid) (D-535). A lead's transcript is its transcript_path (Claude Code, Codex: a
-    file; Vibe: a folder). A teammate's sid is its agent_id, its parent the lead's id
-    (parent_session_id, else session_id), its transcript agent_transcript_path
-    (SubagentStop), else under Codex at SubagentStart (the child's rollout; at the
-    stop it is the parent's) and under Vibe (a child's folder) its transcript_path:
-    Claude Code's is the lead's file there, so its start gets <lead file without
-    .jsonl>/subagents/agent-<agent_id>.jsonl (DB-274). Claude Code gives a named
-    teammate's name as agent_type, agent_id `a<name>-<hex>`: that is its name
-    (DB-275). opencode keeps no file: its export command instead."""
+    (harness, sid) (D-535). A lead's transcript is its transcript_path (Claude Code,
+    Codex: a file; Vibe: a folder). A teammate's sid is its agent_id, its parent the
+    lead's id (parent_session_id, else session_id), its transcript
+    agent_transcript_path (SubagentStop), else under Codex at SubagentStart (the
+    child's rollout; at the stop it is the parent's) and under Vibe (a child's folder)
+    its transcript_path: Claude Code's is the lead's file there, so its start gets
+    <lead file without .jsonl>/subagents/agent-<agent_id>.jsonl (DB-274). Claude Code
+    gives a named teammate's name as agent_type, agent_id `a<name>-<hex>`: that is
+    its name (DB-275). opencode keeps no file: its export command instead."""
     harness: str = _harness()
     agent: str = _field(data, "agent_id").strip()
     sid: str = agent if teammate else _hook_sid(data)
@@ -4705,9 +4707,9 @@ def snapshot(root: str, tok: str, head: str = "") -> str:
 
 def snapshot_main(argv: list[str]) -> int:
     """`rk handoff snapshot [--token TOK]`: write the state file of this repo (the
-    ledger repo found from CLAUDE_PROJECT_DIR or the current folder; in a Codex, opencode
-    or Vibe session, `_harness(cli=True)`, from the current folder only), print its
-    path; TOK defaults to this session's token (`rk token` for the first of
+    ledger repo found from CLAUDE_PROJECT_DIR or the current folder; in a Codex,
+    opencode or Vibe session, `_harness(cli=True)`, from the current folder only),
+    print its path; TOK defaults to this session's token (`rk token` for the first of
     RK_SESSION_ID, OPENCODE_SESSION_ID, CODEX_THREAD_ID, CLAUDE_CODE_SESSION_ID), none
     without a session id. Exit 1 when there is no ledger or the file cannot be
     written, 2 for a bad call."""
@@ -5125,7 +5127,9 @@ def _kit_now() -> tuple[str, Path]:
         user: tuple[str, Path] | None = None
         plugins: object = data.get("plugins") if isinstance(data, dict) else None
         for key, entries in (plugins.items() if isinstance(plugins, dict) else ()):
-            if not str(key).startswith("research-kit@") or not isinstance(entries, list):
+            if not str(key).startswith("research-kit@") or not isinstance(
+                entries, list
+            ):
                 continue
             for e in entries:
                 if not isinstance(e, dict):
@@ -5641,12 +5645,12 @@ def _utf8_stdio() -> None:
             s.reconfigure(encoding="utf-8", errors="replace", newline="\n")
 
 
-# PreToolUse, by tool_name (m14, arch4 I5): the tools of the ledger guard's matcher; Bash,
-# PowerShell or none named (the 0.3.1 guard rows send none) go to the delete guard;
-# Codex's apply_patch and CODEX_TEAM_TOOLS to theirs (W3); opencode's tools (0.3.4 W3:
-# its names never collide with the other two's): edit, write, subagent and question
-# to the ledger guard, shell to the delete guard, patch and Code Mode's own tools to
-# theirs; any other tool: no output
+# PreToolUse, by tool_name (m14, arch4 I5): the tools of the ledger guard's matcher;
+# Bash, PowerShell or none named (the 0.3.1 guard rows send none) go to the delete
+# guard; Codex's apply_patch and CODEX_TEAM_TOOLS to theirs (W3); opencode's tools
+# (0.3.4 W3: its names never collide with the other two's): edit, write, subagent and
+# question to the ledger guard, shell to the delete guard, patch and Code Mode's own
+# tools to theirs; any other tool: no output
 LEDGER_TOOLS: frozenset[str] = frozenset({
     "Agent", "SendMessage", "Edit", "Write", "MultiEdit", "AskUserQuestion",
     "edit", "write", "subagent", "question",
