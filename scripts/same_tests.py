@@ -3,22 +3,23 @@
 those of the tree this file stands in (uncommitted changes count).
 
 Run: python3 -I scripts/same_tests.py <old commit>
-One line per finding; exit 0 (none), 1 (some).
+One line per finding; exit 0 (none), 1 (some). Lines starting `allowed:` are no
+findings: changes a clean-up step may make, listed for the critic to read.
 
 A test file is one named test_* or test-* or *.test.* under src/, adapters/, scripts/.
 Found:
 - a test file, a test or an assert that is gone, a test with other decorators; in an
   assert `module.` in front of a name and the way a module is named (rk_x,
-  research_kit.scripts.x) may change;
-- a line gone from a test that is no Python file (but one that copies program files:
-  `cp` of a .py);
+  research_kit.scripts.x) may change, and is listed;
+- a line gone from a test that is no Python file (but one that copies program files,
+  a `cp` of them: it and the new ones are listed);
 - a fixture or golden file (every other test file) with other bytes;
 - a name replaced on an rk module whose own file has no def, class or assignment of
   it (a name it only imports is a copy: replacing it changes nothing for the others);
 - a replacement of a name that was on an rk module before and is gone, or whose
   module cannot be told any more;
 - research_kit.scripts.<x> without a file x.py;
-- an rk_<module> name, once the program loads no file by path any more.
+- an rk_<module> name, once rk.py has no `_load_sibling` any more.
 Not found: other changes of a test's code (set-up, an expected value kept in a
 variable, an early return); read the test diff for those.
 """
@@ -122,27 +123,24 @@ class Program(NamedTuple):
     aliases: dict[str, str]  # a name a module goes by -> its stem
     names: dict[str, set[str]]  # stem -> what its file defines
     loads: dict[tuple[str, str], set[str]]  # (stem, function) -> the modules it loads
-    by_path: bool  # it still loads files by path
     loader_names: dict[str, str]  # "rk_index" -> "rkindex"
 
 
 def program(tree: Path, aliases: dict[str, str]) -> Program:
     names: dict[str, set[str]] = {}
     loads: dict[tuple[str, str], set[str]] = {}
-    by_path: bool = False
     loader_names: dict[str, str] = {}
     files: list[Path] = same_rk.program_files(tree)
     stems: set[str] = {p.stem for p in files}
     for path in files:
         source: str = path.read_text(encoding="utf-8")
-        by_path = by_path or "spec_from_file_location" in source
         loader_names.update(re.findall(r'"(rk_\w+)",\s*"(\w+)\.py"', source))
         parsed: ast.Module = ast.parse(source)
         names[path.stem] = defined(parsed)
         for n in ast.walk(parsed):
             if isinstance(n, Function):
                 loads[(path.stem, n.name)] = script_names(n) & stems
-    return Program(stems, aliases, names, loads, by_path, loader_names)
+    return Program(stems, aliases, names, loads, loader_names)
 
 
 # ---- one test file ----------------------------------------------------------------
@@ -361,13 +359,14 @@ class TestFile:
                 ]
         return out
 
-    def asserts(self, modules: set[str]) -> collections.Counter[tuple[str, str]]:
-        """(where, text) of each assert, assert call and `raise AssertionError`."""
+    def asserts(self, modules: set[str]) -> list[tuple[str, str, str]]:
+        """(where, text as written, text without module names) of each assert, assert
+        call and `raise AssertionError`."""
         within: dict[int, str] = {
             id(x): name
             for name, node in self.named_functions() for x in ast.walk(node)
         }
-        out: collections.Counter[tuple[str, str]] = collections.Counter()
+        out: list[tuple[str, str, str]] = []
         for n in ast.walk(self.tree):
             is_assert: bool = isinstance(n, ast.Assert) or (
                 isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
@@ -387,14 +386,21 @@ class TestFile:
                         c.value = c.value[3:]
                     else:
                         c.value = c.value.replace("research_kit.scripts.", "")
-            out[(within.get(id(n), "<module>"), same_rk.normal(node, modules))] += 1
+            out.append((
+                within.get(id(n), "<module>"), ast.unparse(n),
+                same_rk.normal(node, modules),
+            ))
         return out
 
 
 # ---- the findings -----------------------------------------------------------------
 
 
+COPIES: re.Pattern[str] = re.compile(r"\bcp\b.*(\.py\b|research_kit|\$RK\b)")
+
+
 def lines_gone(old: str, new: str) -> list[str]:
+    """The lines of `old` that `new` has less often, blanks at the ends aside."""
     left: collections.Counter[str] = collections.Counter(
         x.strip() for x in new.split("\n")
     )
@@ -404,9 +410,47 @@ def lines_gone(old: str, new: str) -> list[str]:
             continue
         if left[line]:
             left[line] -= 1
-        elif not re.search(r"\bcp\b.*\.py", line):
+        else:
             out.append(line)
     return out
+
+
+def assert_changes(
+    rel: str, a: TestFile, b: TestFile, modules: set[str]
+) -> tuple[list[str], list[str]]:
+    """The asserts of `a` that `b` lacks (findings), and those that only name a
+    module otherwise (allowed, listed for the critic)."""
+    old: list[tuple[str, str, str]] = a.asserts(modules)
+    new: list[tuple[str, str, str]] = b.asserts(modules)
+    kept: set[str] = set(b.tests()[0])
+    was: set[str] = set(a.tests()[0])
+    lost: collections.Counter[tuple[str, str]] = collections.Counter(
+        (w, plain) for w, _, plain in old
+    ) - collections.Counter((w, plain) for w, _, plain in new)
+    found: list[str] = [
+        f"{rel}: {where}: assert gone: {' '.join(text.split())[:150]}"
+        for where, text in sorted(lost)  # not those of a test that is gone as a whole
+        if where == "<module>" or where in kept or where not in was
+    ]
+    unwritten: collections.Counter[tuple[str, str]] = collections.Counter(
+        (w, raw) for w, raw, _ in old
+    ) - collections.Counter((w, raw) for w, raw, _ in new)
+    fresh: list[tuple[str, str, str]] = list(new)
+    for w, raw, _ in old:  # the new ones that stand as before are not candidates
+        same: list[tuple[str, str, str]] = [x for x in fresh if x[:2] == (w, raw)]
+        if same:
+            fresh.remove(same[0])
+    listed: list[str] = []
+    for where, raw, plain in old:
+        if not unwritten[(where, raw)] or (where, plain) in lost:
+            continue
+        unwritten[(where, raw)] -= 1
+        now: str = next((r for w, r, p in fresh if (w, p) == (where, plain)), "")
+        listed.append(
+            f"allowed: {rel}: {where}: a module named otherwise in an assert: "
+            f"{' '.join(raw.split())[:110]} -> {' '.join(now.split())[:110]}"
+        )
+    return found, listed
 
 
 def shared_names(files: list[TestFile]) -> None:
@@ -420,7 +464,8 @@ def shared_names(files: list[TestFile]) -> None:
                 shared.setdefault(name, set()).update(mods)
 
 
-def findings(old: Path, new: Path) -> list[str]:
+def findings(old: Path, new: Path) -> tuple[list[str], list[str]]:
+    """What is found, and what R3 allows but the critic shall read."""
     was: dict[str, Path] = test_files(old)
     now: dict[str, Path] = test_files(new)
     aliases: dict[str, str] = same_rk.module_aliases([old, new])
@@ -442,17 +487,24 @@ def findings(old: Path, new: Path) -> list[str]:
     before: dict[str, TestFile] = parsed[0]
     after: dict[str, TestFile] = parsed[1]
     out: list[str] = []
+    listed: list[str] = []
 
     for rel, path in sorted(was.items()):
         if rel not in now:
             out.append(f"{rel}: the file is gone")
         elif rel.endswith(LINES):
-            out += [
-                f"{rel}: line gone: {line[:150]}"
-                for line in lines_gone(
-                    path.read_text(encoding="utf-8"),
-                    now[rel].read_text(encoding="utf-8"),
-                )
+            texts: tuple[str, str] = (
+                path.read_text(encoding="utf-8"),
+                now[rel].read_text(encoding="utf-8"),
+            )
+            for line in lines_gone(*texts):
+                if COPIES.search(line):
+                    listed.append(f"allowed: {rel}: copy line gone: {line[:150]}")
+                else:
+                    out.append(f"{rel}: line gone: {line[:150]}")
+            listed += [
+                f"allowed: {rel}: copy line new: {line[:150]}"
+                for line in lines_gone(texts[1], texts[0]) if COPIES.search(line)
             ]
         elif not rel.endswith(".py") and path.read_bytes() != now[rel].read_bytes():
             out.append(f"{rel}: the fixture changed")
@@ -470,14 +522,9 @@ def findings(old: Path, new: Path) -> list[str]:
         modules: set[str] = (
             set(aliases) | set(a.module_names()) | set(b.module_names())
         )
-        lost: collections.Counter[tuple[str, str]] = (
-            a.asserts(modules) - b.asserts(modules)
-        )
-        out += [
-            f"{rel}: {where}: assert gone: {' '.join(text.split())[:150]}"
-            for where, text in sorted(lost) if where == "<module>" or where in new_tests
-            or where not in old_tests
-        ]
+        gone_asserts, renamed = assert_changes(rel, a, b, modules)
+        out += gone_asserts
+        listed += renamed
 
     for rel, b in sorted(after.items()):
         counts: list[collections.Counter[str]] = [
@@ -512,6 +559,8 @@ def findings(old: Path, new: Path) -> list[str]:
                     "define it"
                 )
 
+    rk_py: Path = new / same_rk.SCRIPTS / "rk.py"  # the old names are right with it
+    by_loader: bool = "_load_sibling" in rk_py.read_text(encoding="utf-8")
     for rel, path in sorted(now.items()):
         if not rel.endswith((".py", *LINES)):
             continue
@@ -524,7 +573,7 @@ def findings(old: Path, new: Path) -> list[str]:
             for x in sorted(named - progs[1].stems)
             if not (new / same_rk.SCRIPTS / f"{x}.py").is_file()
         ]
-        if progs[1].by_path:
+        if by_loader:
             continue
         words: str = "|".join(sorted({*progs[1].stems, "index"}))
         pattern: str = rf"""\brk_(?:{words})\b|["']rk_["']"""
@@ -533,7 +582,7 @@ def findings(old: Path, new: Path) -> list[str]:
             for n, line in enumerate(source.split("\n"), 1)
             if re.search(pattern, line)
         ]
-    return out
+    return out, listed
 
 
 def main(argv: list[str]) -> int:
@@ -543,10 +592,10 @@ def main(argv: list[str]) -> int:
     base: Path = Path(tempfile.mkdtemp(prefix="sametests-")).resolve()
     try:
         same_rk.export(argv[0], base / "old")
-        found: list[str] = findings(base / "old", same_rk.ROOT)
+        found, listed = findings(base / "old", same_rk.ROOT)
     finally:
         shutil.rmtree(base)
-    for line in found:
+    for line in [*found, *listed]:
         print(line)
     print(f"{len(found)} findings against {argv[0]}", file=sys.stderr)
     return 1 if found else 0
