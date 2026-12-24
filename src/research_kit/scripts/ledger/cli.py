@@ -41,139 +41,14 @@ from research_kit.scripts.ledger import core, entry_ops, git, show, stage_ops
 
 
 def _parser() -> argparse.ArgumentParser:
+    """All commands with their options, in the order of rk --help."""
     common: argparse.ArgumentParser = argparse.ArgumentParser(add_help=False)
     common.add_argument("--repo", type=Path, default=None)
     common.add_argument("--who", default="lead")
     p: argparse.ArgumentParser = argparse.ArgumentParser(prog="rk")
     sub = p.add_subparsers(dest="cmd", required=True)
     entry_ops.add.options(sub, common)
-    ps: argparse.ArgumentParser = sub.add_parser("start", parents=[common])
-    ps.add_argument("ids", nargs="+", metavar="ID")
-    ps.add_argument("--owner", default=None)
-    ps.add_argument(
-        "--branch", default=None,
-        help="the task branch, when it is not t/<ID>; staged and land read it",
-    )
-    ps.add_argument("--desc", default=None, help=ledger.options.DESC_REPLACES)  # T-422
-    for name in ("close", "drop", "shelve", "reopen"):
-        pc: argparse.ArgumentParser = sub.add_parser(name, parents=[common])
-        pc.add_argument("ids", nargs="+", metavar="ID")
-        pc.add_argument("--note", default=None, help=ledger.options.NOTE_REASON)
-        pc.add_argument("--ref", action="append", default=[])
-        if name != "reopen":
-            ledger.options.link(pc)
-        # T-422: reopen takes --desc too; there it replaces the desc
-        pc.add_argument(
-            "--desc",
-            default=None,
-            help=ledger.options.DESC_REPLACES
-            if name == "reopen"
-            else ledger.options.DESC_NEEDED,
-        )
-        if name == "close":
-            pc.add_argument(
-                "--commit", action="append", default=[], help=ledger.options.COMMIT
-            )
-            pc.add_argument(
-                "--checked", default=None, metavar="TEXT", help=ledger.options.CHECKED
-            )
-    for name in ("staged", "land"):  # D-50, D-51
-        pg: argparse.ArgumentParser = sub.add_parser(name, parents=[common])
-        pg.add_argument("ids", nargs="+" if name == "staged" else "*", metavar="ID")
-        pg.add_argument(
-            "--note", default=None,
-            help="required: where the work sits (staged) or landed (land); "
-            "added to the note and stored as `reason`",
-        )
-        pg.add_argument(
-            "--desc", default=None,
-            help=ledger.options.DESC_NEEDED + "; stored only on an entry that has none",
-        )
-        pg.add_argument(
-            "--branch", default=None,
-            help="read the files from this branch, not the recorded one or t/<ID>",
-        )
-        pg.add_argument(
-            "--base", default=None,
-            help="diff against this branch (default: pm/config.json `base`, "
-            "else main)",
-        )
-        pg.add_argument(
-            "--commit", action="append", default=[], help=ledger.options.COMMIT
-        )
-        pg.add_argument(
-            "--checked", default=None, metavar="TEXT", help=ledger.options.CHECKED
-        )
-        pg.add_argument("--ref", action="append", default=[])
-        if name == "land":
-            pg.add_argument("--stage", default=None, help="only this stage's")
-        else:
-            pg.set_defaults(stage=None)
-    pt: argparse.ArgumentParser = sub.add_parser("set", parents=[common])
-    pt.add_argument("ids", nargs="+", metavar="ID")
-    pt.add_argument("--title", default=None)
-    pt.add_argument("--owner", default=None)
-    pt.add_argument("--label", default=None, help="unique; e.g. 03b/W4")
-    pt.add_argument("--stage", default=None)
-    pt.add_argument("--status", choices=ledger.constants.STATUSES, default=None)
-    notes = pt.add_mutually_exclusive_group()
-    notes.add_argument("--note", default=None, help="added as a new line of the note")
-    notes.add_argument(
-        "--note-replace", default=None, help="replaces the whole note ('' clears it)"
-    )
-    pt.add_argument("--desc", default=None, help=ledger.options.DESC_REPLACES)
-    ledger.options.link(pt)
-    pt.add_argument(  # T-422: records the files of work that landed without them
-        "--commit", action="append", default=[],
-        help="a commit that holds the entry's work (repeatable): its files are "
-        "stored, on any status (a done task closed without them too)",
-    )
-    pt.add_argument(
-        "--commit-drop", action="append", default=[], metavar="HASH",
-        help="takes this commit and its files out of the entry (repeatable), e.g. the "
-        "old one after a rebase, also when git no longer has it; the history keeps it",
-    )
-    pt.add_argument("--ref", action="append", default=[])
-    pt.add_argument(
-        "--ref-drop", action="append", default=[], metavar="PATH",
-        help="removes this ref (exactly as shown by show); the history keeps it",
-    )
-    ledger.options.place(pt)
-    pins = pt.add_mutually_exclusive_group()
-    pins.add_argument(
-        "--pin", dest="pin", action="store_const", const=True, default=None,
-        help=ledger.options.PIN,
-    )
-    pins.add_argument(
-        "--no-pin", dest="pin", action="store_const", const=False, help="unpin it"
-    )
-    pt.add_argument(
-        "--milestone", default=None, metavar="NAME", help=ledger.options.MILESTONE
-    )
-    pt.add_argument(
-        "--type", choices=("event", "decision"), default=None,
-        help="make a decision an event or an event a decision (with --owner, --then "
-        "and --because); the id stays",
-    )
-    pt.add_argument(
-        "--correction", default=None, metavar="TEXT",
-        help="on a stage: a line beside its why and result, which are never changed",
-    )
-    ledger.options.decision(pt)
-    pu: argparse.ArgumentParser = sub.add_parser("supersede", parents=[common])
-    pu.add_argument("id")
-    pu.add_argument("title")
-    pu.add_argument("--owner", default=None)
-    pu.add_argument("--note", default="")
-    pu.add_argument("--desc", default="", help=ledger.options.DESC_REQUIRED)
-    ledger.options.link(pu)
-    pu.add_argument("--ref", action="append", default=[])
-    pu.add_argument(
-        "--pin",
-        action="store_true",
-        help=ledger.options.PIN + " (inherited from the old one)",
-    )
-    ledger.options.decision(pu)
+    entry_ops.changes.options(sub, common)
     show.views.options(sub, common)
     stage_ops.sessions.token_options(sub, common)
     stage_ops.closing.options(sub, common)
@@ -198,15 +73,7 @@ def _parser() -> argparse.ArgumentParser:
 
 HANDLERS: dict[str, Callable[[argparse.Namespace], int]] = {
     "add": entry_ops.add.run,
-    "start": entry_ops.changes._cmd_start,
-    "close": entry_ops.changes._close_drop_reopen,
-    "drop": entry_ops.changes._close_drop_reopen,
-    "shelve": entry_ops.changes._close_drop_reopen,
-    "reopen": entry_ops.changes._close_drop_reopen,
-    "staged": entry_ops.changes._cmd_staged_land,
-    "land": entry_ops.changes._cmd_staged_land,
-    "set": entry_ops.changes._cmd_set,
-    "supersede": entry_ops.changes._cmd_supersede,
+    **dict.fromkeys(entry_ops.changes.CHANGES, entry_ops.changes.run),
     "list": show.views._cmd_list,
     "show": show.views._cmd_show,
     "search": show.views._cmd_search,
@@ -229,6 +96,7 @@ HANDLERS: dict[str, Callable[[argparse.Namespace], int]] = {
 
 
 def main(argv: list[str]) -> int:
+    """Runs one command; a refusal or a file error is printed, exit code 1."""
     a: argparse.Namespace = _parser().parse_args(argv)
     try:
         return HANDLERS[a.cmd](a)

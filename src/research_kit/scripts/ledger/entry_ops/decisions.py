@@ -1,6 +1,9 @@
-"""What follows from a decision.
+"""What follows from a decision, why it was made, and which one it replaces.
 
 A part of the ledger store: __init__.py lists all of them.
+
+The options --then, --then-task, --because and --rejected of rk add, set and supersede
+stand here, and the reading of a decision's own words that it replaces another one.
 """
 
 from __future__ import annotations
@@ -15,7 +18,7 @@ from research_kit.scripts.ledger import core
 THEN_TYPES: tuple[str, ...] = ("task", "debt", "deferred", "stage")
 
 
-# ---- what follows from a decision (D-636), how we know a task worked (D-639) --
+# ---- what follows from a decision, and why it was made (D-636) ----------------------
 
 
 def _check_decision(
@@ -60,7 +63,7 @@ def _why_fields(
 
 
 def _then_fields(
-    state: dict[str, core.model.Entry],
+    state: core.model.State,
     who: str,
     a: argparse.Namespace | ledger.request.NewEntry,
     eid: str,
@@ -72,67 +75,13 @@ def _then_fields(
     given: nothing done."""
     if not a.then and not a.then_task:
         return []
-    ids: list[str] = []
-    said: list[str] = []
-    for value in a.then:
-        word, _, text = value.partition(":")
-        word = word.strip().lower()
-        if word not in ("later", "nothing"):
-            try:
-                ids += ledger.inputs._links(state, [value], "--then")
-            except core.model.LedgerError as err:
-                raise core.model.LedgerError(
-                    f"{err}; --then takes {ledger.constants.THEN_FORMS}"
-                ) from None
-            continue
-        text = " ".join(ledger.inputs.no_placeholder(text, "--then").split())
-        if not text:
-            what: str = "where it goes on" if word == "later" else "why"
-            raise core.model.LedgerError(
-                f'--then {word}: say {what}, "{word}:<{what}>"'
-            )
-        said.append(f"{word}: {text}")
-    for i in ids:
-        if state[i].type not in THEN_TYPES:
-            raise core.model.LedgerError(
-                f"--then {i}: {i} is {core.model._a(state[i].type)}; a decision is "
-                f"carried out by a {', '.join(THEN_TYPES[:-1])} or {THEN_TYPES[-1]}"
-            )
-    if said and (ids or a.then_task or len(said) > 1):
-        raise core.model.LedgerError(
-            f'--then "{said[0]}" stands alone: no entries, no --then-task and no '
-            "second text beside it"
-        )
-    if not (ids or said or a.then_task):
-        raise core.model.LedgerError(f"--then needs {ledger.constants.THEN_FORMS}")
-    old: core.model.Entry | None = state.get(
-        eid
-    )  # set: the entry; add and supersede: none
-    home: core.model.Entry | None = state.get(
-        str(f.get("stage", old.stage if old else ""))
+    ids, text = _follows(state, a)
+    old: core.model.Entry | None = state.get(eid)  # add and supersede: none
+    tasks: list[dict[str, object]] = _tasks(
+        state, who, a.then_task, eid, str(f.get("stage", old.stage if old else ""))
     )
-    stage: str = (  # the stage of the decision, unless no work can go into it
-        home.id if home is not None and home.status in ("open", "planned")
-        else ledger.inputs._default_stage(state, "task", False)
-    )
-    evs: list[dict[str, object]] = []
-    first: int = core.model._num(
-        core.model.next_id(state, ledger.constants.BUILTIN_TYPES["task"])
-    )
-    for k, given in enumerate(a.then_task):
-        title, full = ledger.inputs._cut_title(
-            ledger.inputs.no_placeholder(given, "--then-task")
-        )
-        tid: str = f"{ledger.constants.BUILTIN_TYPES['task']}-{first + k}"
-        note: str = f"from {eid}"
-        evs.append(core.model.make_event(who, "add", tid, {
-            "type": "task", "title": title, "status": "open", "owner": "lead",
-            "stage": stage,
-            "note": ledger.inputs._full_note(full, note) if full else note,
-            "links": [eid], "refs": [],
-        }))  # fmt: skip
-        ids.append(tid)
-    f["then"] = said[0] if said else ", ".join(dict.fromkeys(ids))
+    ids += [str(t["id"]) for t in tasks]
+    f["then"] = text or ", ".join(dict.fromkeys(ids))
     links: object = f.get("links", old.links if old else [])
     have: list[str] = links if isinstance(links, list) else []
     # set: a stage of the old `then` leaves, else the decision could sign it off later
@@ -146,11 +95,82 @@ def _then_fields(
     )
     if ids or now != have:
         f["links"] = now
-    return evs
+    return tasks
+
+
+def _follows(
+    state: core.model.State, a: argparse.Namespace | ledger.request.NewEntry
+) -> tuple[list[str], str]:
+    """What --then names: the ids of entries, or the one text "later: ..." or
+    "nothing: ...". Refuses both at once, and an entry that carries out nothing."""
+    ids: list[str] = []
+    said: list[str] = []
+    for value in a.then:
+        word, _, text = value.partition(":")
+        word = word.strip().lower()
+        if word in ("later", "nothing"):
+            said.append(f"{word}: {_then_text(word, text)}")
+            continue
+        try:
+            ids += ledger.inputs._links(state, [value], "--then")
+        except core.model.LedgerError as err:
+            raise core.model.LedgerError(
+                f"{err}; --then takes {ledger.constants.THEN_FORMS}"
+            ) from None
+    for i in ids:
+        if state[i].type not in THEN_TYPES:
+            raise core.model.LedgerError(
+                f"--then {i}: {i} is {core.model._a(state[i].type)}; a decision is "
+                f"carried out by a {', '.join(THEN_TYPES[:-1])} or {THEN_TYPES[-1]}"
+            )
+    if said and (ids or a.then_task or len(said) > 1):
+        raise core.model.LedgerError(
+            f'--then "{said[0]}" stands alone: no entries, no --then-task and no '
+            "second text beside it"
+        )
+    if not (ids or said or a.then_task):
+        raise core.model.LedgerError(f"--then needs {ledger.constants.THEN_FORMS}")
+    return ids, "".join(said)
+
+
+def _then_text(word: str, text: str) -> str:
+    """The text behind "later:" or "nothing:" on one line; refuses an empty one."""
+    line: str = " ".join(ledger.inputs.no_placeholder(text, "--then").split())
+    if not line:
+        what: str = "where it goes on" if word == "later" else "why"
+        raise core.model.LedgerError(f'--then {word}: say {what}, "{word}:<{what}>"')
+    return line
+
+
+def _tasks(
+    state: core.model.State, who: str, titles: list[str], eid: str, home: str
+) -> list[dict[str, object]]:
+    """The events that add a task for each of `titles`, from decision `eid`: into its
+    stage `home`, unless no work can go into that."""
+    st: core.model.Entry | None = state.get(home)
+    stage: str = (
+        st.id if st is not None and st.status in ("open", "planned")
+        else ledger.inputs._default_stage(state, "task", False)
+    )
+    prefix: str = ledger.constants.BUILTIN_TYPES["task"]
+    first: int = core.model._num(core.model.next_id(state, prefix))
+    events: list[dict[str, object]] = []
+    for n, given in enumerate(titles, first):
+        title, full = ledger.inputs._cut_title(
+            ledger.inputs.no_placeholder(given, "--then-task")
+        )
+        note: str = f"from {eid}"
+        events.append(core.model.make_event(who, "add", f"{prefix}-{n}", {
+            "type": "task", "title": title, "status": "open", "owner": "lead",
+            "stage": stage,
+            "note": ledger.inputs._full_note(full, note) if full else note,
+            "links": [eid], "refs": [],
+        }))  # fmt: skip
+    return events
 
 
 def _say_then(
-    state: dict[str, core.model.Entry],
+    state: core.model.State,
     e: core.model.Entry,
     a: argparse.Namespace | ledger.request.NewEntry,
 ) -> None:
@@ -164,6 +184,9 @@ def _say_then(
     print(f"  then: {', '.join(now) or e.extra['then']}")
     if any(len(t.strip()) > ledger.constants.TITLE_MAX for t in a.then_task):
         print(ledger.constants.TITLE_CUT)  # D-549
+
+
+# ---- a decision that says it replaces another one -----------------------------------
 
 
 # A decision's own words that it replaces another one (index link kind
@@ -280,7 +303,7 @@ def says_replaces(text: str) -> list[str]:
     ]
 
 
-def _note_replaces(state: dict[str, core.model.Entry], e: core.model.Entry) -> None:
+def _note_replaces(state: core.model.State, e: core.model.Entry) -> None:
     """T-222 stretch (CORE-L 2, QW-1): decision `e` whose title, note or desc
     says it supersedes, replaces or overrides a decision still in force gets one
     stderr `note:` line naming rk supersede. Information only, never refused."""
