@@ -744,5 +744,6 @@ asked() { # asked <number> <command> <hint|none>: how often it asks git where th
 asked 1 'git commit -am x' hint; asked 1 'git add a.txt && git commit -m x && git commit -am y' hint
 asked 0 './test.sh && git commit -am "T-7: x"' none
 
+[ -s "$HUNG" ] && echo "note: $(($(wc -c <"$HUNG"))) waits ran out, though ten times as long (test-patient.py)"
 [ "$fail" = 0 ] && green=1 && echo "ledger guard tests ok"
 exit "$fail"

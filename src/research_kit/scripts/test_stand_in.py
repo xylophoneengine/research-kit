@@ -307,16 +307,17 @@ def test_a_patient_program_waits_longer() -> None:
 
 
 def test_after_a_hang_the_limits_are_the_real_ones() -> None:
-    """Two waits of 0.5 s, one for 60 s, one for 1 s: the second ends on the slow clock,
-    unless HUNG is given, in the same program and in the next one."""
+    """A wait of 0.1 s for 60 s is cut, one of 1.5 s for 2 s ends on the slow clock: also
+    after one hang, and no more after the third, in the same program and in the next."""
     with tempfile.TemporaryDirectory() as d:
         py: Path = Path(d) / "main.py"
         py.write_text(
             "import subprocess, sys\n"
             "for needs in sys.argv[1:]:\n"
+            "    limit = 0.1 if needs == '60' else 1.5\n"
             "    sleep = [sys.executable, '-c', f'import time; time.sleep({needs})']\n"
             "    try:\n"
-            "        subprocess.run(sleep, stdout=subprocess.PIPE, timeout=0.5)\n"
+            "        subprocess.run(sleep, stdout=subprocess.PIPE, timeout=limit)\n"
             "        print('ended')\n"
             "    except subprocess.TimeoutExpired:\n"
             "        print('cut')\n",
@@ -324,11 +325,10 @@ def test_after_a_hang_the_limits_are_the_real_ones() -> None:
         )
         hung: Path = Path(d) / "hung"
         for name, args, want in (
-            ("", ["60", "1"], ["cut", "ended"]),
-            (str(hung), ["1"], ["ended"]),
-            (str(hung), ["60", "1"], ["cut", "cut"]),
-            (str(hung), ["1"], ["cut"]),
-            ("", ["1"], ["ended"]),
+            (str(hung), ["60", "2"], ["cut", "ended"]),
+            (str(hung), ["2", "60", "60", "2"], ["ended", "cut", "cut", "cut"]),
+            (str(hung), ["2"], ["cut"]),
+            ("", ["60", "60", "60", "2"], ["cut", "cut", "cut", "ended"]),
         ):
             p: subprocess.CompletedProcess[str] = _run(
                 [sys.executable, "-I", str(PATIENT), str(py), *args],

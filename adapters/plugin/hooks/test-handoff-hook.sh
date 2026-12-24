@@ -894,5 +894,6 @@ EOF
 [ -e "$KV/a-gone.json" ] && { echo "FAIL prune-vanish: setup, a-gone.json still there"; fail=1; }
 [ -e "$KV/b-old.json" ] && { echo "FAIL prune-vanish: the scan stopped at the vanished file"; fail=1; }
 
+[ -s "$HUNG" ] && echo "note: $(($(wc -c <"$HUNG"))) waits ran out, though ten times as long (test-patient.py)"
 [ "$fail" = 0 ] && green=1 && echo "handoff hook tests ok"
 exit "$fail"

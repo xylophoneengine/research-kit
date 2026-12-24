@@ -516,5 +516,6 @@ has hooks-json '"matcher": "Agent|SendMessage|Edit|Write|MultiEdit|AskUserQuesti
 has hooks-json '"matcher": "startup|resume|clear|fork"' "$J"
 kill "$TP" "$LP" 2>/dev/null
 
+[ -s "$HUNG" ] && echo "note: $(($(wc -c <"$HUNG"))) waits ran out, though ten times as long (test-patient.py)"
 [ "$fail" = 0 ] && green=1 && echo "recall hook tests ok"
 exit "$fail"

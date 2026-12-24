@@ -6,10 +6,10 @@ they start rk through this file, and each limit of rk lasts SLOWER times as long
 names no limit of rk, only the clock and the waits of Python they are made of. A row that
 tests a limit itself sets REAL_LIMITS=1, or a limit so small that it is short here too.
 
-HUNG names a file of the suite. Once a program was ended because even the long limit ran
-out, it is there, and from then on the limits are the real ones: the machine is not slow,
-something hangs, and the suite is to say so in minutes. A row that lets a limit run out
-on purpose sets HUNG= (empty): it leaves no such file and heeds none.
+HUNG names a file of the suite. Each time even the long limit runs out, it grows by a
+byte. Once may be chance on a slow machine; from the third time on the limits are the
+real ones: something hangs, and the suite is to say so in minutes. A row that lets a
+limit run out on purpose sets HUNG= (empty): it leaves no such file and heeds none.
 """
 
 from __future__ import annotations
@@ -27,6 +27,10 @@ SLOWER: int = 10  # 2 s become 20
 HUNG: str = os.environ.get("HUNG", "")
 
 
+def hangs() -> bool:
+    return bool(HUNG) and os.path.exists(HUNG) and os.path.getsize(HUNG) >= 3
+
+
 def slow_down() -> None:
     # subprocess counts its timeouts on this clock too: it is not loaded yet
     assert "subprocess" not in sys.modules
@@ -42,7 +46,9 @@ def slow_down() -> None:
 
     def ran_out() -> None:
         if HUNG:
-            open(HUNG, "a", encoding="utf-8").close()
+            with open(HUNG, "a", encoding="utf-8") as f:
+                f.write("x")
+        if hangs():
             since[:] = [clock(), now(), 1]
 
     def slow_join(self: threading.Thread, timeout: float | None = None) -> None:
@@ -65,7 +71,7 @@ def slow_down() -> None:
 
 
 if __name__ == "__main__":
-    if not os.environ.get("REAL_LIMITS") and not (HUNG and os.path.exists(HUNG)):
+    if not os.environ.get("REAL_LIMITS") and not hangs():
         slow_down()
     sys.argv = sys.argv[1:]
     runpy.run_path(sys.argv[0], run_name="__main__")

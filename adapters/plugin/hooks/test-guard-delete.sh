@@ -1441,5 +1441,6 @@ asked=0 chained=0
 while read -r m; do asked=$((asked + 1)); [ "$m" = i ] || chained=$((chained + 1)); done < "$TOP/rows"
 echo "$asked rows asked, $chained of them through the chain"
 [ "$asked" -ge "$HOLDS" ] || { echo "FAIL only $asked of $HOLDS rows were asked"; fail=1; }
+[ -s "$HUNG" ] && echo "note: $(($(wc -c <"$HUNG"))) waits ran out, though ten times as long (test-patient.py)"
 [ "$fail" = 0 ] && green=1 && echo "guard tests ok"
 exit "$fail"
