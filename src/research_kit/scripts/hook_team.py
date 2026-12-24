@@ -248,7 +248,7 @@ def _temp(word: str, repo: str) -> bool:
 def _in_temp(path: str) -> bool:
     """`path` resolves to a temp folder or below it (/tmp, /private/tmp,
     /var/folders, $TMPDIR, %TEMP%, %TMP%)."""
-    real: str = os.path.realpath(path) + os.sep
+    real: str = os.path.realpath(base._drive(path)) + os.sep
     return any(
         real.startswith(os.path.realpath(r).rstrip(os.sep) + os.sep)
         for r in ("/tmp", "/private/tmp", "/var/folders", os.environ.get("TMPDIR"),
@@ -377,7 +377,7 @@ def _git_listing(more: list[str], flags: set[str], vals: set[str]) -> bool:
 def _inside(path: str, repo: str) -> bool:
     """`path` resolves to the repo folder or below it."""
     root: str = os.path.realpath(repo).rstrip(os.sep) + os.sep
-    return (os.path.realpath(path) + os.sep).startswith(root)
+    return (os.path.realpath(base._drive(path)) + os.sep).startswith(root)
 
 
 def _team_git(a: list[str], repo: str, cwd: str) -> bool:
@@ -506,7 +506,7 @@ def _team_c(w: list[str], m: list[str], repo: str, cwd: str, cd: bool) -> bool:
     end: bool = False
     for x, mx in zip(w[1:], m[1:]):
         if end or x[:1] != "-" or x == "-":
-            ops.append(mx)
+            ops.append(base._drive(mx))
         elif x == "--":
             end = True
         else:

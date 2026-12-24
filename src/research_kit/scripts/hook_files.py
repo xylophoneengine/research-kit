@@ -288,7 +288,7 @@ def _patch_bases(
     ponytail: a directory change the words do not show (c$'d', $CD, a function) is
     not seen; the ledger rules then read the path from stdin cwd only."""
     wd: str = base._field(data, "tool_input", "workdir")
-    starts: list[str] = [cwd] + ([os.path.join(cwd, wd)] if wd else [])
+    starts: list[str] = [cwd] + ([os.path.join(cwd, base._drive(wd))] if wd else [])
     bases: list[str] = list(starts)
     if not shell:
         return bases, False

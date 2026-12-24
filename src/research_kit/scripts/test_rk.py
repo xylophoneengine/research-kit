@@ -3768,8 +3768,9 @@ def test_guard_reads_a_git_bash_drive() -> None:  # T-652
 
 
 def test_guard_reads_a_git_bash_drive_in_every_place() -> None:  # T-655
-    """/c/a gets the answer of C:/a too: for a teammate's git -C, for the folder a
-    tool names beside its line, and for a note that is a link to a git hook."""
+    """/c/a gets the answer of C:/a too: for a teammate's git -C and copies, for the
+    folder a tool names beside its line, for a note that is a link to a git hook, and
+    where the guard asks whether a path is in a temp folder or in the repo."""
     import ntpath
     from unittest import mock
 
@@ -3796,6 +3797,17 @@ def test_guard_reads_a_git_bash_drive_in_every_place() -> None:  # T-655
                 "cwd": "D:\\repo", "tool_input": {"workdir": f"{c}/repo/docs"}
             }
             rows.append((f"workdir {c}", h.base._shell_cwd(call), "C:/repo/docs"))
+            # T-657: a temp folder, the session's repo, a copy with links, a patch
+            team: ModuleType = h.delete.team
+            rows.append((f"temp {c}", team._in_temp(f"{c}/T/r"), True))
+            rows.append((f"inside {c}", team._inside(f"{c}/repo/x", "C:\\repo"), True))
+            for to, want in (("repo", False), ("other", True)):
+                cp: list[str] = ["cp", "-r", f"{c}/{to}", f"{c}/T/x"]
+                with mock.patch.object(team, "_links", lambda p: "C:/repo" in p):
+                    got = team._team_c(cp, cp, "D:\\repo", "D:\\repo", False)
+                rows.append((" ".join(cp), got, want))
+            bases: list[str] = h.files._patch_bases(call, "D:\\repo", False)[0]
+            rows.append((f"patch {c}", bases[1], "C:/repo/docs"))
             for name, kind in (("n.md", "deny"), ("b.md", "")):
                 line: str = (
                     f"cat > {c}/repo/{name} <<'E'\nrm f\nE\nrk set T-1 --commit HEAD"
