@@ -178,17 +178,35 @@ describe("the arrows of the detail pane", () => {
     expect(location.hash).toBe("#/board?type=task&q=title&e=T-2");
   });
 
-  test("on the trace tab back brings the chart with it; no step in the browser's history", async () => {
+  test.each([[1, "T-4"], [2, "T-3"]])("on the page an arrow is a step of the browser: %i back, then its Back shows %s", async (n, shown) => {
+    await open("#/list?e=T-2");
+    await select("T-3", "T-4");
+    for (let i = 0; i < n; i++) await click(arrow("back"));
+    await act(async () => {
+      history.back();
+      await vi.advanceTimersByTimeAsync(20);
+    });
+    await advance(20);
+    expect(location.hash).toBe(`#/list?e=${shown}`);
+  });
+
+  test("on the trace tab a place without a chart leaves the origin", async () => {
+    await open("#/list?e=T-2");
+    await select("T-3");
+    await go("#/trace?root=T-4&e=T-4");
+    await click(arrow("back"));
+    expect(location.hash).toBe("#/trace?root=T-4&e=T-3");
+  });
+
+  test("on the trace tab back brings the chart with it", async () => {
     const v = await open("#/trace?root=T-3&e=T-2");
     await go(traceButton().getAttribute("href") ?? "");
     expect(location.hash).toBe("#/trace?root=T-2&e=T-2");
-    const steps = history.length;
     await click(arrow("back"));
     expect(location.hash).toBe("#/trace?root=T-3&e=T-2");
     expect(both()).toEqual(["back", "forward to T-2"]);
     await click(arrow("forward"));
     expect(location.hash).toBe("#/trace?root=T-2&e=T-2");
-    expect(history.length).toBe(steps);
     // an origin that is gone is passed over like an entry
     server.ledger = { ...server.ledger, entries: server.ledger.entries.filter((e) => e.id !== "T-3") };
     server.head = { ledger: "2", notes: "1" };
@@ -232,6 +250,32 @@ describe("the arrows of the detail pane", () => {
     server.ledger = { ...server.ledger, entries: server.ledger.entries.filter((e) => e.id !== "D-1") };
     server.head = { ledger: "2", notes: "1" };
     await advance(POLL_MS);
+    expect(says("back")).toBe("back to T-4");
+  });
+
+  test("over the page the arrows go forward too, and pass over an origin that is gone", async () => {
+    await open("#/list?trace=T-3");
+    await click(card("T-4"));
+    await click(card("D-1"));
+    await click(arrow("back"));
+    expect(says("forward")).toBe("forward to D-1");
+    await click(arrow("forward"));
+    expect(location.hash).toBe("#/list?trace=T-3&te=D-1");
+    await click(traceButton()); // the origin is D-1 now
+    expect(says("back")).toBe("back to D-1");
+    server.ledger = { ...server.ledger, entries: server.ledger.entries.filter((e) => e.id !== "T-3") };
+    server.head = { ledger: "2", notes: "1" };
+    await advance(POLL_MS);
+    expect(says("back")).toBe("back"); // every place before was in T-3's chart
+  });
+
+  test("a click on the board keeps the place too", async () => {
+    await open("#/list?e=T-2");
+    for (const k of ["ArrowDown", "ArrowDown"]) await key(k);
+    await go("#/board?e=T-4");
+    await click(document.querySelector('[data-row="T-4"]') ?? expect.fail("no card"));
+    await go("#/list?e=T-4");
+    await key("ArrowDown");
     expect(says("back")).toBe("back to T-4");
   });
 

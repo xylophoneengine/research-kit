@@ -844,6 +844,8 @@ describe("one selection for chart and time line, one origin (D-712)", () => {
     const off = v.getByRole("link", { name: "trace" });
     expect(off.getAttribute("aria-disabled")).toBe("true");
     expect(off.getAttribute("href")).toBeNull();
+    // without it a browser drops the focus of a link that lost its address; jsdom does not
+    expect(off.getAttribute("tabindex")).toBe("0");
   });
 
   test("the keyboard stays on the trace button after it was used (crit63 3)", async () => {

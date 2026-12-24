@@ -207,8 +207,9 @@ viewer reads the ledger fresh on every request.
   looking glass on it opens its own trace. The chart of a file or a commit does not grow.
   The entry that the trace is of is marked "origin"; only the trace button makes another
   one the origin. Two arrows beside the pane's x go back and forward through the entries
-  you selected, in a trace together with the chart you read them in; the browser's Back
-  still closes the chart over the page in one step.
+  you selected; the browser's Back still closes the chart over the page in one step. In a
+  trace the arrows also bring back the origin you came from, and a way the chart had grown
+  comes back when you select its entry again.
 - **Notes.** Add a note on any entry. Agents read them with `rk note list`
   and answer with `rk note add "<text>" --link T-4 --who exp1`. You can edit
   and remove your notes; nothing is ever deleted from the file.

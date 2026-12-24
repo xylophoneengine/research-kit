@@ -89,7 +89,14 @@ export default function App() {
   const { ledger, error, reload } = useLedger();
   const { notes, error: notesError, reload: reloadNotes, set: setNotes } = useNotes();
   useLive(reload, reloadNotes); // B1: first load, then reload only what changed
-  const { route, open, patch } = useRoute();
+  const { route, open, push, patch } = useRoute();
+  // the arrows' trail of the page (D-713); `select`: a click or Enter that opens an entry, whose
+  // place is kept, also that of the one on screen
+  const page = useTrail(route.e, route.tab === "trace" ? route.root : "");
+  const select = (id: string): void => {
+    page.keep();
+    open(id);
+  };
   const [theme, setTheme] = useState<Theme>(initialTheme);
   const flip = (): void => {
     const next: Theme = theme === "dark" ? "light" : "dark";
@@ -107,7 +114,7 @@ export default function App() {
     if (!hit && whole && route.q.trim()) patch({ tab: "list" });
     if (!hit) return;
     if (ownTab) patch({ q: "" }); // T-563: everywhere else the text stays
-    open(hit);
+    select(hit);
   };
 
   // tab title: whose ledger this is and on which port, once the payload is in
@@ -156,8 +163,7 @@ export default function App() {
   const note = route.tab === "notes" ? notes?.notes.find((n) => n.id === route.e) : undefined;
   const item = route.tab === "inbox" ? notes?.inbox.find((x) => x.id === route.e) : undefined;
   const ownTab = route.tab === "notes" || route.tab === "inbox";
-  // the arrows' trails (D-713): the page's, and the trace layer's, which starts anew with it
-  const page = useTrail(route.e, route.tab === "trace" ? route.root : "");
+  // the trace layer's trail starts anew with the layer
   const layer = useTrail(route.te, route.trace, !route.trace);
   // an entry that left the ledger cannot be shown, nor its chart; a commit or a file is no entry
   const lost = (id: string): boolean => ID_ONLY.test(id) && !ids.has(id);
@@ -167,22 +173,20 @@ export default function App() {
       : { e: p.e, ...(route.tab === "trace" && p.root ? { root: p.root } : {}) };
   const toLayer = (p: Place): Partial<Route> | null =>
     !ids.has(p.e) || lost(p.root) ? null : { te: p.e, trace: p.root };
-  const arrow = (pane: ReturnType<typeof useTrail>, by: -1 | 1, to: typeof toPage): Arrow | undefined => {
-    const n = nearest(pane.trail, by, to, route);
+  // on the page an arrow is a step of the browser, as a click is; in the layer it is none, so
+  // that the browser's Back closes it at once
+  const arrow = (pane: ReturnType<typeof useTrail>, by: -1 | 1): Arrow | undefined => {
+    const onPage = pane === page;
+    const n = nearest(pane.trail, by, onPage ? toPage : toLayer, route);
     if (!n) return undefined;
-    return { id: n.id, go: () => { pane.move(n.at); patch(n.go); } };
+    return { id: n.id, go: () => { pane.move(n.at); (onPage ? push : patch)(n.go); } };
   };
-  // the tables: Up / Down pass over rows, which share one place in the trail; a clicked row,
-  // also the one on screen, keeps its own
+  // the tables: Up / Down pass over rows, which share one place in the trail
   const onStep = (id: string): void => {
     page.step({ e: id, root: "" });
     patch({ e: id });
   };
-  const clicked = (go: (id: string) => void) => (id: string): void => {
-    page.keep();
-    go(id);
-  };
-  const walk = { selected: route.e, onSelect: clicked(open), onStep };
+  const walk = { selected: route.e, onSelect: select, onStep };
   // T-554: proposals under the search field while it has the focus and holds text; Esc and
   // Enter shut them until the next key typed. Notes and inbox: the field searches those only.
   const [focused, setFocused] = useState(false);
@@ -222,7 +226,7 @@ export default function App() {
     -1,
     (id) => {
       setShut(true);
-      open(id);
+      select(id);
     },
     route.q.trim() ? advancedRow(route.q) : undefined,
   );
@@ -372,7 +376,7 @@ export default function App() {
               setShut(true);
             }
             if (route.trace) patch({ te: id });
-            else open(id);
+            else select(id);
           }}
           advancedRow={ownTab ? undefined : (text) => advancedRow(text, true)}
         />
@@ -389,8 +393,8 @@ export default function App() {
             route.te ? (
               <div className="relative">
                 <CloseDetail
-                  back={arrow(layer, -1, toLayer)}
-                  forward={arrow(layer, 1, toLayer)}
+                  back={arrow(layer, -1)}
+                  forward={arrow(layer, 1)}
                   onClick={() => patch({ te: null })}
                 />
                 <EntryDetail
@@ -445,7 +449,7 @@ export default function App() {
                       desc={route.desc}
                       onSort={(sort, desc) => patch({ sort, desc })}
                       selected={route.e}
-                      onSelect={clicked(open)}
+                      onSelect={select}
                       onStep={onStep}
                     />
                     {rows.length === 0 && filtered(route) && (
@@ -470,7 +474,7 @@ export default function App() {
                     // the whole ledger, before the filters: the planned column stays put while filtering
                     planned={ledger.entries.filter((e) => shownStatus(e) === "planned").length}
                     selected={route.e}
-                    onSelect={open}
+                    onSelect={select}
                   />
                 )}
                 {route.tab === "stages" && (
@@ -480,7 +484,7 @@ export default function App() {
                     events={ledger.events}
                     ledgerIds={ids}
                     selected={route.e}
-                    onSelect={open}
+                    onSelect={select}
                     sort={route.sort}
                     desc={route.desc}
                     queue={ledger.plan?.queue}
@@ -499,7 +503,8 @@ export default function App() {
                       // `no item`: the plain list of the notes without a ledger link
                       onNone={() => patch({ group: false, link: [NONE], e: null })}
                       selected={route.e}
-                      onSelect={clicked(atNotes(open))}
+                      // the row on screen: atNotes only scrolls, so the place is kept here
+                      onSelect={(id) => { page.keep(); atNotes(select)(id); }}
                       onStep={atNotes(onStep)}
                     />
                   ) : (
@@ -520,8 +525,8 @@ export default function App() {
               route.e ? (
                 <div className="relative">
                   <CloseDetail
-                    back={arrow(page, -1, toPage)}
-                    forward={arrow(page, 1, toPage)}
+                    back={arrow(page, -1)}
+                    forward={arrow(page, 1)}
                     onClick={() => patch({ e: null })}
                   />
                   {/* the notes and inbox tabs show their own note or item; a link in it opens the entry here */}

@@ -4,6 +4,7 @@ import { formatRoute, parseRoute, type Route } from "@/lib/ledger";
 export function useRoute(): {
   route: Route;
   open: (id: string | null) => void;
+  push: (p: Partial<Route>) => void;
   patch: (p: Partial<Route>) => void;
 } {
   const [route, setRoute] = useState<Route>(() => parseRoute(location.hash));
@@ -16,9 +17,10 @@ export function useRoute(): {
 
   // always start from location.hash, never from a captured route: callers
   // may run several updates in one tick (patch q, then open)
-  const open = useCallback((id: string | null): void => {
-    location.hash = formatRoute({ ...parseRoute(location.hash), e: id }); // history step
+  const push = useCallback((p: Partial<Route>): void => {
+    location.hash = formatRoute({ ...parseRoute(location.hash), ...p }); // history step
   }, []);
+  const open = useCallback((id: string | null): void => push({ e: id }), [push]);
 
   const patch = useCallback((p: Partial<Route>): void => {
     const next: Route = { ...parseRoute(location.hash), ...p };
@@ -26,5 +28,5 @@ export function useRoute(): {
     setRoute(next);
   }, []);
 
-  return { route, open, patch };
+  return { route, open, push, patch };
 }
