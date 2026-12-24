@@ -1603,6 +1603,84 @@ def test_hook_asks_until_the_repair_was_here() -> None:  # T-501, crit38 1, crit
     assert said(repo, "t/T-1-new") == mine
 
 
+def test_hook_asks_in_a_project_below_the_top() -> None:  # T-722
+    """Two projects lie in subfolders of one git repo, pm/ in git or not. The hook finds
+    the repair in the ledger of each, and reads that ledger in the commit a branch
+    started from; a number that only one entry had gets its line."""
+    a, b, moved, _ = two_tasks()
+    for k, (where, tracked) in enumerate(
+        (("paper", True), ("my texts/paper", True), ("paper", False))
+    ):
+        repo: Path = new_repo(f"below-{k}", "main")
+        ours: str = f"{where}/pm/ledger.jsonl"
+        for name, lines in (("code/pm/ledger.jsonl", (a,)), (ours, (b,))):
+            (repo / name).parent.mkdir(parents=True)
+            (repo / name).write_text("".join(json.dumps(x) + "\n" for x in lines))
+            if tracked:
+                git(repo, "add", name)
+        commit(repo, "start", **jan(1))
+        git(repo, "branch", "t/T-1", **jan(3))
+        (repo / ours).write_text(
+            "".join(json.dumps(x) + "\n" for x in (a, b, moved))
+        )
+        if tracked:
+            git(repo, "add", ours)
+        commit(repo, "pulled", args=("--no-verify",), **jan(6))
+        # pm/ in git: the commit it starts from says that it is new, whatever its age
+        git(repo, "branch", "t/T-1-new", **jan(3 if tracked else 7))
+        git(repo, "branch", "t/T-5", **jan(3))
+        for branch, line in (
+            ("t/T-1", ""), ("t/T-1-new", "Task: T-1"), ("t/T-5", "Task: T-5")
+        ):
+            git(repo, "checkout", "-q", branch, **jan(7))
+            git(repo, "merge", "-q", "--no-edit", "main", **jan(8))
+            err: str = git(
+                repo, "commit", "--allow-empty", "-qm", "x", **jan(8)
+            ).stderr.decode()
+            assert trailers(repo) == line, (where, tracked, branch, err)
+            asks: bool = f"branch {branch} may be of T-1 or T-2 (both" in err
+            assert asks == (not line), (where, tracked, branch, err)
+
+
+def test_hook_goes_by_the_entry_that_moved() -> None:  # T-722, crit41 round 2
+    """A branch starts at a commit with one repair, and a second one arrives later.
+    When both moved the same entry, to one number or to two, the branch is clear. When
+    three computers had used T-1 and the repairs gave T-2 to two entries, it is not. A
+    question names each number once."""
+    a, b, moved, again = two_tasks()
+    c: dict[str, Any] = {
+        **a, "ts": "2026-01-03T00:00:00+00:00", "f": {**a["f"], "title": "C's"}
+    }
+    of_c: dict[str, Any] = {
+        **again, "f": {"to": "T-2", "lines": [model.line_key(c)]}
+    }
+    for name, first, then, clear in (
+        ("one-number", (a, b, moved), ({**moved, "ts": again["ts"]},), True),
+        ("two-numbers", (a, b, moved), (again,), True),
+        ("three", (b, c, of_c), (a, moved), False),
+    ):
+        repo: Path = trail_repo(f"moved-{name}", 0)
+        put(repo, "pm/ledger.jsonl", json.dumps(b) + "\n")
+        commit(repo, "start", **jan(1))
+        git(repo, "branch", "t/T-1-old", **jan(3))
+        for lines in (first, (*first, *then)):
+            put(repo, "pm/ledger.jsonl", "".join(json.dumps(x) + "\n" for x in lines))
+            commit(repo, "pulled", args=("--no-verify",), **jan(7))
+            if lines is first:
+                git(repo, "branch", "t/T-1", **jan(7))
+        for branch, line in (
+            ("t/T-1", "Task: T-1" if clear else ""), ("t/T-1-old", "")
+        ):
+            git(repo, "checkout", "-q", branch, **jan(8))
+            git(repo, "merge", "-q", "--no-edit", "main", **jan(8))
+            err: str = git(
+                repo, "commit", "--allow-empty", "-qm", "x", **jan(8)
+            ).stderr.decode()
+            assert trailers(repo) == line, (name, branch, err)
+            assert (f"branch {branch} may be of T-1 or T-2" in err) == (not line), err
+            assert "T-2 or T-2" not in err, (name, branch, err)
+
+
 def test_branch_of_two_entries_is_recorded_when_clear() -> None:  # T-501
     """staged, land and close take a branch t/T-1 only for the entry it is clearly of:
     by its name (given after the repair) or by the ledger or the Task: lines in its

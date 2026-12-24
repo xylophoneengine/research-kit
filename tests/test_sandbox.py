@@ -25,6 +25,7 @@ import sys
 import tempfile
 import traceback
 from collections.abc import Callable
+from datetime import datetime, timedelta
 from importlib.machinery import ModuleSpec
 from pathlib import Path
 from types import ModuleType
@@ -484,6 +485,65 @@ def test_cache_variables_point_to_a_run_folder() -> None:
         value, isdir = seen[n]
         assert isdir is True and str(value).startswith(run_dir), (n, value)
     assert not os.path.exists(run_dir), "the run folder outlived the run"
+
+
+def test_a_run_knows_what_was_told_outside() -> None:  # T-722
+    """A run has an empty cache folder, but what rk told this computer's user of a
+    changed number is not told again in it; and a run that comes first does not count
+    as telling the user."""
+    if not SANDBOXED:
+        return
+    model: ModuleType = importlib.import_module(
+        "research_kit.scripts.ledger.core.model"
+    )
+    say: str = 'two entries were T-1: "B" (added later) is now T-2'
+
+    def line(ev: str, days: int, **f: object) -> dict[str, object]:
+        """A line on T-1 from `days` days ago."""
+        at: datetime = datetime.now().astimezone() - timedelta(days=days)
+        return {"ts": at.isoformat(), "who": "lead", "ev": ev, "id": "T-1", "f": f}
+
+    a, b = (
+        line("add", days, type="task", title=title, status="open", owner="lead",
+             stage="", note="", links=[], refs=[])
+        for days, title in ((4, "A"), (3, "B"))
+    )
+    moved: dict[str, object] = line("renumber", 2, to="T-2", lines=[model.line_key(b)])
+    old: str | None = os.environ.get("XDG_CACHE_HOME")
+    try:
+        for first in ("outside", "run"):
+            main, wt, out = worktree()
+            tmp: Path = out.parent / "tmp"
+            tmp.mkdir()
+            (main / "pm").mkdir()
+            (main / "pm/ledger.jsonl").write_text(
+                "".join(json.dumps(x) + "\n" for x in (a, b, moved))
+            )
+            os.environ["XDG_CACHE_HOME"] = str(out)
+            outside: list[str] = [PY, "-I", str(RK), "list"]
+            inside: list[str] = [
+                "--", "/bin/sh", "-c", f"'{PY}' -I '{RK}' list >list.txt 2>said.txt"
+            ]
+            said: list[int] = []  # how often each command tells it
+            for where in (*(["run"] if first == "run" else []),
+                          "outside", "run", "run", "outside"):
+                if where == "run":  # it cannot write the user's cache
+                    rc, err = main_in(wt, inside, [tmp])
+                    assert rc == 0, err
+                    assert "T-2" in (wt / "list.txt").read_text(), first
+                    said.append((wt / "said.txt").read_text().count(say))
+                else:
+                    p: subprocess.CompletedProcess[str] = subprocess.run(
+                        outside, cwd=wt, text=True, capture_output=True
+                    )
+                    assert p.returncode == 0 and "T-2" in p.stdout, p
+                    said.append(p.stderr.count(say))
+            assert said[-4:] == [1, 0, 0, 0], (first, said)
+    finally:
+        if old is None:
+            os.environ.pop("XDG_CACHE_HOME", None)
+        else:
+            os.environ["XDG_CACHE_HOME"] = old
 
 
 def test_uv_run_with_a_cache_the_run_cannot_write() -> None:

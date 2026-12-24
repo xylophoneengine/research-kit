@@ -75,39 +75,48 @@ fi
 # one from elsewhere, may be of either one: no Task: line, but a word on stdout, which git
 # shows. It was here when the commit that the branch started from has it; without a
 # ledger in that commit (pm/ is not in git), and for a new name, its time decides.
+# time=new number=entry of each such line: two computers may both have repaired one
+# entry, and of three, two may have given one number to two entries
 moves() {
-  grep -F "\"ev\": \"renumber\", \"id\": \"$n\"," |
-    sed -n 's/^{"ts": "\([^" ]*\)".*"f": {"to": "\(T-[0-9]*\)".*/\1=\2/p'
+  grep -F "\"ev\": \"renumber\", \"id\": \"$n\"," | sed -n \
+    's/^{"ts": "\([^" ]*\)".*"to": "\(T-[0-9]*\)", "lines": \["\(.\{8\}\).*/\1=\2=\3/p'
 }
 for b in $from; do
   n=$(printf '%s\n' "$b" | number)
-  moved=$(cat "$(git rev-parse --git-common-dir)/../pm/ledger.jsonl" 2>/dev/null | moves)
-  [ -n "$moved" ] || continue
-  named=$(git log -g --date=unix --format='%gd %H %gs' "refs/heads/$b" -- |
-    grep -E '^[^ ]+ [^ ]+ [Bb]ranch: (Created from|renamed) ' | sed -n 1p)
-  start=
-  case $named in
-    *" Created from "*"/$b" | "") named=0 ;;
-    *)
-      case $named in *" Created from "*) start=${named#* }; start=${start%% *} ;; esac
-      named=${named#*@\{}; named=${named%%\}*} ;;
-  esac
-  start=${start:+$start:pm/ledger.jsonl}  # never `:pm/...`: git reads that in the index
-  git cat-file -e "$start" 2>/dev/null && here=$(git show "$start" | moves) || start=
-  may=
-  for x in $moved; do
-    if [ -n "$start" ]; then
-      case "$(echo $here) " in *"=${x#*=} "*) continue ;; esac
-    else
-      at=$(git rev-parse --since="${x%=*}")
-      [ "$named" -lt "${at#--max-age=}" ] || continue
-    fi
-    may="$may or ${x#*=}"
+  main=$(git rev-parse --git-common-dir)/..
+  # A project in a subfolder has a ledger of its own. Two levels: a search of the whole
+  # repo would slow each commit, and git does not list a pm/ that is local only.
+  for file in "$main"/pm "$main"/*/pm "$main"/*/*/pm; do
+    file=$file/ledger.jsonl
+    moved=$(cat "$file" 2>/dev/null | moves)
+    [ -n "$moved" ] || continue
+    named=$(git log -g --date=unix --format='%gd %H %gs' "refs/heads/$b" -- |
+      grep -E '^[^ ]+ [^ ]+ [Bb]ranch: (Created from|renamed) ' | sed -n 1p)
+    start=
+    case $named in
+      *" Created from "*"/$b" | "") named=0 ;;
+      *)
+        case $named in *" Created from "*) start=${named#* }; start=${start%% *} ;; esac
+        named=${named#*@\{}; named=${named%%\}*} ;;
+    esac
+    start=${start:+$start:${file#"$main"/}}  # never `:pm/...`: git reads the index then
+    git cat-file -e "$start" 2>/dev/null && here=$(git show "$start" | moves) || start=
+    may=
+    for x in $moved; do
+      if [ -n "$start" ]; then
+        case "$(echo $here) " in *"=${x##*=} "*) continue ;; esac
+      else
+        at=$(git rev-parse --since="${x%%=*}")
+        [ "$named" -lt "${at#--max-age=}" ] || continue
+      fi
+      x=${x%=*}; x=${x#*=}
+      case "$may " in *" $x "*) ;; *) may="$may or $x" ;; esac
+    done
+    [ -n "$may" ] || continue
+    echo "rk: no Task: line, branch $b may be of $n$may (both were $n): git branch -m" \
+      "$b t/${may##* } (or t/$n-a) names it, or write a line Task: T-<n>"
+    exit 0
   done
-  [ -n "$may" ] || continue
-  echo "rk: no Task: line, branch $b may be of $n$may (both were $n): git branch -m" \
-    "$b t/${may##* } (or t/$n-a) names it, or write a line Task: T-<n>"
-  exit 0
 done
 # The line goes below the last line of the text, after a blank line. It joins a last
 # paragraph of trailers (git's own rule for one), so that git still reads those. A line
