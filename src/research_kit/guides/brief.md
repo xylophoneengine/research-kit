@@ -142,8 +142,11 @@ on Linux signals (`pkill` can stop your other processes; on macOS a command unde
 `rk run` reaches only programs it started). So a brief for a test with made-up or
 random shell lines says: the program under test judges them, nothing runs them on this
 computer. Where only a run can prove something, you start it in a throwaway container
-or VM, without the user's folders and without network (`podman run --rm --network none
-<image> ...`, no `-v`); no container: a few lines written by hand, each one
+without the user's folders and without network; the script goes in on stdin:
+`podman run --rm -i --pull=never --network none <image> sh -s < <script>`. No `-v`,
+`--mount`, `--volumes-from`, `--privileged` or `--pid=host`; not in podman's own VM
+(`podman machine ssh`), which has the user's folders. A Linux container does not show
+what only macOS does. No container: a few lines written by hand, each one
 understood, under `rk run`, with stand-ins for every tool that changes or ends
 something. Read such a test script before its first run. Why: a random letter made
 `Pgrep x` of `grep x`, and on macOS that ended every program of the user with an x in

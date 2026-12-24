@@ -20,6 +20,8 @@ Each may pipe into grep, head, tail or wc. No
 Shell lines that a script makes up (random, changed by a program) never run on this
 computer: the program under test judges them. Must they run, the lead starts that in a
 throwaway container; send the script's path. One such line ended programs of the user.
+A script or test run started directly has no sandbox: one that sends signals or starts
+shell lines goes under `rk run`, and it signals only its own children, by exact pid.
 
 ## Network
 
