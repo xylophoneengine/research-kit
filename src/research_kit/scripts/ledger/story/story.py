@@ -25,6 +25,7 @@ from __future__ import annotations
 import argparse
 import base64
 import collections
+import contextlib
 import datetime
 import hashlib
 import html
@@ -44,9 +45,13 @@ from research_kit.scripts.ledger import core, git, search, story
 COMMANDS: tuple[str, ...] = ("story", "trace")  # the names rk.py hands to main()
 
 CLOSED: tuple[str, ...] = ("done", "dropped", "superseded", "shelved")
-OPEN_STATUSES: tuple[str, ...] = ("open", "running", "staged")
 DAY_RE: re.Pattern[str] = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+SPEC_WORD_RE: re.Pattern[str] = re.compile(r"\bspec(s|ification)?\b", re.I)
+APPROVED_RE: re.Pattern[str] = re.compile(r"approv", re.I)
 TITLE_MAX: int = 100  # clip of a title in the story (concepts 5: 100, not 80)
+CUT_MIN: int = 110  # a shortened title keeps at least this many characters
+CUT_MAX: int = 140  # and is cut at a word end before this
+FILE_LINES: int = 300  # a file shows only with added and removed lines below this
 LIST_MAX: int = 5  # entries per list kept in the data; text shows TEXT_MAX
 TEXT_MAX: int = 3
 RUNNING_MAX: int = 10  # running entries named in the now block
@@ -67,15 +72,22 @@ ITEMS_MAX: int = 1000  # changes in the strip's data: a busy week, all of it
 # compares)
 STATE_DIR: Path = Path.home() / ".cache" / "research-kit" / "ui"
 
+Rows = list[tuple[str, list[str]]]  # what text and page print: a label, its lines
+_KINDS: tuple[tuple[str, str, str], ...] = (  # of the strip: what matters first
+    ("release", "release", "releases"),  # kind, the words for one and for more
+    ("stage", "stage opened or closed", "stages opened or closed"),
+    ("decision", "decision", "decisions"), ("event", "event noted", "events noted"),
+    ("dropped", "dropped or put aside", "dropped or put aside"),
+    ("done", "finished", "finished"),
+)
 
-# ---- build -----------------------------------------------------------------
+
+# ---- days, titles and counts --------------------------------------------------------
 
 
-def _all(con: sqlite3.Connection, sql: str) -> list[dict[str, Any]]:
-    """Rows as dicts, whatever the connection's row factory is."""
-    cur: sqlite3.Cursor = con.execute(sql)
-    names: list[str] = [d[0] for d in cur.description]
-    return [dict(zip(names, r)) for r in cur.fetchall()]
+def _when(ts: str) -> datetime.datetime | None:
+    """The moment `ts` names, in local time; None for what is none."""
+    return git.commits._when(ts)
 
 
 def _day(ts: str) -> str:
@@ -90,28 +102,10 @@ def _minute(ts: str) -> str:
     return at.astimezone().strftime("%Y-%m-%d %H:%M") if at else _day(ts)
 
 
-def _num(eid: str) -> int:
-    tail: str = eid.rsplit("-", 1)[-1]
-    return int(tail) if tail.isdigit() else 0
-
-
 def _clip(text: str, width: int = TITLE_MAX) -> str:
+    """`text` on one line of at most `width` characters."""
     one: str = " ".join(text.split())
     return one if len(one) <= width else one[: width - 3].rstrip() + "..."
-
-
-def _sentence(text: str) -> str:
-    """First sentence of a description, on one line."""
-    one: str = " ".join(text.split())
-    m: re.Match[str] | None = re.match(r"(.+?[.!?])(\s|$)", one)
-    return _clip(m.group(1) if m else one, 160)
-
-
-CUT_MIN: int = 110  # a shortened title keeps at least this many characters
-CUT_MAX: int = 140  # and is cut at a word end before this
-FILE_LINES: int = 300  # a file shows only with added and removed lines below this
-SPEC_WORD_RE: re.Pattern[str] = re.compile(r"\bspec(s|ification)?\b", re.I)
-APPROVED_RE: re.Pattern[str] = re.compile(r"approv", re.I)
 
 
 def _cut(text: str, keep: int = CUT_MIN, hard: int = CUT_MAX) -> str:
@@ -124,59 +118,16 @@ def _cut(text: str, keep: int = CUT_MIN, hard: int = CUT_MAX) -> str:
     return one[: at if 0 < at <= hard else hard].rstrip() + "..."
 
 
-def _thin(desc: str) -> bool:
-    """A description too short to say what a stage was for (`Stage after S-6.`)."""
-    return len(desc.split()) < 5 or len(desc) < 25
+def _sentence(text: str) -> str:
+    """First sentence of a description, on one line."""
+    one: str = " ".join(text.split())
+    m: re.Match[str] | None = re.match(r"(.+?[.!?])(\s|$)", one)
+    return _clip(m.group(1) if m else one, 160)
 
 
-def _ref(m: dict[str, Any] | None) -> dict[str, str]:
-    return {"id": m["id"], "title": _clip(m["title"], 160)} if m else {}
-
-
-def _goal(
-    s: dict[str, Any], mem: list[dict[str, Any]]
-) -> tuple[str, dict[str, str], dict[str, str]]:
-    """(goal, spec, first decision). The goal is only ever the stage entry's own
-    description, and only when it says something (not `Stage after S-6.`). The
-    spec is the stage's first user decision that approves a spec; the first
-    decision is its first user decision: data for a reader, not a goal. Each of
-    the two is {id, title}, or {} when there is none."""
-    desc: str = _sentence(s.get("desc") or "")
-    user: list[dict[str, Any]] = [
-        m for m in mem if m["type"] == "decision" and m["owner"] == "user"
-    ]
-    spec: dict[str, Any] | None = next(
-        (m for m in user if SPEC_WORD_RE.search(m["title"])
-         and APPROVED_RE.search(m["title"])), None)
-    return ("" if _thin(desc) else desc), _ref(spec), _ref(user[0] if user else None)
-
-
-def _home(con: sqlite3.Connection) -> Path:
-    """The repo whose ledger the index `con` holds."""
-    (path,) = _all(con, "SELECT value FROM meta WHERE key = 'ledger_path'")
-    return Path(path["value"]).parents[1]
-
-
-def _prefixes(con: sqlite3.Connection) -> dict[str, str]:
-    """{type: id prefix} of the project, pm/kinds included; rk's own types when a
-    file there cannot be read."""
-    try:
-        types: dict[str, str] = core.model.known_types(_home(con))
-    except (OSError, ValueError, core.model.LedgerError):
-        types = ledger.constants.BUILTIN_TYPES
-    return types
-
-
-def _counts(
-    ents: list[dict[str, Any]], prefixes: dict[str, str]
-) -> dict[str, int]:
-    """Entries per type, named by its id prefix (T, D, DB ...): most first, then by
-    prefix. Not by the id: `rk set --type` keeps the one of the old type."""
-    n: dict[str, int] = {}
-    for e in ents:
-        pre: str = prefixes.get(e["type"]) or e["id"].rsplit("-", 1)[0]
-        n[pre] = n.get(pre, 0) + 1
-    return dict(sorted(n.items(), key=lambda kv: (-kv[1], kv[0])))
+def _count(n: int, word: str, many: str = "") -> str:
+    """`1 task`, `3 tasks`; `many`: the word for more than one when an s is not it."""
+    return f"{n} {word if n == 1 else many or word + 's'}"
 
 
 def _brief(e: dict[str, Any]) -> dict[str, Any]:
@@ -187,65 +138,157 @@ def _brief(e: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _releases(
-    ents: list[dict[str, Any]],
-    events: dict[str, list[dict[str, Any]]],
-    rows: list[dict[str, Any]],
-) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+def _ref(e: core.model.Entry | None) -> dict[str, str]:
+    """Id and title of an entry, {} for none."""
+    return {"id": e.id, "title": _clip(e.title, 160)} if e else {}
+
+
+def _pinned(e: core.model.Entry) -> bool:
+    """Whether the ledger itself holds `e` as pinned."""
+    return e.extra.get("pin") is True
+
+
+def _replaced(e: core.model.Entry) -> str:
+    """What became of a superseded decision."""
+    return f"replaced by {e.extra.get('superseded_by', '?')}"
+
+
+# ---- what the index holds -----------------------------------------------------------
+
+
+def _all(con: sqlite3.Connection, sql: str) -> list[dict[str, Any]]:
+    """Rows as dicts, whatever the connection's row factory is."""
+    cur: sqlite3.Cursor = con.execute(sql)
+    names: list[str] = [d[0] for d in cur.description]
+    return [dict(zip(names, r)) for r in cur.fetchall()]
+
+
+def _entries(con: sqlite3.Connection) -> core.model.State:
+    """The entries as the ledger's own functions want them, in ledger order."""
+    return {
+        r["id"]: core.model.Entry(**json.loads(r["json"]))
+        for r in _all(con, "SELECT id, json FROM entries ORDER BY first_line")
+    }
+
+
+def _home(con: sqlite3.Connection) -> Path:
+    """The repo whose ledger the index `con` holds."""
+    (path,) = _all(con, "SELECT value FROM meta WHERE key = 'ledger_path'")
+    return Path(path["value"]).parents[1]
+
+
+def _prefixes(repo: Path) -> dict[str, str]:
+    """{type: id prefix} of the project, pm/kinds included; rk's own types when a
+    file there cannot be read."""
+    try:
+        return core.model.known_types(repo)
+    except (OSError, ValueError, core.model.LedgerError):
+        return ledger.constants.BUILTIN_TYPES
+
+
+class _Ledger:
+    """The ledger of one story: its entries, its events, and who belongs to what."""
+
+    def __init__(self, con: sqlite3.Connection) -> None:
+        """Reads the index once; everything else is worked out from that."""
+        self.state: core.model.State = _entries(con)
+        self.rows: list[dict[str, Any]] = _all(
+            con, "SELECT line, ts, ev, id, sid, status, keys FROM events ORDER BY line")
+        self.home: Path = _home(con)
+        self.prefixes: dict[str, str] = _prefixes(self.home)
+        # rk's own events exist here, the project has no type of that name
+        self.rk_events: bool = not core.model.own_event(self.home)
+        self.stages: list[core.model.Entry] = []
+        self.members: dict[str, list[core.model.Entry]] = {}  # by stage, "": none
+        self.cites: collections.Counter[str] = collections.Counter()
+        for e in self.state.values():
+            if e.type == "stage":
+                self.stages.append(e)
+            else:
+                self.members.setdefault(e.stage, []).append(e)
+            # a replacement is no vote
+            self.cites.update(set(e.links) - {str(e.extra.get("supersedes"))})
+        self.of: dict[str, list[dict[str, Any]]] = {}  # the events of each entry
+        for v in self.rows:
+            self.of.setdefault(v["id"], []).append(v)
+        # the event that gave an entry its present status
+        self.ended: dict[str, dict[str, Any]] = {
+            v["id"]: v for v in self.rows if v["status"]}
+        self.releases: list[dict[str, Any]] = _releases(self)
+
+    def imports(self, v: dict[str, Any]) -> bool:
+        """Whether event `v` brought in an entry of an older system: it carries the day
+        of the import, on which nothing happened."""
+        return v["ev"] == "add" and bool(self.state[v["id"]].extra.get("imported"))
+
+    def counts(self, ents: list[core.model.Entry]) -> dict[str, int]:
+        """Entries per type, named by its id prefix (T, D, DB ...): most first, then by
+        prefix. Not by the id: `rk set --type` keeps the one of the old type."""
+        n: collections.Counter[str] = collections.Counter(
+            self.prefixes.get(e.type) or e.id.rsplit("-", 1)[0] for e in ents)
+        return dict(sorted(n.items(), key=lambda kv: (-kv[1], kv[0])))
+
+
+# ---- releases -----------------------------------------------------------------------
+
+
+def _releases(led: _Ledger) -> list[dict[str, Any]]:
     """Releases, newest first, with the `line` and `ts` of their moment and the event
-    that marked them (`mark`), and what happened since the newest.
+    that marked them (`mark`).
 
     A release is an entry whose `extra` holds a string `milestone` (its name; set
     with `rk add|set --milestone`). Its date is its `date` field, else the day of
-    the event that set the milestone. One record per name, the earliest entry.
-    Since the newest: tasks that went done and decisions added on ledger lines
-    after the event that marked it."""
+    the event that set the milestone. One record per name, the earliest entry."""
     found: dict[str, dict[str, Any]] = {}
-    for e in ents:
-        name: object = e["extra"].get("milestone")
-        if not isinstance(name, str) or not name:
-            continue
-        marks: list[dict[str, Any]] = [
-            v for v in events.get(e["id"], []) if "milestone" in v["keys"].split(",")
-        ]
-        if not marks:
-            continue
-        # a milestone is marked after the fact: the entry's own moment is its last
-        # status event up to the mark (done; a decision added done: its add)
-        settled: list[dict[str, Any]] = [
-            v for v in events.get(e["id"], [])
-            if v["status"] and v["line"] <= marks[-1]["line"]
-        ]
-        anchor: dict[str, Any] = settled[-1] if settled else marks[-1]
-        date: object = e["extra"].get("date")
-        rec: dict[str, Any] = {
-            "name": name, "id": e["id"], "line": anchor["line"], "ts": anchor["ts"],
-            "date": date if isinstance(date, str) and DAY_RE.match(date)
-            else _day(anchor["ts"]),
-            "stage": e["id"] if e["type"] == "stage" else e["stage"],
-            "mark": marks[-1],
-        }
-        if name not in found or marks[0]["line"] < found[name]["first"]:
-            found[name] = {**rec, "first": marks[0]["line"]}
-    ordered: list[dict[str, Any]] = sorted(
-        found.values(), key=lambda r: (r["date"], r["line"]), reverse=True
-    )
-    if not ordered:
-        return [], {}
-    kind: dict[str, str] = {e["id"]: e["type"] for e in ents}
-    at: int = ordered[0]["line"]
-    done: int = sum(
-        1 for v in rows
-        if v["line"] > at and v["status"] == "done" and kind.get(v["id"]) == "task"
-    )
-    decided: int = sum(
-        1 for v in rows
-        if v["line"] > at and v["ev"] == "add" and kind.get(v["id"]) == "decision"
-    )
-    since: dict[str, Any] = {
-        "name": ordered[0]["name"], "done": done, "decisions": decided,
+    for e in led.state.values():
+        r: dict[str, Any] | None = _release(led, e)
+        if r and (r["name"] not in found or r["first"] < found[r["name"]]["first"]):
+            found[r["name"]] = r
+    return sorted(found.values(), key=lambda r: (r["date"], r["line"]), reverse=True)
+
+
+def _release(led: _Ledger, e: core.model.Entry) -> dict[str, Any] | None:
+    """The release that `e` marks; None when it marks none."""
+    name: object = e.extra.get("milestone")
+    if not isinstance(name, str) or not name:
+        return None
+    own: list[dict[str, Any]] = led.of.get(e.id, [])
+    marks: list[dict[str, Any]] = [
+        v for v in own if "milestone" in v["keys"].split(",")]
+    if not marks:
+        return None
+    # a milestone is marked after the fact: the entry's own moment is its last
+    # status event up to the mark (done; a decision added done: its add)
+    settled: list[dict[str, Any]] = [
+        v for v in own if v["status"] and v["line"] <= marks[-1]["line"]]
+    moment: dict[str, Any] = (settled or marks)[-1]
+    day: object = e.extra.get("date")
+    return {
+        "name": name, "id": e.id, "line": moment["line"], "ts": moment["ts"],
+        "date": day if isinstance(day, str) and DAY_RE.match(day)
+        else _day(moment["ts"]),
+        "stage": e.id if e.type == "stage" else e.stage,
+        "mark": marks[-1], "first": marks[0]["line"],
     }
-    return ordered, since
+
+
+def _since_release(led: _Ledger) -> dict[str, Any]:
+    """What happened since the newest release: tasks that went done and decisions added
+    on ledger lines after its moment; {} without one."""
+    if not led.releases:
+        return {}
+    newest: dict[str, Any] = led.releases[0]
+    after: list[dict[str, Any]] = [v for v in led.rows if v["line"] > newest["line"]]
+    return {
+        "name": newest["name"],
+        "done": sum(
+            v["status"] == "done" and led.state[v["id"]].type == "task" for v in after),
+        "decisions": sum(
+            v["ev"] == "add" and led.state[v["id"]].type == "decision" for v in after),
+    }
+
+
+# ---- the story as data --------------------------------------------------------------
 
 
 def build(
@@ -270,314 +313,290 @@ def build(
             return build(con, stage, since, repo, visit, had)
         finally:
             con.execute("ROLLBACK")
-    rows: list[dict[str, Any]] = _all(
-        con,
-        "SELECT id, type, title, status, owner, stage, created, updated, "
-        "json FROM entries ORDER BY first_line",
-    )
-    ents: list[dict[str, Any]] = []
-    state: dict[str, Any] = {}  # the same entries as the ledger's own functions want
-    for r in rows:
-        e: dict[str, Any] = json.loads(r["json"])
-        state[e["id"]] = core.model.Entry(**e)
-        e["pin"] = e["extra"].get("pin") is True  # the ledger field itself
-        ents.append(e)
-    imported: set[str] = {e["id"] for e in ents if e["extra"].get("imported")}
-    cites: dict[str, int] = {}
-    for e in ents:
-        for dst in set(e["links"]):
-            if dst != e["extra"].get("supersedes"):  # a replacement is no vote
-                cites[dst] = cites.get(dst, 0) + 1
-
-    events: dict[str, list[dict[str, Any]]] = {}
-    sessions: set[str] = set()
-    days: set[str] = set()
-    ev_rows: list[dict[str, Any]] = _all(
-        con, "SELECT line, ts, ev, id, sid, status, keys FROM events ORDER BY line"
-    )
-    for v in ev_rows:
-        events.setdefault(v["id"], []).append(v)
-        if v["sid"]:
-            sessions.add(v["sid"])
-        if not (v["ev"] == "add" and v["id"] in imported):  # carries the import day
-            days.add(_day(v["ts"]))
-    days.discard("")
-
-    members: dict[str, list[dict[str, Any]]] = {}
-    for e in ents:
-        if e["type"] != "stage":
-            members.setdefault(e["stage"], []).append(e)
-    stage_entries: list[dict[str, Any]] = [e for e in ents if e["type"] == "stage"]
-    releases, since_release = _releases(ents, events, ev_rows)
-    prefixes: dict[str, str] = _prefixes(con)
-    all_blocks: list[dict[str, Any]] = [
-        _block(
-            s, members.get(s["id"], []), events, imported, cites, releases, prefixes
-        )
-        for s in stage_entries
-    ]
-    blocks: list[dict[str, Any]] = all_blocks
-    if stage:
-        blocks = [b for b in blocks if b["id"] == stage]
-    if since and not stage:  # a stage asked for by its id is there, however old
-        blocks = [
-            b for b in blocks
-            if b["status"] == "planned" or b["open"] or b["last"] >= since
-        ]
-    firsts: list[str] = [
-        d for d in (_day(e["created"]) for e in ents) if d
-    ]
-    log: list[tuple[int, dict[str, object]]] = []
-    if repo is not None and any(
-        state[s["id"]].extra.get("result_check") for s in stage_entries
-    ):
-        log = core.store.read_events(repo)
-    again: dict[str, list[str]] = {
-        s["id"]: core.stage.changed_since_check(log, state[s["id"]])
-        for s in stage_entries
-    }
-    ended: dict[str, dict[str, Any]] = {v["id"]: v for v in ev_rows if v["status"]}
-    rk_events: bool = not core.model.own_event(_home(con))
-    for b in blocks:
-        mem: list[Any] = [state[m["id"]] for m in members.get(b["id"], [])]
-        b["chapter"] = _chapter(
-            state, b, mem, releases, ended, again[b["id"]], rk_events)
+    led: _Ledger = _Ledger(con)
+    blocks: dict[str, dict[str, Any]] = {s.id: _block(led, s) for s in led.stages}
+    again: dict[str, list[str]] = _again(led, repo)
+    asked: list[dict[str, Any]] = [
+        b for b in blocks.values() if _asked_for(b, stage, since)]
+    for b in asked:
+        b["chapter"] = _chapter(led, b, again[b["id"]])
+    new: set[int] | None = None if had is None else _new_lines(led.rows, led.home, had)
     return {
         "version": 3,
         "query": {"stage": stage, "since": since},
-        "project": {
-            "entries": len(ents), "events": len(ev_rows),
-            "stages": len(stage_entries),
-            "first": min(firsts) if firsts else "",
-            "last": max(days) if days else "",
-            "active_days": len(days), "sessions": len(sessions),
-        },
+        "project": _project(led),
         "releases": [
-            {k: r[k] for k in ("name", "date", "id", "stage")} for r in releases
+            {k: r[k] for k in ("name", "date", "id", "stage")} for r in led.releases
         ],
-        "since_release": since_release,
-        "strip": _strip_data(
-            state, ev_rows, releases, visit, rk_events, again,
-            None if had is None else _new_lines(ev_rows, _home(con), had)),
-        "now": _now(stage_entries, members, events, all_blocks),
-        "stages": blocks,
-        "unstaged": {
-            "entries": len(members.get("", [])),
-            "by_type": _counts(members.get("", []), prefixes),
-            "items": [  # open ones first, newest first
-                _brief(e) for e in sorted(
-                    members.get("", []),
-                    key=lambda e: (e["status"] not in OPEN_STATUSES, -_num(e["id"])),
-                )[:LIST_MAX]
-            ],
-        },
+        "since_release": _since_release(led),
+        "strip": _strip_data(led, _Strip(led, visit, new), again),
+        "now": _now(led, blocks),
+        "stages": asked,
+        "unstaged": _unstaged(led),
     }
 
 
-def _block(
-    s: dict[str, Any],
-    mem: list[dict[str, Any]],
-    events: dict[str, list[dict[str, Any]]],
-    imported: set[str],
-    cites: dict[str, int],
-    releases: list[dict[str, Any]],
-    prefixes: dict[str, str],
-) -> dict[str, Any]:
-    """The digest of one stage: window, counts, decisions, what is left."""
-    sid: str = s["id"]
-    is_imp: bool = sid in imported
-    status: str = s["status"]
-    own: list[dict[str, Any]] = events.get(sid, [])
-    window: list[dict[str, Any]] = list(own)
-    for m in mem:
-        window += events.get(m["id"], [])
-    window = [
-        v for v in window if not (v["ev"] == "add" and v["id"] in imported)
-    ]
-    window_days: list[str] = sorted({_day(v["ts"]) for v in window} - {""})
+def _asked_for(b: dict[str, Any], stage: str, since: str) -> bool:
+    """Whether block `b` belongs to a story of `stage` or `since` a day; a stage asked
+    for by its id is there, however old."""
+    if stage:
+        return b["id"] == stage
+    return not since or b["status"] == "planned" or b["open"] or b["last"] >= since
 
-    start: str = ""
-    to: str = ""
-    if status != "planned":
-        if is_imp:
-            start = _day(s["created"])
-        else:
-            opened: list[str] = [
-                _day(v["ts"]) for v in own if v["status"] in ("open", "running")
-            ]
-            start = (opened[0] if opened else "") or _day(s["created"])
-        if status in CLOSED:
-            ends: list[str] = [
-                _day(v["ts"]) for v in own
-                if v["status"] in CLOSED and not (v["ev"] == "add" and is_imp)
-            ]
-            member_days: list[str] = [_day(m["created"]) for m in mem]
-            to = (
-                (ends[-1] if ends else "")
-                or max([d for d in member_days if d] or [start])
-            )
-    if to:  # a later change to a closed stage's entry (a replaced decision) is
-        # the later stage's activity, not this one's
-        window = [v for v in window if _day(v["ts"]) <= to]
-        window_days = sorted({_day(v["ts"]) for v in window} - {""})
-    reopened: int = 0
-    closed_seen: bool = False
-    for v in own:
-        if v["status"] in CLOSED:
-            closed_seen = True
-        elif v["status"] == "open" and closed_seen:
-            reopened += 1
-            closed_seen = False
 
-    done_tasks: list[dict[str, Any]] = [
-        m for m in mem if m["type"] == "task" and m["status"] == "done"
-    ]
-    tasks: list[dict[str, Any]] = [m for m in mem if m["type"] == "task"]
-    changed: dict[str, dict[str, int]] = {}
-    for m in mem:
-        for f in m.get("files") or []:
-            c: dict[str, int] = changed.setdefault(
-                f["path"], {"add": 0, "del": 0}
-            )
-            c["add"] += max(f["add"], 0)  # -1 is a binary file: no lines
-            c["del"] += max(f["del"], 0)
-    # only a file that gained and lost lines, both under FILE_LINES, tells a human
-    # something: a new file of thousands of lines does not
-    top_files: list[dict[str, Any]] = [
-        {"path": p, **c}
-        for p, c in sorted(
-            changed.items(), key=lambda kv: (-(kv[1]["add"] + kv[1]["del"]), kv[0])
-        )
-        if 0 < c["add"] < FILE_LINES and 0 < c["del"] < FILE_LINES
-    ]
-    goal, spec, first_decision = _goal(s, mem)
+def _again(led: _Ledger, repo: Path | None) -> dict[str, list[str]]:
+    """What of each stage's result to check again; reads the ledger only when a result
+    was checked, and nothing without `repo`."""
+    log: list[tuple[int, dict[str, object]]] = []
+    if repo is not None and any(s.extra.get("result_check") for s in led.stages):
+        log = core.store.read_events(repo)
+    return {s.id: core.stage.changed_since_check(log, s) for s in led.stages}
 
-    decisions: list[dict[str, Any]] = sorted(
-        [m for m in mem if m["type"] == "decision"],
-        key=lambda m: (-int(m["pin"]), -cites.get(m["id"], 0), -_num(m["id"])),
-    )
-    replaced: list[dict[str, Any]] = [
-        {"old": m["extra"]["supersedes"], "new": m["id"]}
-        for m in mem if isinstance(m["extra"].get("supersedes"), str)
-    ]
-    left: list[dict[str, Any]] = sorted(
-        [m for m in mem if m["status"] in OPEN_STATUSES],
-        key=lambda m: (m["owner"] != "user", -_num(m["id"])),
-    )
-    tok: Callable[[str], str] = core.model.sid_token  # D-497
-    sess: list[str] = sorted({tok(v["sid"]) for v in window if v["sid"]})
-    claim: str = str(s.get("claim") or "")
+
+def _project(led: _Ledger) -> dict[str, Any]:
+    """The whole ledger in numbers."""
+    days: set[str] = {_day(v["ts"]) for v in led.rows if not led.imports(v)} - {""}
+    created: set[str] = {_day(e.created) for e in led.state.values()} - {""}
     return {
-        "id": sid, "title": s["title"], "status": status,
-        "open": status == "open",
-        "from": start, "to": to,
-        "last": window_days[-1] if window_days else (to or start),
-        "claim": claim, "claim8": tok(claim),
+        "entries": len(led.state), "events": len(led.rows),
+        "stages": len(led.stages),
+        "first": min(created, default=""),
+        "last": max(days, default=""),
+        "active_days": len(days),
+        "sessions": len({v["sid"] for v in led.rows if v["sid"]}),
+    }
+
+
+def _unstaged(led: _Ledger) -> dict[str, Any]:
+    """What stands outside a stage: open entries first, newest first."""
+    mem: list[core.model.Entry] = sorted(
+        led.members.get("", []),
+        key=lambda e: (not core.model._is_open(e), -core.model._num(e.id)),
+    )
+    return {
         "entries": len(mem),
-        "by_type": _counts(mem, prefixes),
-        "active_days": len(window_days),
-        "sessions": sess,
-        "reopened": reopened,
+        "by_type": led.counts(mem),
+        "items": [_brief(vars(e)) for e in mem[:LIST_MAX]],
+    }
+
+
+# ---- the digest of a stage ----------------------------------------------------------
+
+
+def _block(led: _Ledger, s: core.model.Entry) -> dict[str, Any]:
+    """The digest of one stage: window, counts, decisions, what is left."""
+    mem: list[core.model.Entry] = led.members.get(s.id, [])
+    start, to = _span(led, s, mem)
+    # a later change to a closed stage's entry (a replaced decision) is the later
+    # stage's activity, not this one's
+    window: list[dict[str, Any]] = [
+        v for i in (s.id, *(m.id for m in mem)) for v in led.of.get(i, [])
+        if not led.imports(v) and (not to or _day(v["ts"]) <= to)
+    ]
+    days: set[str] = {_day(v["ts"]) for v in window} - {""}
+    tok: Callable[[str], str] = core.model.sid_token  # D-497
+    goal, spec, first_decision = _goal(s, mem)
+    return {
+        "id": s.id, "title": s.title, "status": s.status,
+        "open": s.status == "open",
+        "from": start, "to": to,
+        "last": max(days, default=to or start),
+        "claim": s.claim, "claim8": tok(s.claim),
+        "entries": len(mem),
+        "by_type": led.counts(mem),
+        "active_days": len(days),
+        "sessions": sorted({tok(v["sid"]) for v in window if v["sid"]}),
+        "reopened": _reopened(led.of.get(s.id, [])),
         "goal": goal, "spec": spec, "first_decision": first_decision,
-        "reason": _clip(str(s["extra"].get("reason", ""))),
-        "releases": [r["name"] for r in releases if r["stage"] == sid],
-        "made": {
-            "done": sum(1 for t in tasks if t["status"] == "done"),
-            # dropped, superseded, shelved: closed without being done
-            "dropped": sum(
-                1 for t in tasks
-                if t["status"] not in OPEN_STATUSES and t["status"] != "done"
-            ),
-            "open": sum(1 for t in tasks if t["status"] in OPEN_STATUSES),
-        },
+        "reason": _clip(str(s.extra.get("reason", ""))),
+        "releases": [r["name"] for r in led.releases if r["stage"] == s.id],
+        "made": _made(mem),
+        **_decided(led, mem),
+        **_left_open(mem),
+        **_files(mem),
+    }
+
+
+def _span(
+    led: _Ledger, s: core.model.Entry, mem: list[core.model.Entry]
+) -> tuple[str, str]:
+    """The first and the last day of stage `s`, "" for what it does not have: a planned
+    stage has none, one that goes on no last."""
+    if s.status == "planned":
+        return "", ""
+    own: list[dict[str, Any]] = led.of.get(s.id, [])
+    start: str = _day(s.created)
+    if not s.extra.get("imported"):
+        opened: list[str] = [
+            _day(v["ts"]) for v in own if v["status"] in ("open", "running")]
+        start = (opened[0] if opened else "") or start
+    if s.status not in CLOSED:
+        return start, ""
+    ends: list[str] = [
+        _day(v["ts"]) for v in own if v["status"] in CLOSED and not led.imports(v)]
+    if ends and ends[-1]:
+        return start, ends[-1]
+    return start, max({_day(m.created) for m in mem} - {""}, default=start)
+
+
+def _reopened(own: list[dict[str, Any]]) -> int:
+    """How often a stage with the events `own` was opened after it had ended."""
+    over: list[bool] = [
+        v["status"] in CLOSED for v in own if v["status"] in (*CLOSED, "open")]
+    return sum(was and not now for was, now in zip(over, over[1:]))
+
+
+def _goal(
+    s: core.model.Entry, mem: list[core.model.Entry]
+) -> tuple[str, dict[str, str], dict[str, str]]:
+    """(goal, spec, first decision). The goal is only ever the stage entry's own
+    description, and only when it says something (not `Stage after S-6.`). The
+    spec is the stage's first user decision that approves a spec; the first
+    decision is its first user decision: data for a reader, not a goal. Each of
+    the two is {id, title}, or {} when there is none."""
+    desc: str = _sentence(s.desc)
+    thin: bool = len(desc.split()) < 5 or len(desc) < 25
+    user: list[core.model.Entry] = [
+        m for m in mem if m.type == "decision" and m.owner == "user"]
+    spec: list[core.model.Entry] = [
+        m for m in user
+        if SPEC_WORD_RE.search(m.title) and APPROVED_RE.search(m.title)
+    ]
+    return (
+        "" if thin else desc,
+        _ref(spec[0] if spec else None), _ref(user[0] if user else None),
+    )
+
+
+def _made(mem: list[core.model.Entry]) -> dict[str, int]:
+    """How many tasks are done, ended otherwise (dropped, superseded, shelved), or
+    open."""
+    tasks: list[core.model.Entry] = [m for m in mem if m.type == "task"]
+    done: int = sum(t.status == "done" for t in tasks)
+    left: int = sum(map(core.model._is_open, tasks))
+    return {"done": done, "dropped": len(tasks) - done - left, "open": left}
+
+
+def _decided(led: _Ledger, mem: list[core.model.Entry]) -> dict[str, Any]:
+    """The decisions, pinned ones first, then the most cited, then the newest; and
+    which replaced which."""
+    decisions: list[core.model.Entry] = sorted(
+        (m for m in mem if m.type == "decision"),
+        key=lambda m: (not _pinned(m), -led.cites[m.id], -core.model._num(m.id)),
+    )
+    replaced: list[dict[str, object]] = [
+        {"old": m.extra["supersedes"], "new": m.id}
+        for m in mem if isinstance(m.extra.get("supersedes"), str)
+    ]
+    return {
         "decided": [
             {
-                **_brief(m), "title": _clip(m["title"], 160),  # the whole title
-                "cites": cites.get(m["id"], 0), "pin": m["pin"],
-                "replaced_by": str(m["extra"].get("superseded_by", "")),
+                **_brief(vars(m)), "title": _clip(m.title, 160),  # the whole title
+                "cites": led.cites[m.id], "pin": _pinned(m),
+                "replaced_by": str(m.extra.get("superseded_by", "")),
             }
             for m in decisions[:LIST_MAX]
         ],
         "decided_total": len(decisions),
         "replaced": replaced[:LIST_MAX],
         "replaced_total": len(replaced),
-        "left_open": [_brief(m) for m in left[:LIST_MAX]],
-        "left_open_total": len(left),
-        "files": top_files[:LIST_MAX],
-        "files_more": max(len(top_files) - LIST_MAX, 0),
-        "files_coverage": [
-            sum(1 for t in done_tasks if t.get("files")), len(done_tasks)
-        ],
     }
 
 
-def _now(
-    stages: list[dict[str, Any]],
-    members: dict[str, list[dict[str, Any]]],
-    events: dict[str, list[dict[str, Any]]],
-    blocks: list[dict[str, Any]],
-) -> dict[str, Any]:
+def _left_open(mem: list[core.model.Entry]) -> dict[str, Any]:
+    """What is not finished: the user's entries first, then the newest."""
+    left: list[core.model.Entry] = sorted(
+        filter(core.model._is_open, mem),
+        key=lambda m: (m.owner != "user", -core.model._num(m.id)),
+    )
+    return {
+        "left_open": [_brief(vars(m)) for m in left[:LIST_MAX]],
+        "left_open_total": len(left),
+    }
+
+
+def _files(mem: list[core.model.Entry]) -> dict[str, Any]:
+    """The files that changed most, and how many of the done tasks say which they
+    changed."""
+    changed: dict[str, dict[str, int]] = {}
+    files: list[Any] = [f for m in mem for f in m.files]
+    for f in files:
+        c: dict[str, int] = changed.setdefault(f["path"], {"add": 0, "del": 0})
+        c["add"] += max(f["add"], 0)  # -1 is a binary file: no lines
+        c["del"] += max(f["del"], 0)
+    # only a file that gained and lost lines, both under FILE_LINES, tells a human
+    # something: a new file of thousands of lines does not
+    top: list[dict[str, Any]] = [
+        {"path": p, **c}
+        for p, c in sorted(
+            changed.items(), key=lambda kv: (-(kv[1]["add"] + kv[1]["del"]), kv[0]))
+        if 0 < c["add"] < FILE_LINES and 0 < c["del"] < FILE_LINES
+    ]
+    done: list[bool] = [
+        bool(m.files) for m in mem if m.type == "task" and m.status == "done"]
+    return {
+        "files": top[:LIST_MAX],
+        "files_more": max(len(top) - LIST_MAX, 0),
+        "files_coverage": [sum(done), len(done)],
+    }
+
+
+# ---- where the project is now -------------------------------------------------------
+
+
+def _now(led: _Ledger, blocks: dict[str, dict[str, Any]]) -> dict[str, Any]:
     """Open stages with who claims them, what runs, what waits for the user and
     their decisions (pinned first); planned stages; running entries that belong
     to no open stage."""
-    open_ids: set[str] = {s["id"] for s in stages if s["status"] == "open"}
-    digest: dict[str, dict[str, Any]] = {b["id"]: b for b in blocks}
-    out: list[dict[str, Any]] = []
-    for s in stages:
-        if s["id"] not in open_ids:
-            continue
-        mem: list[dict[str, Any]] = members.get(s["id"], [])
-        running: list[dict[str, Any]] = [
-            {**_brief(m), "started": _day(str(m.get("started") or ""))}
-            for m in mem if m["status"] == "running"
-        ]
-        waits: list[dict[str, Any]] = [
-            _brief(m) for m in mem
-            if m["status"] in ("open", "staged") and m["owner"] == "user"
-            and m["type"] != "decision"
-        ]
-        claims: list[dict[str, Any]] = [
-            v for v in events.get(s["id"], []) if v["ev"] == "claim"
-        ]
-        claim: str = str(s.get("claim") or "")
-        out.append({
-            "id": s["id"], "title": s["title"], "claim": claim,
-            "claim8": core.model.sid_token(claim),  # D-497
-            "since": _day(claims[-1]["ts"]) if claim and claims else "",
-            "running": running[:RUNNING_MAX], "running_total": len(running),
-            "needs_you": waits[:LIST_MAX], "needs_you_total": len(waits),
-            "goal": digest[s["id"]]["goal"], "spec": digest[s["id"]]["spec"],
-            "decided": digest[s["id"]]["decided"][:TEXT_MAX],
-            "decided_total": digest[s["id"]]["decided_total"],
-        })
+    open_ids: list[str] = [s.id for s in led.stages if s.status == "open"]
     loose: list[dict[str, Any]] = [
-        {**_brief(m), "stage": k}
-        for k, ms in members.items() if k not in open_ids
-        for m in ms if m["status"] == "running"
+        {**_brief(vars(m)), "stage": k}
+        for k, ms in led.members.items() if k not in open_ids
+        for m in ms if m.status == "running"
     ]
     return {
-        "stages": out,
+        "stages": [_now_stage(led, led.state[i], blocks[i]) for i in open_ids],
         "planned": [
-            {"id": s["id"], "title": s["title"]}
-            for s in stages if s["status"] == "planned"
+            {"id": s.id, "title": s.title}
+            for s in led.stages if s.status == "planned"
         ],
         "other_running": loose[:RUNNING_MAX],
         "other_running_total": len(loose),
     }
 
 
-# ---- the overview: strip and chapters (D-637) ------------------------------
+def _now_stage(led: _Ledger, s: core.model.Entry, b: dict[str, Any]) -> dict[str, Any]:
+    """What goes on in open stage `s`, whose digest is `b`."""
+    mem: list[core.model.Entry] = led.members.get(s.id, [])
+    running: list[dict[str, Any]] = [
+        {**_brief(vars(m)), "started": _day(m.started)}
+        for m in mem if m.status == "running"
+    ]
+    waits: list[dict[str, Any]] = [
+        _brief(vars(m)) for m in mem
+        if m.status in ("open", "staged") and m.owner == "user"
+        and m.type != "decision"
+    ]
+    claims: list[str] = [v["ts"] for v in led.of.get(s.id, []) if v["ev"] == "claim"]
+    return {
+        "id": s.id, "title": s.title, "claim": s.claim,
+        "claim8": core.model.sid_token(s.claim),  # D-497
+        "since": _day(claims[-1]) if s.claim and claims else "",
+        "running": running[:RUNNING_MAX], "running_total": len(running),
+        "needs_you": waits[:LIST_MAX], "needs_you_total": len(waits),
+        "goal": b["goal"], "spec": b["spec"],
+        "decided": b["decided"][:TEXT_MAX],
+        "decided_total": b["decided_total"],
+    }
+
+
+# ---- the user's visits --------------------------------------------------------------
 
 
 def visit_name(repo: Path) -> str:
     """The file in STATE_DIR with the user's visits to the overview of `repo`."""
     key: str = hashlib.sha256(os.fsencode(repo.resolve())).hexdigest()
     return f"visit-{key[:16]}.json"
-
-
-def _when(ts: str) -> datetime.datetime | None:
-    at: datetime.datetime | None = git.commits._when(ts)
-    return at
 
 
 def visit_over(d: dict[str, Any], now: datetime.datetime) -> bool:
@@ -603,6 +622,24 @@ def last_visit(repo: Path, folder: Path) -> str:
     except (OSError, ValueError, RecursionError, KeyError, TypeError):
         return ""
     return at if isinstance(at, str) and _when(at) else ""
+
+
+def lines_then(repo: Path, folder: Path, visit: str) -> frozenset[str] | None:
+    """The lines the ledger had at `visit`, as `line_keys` names them; None when the
+    visit file does not say (an older file, a visit long ago). The file holds every
+    line in the order in which it came here (`lines`) and how many there were at each
+    visit (`had`)."""
+    try:
+        d: Any = json.loads((folder / visit_name(repo)).read_text(encoding="utf-8"))
+        n, text = d["had"][visit], d["lines"]
+    except (OSError, ValueError, RecursionError, KeyError, TypeError):
+        return None
+    size: int = constants.LINE_KEY
+    if type(n) is not int or not isinstance(text, str) or not (
+        0 <= n * size <= len(text)
+    ):
+        return None
+    return frozenset(text[k : k + size] for k in range(0, n * size, size))
 
 
 def _keyed(repo: Path) -> list[tuple[str, bytes]]:
@@ -645,42 +682,27 @@ def _new_lines(
     return out
 
 
-def lines_then(repo: Path, folder: Path, visit: str) -> frozenset[str] | None:
-    """The lines the ledger had at `visit`, as `line_keys` names them; None when the
-    visit file does not say (an older file, a visit long ago). The file holds every
-    line in the order in which it came here (`lines`) and how many there were at each
-    visit (`had`)."""
-    try:
-        d: Any = json.loads((folder / visit_name(repo)).read_text(encoding="utf-8"))
-        n, text = d["had"][visit], d["lines"]
-    except (OSError, ValueError, RecursionError, KeyError, TypeError):
-        return None
-    if type(n) is not int or not isinstance(text, str) or not (
-        0 <= n * constants.LINE_KEY <= len(text)
-    ):
-        return None
-    return frozenset(
-        text[k : k + constants.LINE_KEY]
-        for k in range(0, n * constants.LINE_KEY, constants.LINE_KEY)
-    )
+# ---- the overview: the strip (D-637) ------------------------------------------------
 
 
-def _happened(e: Any, v: dict[str, Any], was: str, events: bool) -> tuple[str, str]:
+def _happened(
+    e: core.model.Entry, v: dict[str, Any], was: str, events: bool
+) -> tuple[str, str]:
     """(kind, what) of ledger line `v`, which gives entry `e` a status; `was`: the one
     before. `events`: rk's own events exist here (`own_event`)."""
     now: str = v["status"]
+    again: bool = was in CLOSED
     what: str = {
-        "open": "added" if v["ev"] == "add" else "reopened" if was in CLOSED
+        "open": "added" if v["ev"] == "add" else "reopened" if again
         else "back to open",
         "running": "started", "done": "finished", "shelved": "put aside",
     }.get(now, now)
     if e.type == "decision":
-        if now == "superseded":
-            what = f"replaced by {e.extra.get('superseded_by', '?')}"
-        return "decision", "decided" if now == "done" else what
+        own: dict[str, str] = {"superseded": _replaced(e), "done": "decided"}
+        return "decision", own.get(now, what)
     if e.type == "stage" and now != "planned":
-        fresh: bool = now == "open" and was not in CLOSED
-        return "stage", "opened" if fresh else "closed" if now == "done" else what
+        own = {"open": what if again else "opened", "done": "closed"}
+        return "stage", own.get(now, what)
     if e.type == "event" and events:
         return "event", "happened" if now == "done" else what
     if e.type in WORK and now in CLOSED:
@@ -688,404 +710,446 @@ def _happened(e: Any, v: dict[str, Any], was: str, events: bool) -> tuple[str, s
     return "other", what
 
 
-def _strip_data(
-    state: dict[str, Any], rows: list[dict[str, Any]], releases: list[dict[str, Any]],
-    visit: str, events: bool, again: dict[str, list[str]],
-    new: set[int] | None = None,
-) -> dict[str, Any]:
-    """What happened since `visit` (not known: since the start of the day seven days
-    ago), what we were on, the next step, and what waits for the user. `new`: the
-    lines that were not here then (`_new_lines`); they count whatever their date, since
-    those of a second computer come later. Without it the time decides, and a visit
-    dated ahead of the clock is none."""
-    now: datetime.datetime = datetime.datetime.now().astimezone()
-    then: datetime.datetime | None = _when(visit)
-    ahead: bool = then is not None and then > now
-    known: bool = then is not None and not (ahead and new is None)
-    week: datetime.datetime = now - datetime.timedelta(days=VISIT_DAYS)
-    since: str = visit if known else week.replace(
-        hour=0, minute=0, second=0, microsecond=0
-    ).isoformat()
-    start: datetime.datetime = _when(since) or week
-    found: dict[tuple[str, str], tuple[datetime.datetime, int, dict[str, Any]]] = {}
+class _Strip:
+    """What happened since a visit: of each entry the newest change of each kind."""
 
-    def put(e: Any, kind: str, what: str, v: dict[str, Any]) -> None:
+    def __init__(self, led: _Ledger, visit: str, new: set[int] | None) -> None:
+        """Reads the events since `visit` (not known: since the start of the day seven
+        days ago). `new`: the lines that were not here then (`_new_lines`); they count
+        whatever their date, since those of a second computer come later. Without it the
+        time decides, and a visit dated ahead of the clock is none."""
+        now: datetime.datetime = datetime.datetime.now().astimezone()
+        then: datetime.datetime | None = _when(visit)
+        week: datetime.datetime = now - datetime.timedelta(days=VISIT_DAYS)
+        self.led: _Ledger = led
+        self.ahead: bool = then is not None and then > now
+        self.known: bool = then is not None and not (self.ahead and new is None)
+        self.new: set[int] | None = new if self.known else None
+        self.since: str = visit if self.known else week.replace(
+            hour=0, minute=0, second=0, microsecond=0
+        ).isoformat()
+        self.start: datetime.datetime = _when(self.since) or week
+        # (id, kind): its moment, its line, the item
+        self.found: dict[
+            tuple[str, str], tuple[datetime.datetime, int, dict[str, Any]]] = {}
+        self._read()
+
+    def _read(self) -> None:
+        """Fills `found` from the events, in the order of the ledger."""
+        was: dict[str, str] = {}
+        for v in self.led.rows:
+            e: core.model.Entry = self.led.state[v["id"]]
+            if not v["status"]:
+                continue
+            if not self.led.imports(v):
+                for end in ("done", "dropped"):  # open again: it did not end
+                    self.found.pop((e.id, end), None)
+                kind, what = _happened(e, v, was.get(e.id, ""), self.led.rk_events)
+                self._put(e, kind, what, v)
+            was[e.id] = v["status"]
+        for eid, kind in list(self.found):
+            if kind == "event" and self.led.state[eid].status == "dropped":
+                del self.found[eid, kind]  # logged by mistake
+        for r in self.led.releases:  # when it was marked, not when it was decided
+            if not self.led.imports(r["mark"]):
+                e = self.led.state[r["id"]]
+                self._put(e, "release", f"released {r['name']}", r["mark"])
+
+    def _put(
+        self, e: core.model.Entry, kind: str, what: str, v: dict[str, Any]
+    ) -> None:
+        """Notes event `v` of `e`, unless it was there at the visit."""
         at: datetime.datetime | None = _when(v["ts"])
         if at is None:
             return
-        older: bool = at < start
-        if known and new is not None:
-            if v["line"] not in new:
-                return
-            what += ", arrived since" if older and not ahead else ""
-        elif older:
+        older: bool = at < self.start
+        if older if self.new is None else v["line"] not in self.new:
             return
-        pin: bool = e.extra.get("pin") is True
-        found[e.id, kind] = (at, v["line"], {
-            "ts": v["ts"], "kind": kind, "what": what, "id": e.id,
-            "title": _clip(e.title, 160), "stage": e.stage,
-            "shown": kind != "other" and (kind != "event" or pin),
+        if older and not self.ahead:
+            what += ", arrived since"
+        self.found[e.id, kind] = (at, v["line"], {
+            "ts": v["ts"], "kind": kind, "what": what, **_ref(e), "stage": e.stage,
+            "shown": kind != "other" and (kind != "event" or _pinned(e)),
         })
 
-    was: dict[str, str] = {}
-    for v in rows:
-        e: Any = state[v["id"]]
-        # the line of an imported entry carries the day of the import
-        if v["status"] and not (v["ev"] == "add" and e.extra.get("imported")):
-            for end in ("done", "dropped"):  # open again: it did not end
-                found.pop((e.id, end), None)
-            put(e, *_happened(e, v, was.get(e.id, ""), events), v)
-        was[e.id] = v["status"] or was.get(e.id, "")
-    for (eid, kind) in [k for k in found if k[1] == "event"]:
-        if state[eid].status == "dropped":  # logged by mistake
-            del found[eid, kind]
-    for r in releases:  # it happened when it was marked, not when it was decided
-        if not (r["mark"]["ev"] == "add" and state[r["id"]].extra.get("imported")):
-            put(state[r["id"]], "release", f"released {r['name']}", r["mark"])
-    items: list[dict[str, Any]] = [
-        x for _, _, x in sorted(found.values(), key=lambda f: f[:2])
-    ]
-    # the places go to what is shown by default, by kind, then to the newest: starts
-    # push out no release, and events nobody marked no finished work
-    order: list[str] = [*(kind for kind, _, _ in _KINDS), "other"]
-    keep: list[int] = sorted(
-        range(len(items)),
-        key=lambda k: (not items[k]["shown"], order.index(items[k]["kind"]), -k),
-    )[:ITEMS_MAX]
-    notes: list[Any] = [
-        e for e in state.values() if events and e.type == "event"
-        and e.status != "dropped" and e.extra.get("next")
-    ]
-    on: Any = max(
-        notes, key=lambda e: (_when(e.created) or start, e.lines[0]), default=None
-    )
+    def items(self) -> list[dict[str, Any]]:
+        """All that was found, oldest first."""
+        return [x for _, _, x in sorted(self.found.values(), key=lambda f: f[:2])]
+
+
+def _strip_data(
+    led: _Ledger, strip: _Strip, again: dict[str, list[str]]
+) -> dict[str, Any]:
+    """What happened since the visit, what we were on, the next step, and what waits for
+    the user."""
+    items: list[dict[str, Any]] = strip.items()
+    on: core.model.Entry | None = _noted(led, strip.start)
     return {
-        "since": since, "known": known,
+        "since": strip.since, "known": strip.known,
         "on": {} if on is None else {
             "id": on.id, "title": on.title, "stage": on.stage, "ts": on.created},
         "next": "" if on is None else str(on.extra["next"]),
-        "items": [items[k] for k in sorted(keep)], "items_total": len(items),
+        "items": _kept(items), "items_total": len(items),
         "counts": dict(collections.Counter(x["kind"] for x in items)),
-        "needs": _needs(state, again),
+        "needs": _needs(led, again),
         "put_off": sum(  # the user's questions for later: no need now, but there
             e.owner == "user" and e.type == "deferred"
-            and core.status.shown_status(state, e) in OPEN_STATUSES
-            for e in state.values()),
+            and core.status._shown_open(led.state, e)
+            for e in led.state.values()),
     }
 
 
-def _needs(state: dict[str, Any], again: dict[str, list[str]]) -> list[dict[str, str]]:
+def _kept(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """At most ITEMS_MAX of `items`, in their order. The places go to what is shown by
+    default, by kind, then to the newest: starts push out no release, and events nobody
+    marked no finished work."""
+    order: list[str] = [*(kind for kind, _, _ in _KINDS), "other"]
+    first: list[int] = sorted(
+        range(len(items)),
+        key=lambda k: (not items[k]["shown"], order.index(items[k]["kind"]), -k),
+    )
+    return [items[k] for k in sorted(first[:ITEMS_MAX])]
+
+
+def _noted(led: _Ledger, start: datetime.datetime) -> core.model.Entry | None:
+    """The newest event that names a next step; `start` stands for a date that cannot be
+    read."""
+    return max(
+        (e for e in led.state.values() if led.rk_events and e.type == "event"
+         and e.status != "dropped" and e.extra.get("next")),
+        key=lambda e: (_when(e.created) or start, e.lines[0]), default=None,
+    )
+
+
+def _needs(led: _Ledger, again: dict[str, list[str]]) -> list[dict[str, str]]:
     """What waits for the user: their open entries, but none put aside on purpose;
     then the open stages that only lack the sign-off."""
-    mine: list[tuple[Any, str]] = [
-        (e, f"{e.type} for you, {e.status}") for e in state.values()
+    mine: list[tuple[core.model.Entry, str]] = [
+        (e, f"{e.type} for you, {e.status}") for e in led.state.values()
         if e.owner == "user" and e.type not in ("deferred", "stage")
-        and core.status.shown_status(state, e) in OPEN_STATUSES
+        and core.status._shown_open(led.state, e)
     ] + [
-        (e, "its result is checked and waits for your sign-off")
-        for e in state.values() if e.type == "stage" and e.status == "open"
-        and not core.stage.result_gap(e) and not again[e.id]
+        (s, "its result is checked and waits for your sign-off") for s in led.stages
+        if s.status == "open" and not core.stage.result_gap(s) and not again[s.id]
     ]
-    return [
-        {"id": e.id, "title": _clip(e.title, 160), "stage": e.stage, "why": why}
-        for e, why in mine
-    ]
+    return [{**_ref(e), "stage": e.stage, "why": why} for e, why in mine]
 
 
-def _finished(e: Any, events: bool) -> bool:
+# ---- the overview: the chapters (D-637) ---------------------------------------------
+
+
+def _chapter(led: _Ledger, b: dict[str, Any], again: list[str]) -> dict[str, Any]:
+    """Why the stage of block `b` was opened, its result, its turning points and what is
+    left; `again`: what of the result to check again."""
+    s: core.model.Entry = led.state[b["id"]]
+    mem: list[core.model.Entry] = led.members.get(s.id, [])
+    f: dict[str, str] = core.stage.stage_texts(s)
+    result, checked = _result(s, f.get("result", ""))
+    turns: _Turns = _Turns(led, s)
+    picked: list[core.model.Entry] = [
+        led.state[i] for i in f.get("turns", "").split(", ") if i in led.state]
+    proofs: list[str] = [
+        core.status.proof(e) for e in mem if e.type == "task" and e.status == "done"]
+    old: int = proofs.count(ledger.constants.NOT_RECORDED)
+    unchecked: int = proofs.count(ledger.constants.NOT_CHECKED)
+    return {
+        "why": f.get("why", ""), "why_by": f.get("why_by", ""),
+        "why_from": [i for i in f.get("why_from", "").split(", ") if i],
+        "result": result, "checked": checked, "unchecked": f.get("unchecked", ""),
+        "again": again,
+        "turns": [{**_ref(e), "how": turns.how(e)} for e in picked or turns.among(mem)],
+        "turns_picked": bool(picked),
+        "dropped": [
+            _ref(e) for e in mem
+            if e.type in WORK and e.status in ("dropped", "shelved", "superseded")
+        ],
+        "open": b["left_open_total"],
+        "to_do": sum(
+            e.type == "decision" and e.status == "done"
+            and core.status.decision_state(led.state, e) == "to do" for e in mem),
+        "proof": [len(proofs) - old - unchecked, len(proofs)],
+        "unrecorded": old,
+        "finished": dict(collections.Counter(  # beside the tasks, by type
+            e.type for e in mem if e.type != "task" and _finished(e, led.rk_events))),
+        "corrections": f.get("corrections", "").splitlines(),
+    }
+
+
+def _result(s: core.model.Entry, said: str) -> tuple[list[dict[str, Any]], str]:
+    """The sentences of the result of `s` and whether it was checked ("yes", "not
+    checked", NOT_RECORDED, "" for no result). `said`: the result as rk show has it."""
+    if s.status in ("dropped", "shelved"):  # it has a reason instead of a result
+        why: str = str(s.extra.get("reason", ""))
+        return [{"text": why, "ids": [], "verdict": ""}] if why else [], ""
+    result: list[dict[str, Any]] = [
+        {"text": text, "ids": ids, "verdict": v}
+        for text, ids, v in core.stage.sentences(s)
+    ]
+    if said == ledger.constants.NOT_RECORDED:
+        return result, said
+    if not result and s.status != "done":
+        return result, ""
+    return result, "not checked" if core.stage.result_gap(s) else "yes"
+
+
+def _finished(e: core.model.Entry, events: bool) -> bool:
     """`e` is work that ended finished: no decision, no stage and none of rk's own
     events (`events`: they exist here), which are `done` from the start."""
     return e.status == "done" and e.type not in ("decision", "stage") and not (
         events and e.type == "event")
 
 
-def _chapter(
-    state: dict[str, Any], b: dict[str, Any], mem: list[Any],
-    releases: list[dict[str, Any]], ended: dict[str, dict[str, Any]],
-    again: list[str], events: bool,
-) -> dict[str, Any]:
-    """Why stage `b` was opened, its result, its turning points and what is left.
-    `mem`: its entries; `ended`: the event with the last status of each entry;
-    `events`: rk's own events exist here (`own_event`)."""
-    s: Any = state[b["id"]]
-    f: dict[str, str] = core.stage.stage_texts(s)
-    result: list[dict[str, Any]] = [
-        {"text": text, "ids": ids, "verdict": v}
-        for text, ids, v in core.stage.sentences(s)
-    ]
-    checked: str = ""
-    if s.status in ("dropped", "shelved"):  # it has a reason instead of a result
-        why: str = str(s.extra.get("reason", ""))
-        result = [{"text": why, "ids": [], "verdict": ""}] if why else []
-    elif f.get("result") == ledger.constants.NOT_RECORDED:
-        checked = ledger.constants.NOT_RECORDED
-    elif result or s.status == "done":
-        checked = "not checked" if core.stage.result_gap(s) else "yes"
+class _Turns:
+    """Finds the turning points of a stage: releases, and decisions and tasks that were
+    replaced, dropped, put aside or pinned."""
 
-    names: dict[str, str] = {r["id"]: r["name"] for r in releases if r["stage"] == s.id}
+    def __init__(self, led: _Ledger, s: core.model.Entry) -> None:
+        """For stage `s`."""
+        self.led: _Ledger = led
+        self.s: core.model.Entry = s
+        self.names: dict[str, str] = {
+            r["id"]: r["name"] for r in led.releases if r["stage"] == s.id}
 
-    def how(e: Any) -> str:
-        if e.id in names:
-            return f"released {names[e.id]}"
+    def how(self, e: core.model.Entry) -> str:
+        """What made `e` a turning point, "" for nothing."""
+        if e.id in self.names:
+            return f"released {self.names[e.id]}"
         if e.type == "decision" and e.status == "superseded":
-            return f"replaced by {e.extra.get('superseded_by', '?')}"
+            return _replaced(e)
         if e.status in ("dropped", "superseded", "shelved"):
             return "put aside" if e.status == "shelved" else "dropped"
-        return "pinned" if e.extra.get("pin") is True else ""
+        return "pinned" if _pinned(e) else ""
 
-    def at(e: Any) -> tuple[datetime.datetime, int]:
+    def among(self, mem: list[core.model.Entry]) -> list[core.model.Entry]:
+        """The last TURNS_MAX turning points in the stage with the entries `mem`."""
+        turns: list[core.model.Entry] = [e for e in (self.s, *mem) if self._is_turn(e)]
+        return sorted(turns, key=self._at)[-ledger.constants.TURNS_MAX :]
+
+    def _at(self, e: core.model.Entry) -> tuple[datetime.datetime, int]:
         """When `e` got its present status; the time counts, not the place in the
         file: the lines of a second computer come later."""
-        v: dict[str, Any] = ended.get(e.id, {"ts": "", "line": 0})
+        v: dict[str, Any] = self.led.ended.get(e.id, {"ts": "", "line": 0})
         never: datetime.datetime = datetime.datetime.min.replace(
             tzinfo=datetime.timezone.utc)
         return _when(v["ts"]) or never, v["line"]
 
-    def turned(e: Any) -> bool:
-        if e.id in names:
+    def _is_turn(self, e: core.model.Entry) -> bool:
+        """Whether `e` is a turning point of the stage, not of a later one."""
+        if e.id in self.names:
             return True
         if e.type != "task" and (e.type != "decision" or e.status == "dropped"):
             return False
+        if not self.how(e):
+            return False
         late: bool = (  # it ended after its stage did: no turn of that stage
-            s.status in CLOSED and e.status in CLOSED and e.status != "done"
-            and ended.get(e.id, {}).get("ev") != "add" and at(e) > at(s)
+            self.s.status in CLOSED and e.status in CLOSED and e.status != "done"
+            and self.led.ended.get(e.id, {}).get("ev") != "add"
+            and self._at(e) > self._at(self.s)
         )
-        return bool(how(e)) and not late
-
-    turns: list[Any] = [
-        state[i] for i in f.get("turns", "").split(", ") if i in state
-    ]
-    picked: bool = bool(turns)
-    if not picked:
-        turns = sorted(filter(turned, [s, *mem]), key=at)[
-            -ledger.constants.TURNS_MAX :
-        ]
-    proofs: list[str] = [
-        core.status.proof(e) for e in mem if e.type == "task" and e.status == "done"
-    ]
-    old: int = proofs.count(ledger.constants.NOT_RECORDED)
-    return {
-        "why": f.get("why", ""), "why_by": f.get("why_by", ""),
-        "why_from": [i for i in f.get("why_from", "").split(", ") if i],
-        "result": result, "checked": checked, "unchecked": f.get("unchecked", ""),
-        "again": again,
-        "turns": [{**_ref({"id": e.id, "title": e.title}), "how": how(e)}
-                  for e in turns],
-        "turns_picked": picked,
-        "dropped": [
-            _ref({"id": e.id, "title": e.title}) for e in mem
-            if e.type in WORK and e.status in ("dropped", "shelved", "superseded")
-        ],
-        "open": b["left_open_total"],
-        "to_do": sum(
-            1 for e in mem if e.type == "decision" and e.status == "done"
-            and core.status.decision_state(state, e) == "to do"
-        ),
-        "proof": [
-            len(proofs) - old - proofs.count(ledger.constants.NOT_CHECKED), len(proofs)
-        ],
-        "unrecorded": old,
-        "finished": dict(collections.Counter(  # beside the tasks, by type
-            e.type for e in mem if e.type != "task" and _finished(e, events))),
-        "corrections": f.get("corrections", "").splitlines(),
-    }
+        return not late
 
 
-# ---- thread: from the decisions of a stage to the proof (D-637) -------------
+# ---- thread: from the decisions of a stage to the proof (D-637) ---------------------
 
 
-def _reasons(
-    state: dict[str, Any], events: bool
-) -> Callable[[Any], tuple[str, str]]:
-    """What gives the reason of a piece of work: (id, the linked task it comes
-    through or ""), ("", "") for none. As `git.commits.gaps` counts one: a decision that
-    names the work or that it links, a debt or an event at either end of a link, else
-    the reason of a task it links; the first in ledger order."""
-    rank: dict[str, int] = {i: k for k, i in enumerate(state)}
-    named: dict[str, str] = {}  # work -> the decision that says it follows
-    linked: dict[str, str] = {}  # work -> the debt or event that links it
-    other: set[str] = {
-        e.id for e in state.values() if e.type == "debt"
-        or (e.type == "event" and events and e.status != "dropped")
-    }
-    for e in state.values():
-        if e.type == "decision":
-            for i in core.model.then_ids(e):
-                named.setdefault(i, e.id)
-        elif e.id in other:
-            for i in e.links:
-                linked.setdefault(i, e.id)
+class _Reasons:
+    """Finds the reason of a piece of work, as `git.commits.gaps` counts one."""
 
-    def links(e: Any) -> list[str]:
-        return sorted((i for i in e.links if i in rank), key=lambda i: rank[i])
+    def __init__(self, state: core.model.State, events: bool) -> None:
+        """`events`: rk's own events exist here (`own_event`)."""
+        self.state: core.model.State = state
+        self.rank: dict[str, int] = {i: k for k, i in enumerate(state)}
+        self.named: dict[str, str] = {}  # work -> the decision that says it follows
+        self.linked: dict[str, str] = {}  # work -> the debt or event that links it
+        self.other: set[str] = {
+            e.id for e in state.values() if e.type == "debt"
+            or (e.type == "event" and events and e.status != "dropped")
+        }
+        for e in state.values():
+            if e.type == "decision":
+                for i in core.model.then_ids(e):
+                    self.named.setdefault(i, e.id)
+            elif e.id in self.other:
+                for i in e.links:
+                    self.linked.setdefault(i, e.id)
 
-    def own(e: Any) -> str:
-        mine: list[str] = links(e)
+    def _links(self, i: str) -> list[str]:
+        """The entries that `i` links, in ledger order."""
+        links: list[str] = [x for x in self.state[i].links if x in self.rank]
+        return sorted(links, key=lambda x: self.rank[x])
+
+    def _own(self, i: str) -> str:
+        """The reason that `i` has itself, "" for none: a decision that names it or that
+        it links, else a debt or an event at either end of a link."""
+        mine: list[str] = self._links(i)
         return (
-            named.get(e.id)
-            or next((i for i in mine if state[i].type == "decision"), "")
-            or next((i for i in mine if i in other), "")
-            or linked.get(e.id, "")
+            self.named.get(i)
+            or next((x for x in mine if self.state[x].type == "decision"), "")
+            or next((x for x in mine if x in self.other), "")
+            or self.linked.get(i, "")
         )
 
-    def reason(e: Any) -> tuple[str, str]:
+    def of(self, eid: str) -> tuple[str, str]:
+        """(the reason of `eid`, the linked task it comes through or ""): its own, else
+        that of a task it links; ("", "") for none."""
         seen: set[str] = set()
-        todo: list[tuple[str, str]] = [(e.id, "")]
+        todo: list[tuple[str, str]] = [(eid, "")]
         for i, via in todo:  # grows while it is walked: the nearest reason first
             if i in seen:
                 continue
             seen.add(i)
-            if own(state[i]):
-                return own(state[i]), via
+            if own := self._own(i):
+                return own, via
             todo += [
-                (x, via or x) for x in links(state[i]) if state[x].type == "task"
-            ]
+                (x, via or x) for x in self._links(i) if self.state[x].type == "task"]
         return "", ""
 
-    return reason
+
+class _Commits:
+    """The commits of each piece of work, as git has them now."""
+
+    def __init__(self, repo: Path, state: core.model.State, base: str) -> None:
+        """Asks git; `base`: the base branch, where work belongs in the end."""
+        self.base: str = base
+        self.places: dict[str, Any] | None = git.commits.places(repo)  # None: no answer
+        self.full: dict[str, list[str]] = {}  # the hashes in it by their first four
+        for h in self.places or {}:
+            self.full.setdefault(h[:4], []).append(h)
+        self.naming: dict[str, list[str]] = {}  # task -> commits that name it
+        for c in reversed(git.commits.commits(repo, state, older=True)):  # oldest first
+            for i in c.tasks:
+                self.naming.setdefault(i, []).append(c.hash)
+
+    def of(self, w: core.model.Entry) -> list[dict[str, str]]:
+        """Those that name `w`, then the recorded ones git has elsewhere. One that is
+        in no branch any more only when there is no other: a rebase replaced it."""
+        have: list[str] = self.naming.get(w.id, [])
+        more: list[dict[str, str]] = [
+            self._marked(h, w.id) for h in w.commits
+            if not any(x.startswith(h) for x in have)
+        ]
+        return [self._marked(h, w.id) for h in have] + [
+            c for c in more if c["date"] or not have]
+
+    def _marked(self, h: str, eid: str) -> dict[str, str]:
+        """Commit `h` of entry `eid`, with a mark unless it is on the base branch or
+        on the entry's own one."""
+        if self.places is None:
+            return _commit(h)
+        at: str = next((x for x in self.full.get(h[:4], []) if x.startswith(h)), "")
+        if not at:
+            return _commit(h, mark="not in git now")
+        c, on = self.places[at]
+        off: str = "" if on & {"", eid} else f"not on {self.base}"
+        return _commit(c.short, c.date, c.subject, off)
+
+
+def _commit(
+    short: str, date: str = "", subject: str = "", mark: str = ""
+) -> dict[str, str]:
+    """A commit in a thread; `mark` says what is odd about where it is."""
+    return {"short": short, "date": date, "subject": subject, "mark": mark}
 
 
 def thread(con: sqlite3.Connection, repo: Path, sid: str) -> dict[str, Any]:
     """The way from the decisions of stage `sid` to the work, its commits and how we
     know it worked; `sid` "": what stands outside a stage. Asks git. KeyError for an
     id that is no stage."""
-    state: dict[str, Any] = {
-        r["id"]: core.model.Entry(**json.loads(r["json"]))
-        for r in _all(con, "SELECT id, json FROM entries ORDER BY first_line")
-    }
+    state: core.model.State = _entries(con)
     if sid and (sid not in state or state[sid].type != "stage"):
         raise KeyError(sid)
     lacks: dict[str, Any] = git.commits.gaps(repo, state, True, sid)
     bare: set[str] = {x["id"] for x in lacks["no_reason"]}
     events: bool = not core.model.own_event(repo)
-    asked: dict[str, Any] | None = git.commits.places(
-        repo
-    )  # None: it could not be asked
-    full: dict[str, list[str]] = {}  # the hashes in it by their first four digits
-    for h in asked or {}:
-        full.setdefault(h[:4], []).append(h)
-
-    def commit(h: str, eid: str) -> dict[str, str]:
-        """Commit `h` of entry `eid`, with a mark unless it is on the base branch or
-        on the entry's own one."""
-        at: str = next((x for x in full.get(h[:4], []) if x.startswith(h)), "")
-        if asked is None or not at:
-            return _commit(h, mark="" if asked is None else "not in git now")
-        c, on = asked[at]
-        off: str = "" if on & {"", eid} else f"not on {lacks['base']}"
-        return _commit(c.short, c.date, c.subject, off)
-
-    now: dict[str, list[str]] = {}
-    for c in reversed(git.commits.commits(repo, state, older=True)):  # oldest first
-        for i in c.tasks:
-            now.setdefault(i, []).append(c.hash)
-
-    def commits(w: Any) -> list[dict[str, str]]:
-        """Those that name `w`, then the recorded ones git has elsewhere. One that is
-        in no branch any more only when there is no other: a rebase replaced it."""
-        have: list[str] = now.get(w.id, [])
-        more: list[dict[str, str]] = [
-            commit(h, w.id) for h in w.commits if not any(x.startswith(h) for x in have)
-        ]
-        return [commit(h, w.id) for h in have] + [
-            c for c in more if c["date"] or not have
-        ]
-
-    mine: list[Any] = [
-        e for e in state.values() if e.stage == sid and e.type != "stage"
-    ]
-    decided: list[Any] = [e for e in mine if e.type == "decision"]
+    mine: list[core.model.Entry] = [
+        e for e in state.values() if e.stage == sid and e.type != "stage"]
+    decided: list[core.model.Entry] = [e for e in mine if e.type == "decision"]
+    work: dict[str, None] = dict.fromkeys([
+        *(e.id for e in mine if e.type == "task"),
+        # what follows from a decision elsewhere stands here too
+        *(i for d in decided for i in core.model.then_ids(d) if i in state),
+    ])
     rows: dict[str, list[dict[str, Any]]] = {
-        e.id: [] for e in decided if e.extra.get("then")
-    }
-    work: list[str] = [e.id for e in mine if e.type == "task"]
-    for d in decided:  # what follows from it elsewhere stands here too
-        work += [i for i in core.model.then_ids(d) if i in state]
-    reason: Callable[[Any], tuple[str, str]] = _reasons(state, events)
-    for w in (state[i] for i in dict.fromkeys(work)):
-        because, via = reason(w)
-        rows.setdefault(because, []).append({
-            "id": w.id, "title": _clip(w.title, 160),
-            "status": core.status.shown_status(state, w), "by": w.owner,
-            "commits": commits(w),
-            "files": len({x["path"] for x in w.files}),
-            "proof": core.status.proof(w), "via": via,
-        })
-    order: dict[str, int] = {i: k for k, i in enumerate([*state, ""])}
+        e.id: [] for e in decided if e.extra.get("then")}
+    commits: _Commits = _Commits(repo, state, lacks["base"])
+    reasons: _Reasons = _Reasons(state, events)
+    for i in work:
+        because, via = reasons.of(i)
+        rows.setdefault(because, []).append(
+            _work_row(state, state[i], commits.of(state[i]), via))
     # outside a stage commits are asked for their task from the hook on, as rk trail
     judged: dict[str, Any] = lacks if sid else git.commits.gaps(repo, state)
+    origin: str = str(state[sid].extra.get("why_from", "")) if sid else ""
     return {
         "stage": sid, "why": judged["why"],  # why no commits were judged, or ""
         "origin": [
-            {"id": i, "title": _clip(state[i].title, 160), "by": state[i].owner}
-            for i in (str(state[sid].extra.get("why_from", "")) if sid else "").split(
-                ", ") if i in state
+            {**_ref(state[i]), "by": state[i].owner}
+            for i in origin.split(", ") if i in state
         ],
-        "rows": [
-            _row(state, i, rows[i], bare) for i in sorted(rows, key=lambda i: order[i])
-        ],
+        "rows": [_row(state, i, rows[i], bare) for i in (*state, "") if i in rows],
         "silent": [
-            _ref({"id": e.id, "title": e.title}) for e in decided
-            if e.id not in rows and e.status != "dropped"
-        ],
+            _ref(e) for e in decided if e.id not in rows and e.status != "dropped"],
         "rest": [  # finished and in no row, as a debt repaired on the way
-            {**_ref({"id": e.id, "title": e.title}), "type": e.type} for e in mine
+            {**_ref(e), "type": e.type} for e in mine
             if _finished(e, events) and e.id not in rows and e.id not in work
         ],
         "commits": [] if sid else [
-            _commit(c["short"], c["date"], c["subject"]) for c in judged["gaps"]
-        ],
+            _commit(c["short"], c["date"], c["subject"]) for c in judged["gaps"]],
     }
 
 
-def _commit(
-    short: str, date: str = "", subject: str = "", mark: str = ""
-) -> dict[str, str]:
-    return {"short": short, "date": date, "subject": subject, "mark": mark}
+def _work_row(
+    state: core.model.State, w: core.model.Entry, commits: list[dict[str, str]],
+    via: str,
+) -> dict[str, Any]:
+    """A piece of work under its reason, which it may have `via` another task."""
+    return {
+        **_ref(w), "status": core.status.shown_status(state, w), "by": w.owner,
+        "commits": commits, "files": len({x["path"] for x in w.files}),
+        "proof": core.status.proof(w), "via": via,
+    }
 
 
 def _row(
-    state: dict[str, Any], did: str, work: list[dict[str, Any]], bare: set[str]
+    state: core.model.State, did: str, work: list[dict[str, Any]], bare: set[str]
 ) -> dict[str, Any]:
     """One row of a thread: the reason `did` ("": none), what became of it, its work
     and what is missing. `bare`: the tasks without a reason."""
-    out: dict[str, Any] = {
-        "decision": {}, "because": "", "then": "", "state": "", "work": work,
-        "gaps": [],
-    }
+    said: dict[str, Any] = {"decision": {}, "because": "", "then": "", "state": ""}
     if did:
-        d: Any = state[did]
-        out["decision"] = {
-            "id": did, "title": _clip(d.title, 160), "type": d.type, "by": d.owner,
-            "stage": d.stage,
-        }
+        d: core.model.Entry = state[did]
+        said["decision"] = {
+            **_ref(d), "type": d.type, "by": d.owner, "stage": d.stage}
         if d.type == "decision":
-            then: str = str(d.extra.get("then", ""))
-            out["because"] = str(
-                d.extra.get("because") or ledger.constants.NOT_RECORDED
-            )
-            if not core.model.then_ids(d):
-                out["then"] = then.partition(":")[2].strip()
-            out["state"] = core.status.decision_state(state, d)
-            if d.status == "superseded":
-                out["state"] = f"replaced by {d.extra.get('superseded_by', '?')}"
-            elif d.status != "done":
-                out["state"] = d.status
-            if out["state"] in ("to do", "partly dropped"):
-                out["gaps"].append(out["state"])
+            said.update(_became(state, d))
         elif d.type != "event":
-            out["state"] = core.status.shown_status(state, d)
+            said["state"] = core.status.shown_status(state, d)
+    gaps: list[str] = [x for x in ("to do", "partly dropped") if x == said["state"]]
     if any(
         w["proof"] == ledger.constants.NOT_CHECKED and state[w["id"]].type == "task"
         for w in work
     ):
-        out["gaps"].append("not checked")
+        gaps.append("not checked")
     if not did and any(w["id"] in bare for w in work):
-        out["gaps"].append("no reason")
-    return out
+        gaps.append("no reason")
+    return {**said, "work": work, "gaps": gaps}
 
 
-# ---- text ------------------------------------------------------------------
+def _became(state: core.model.State, d: core.model.Entry) -> dict[str, str]:
+    """Why decision `d` was made, what followed in words (work has its own lines), and
+    where it stands."""
+    then: str = str(d.extra.get("then", ""))
+    now: str = d.status
+    if now == "done":
+        now = core.status.decision_state(state, d)
+    return {
+        "because": str(d.extra.get("because") or ledger.constants.NOT_RECORDED),
+        "then": "" if core.model.then_ids(d) else then.partition(":")[2].strip(),
+        "state": _replaced(d) if now == "superseded" else now,
+    }
+
+
+# ---- text: the block of a stage -----------------------------------------------------
 
 
 def first_line(b: dict[str, Any]) -> str:
@@ -1099,9 +1163,13 @@ def first_line(b: dict[str, Any]) -> str:
         parts.append("claimed " + b["claim8"])
     line: str = f"{b['id']} {b['title']} ({', '.join(parts)})"
     if b["entries"]:
-        kinds: str = ", ".join(f"{n} {p}" for p, n in b["by_type"].items())
-        line += f" {b['entries']} entries: {kinds}"
+        line += f" {b['entries']} entries: {_by_type(b)}"
     return line
+
+
+def _by_type(b: dict[str, Any]) -> str:
+    """`38 T, 14 D`: the entries of a block by the prefix of their type."""
+    return ", ".join(f"{n} {p}" for p, n in b["by_type"].items())
 
 
 def _tags(d: dict[str, Any]) -> list[str]:
@@ -1110,100 +1178,79 @@ def _tags(d: dict[str, Any]) -> list[str]:
     if d.get("pin"):
         tags.append("pin")
     if d.get("cites"):
-        tags.append(f"{d['cites']} cite" + ("" if d["cites"] == 1 else "s"))
+        tags.append(_count(d["cites"], "cite"))
     if d.get("replaced_by"):
         tags.append(f"replaced by {d['replaced_by']}")
     return tags
 
 
-def _tag(d: dict[str, Any]) -> str:
-    tags: list[str] = _tags(d)
-    return f" [{', '.join(tags)}]" if tags else ""
-
-
 def _listing(label: str, items: list[str], total: int, more: str) -> list[str]:
-    """`  label: first` then the rest aligned under it; a last cut-off note."""
+    """`  label: first` then the rest of the first TEXT_MAX aligned under it; a last
+    line says how many more there are and what lists them."""
     if not items:
         return []
     pad: str = " " * (len(label) + 4)
-    out: list[str] = [f"  {label}: {items[0]}"] + [pad + x for x in items[1:]]
-    if total > len(items):
-        out.append(f"{pad}(+{total - len(items)} more: {more})")
+    shown: list[str] = items[:TEXT_MAX]
+    out: list[str] = [f"  {label}: {shown[0]}"] + [pad + x for x in shown[1:]]
+    if total > len(shown):
+        out.append(f"{pad}(+{total - len(shown)} more: {more})")
     return out
 
 
-def _goal_line(b: dict[str, Any]) -> list[str]:
-    """`  goal: <the stage's own description>` and `  spec: <title> (D-n)` for its
-    spec approval; a stage with neither gets no such line."""
-    out: list[str] = [f"  goal: {b['goal']}"] if b["goal"] else []
-    if b["spec"]:
-        out.append(f"  spec: {b['spec']['title']} ({b['spec']['id']})")
-    return out
+def _facts(b: dict[str, Any], sessions: list[str]) -> str:
+    """What was made in a stage; `sessions`: their names as text or page show them."""
+    m: dict[str, int] = b["made"]
+    facts: list[str] = [
+        f"tasks {m['done']} done, {m['dropped']} dropped, {m['open']} open",
+        f"{b['active_days']} active days",
+    ]
+    if sessions:
+        facts.append("sessions " + " ".join(sessions))
+    if b["reopened"]:
+        facts.append(f"reopened {b['reopened']}x")
+    return "; ".join(facts)
+
+
+def _trail(b: dict[str, Any]) -> str:
+    """How many of the done tasks the files come from, "" for all of them."""
+    have, of = b["files_coverage"]
+    return f" (file trail: {have} of {of} done tasks)" if have < of else ""
 
 
 def _detail(b: dict[str, Any]) -> list[str]:
     """The indented lines of a full block."""
-    sid: str = b["id"]
-    out: list[str] = _goal_line(b)
+    out: list[str] = []
+    if b["goal"]:  # the stage's own description
+        out.append(f"  goal: {b['goal']}")
+    if b["spec"]:
+        out.append(f"  spec: {b['spec']['title']} ({b['spec']['id']})")
     if b["entries"]:
-        m: dict[str, int] = b["made"]
-        facts: list[str] = [
-            f"tasks {m['done']} done, {m['dropped']} dropped, {m['open']} open",
-            f"{b['active_days']} active days",
-        ]
-        if b["sessions"]:
-            facts.append("sessions " + " ".join(b["sessions"]))
-        if b["reopened"]:
-            facts.append(f"reopened {b['reopened']}x")
-        out.append("  made: " + "; ".join(facts))
+        out.append("  made: " + _facts(b, b["sessions"]))
     if b["releases"]:
         out.append("  released: " + ", ".join(b["releases"]))
     if b["reason"] and not b["open"]:  # on an open stage it is a pause note
         out.append(f"  ended: {b['reason']}")
+    out += _listing("decided", [
+        f"{d['id']} {d['owner'] or '-'}: {d['title']}"
+        + (f" [{', '.join(_tags(d))}]" if _tags(d) else "") for d in b["decided"]
+    ], b["decided_total"], f"rk list --stage {b['id']} --type decision --all")
     out += _listing(
-        "decided",
-        [
-            f"{d['id']} {d['owner'] or '-'}: {d['title']}{_tag(d)}"
-            for d in b["decided"][:TEXT_MAX]
-        ],
-        b["decided_total"],
-        f"rk list --stage {sid} --type decision --all",
-    )
-    out += _listing(
-        "replaced",
-        [f"{r['old']} -> {r['new']}" for r in b["replaced"][:TEXT_MAX]],
-        b["replaced_total"],
-        f"rk show {sid}",
-    )
-    out += _listing(
-        "left open",
-        [
-            f"{x['id']} {x['title']}" + (" (needs you)" if x["owner"] == "user" else "")
-            for x in b["left_open"][:TEXT_MAX]
-        ],
-        b["left_open_total"],
-        f"rk list --stage {sid}",
-    )
+        "replaced", [f"{r['old']} -> {r['new']}" for r in b["replaced"]],
+        b["replaced_total"], f"rk show {b['id']}")
+    out += _listing("left open", [
+        f"{x['id']} {x['title']}" + (" (needs you)" if x["owner"] == "user" else "")
+        for x in b["left_open"]
+    ], b["left_open_total"], f"rk list --stage {b['id']}")
     if b["files"]:
-        have, of = b["files_coverage"]
         shown: list[str] = [
-            f"{f['path']} +{f['add']} -{f['del']}" for f in b["files"][:TEXT_MAX]
-        ]
+            f"{f['path']} +{f['add']} -{f['del']}" for f in b["files"][:TEXT_MAX]]
         more: int = len(b["files"]) - len(shown) + b["files_more"]
         tail: str = f" (+{more} more files)" if more else ""
-        trail: str = f" (file trail: {have} of {of} done tasks)" if have < of else ""
-        out.append("  files: " + ", ".join(shown) + tail + trail)
+        out.append("  files: " + ", ".join(shown) + tail + _trail(b))
     return out
 
 
-Rows = list[tuple[str, list[str]]]  # what text and page print: a label, its lines
-_KINDS: tuple[tuple[str, str, str], ...] = (  # of the strip: what matters first
-    ("release", "release", "releases"),  # kind, the words for one and for more
-    ("stage", "stage opened or closed", "stages opened or closed"),
-    ("decision", "decision", "decisions"), ("event", "event noted", "events noted"),
-    ("dropped", "dropped or put aside", "dropped or put aside"),
-    ("done", "finished", "finished"),
-)
+# ---- rows: the strip and the chapters, for text and page ----------------------------
 
 
 def _date(ts: str, year: str) -> str:
@@ -1225,38 +1272,61 @@ def _strip_rows(told: dict[str, Any], full: bool = False) -> tuple[str, Rows]:
     default (`full`: all of it), what matters most first (_KINDS), then the newest."""
     st: dict[str, Any] = told["strip"]
     year: str = told["project"]["last"][:4]
+    on: dict[str, Any] = st["on"]
+    return _strip_head(st, year), [
+        ("You were on", [
+            f"{on['title']} ({on['id']})" if on
+            else "not noted (whoever stops notes it: rk add event TEXT --next TEXT)"]),
+        ("Then", _then_lines(st, year, full)),
+        ("Next", [st["next"] or "not noted"]),
+        ("Needs you", _needs_lines(st, full)),
+    ]
+
+
+def _strip_head(st: dict[str, Any], year: str) -> str:
+    """Since when the strip tells what happened."""
     day: str = _date(st["since"], year)
+    if not st["known"]:
+        return f"The last seven days (since {day}; no earlier visit is known)"
     visit: datetime.datetime | None = _when(st["since"])
-    ahead: bool = visit is not None and visit > datetime.datetime.now().astimezone()
-    moment: str = "dated ahead of this computer's clock" if ahead else ", ".join(
-        filter(None, (day, st["since"][11:16])))
-    head: str = (
-        f"Since your last visit ({moment})" if st["known"]
-        else f"The last seven days (since {day}; no earlier visit is known)"
-    )
-    shown: list[dict[str, Any]] = [x for x in st["items"] if x["shown"]]
-    out: set[str] = {x["id"] for x in shown if x["kind"] == "release"}
-    shown = [x for x in shown if x["kind"] == "release" or x["id"] not in out]
+    if visit is not None and visit > datetime.datetime.now().astimezone():
+        return "Since your last visit (dated ahead of this computer's clock)"
+    moment: str = ", ".join(filter(None, (day, st["since"][11:16])))
+    return f"Since your last visit ({moment})"
+
+
+def _then_lines(st: dict[str, Any], year: str, full: bool) -> list[str]:
+    """What happened: the numbers, then one line for each change that is shown."""
+    # what a release marked stands there once, as the release
+    out: set[str] = {x["id"] for x in st["items"] if x["kind"] == "release"}
     order: list[str] = [kind for kind, _, _ in _KINDS]
-    shown = sorted(shown[::-1], key=lambda x: order.index(x["kind"]))
+    shown: list[dict[str, Any]] = sorted(
+        (x for x in reversed(st["items"])
+         if x["shown"] and (x["kind"] == "release" or x["id"] not in out)),
+        key=lambda x: order.index(x["kind"]),
+    )
     total: int = st["items_total"]
     counts: str = ", ".join(
-        f"{n} {one if n == 1 else more}" for kind, one, more in _KINDS
+        _count(n, one, more) for kind, one, more in _KINDS
         if (n := st["counts"].get(kind, 0))
     ) or "nothing decided, finished or released"
-    then: list[str] = [f"of {_count(total, 'change')}: {counts}" if total else counts]
+    lines: list[str] = [f"of {_count(total, 'change')}: {counts}" if total else counts]
     first: list[dict[str, Any]] = shown if full else shown[:STRIP_LINES]
     kept: int = len(st["items"])  # the data hold ITEMS_MAX at most
     if kept < total or len(first) < len(shown):
         pool: str = str(kept) if kept < total else "them"
         more_in: str = "" if full else " (more: rk story --full)"
-        then.append(f"{len(first)} of {pool}, what matters first{more_in}:")
+        lines.append(f"{len(first)} of {pool}, what matters first{more_in}:")
     for x in first:  # one line each: _wrapped leaves TEXT_WIDTH - 15 for it
         at: str = f"{_date(x['ts'], year):>6} {x['ts'][11:16]} "
-        then.append(at + textwrap.shorten(
+        lines.append(at + textwrap.shorten(
             f"{x['id']} {x['what']}: {x['title']}", TEXT_WIDTH - 15 - len(at),
             placeholder="..."))
-    on: dict[str, Any] = st["on"]
+    return lines
+
+
+def _needs_lines(st: dict[str, Any], full: bool) -> list[str]:
+    """What waits for the user, and how many questions they put off."""
     needs: list[str] = _first(
         [f"{x['id']} {_cut(x['title'])}: {x['why']}" for x in st["needs"]],
         99 if full else LIST_MAX, "rk list --owner user")
@@ -1264,14 +1334,7 @@ def _strip_rows(told: dict[str, Any], full: bool = False) -> tuple[str, Rows]:
         needs.append(
             f"{'and ' if needs else ''}{_count(st['put_off'], 'question')} put off for "
             "later (rk list --type deferred --owner user)")
-    return head, [
-        ("You were on", [
-            f"{on['title']} ({on['id']})" if on
-            else "not noted (whoever stops notes it: rk add event TEXT --next TEXT)"]),
-        ("Then", then),
-        ("Next", [st["next"] or "not noted"]),
-        ("Needs you", needs or ["nothing"]),
-    ]
+    return needs or ["nothing"]
 
 
 def _chapter_head(b: dict[str, Any], year: str) -> str:
@@ -1287,15 +1350,58 @@ def _chapter_head(b: dict[str, Any], year: str) -> str:
     return span
 
 
-def _kinds(n: dict[str, int]) -> str:
-    """`4 tasks, 25 debts and 1 deferred entry`, of {type: number}, in this order."""
-    types: list[str] = [*(x for x in WORK if x in n), *(x for x in n if x not in WORK)]
-    out: list[str] = [
-        _count(n[x], x) if x in ("task", "debt")
-        else f"{n[x]} {x} {'entry' if n[x] == 1 else 'entries'}"
-        for x in types if n[x]
+def _chapter_rows(b: dict[str, Any]) -> Rows:
+    """The chapter of a stage: why, result, turning points, what is open."""
+    c: dict[str, Any] = b["chapter"]
+    old: str = ledger.constants.NOT_RECORDED
+    neither: bool = c["why"] == c["checked"] == old
+    work: list[str] = [_work(c)] if _work(c) else []
+    if c["to_do"]:
+        work.append(f"{_count(c['to_do'], 'decision')} still to carry out")
+    turns: set[str] = {t["id"] for t in c["turns"]}
+    dropped: list[str] = [
+        f"{x['id']} {_cut(x['title'])}" for x in c["dropped"] if x["id"] not in turns]
+    show: str = f"rk list --stage {b['id']}"
+    rows: Rows = [
+        ("Why, result", [old] if neither else []),
+        ("Why", [] if neither else _why_lines(c)),
+        ("Result", [] if neither else _result_lines(c)),
+        ("Check again", c["again"]),
+        ("Corrected", c["corrections"]),
+        ("So far" if b["open"] else "Work", ["; ".join(work)] if work else []),
+        ("Turns", [
+            f"{t['id']} {t['how']}{': ' if t['how'] else ''}{_cut(t['title'])}"
+            for t in c["turns"]]),
+        ("Dropped", _first(dropped, TEXT_MAX, f"{show} --all")),
+        ("Open", [f"{c['open']} ({show})"] if c["open"] else []),
     ]
-    return " and ".join(filter(None, (", ".join(out[:-1]), out[-1])))
+    return [(label, lines) for label, lines in rows if lines]
+
+
+def _why_lines(c: dict[str, Any]) -> list[str]:
+    """Why the stage was opened, who wrote that down and what it comes from."""
+    why: str = c["why"]
+    if why and why != ledger.constants.NOT_RECORDED:
+        why = {"user": f'"{why}"', "agent": f"{why} (written by the agent)"}.get(
+            c["why_by"], f"{why} (written afterwards)")
+    if c["why_from"]:
+        why += f" ({', '.join(c['why_from'])})"
+    return [why] if why else []
+
+
+def _result_lines(c: dict[str, Any]) -> list[str]:
+    """Each sentence of the result with its records and a verdict against it; whether it
+    was checked."""
+    out: list[str] = [
+        r["text"] + (f" ({', '.join(r['ids'])})" if r["ids"] else "")
+        + (f" [{r['verdict']}]" if r["verdict"] not in ("", "supported") else "")
+        for r in c["result"]
+    ]
+    if c["checked"] == "yes":
+        out.append("checked")
+    elif c["checked"]:
+        out.append(c["checked"] + (f": {c['unchecked']}" if c["unchecked"] else ""))
+    return out
 
 
 def _work(c: dict[str, Any]) -> str:
@@ -1317,45 +1423,109 @@ def _work(c: dict[str, Any]) -> str:
             else f"{checked} of {_count(done, 'finished task')} checked{old}")
 
 
-def _chapter_rows(b: dict[str, Any]) -> Rows:
-    """The chapter of a stage: why, result, turning points, what is open."""
-    c: dict[str, Any] = b["chapter"]
+def _kinds(n: dict[str, int]) -> str:
+    """`4 tasks, 25 debts and 1 deferred entry`, of {type: number}, in this order."""
+    types: list[str] = [*(x for x in WORK if x in n), *(x for x in n if x not in WORK)]
+    out: list[str] = [
+        _count(n[x], x) if x in ("task", "debt")
+        else _count(n[x], f"{x} entry", f"{x} entries")
+        for x in types if n[x]
+    ]
+    return " and ".join(filter(None, (", ".join(out[:-1]), out[-1])))
+
+
+# ---- text: a thread -----------------------------------------------------------------
+
+
+def render_thread(t: dict[str, Any]) -> list[str]:
+    """A thread as text: each decision with its state, under it the work, its
+    commits and how we know it worked."""
+    out: list[str] = [f"{t['stage'] or 'outside a stage'}, from decision to proof:"]
+    out += [
+        f"  comes from {o['id']} {o['by'] or '-'}: {_cut(o['title'])}"
+        for o in t["origin"]
+    ]
+    for r in t["rows"]:
+        out += [*_reason_lines(r, t["stage"]), *map(_work_line, r["work"])]
+    if t["silent"]:
+        n: int = len(t["silent"])
+        out.append(
+            f"  {_count(n, 'decision')} without work that names "
+            f"{'it' if n == 1 else 'them'}, and no word on what followed: "
+            + _some(t["silent"]))
+    if t["rest"]:
+        kinds: dict[str, int] = dict(collections.Counter(x["type"] for x in t["rest"]))
+        out.append(f"  {_kinds(kinds)} finished, in no line above: {_some(t['rest'])}")
+    if t["why"]:
+        out.append(f"  commits were not judged: {t['why']}")
+    if t["commits"]:
+        out.append("  commits without a task:")
+    out += [
+        f"      {c['short']} {c['date'][:10]} {_cut(c['subject'])}"
+        for c in t["commits"]
+    ]
+    return out + _before_lines(t["rows"])
+
+
+def _some(rows: list[dict[str, str]]) -> str:
+    """The ids of the first SILENT_IDS of `rows` and how many more there are."""
+    more: int = len(rows) - SILENT_IDS
+    return ", ".join(x["id"] for x in rows[:SILENT_IDS]) + (
+        f" +{more}" if more > 0 else "")
+
+
+def _reason_lines(r: dict[str, Any], stage: str) -> list[str]:
+    """The reason of a row in the thread of `stage`, with what is missing."""
     old: str = ledger.constants.NOT_RECORDED
-    why: str = c["why"]
-    if why and why != old:
-        why = {"user": f'"{why}"', "agent": f"{why} (written by the agent)"}.get(
-            c["why_by"], f"{why} (written afterwards)")
-    if c["why_from"]:
-        why += f" ({', '.join(c['why_from'])})"
-    result: list[str] = [
-        r["text"] + (f" ({', '.join(r['ids'])})" if r["ids"] else "")
-        + (f" [{r['verdict']}]" if r["verdict"] not in ("", "supported") else "")
-        for r in c["result"]
-    ]
-    if c["checked"]:
-        result.append("checked" if c["checked"] == "yes" else c["checked"] + (
-            f": {c['unchecked']}" if c["unchecked"] else ""))
-    work: list[str] = [_work(c)] if _work(c) else []
-    if c["to_do"]:
-        work.append(f"{_count(c['to_do'], 'decision')} still to carry out")
-    turns: set[str] = {t["id"] for t in c["turns"]}
-    dropped: list[str] = [
-        f"{x['id']} {_cut(x['title'])}" for x in c["dropped"] if x["id"] not in turns]
-    show: str = f"rk list --stage {b['id']}"
-    rows: Rows = [
-        ("Why, result", [old]) if c["why"] == c["checked"] == old
-        else ("Why", [why] if why else []),
-        ("Result", [] if c["why"] == c["checked"] == old else result),
-        ("Check again", c["again"]),
-        ("Corrected", c["corrections"]),
-        ("So far" if b["open"] else "Work", ["; ".join(work)] if work else []),
-        ("Turns", [
-            f"{t['id']} {t['how']}{': ' if t['how'] else ''}{_cut(t['title'])}"
-            for t in c["turns"]]),
-        ("Dropped", _first(dropped, TEXT_MAX, f"{show} --all")),
-        ("Open", [f"{c['open']} ({show})"] if c["open"] else []),
-    ]
-    return [(label, lines) for label, lines in rows if lines]
+    d: dict[str, Any] = r["decision"]
+    marks: list[str] = [g for g in r["gaps"] if g not in (r["state"], "no reason")]
+    if r["state"] not in ("", old):  # the last line counts what is from before
+        marks.insert(0, r["state"] + (f": {r['then']}" if r["then"] else ""))
+    tag: str = f" [{'; '.join(marks)}]" if marks else ""
+    if not d:
+        return [f"  no reason recorded{tag}:"]
+    kind: str = "" if d["type"] == "decision" else f"{d['type']} "
+    home: str = f" ({d['stage'] or 'outside a stage'})" if d["stage"] != stage else ""
+    out: list[str] = [
+        f"  {d['id']} {kind}{d['by'] or '-'}: {_cut(d['title'])}{home}{tag}"]
+    if r["because"] not in ("", old):
+        out.append(f"      because: {_clip(r['because'], 240)}")
+    return out
+
+
+def _work_line(w: dict[str, Any]) -> str:
+    """A piece of work with its commits, its files and how we know it worked."""
+    facts: list[str] = [f"through {w['via']}"] if w["via"] else []
+    if w["commits"]:
+        more: int = len(w["commits"]) - COMMITS_SHOWN
+        facts.append("commits " + ", ".join(
+            f"{c['short']}{' ' + c['mark'] if c['mark'] else ''}"
+            for c in w["commits"][:COMMITS_SHOWN]
+        ) + (f" +{more}" if more > 0 else ""))
+    if w["files"]:
+        facts.append(_count(w["files"], "file"))
+    if w["proof"] not in ("", ledger.constants.NOT_RECORDED):
+        facts.append(f"check: {w['proof']}")
+    return (f"      {w['id']} {w['status']} ({w['by'] or '-'}) {_cut(w['title'])}"
+            + (f" [{'; '.join(facts)}]" if facts else ""))
+
+
+def _before_lines(rows: list[dict[str, Any]]) -> list[str]:
+    """One line on what rk did not ask for at the time, none when there is nothing; the
+    viewer says it in the same words (overview.ts)."""
+    old: str = ledger.constants.NOT_RECORDED
+    before: str = ", ".join(
+        f"{what} {_count(n, word)}" for what, word, n in (
+            ("the reason of", "decision", sum(r["because"] == old for r in rows)),
+            ("what followed from", "decision", sum(r["state"] == old for r in rows)),
+            ("the check of", "finished task",
+             sum(w["proof"] == old for r in rows for w in r["work"])),
+        ) if n
+    )
+    return [f"  {old}: {before}"] if before else []
+
+
+# ---- text: the whole story ----------------------------------------------------------
 
 
 def _wrapped(rows: Rows) -> list[str]:
@@ -1382,83 +1552,15 @@ def _chapters_text(told: dict[str, Any], full: bool) -> list[str]:
     return out
 
 
-def render_thread(t: dict[str, Any]) -> list[str]:
-    """A thread as text: each decision with its state, under it the work, its
-    commits and how we know it worked."""
-    out: list[str] = [f"{t['stage'] or 'outside a stage'}, from decision to proof:"]
-    out += [
-        f"  comes from {o['id']} {o['by'] or '-'}: {_cut(o['title'])}"
-        for o in t["origin"]
+def _unstaged_text(u: dict[str, Any]) -> list[str]:
+    """What stands outside a stage, and an empty line; nothing for nothing."""
+    if not u["entries"]:
+        return []
+    many: str = _count(u["entries"], "entry", "entries")
+    return [
+        f"outside a stage: {many}: {_by_type(u)} (rk list --all)",
+        *(f"  {x['id']} {x['status']} {x['title']}" for x in u["items"]), "",
     ]
-    old: str = ledger.constants.NOT_RECORDED
-    for r in t["rows"]:
-        d: dict[str, Any] = r["decision"]
-        marks: list[str] = [
-            g for g in r["gaps"] if g not in (r["state"], "no reason")]
-        if r["state"] not in ("", old):  # the last line counts what is from before
-            marks.insert(0, r["state"] + (f": {r['then']}" if r["then"] else ""))
-        tag: str = f" [{'; '.join(marks)}]" if marks else ""
-        if d:
-            kind: str = "" if d["type"] == "decision" else f"{d['type']} "
-            home: str = (
-                f" ({d['stage'] or 'outside a stage'})" if d["stage"] != t["stage"]
-                else ""
-            )
-            out.append(f"  {d['id']} {kind}{d['by'] or '-'}: {_cut(d['title'])}"
-                       f"{home}{tag}")
-            if r["because"] not in ("", old):
-                out.append(f"      because: {_clip(r['because'], 240)}")
-        else:
-            out.append(f"  no reason recorded{tag}:")
-        for w in r["work"]:
-            facts: list[str] = [f"through {w['via']}"] if w["via"] else []
-            if w["commits"]:
-                more: int = len(w["commits"]) - COMMITS_SHOWN
-                facts.append("commits " + ", ".join(
-                    f"{c['short']}{' ' + c['mark'] if c['mark'] else ''}"
-                    for c in w["commits"][:COMMITS_SHOWN])
-                    + (f" +{more}" if more > 0 else ""))
-            if w["files"]:
-                facts.append(_count(w["files"], "file"))
-            facts += [f"check: {w['proof']}"] if w["proof"] not in ("", old) else []
-            out.append(f"      {w['id']} {w['status']} ({w['by'] or '-'}) "
-                       f"{_cut(w['title'])}"
-                       + (f" [{'; '.join(facts)}]" if facts else ""))
-
-    def some(rows: list[dict[str, str]]) -> str:
-        more: int = len(rows) - SILENT_IDS
-        return ", ".join(x["id"] for x in rows[:SILENT_IDS]) + (
-            f" +{more}" if more > 0 else "")
-
-    if t["silent"]:
-        n: int = len(t["silent"])
-        out.append(
-            f"  {_count(n, 'decision')} without work that names "
-            f"{'it' if n == 1 else 'them'}, and no word on what followed: "
-            + some(t["silent"]))
-    if t["rest"]:
-        kinds: dict[str, int] = dict(collections.Counter(x["type"] for x in t["rest"]))
-        out.append(f"  {_kinds(kinds)} finished, in no line above: {some(t['rest'])}")
-    if t["why"]:
-        out.append(f"  commits were not judged: {t['why']}")
-    if t["commits"]:
-        out.append("  commits without a task:")
-        out += [
-            f"      {c['short']} {c['date'][:10]} {_cut(c['subject'])}"
-            for c in t["commits"]
-        ]
-    before: str = ", ".join(  # the viewer says it in the same words (overview.ts)
-        f"{what} {_count(n, word)}" for what, word, n in (
-            ("the reason of", "decision", sum(r["because"] == old for r in t["rows"])),
-            ("what followed from", "decision",
-             sum(r["state"] == old for r in t["rows"])),
-            ("the check of", "finished task",
-             sum(w["proof"] == old for r in t["rows"] for w in r["work"])),
-        ) if n
-    )
-    if before:
-        out.append(f"  {old}: {before}")
-    return out
 
 
 def _releases_line(told: dict[str, Any], everything: bool) -> str:
@@ -1472,64 +1574,16 @@ def _releases_line(told: dict[str, Any], everything: bool) -> str:
     if len(rel) > len(shown):
         parts.append(f"+{len(rel) - len(shown)}: rk story --all")
     sr: dict[str, Any] = told["since_release"]
-    n: int = sr["decisions"]
     return (f"releases: {' | '.join(parts)}; since {sr['name']}: {sr['done']} done, "
-            f"{n} decision" + ("" if n == 1 else "s"))
-
-
-def render_text(
-    told: dict[str, Any], full: bool = False,
-    threads: list[dict[str, Any]] | None = None,
-) -> str:
-    """The story as text: the strip, the chapters (newest first), what stands outside
-    a stage. `full` adds what is open now, every release and the block of every stage
-    (oldest first); a `--stage` query prints the chapter and the block of that one.
-    `threads` come last."""
-    stages: list[dict[str, Any]] = told["stages"]
-    one: bool = bool(told["query"]["stage"])
-    out: list[str] = []
-    if not one:
-        head, rows = _strip_rows(told, full)
-        out += [head, *_wrapped(rows), ""]
-    out += _chapters_text(told, full)
-    p: dict[str, Any] = told["project"]
-    u: dict[str, Any] = told["unstaged"]
-    if u["entries"] and not one:
-        kinds: str = ", ".join(f"{n} {k}" for k, n in u["by_type"].items())
-        many: str = "entry" if u["entries"] == 1 else "entries"
-        out.append(f"outside a stage: {u['entries']} {many}: {kinds} (rk list --all)")
-        out += [f"  {x['id']} {x['status']} {x['title']}" for x in u["items"]]
-        out.append("")
-    if not one:
-        out.append(_releases_line(told, full))
-        out.append(
-            f"story: {p['stages']} stages, {p['entries']} entries, "
-            f"{p['first'] or '?'} .. {p['last'] or '?'}, {p['active_days']} active "
-            f"days, {p['sessions']} sessions"
-        )
-    if full and not one:
-        out += [*_now_text(told["now"]), ""]
-    if full or one:
-        for b in stages:
-            out += [first_line(b), *_detail(b)]
-    for t in threads or []:
-        out += ["", *render_thread(t)]
-    if not one:
-        out.append("")
-        out.append(
-            "read an entry: rk show <ID>; one stage in full: rk story --stage S-n; "
-            "as a page: rk story --format html; rk ui opens on the overview"
-        )
-    return "\n".join(out) + "\n"
+            + _count(sr["decisions"], "decision"))
 
 
 def _now_text(now: dict[str, Any]) -> list[str]:
+    """What is open now: stages, what runs, what waits for the user, what is planned."""
     out: list[str] = ["now:"]
     for s in now["stages"]:
-        who: str = (
-            f"claimed by {s['claim8']}" + (f" since {s['since']}" if s["since"] else "")
-            if s["claim"] else "not claimed"
-        )
+        since: str = f" since {s['since']}" if s["since"] else ""
+        who: str = f"claimed by {s['claim8']}{since}" if s["claim"] else "not claimed"
         out.append(f"  {s['id']} {s['title']}: {who}")
         for r in s["running"]:
             out.append(f"    running {r['id']} {r['owner'] or '-'}: {r['title']}")
@@ -1543,12 +1597,46 @@ def _now_text(now: dict[str, Any]) -> list[str]:
     if now["planned"]:
         out.append("  planned: " + ", ".join(
             f"{x['id']} {x['title']}" for x in now["planned"]))
-    if len(out) == 1:
-        out.append("  nothing open")
-    return out
+    return out if len(out) > 1 else [*out, "  nothing open"]
 
 
-# ---- html ------------------------------------------------------------------
+def render_text(
+    told: dict[str, Any], full: bool = False,
+    threads: list[dict[str, Any]] | None = None,
+) -> str:
+    """The story as text: the strip, the chapters (newest first), what stands outside
+    a stage. `full` adds what is open now, every release and the block of every stage
+    (oldest first); a `--stage` query prints the chapter and the block of that one.
+    `threads` come last."""
+    one: bool = bool(told["query"]["stage"])
+    out: list[str] = _chapters_text(told, full)
+    if not one:
+        head, rows = _strip_rows(told, full)
+        p: dict[str, Any] = told["project"]
+        out = [
+            head, *_wrapped(rows), "", *out, *_unstaged_text(told["unstaged"]),
+            _releases_line(told, full),
+            f"story: {p['stages']} stages, {p['entries']} entries, "
+            f"{p['first'] or '?'} .. {p['last'] or '?'}, {p['active_days']} active "
+            f"days, {p['sessions']} sessions",
+        ]
+        if full:
+            out += [*_now_text(told["now"]), ""]
+    if full or one:
+        for b in told["stages"]:
+            out += [first_line(b), *_detail(b)]
+    for t in threads or []:
+        out += ["", *render_thread(t)]
+    if not one:
+        out += [
+            "",
+            "read an entry: rk show <ID>; one stage in full: rk story --stage S-n; "
+            "as a page: rk story --format html; rk ui opens on the overview",
+        ]
+    return "\n".join(out) + "\n"
+
+
+# ---- html: small parts --------------------------------------------------------------
 
 CSS: str = """
 :root{color-scheme:light dark;--fg:#1c1c1c;--bg:#fafaf8;--mute:#6a6a66;--line:#d8d6cf;
@@ -1594,6 +1682,7 @@ padding:0 .4rem}
 
 
 def _e(text: object) -> str:
+    """`text` as it may stand in the page and in an attribute."""
     return html.escape(str(text), quote=True)
 
 
@@ -1604,47 +1693,65 @@ def _id(eid: str) -> str:
     return f'<code class="id" title="rk show {t}">{t}</code>'
 
 
-def _items(lst: list[dict[str, Any]], show: str = "") -> str:
+def _items(
+    lst: list[dict[str, Any]], total: int = 0, cmd: str = "", waits: bool = False
+) -> str:
+    """Entries as a list, "" for none; with `total` how many more there are and the
+    command `cmd` that lists them. `waits`: mark those of the user."""
     out: list[str] = []
     for x in lst:
-        tags: str = " ".join(
-            '<span class="pin">pin</span>' if t == "pin"
-            else f'<span class="tag">{_e(t)}</span>'
+        tags: str = "".join(
+            ' <span class="pin">pin</span>' if t == "pin"
+            else f' <span class="tag">{_e(t)}</span>'
             for t in _tags(x)
         )
+        needs: str = " <b>needs you</b>" if waits and x["owner"] == "user" else ""
         out.append(
             f"<li>{_id(x['id'])} <span class=\"mute\">{_e(x['owner'] or '-')}"
-            f"</span> {_e(x['title'])}"
-            f"{' ' + tags if tags else ''}"
-            f"{' <b>needs you</b>' if show == 'wait' and x['owner'] == 'user' else ''}"
-            "</li>"
+            f"</span> {_e(x['title'])}{tags}{needs}</li>"
         )
-    return "<ul>" + "".join(out) + "</ul>" if out else ""
+    return (f"<ul>{''.join(out)}</ul>" if out else "") + _more(len(lst), total, cmd)
 
 
 def _more(shown: int, total: int, cmd: str) -> str:
+    """How many of `total` are not shown and the command that lists them."""
     if total <= shown:
         return ""
-    return (f'<p class="tag">+{total - shown} more: '
-            f"<code>{_e(cmd)}</code></p>")
+    return f'<p class="tag">+{total - shown} more: <code>{_e(cmd)}</code></p>'
+
+
+def _rel(name: str, word: str = "") -> str:
+    """The mark of a release."""
+    return f'<span class="rel">{word}{_e(name)}</span>'
+
+
+def _defs(rows: list[tuple[str, str]]) -> str:
+    """Labels with their markup beside them: the body of a stage or of the strip."""
+    return '<div class="body"><dl>' + "".join(
+        f"<dt>{_e(k)}</dt><dd>{v}</dd>" for k, v in rows) + "</dl></div>"
+
+
+def _fold(name: str, is_open: bool, head: str, body: str) -> str:
+    """A stage that folds, with `name` as its anchor."""
+    return (f'<details class="stage" id="{_e(name)}"{" open" if is_open else ""}>'
+            f"<summary>{head}</summary>{body}</details>")
+
+
+# ---- html: the block of a stage -----------------------------------------------------
 
 
 def _head(b: dict[str, Any]) -> str:
     """The first line of a stage, as markup (id, title, window, status, counts)."""
-    win: str = (
-        f"{_e(b['from'])} .. {_e(b['to'])}" if b["from"] else "no dates"
-    )
-    kinds: str = ", ".join(f"{n} {_e(p)}" for p, n in b["by_type"].items())
+    win: str = f"{_e(b['from'])} .. {_e(b['to'])}" if b["from"] else "no dates"
     claim: str = f", claimed {_e(b['claim8'])}" if b["open"] and b["claim8"] else ""
-    rels: str = "".join(
-        f' <span class="rel">release {_e(r)}</span>' for r in b["releases"])
+    rels: str = "".join(" " + _rel(r, "release ") for r in b["releases"])
+    counts: str = (
+        f" <span class=\"tag\">{b['entries']} entries: {_e(_by_type(b))}</span>"
+        if b["entries"] else "")
     return (
         f"{_id(b['id'])} <b>{_e(b['title'])}</b> "
         f"<span class=\"mute\">({win}, <span class=\"st-{_e(b['status'])}\">"
-        f"{_e(b['status'])}</span>{claim})</span>{rels}"
-        + (f" <span class=\"tag\">{b['entries']} entries: {kinds}</span>"
-           if b["entries"] else "")
-        + _goal_html(b)
+        f"{_e(b['status'])}</span>{claim})</span>{rels}{counts}{_goal_html(b)}"
     )
 
 
@@ -1661,85 +1768,77 @@ def _goal_html(b: dict[str, Any]) -> str:
 
 
 def _body(b: dict[str, Any]) -> str:
+    """What a stage shows when it is unfolded."""
     sid: str = b["id"]
+    listed: str = f"rk list --stage {sid}"
     rows: list[tuple[str, str]] = []
     if b["entries"]:
-        m: dict[str, int] = b["made"]
-        facts: list[str] = [
-            f"tasks {m['done']} done, {m['dropped']} dropped, {m['open']} open",
-            f"{b['active_days']} active days",
-        ]
-        if b["sessions"]:
-            facts.append("sessions " + " ".join(
-                f"<code>{_e(s)}</code>" for s in b["sessions"]))
-        if b["reopened"]:
-            facts.append(f"reopened {b['reopened']}x")
-        rows.append(("made", "; ".join(facts)))
+        rows.append(("made", _facts(
+            b, [f"<code>{_e(s)}</code>" for s in b["sessions"]])))
     if b["releases"]:
-        rows.append(("released", " ".join(
-            f'<span class="rel">{_e(r)}</span>' for r in b["releases"])))
+        rows.append(("released", " ".join(map(_rel, b["releases"]))))
     if b["reason"] and not b["open"]:
         rows.append(("ended", _e(b["reason"])))
     if b["decided"]:
-        rows.append(("decided", _items(b["decided"]) + _more(
-            len(b["decided"]), b["decided_total"],
-            f"rk list --stage {sid} --type decision --all")))
+        rows.append(("decided", _items(
+            b["decided"], b["decided_total"], f"{listed} --type decision --all")))
     if b["replaced"]:
-        rows.append(("replaced", "<ul>" + "".join(
-            f"<li>{_id(r['old'])} &rarr; {_id(r['new'])}</li>"
-            for r in b["replaced"]) + "</ul>" + _more(
-                len(b["replaced"]), b["replaced_total"], f"rk show {sid}")))
+        pairs: str = "".join(
+            f"<li>{_id(r['old'])} &rarr; {_id(r['new'])}</li>" for r in b["replaced"])
+        rows.append(("replaced", f"<ul>{pairs}</ul>" + _more(
+            len(b["replaced"]), b["replaced_total"], f"rk show {sid}")))
     if b["left_open"]:
-        rows.append(("left open", _items(b["left_open"], "wait") + _more(
-            len(b["left_open"]), b["left_open_total"], f"rk list --stage {sid}")))
+        rows.append(("left open", _items(
+            b["left_open"], b["left_open_total"], listed, waits=True)))
     if b["files"]:
-        have, of = b["files_coverage"]
-        trail: str = f" (file trail: {have} of {of} done tasks)" if have < of else ""
-        rows.append(("files", "<ul>" + "".join(
-            f"<li><code>{_e(f['path'])}</code> <span class=\"tag\">+{f['add']} "
-            f"-{f['del']}</span></li>" for f in b["files"]) + "</ul>"
-            + (f'<p class="tag">+{b["files_more"]} more files</p>'
-               if b["files_more"] else "") + _e(trail)))
+        rows.append(("files", _files_html(b)))
     rows.append(("more", f"<code>rk story --stage {_e(sid)}</code> &middot; "
                          f"<code>rk list --stage {_e(sid)} --all</code>"))
-    return ('<div class="body"><dl>' + "".join(
-        f"<dt>{k}</dt><dd>{v}</dd>" for k, v in rows) + "</dl></div>")
+    return _defs(rows)
 
 
-def _strip(stages: list[dict[str, Any]], last: str) -> str:
-    """Stage bars on one time axis, newest stages (STRIP_STAGES at most)."""
-    dated: list[dict[str, Any]] = [b for b in stages if b["from"]][-STRIP_STAGES:]
-    if not dated:
-        return ""
-    ords: list[int] = [
-        datetime.date.fromisoformat(b["from"]).toordinal() for b in dated
-    ]
-    end_day: str = max([b["to"] or last or b["from"] for b in dated] + [last])
-    lo: int = min(ords)
-    hi: int = max(datetime.date.fromisoformat(end_day).toordinal(), lo + 1)
-    span: int = hi - lo
-    rows: list[str] = []
-    for b, o in zip(dated, ords):
-        stop: int = datetime.date.fromisoformat(
-            b["to"] or end_day
-        ).toordinal()
-        left: float = (o - lo) * 100.0 / span
-        width: float = max((stop - o) * 100.0 / span, 0.8)
-        cls: str = "open" if b["open"] else "done"
-        # DB-137: a short bar keeps CSS min-width (the id fits); `min()` keeps a
-        # late one from running past the strip's right end
-        rows.append(
-            f'<div class="row"><a class="{cls}" href="#stage-{_e(b["id"])}" '
-            f'style="left:min({left:.2f}%,calc(100% - 3.4em));width:{width:.2f}%" '
-            f'title="{_e(b["id"])} {_e(b["title"])} {_e(b["from"])} .. '
-            f'{_e(b["to"] or "now")}">{_e(b["id"])}</a></div>'
+def _files_html(b: dict[str, Any]) -> str:
+    """The files that changed most, and how many of the tasks say so."""
+    files: str = "".join(
+        f"<li><code>{_e(f['path'])}</code> <span class=\"tag\">+{f['add']} "
+        f"-{f['del']}</span></li>" for f in b["files"])
+    more: str = (
+        f'<p class="tag">+{b["files_more"]} more files</p>' if b["files_more"] else "")
+    return f"<ul>{files}</ul>{more}{_e(_trail(b))}"
+
+
+# ---- html: the sections of the page -------------------------------------------------
+
+
+def _rows_html(rows: Rows) -> str:
+    """`rows` as markup, each id in them as `_id` shows one."""
+
+    def line(text: str) -> str:
+        """One line of a row."""
+        return ledger.constants.ANY_ID_RE.sub(lambda m: _id(m[0]), _e(text))
+
+    return _defs([(label, "<br>".join(map(line, lines))) for label, lines in rows])
+
+
+def _overview_html(told: dict[str, Any]) -> str:
+    """The strip and the chapters, newest first: what `rk story` prints."""
+    head, rows = _strip_rows(told)
+    year: str = told["project"]["last"][:4]
+    chapters: str = "".join(
+        _fold(
+            f"chapter-{b['id']}", b["open"] or k < HTML_OPEN_CLOSED,
+            f"{_id(b['id'])} <b>{_e(b['title'])}</b> "
+            f'<span class="mute">{_e(_chapter_head(b, year))}</span>',
+            _rows_html(_chapter_rows(b)),
         )
-    first: str = datetime.date.fromordinal(lo).isoformat()
+        for k, b in enumerate(reversed(told["stages"]))
+    )
+    none: str = '<p class="mute">no stage yet</p>'
     return (
-        '<div class="strip" aria-label="stages on a time axis">'
-        + "".join(rows)
-        + f'<div class="axis"><span>{_e(first)}</span><span>{_e(end_day)}</span>'
-        "</div></div>"
+        f'<section id="overview"><h2>{_e(head)}</h2><div class="card">'
+        f"{_rows_html(rows)}</div></section>"
+        '<section id="chapters"><h2>Stages, newest first</h2>'
+        f"{chapters or none}</section>"
     )
 
 
@@ -1752,8 +1851,7 @@ def _releases_html(told: dict[str, Any]) -> str:
                 "marked. Mark one with <code>rk set &lt;ID&gt; --milestone "
                 "&lt;name&gt;</code>.</p></section>")
     cards: str = "".join(
-        '<div class="card"><span class="rel">' + _e(r["name"]) + "</span> "
-        f"{_e(r['date'])} {_id(r['id'])}"
+        f'<div class="card">{_rel(r["name"])} {_e(r["date"])} {_id(r["id"])}'
         + (f' <a class="id" href="#stage-{_e(r["stage"])}">{_e(r["stage"])}</a>'
            if r["stage"] else "")
         + "</div>"
@@ -1762,45 +1860,50 @@ def _releases_html(told: dict[str, Any]) -> str:
     more: str = (f'<p class="tag">+{len(rel) - HTML_MONTHS} older: '
                  "<code>rk story --all</code></p>" if len(rel) > HTML_MONTHS else "")
     sr: dict[str, Any] = told["since_release"]
-    n: int = sr["decisions"]
     return (
         f'<section id="releases"><h2>Releases</h2><div class="rels">{cards}</div>'
-        f'{more}<p class="mute">Since {_e(sr["name"])}: {sr["done"]} '
-        f'{"task" if sr["done"] == 1 else "tasks"} done, '
-        f'{n} decision{"" if n == 1 else "s"}.</p></section>'
+        f'{more}<p class="mute">Since {_e(sr["name"])}: {_count(sr["done"], "task")} '
+        f'done, {_count(sr["decisions"], "decision")}.</p></section>'
+    )
+
+
+def _strip(stages: list[dict[str, Any]], last: str) -> str:
+    """Stage bars on one time axis, newest stages (STRIP_STAGES at most)."""
+    dated: list[dict[str, Any]] = [b for b in stages if b["from"]][-STRIP_STAGES:]
+    if not dated:
+        return ""
+
+    def day(iso: str) -> int:
+        """The day as a number."""
+        return datetime.date.fromisoformat(iso).toordinal()
+
+    first: str = min(b["from"] for b in dated)
+    end: str = max([b["to"] or last or b["from"] for b in dated] + [last])
+    lo: int = day(first)
+    span: int = max(day(end) - lo, 1)
+    rows: list[str] = []
+    for b in dated:
+        at: int = day(b["from"])
+        left: float = (at - lo) * 100.0 / span
+        width: float = max((day(b["to"] or end) - at) * 100.0 / span, 0.8)
+        # DB-137: a short bar keeps CSS min-width (the id fits); `min()` keeps a
+        # late one from running past the strip's right end
+        rows.append(
+            f'<div class="row"><a class="{"open" if b["open"] else "done"}" '
+            f'href="#stage-{_e(b["id"])}" '
+            f'style="left:min({left:.2f}%,calc(100% - 3.4em));width:{width:.2f}%" '
+            f'title="{_e(b["id"])} {_e(b["title"])} {_e(b["from"])} .. '
+            f'{_e(b["to"] or "now")}">{_e(b["id"])}</a></div>'
+        )
+    return (
+        f'<div class="strip" aria-label="stages on a time axis">{"".join(rows)}'
+        f'<div class="axis"><span>{_e(first)}</span><span>{_e(end)}</span></div></div>'
     )
 
 
 def _now_html(now: dict[str, Any]) -> str:
-    out: list[str] = ['<section id="now"><h2>Now</h2>']
-    for s in now["stages"]:
-        who: str = (
-            f"claimed by <code>{_e(s['claim8'])}</code>"
-            + (f" since {_e(s['since'])}" if s["since"] else "")
-            if s["claim"] else "not claimed by a session"
-        )
-        out.append(
-            f'<div class="card live" id="stage-{_e(s["id"])}">'
-            f"{_id(s['id'])} <b>{_e(s['title'])}</b> "
-            f'<span class="mute">{who}</span>{_goal_html(s)}'
-        )
-        if s["running"]:
-            out.append("<h3>Running</h3>" + _items(s["running"]) + _more(
-                len(s["running"]), s["running_total"],
-                f"rk list --stage {s['id']} --status running"))
-        else:
-            out.append('<p class="mute">nothing running</p>')
-        if s["needs_you"]:
-            out.append('<h3>Waiting for you</h3>' + _items(
-                s["needs_you"]) + _more(
-                    len(s["needs_you"]), s["needs_you_total"],
-                    f"rk list --stage {s['id']} --owner user"))
-        if s["decided"]:
-            out.append("<h3>Decided (pinned first)</h3>" + _items(
-                s["decided"]) + _more(
-                    len(s["decided"]), s["decided_total"],
-                    f"rk list --stage {s['id']} --type decision --all"))
-        out.append("</div>")
+    """The now block: open stages, what runs outside them, what is planned."""
+    out: list[str] = ['<section id="now"><h2>Now</h2>', *map(_live, now["stages"])]
     if now["other_running"]:
         out.append('<div class="card live"><h3>Running outside an open stage</h3>'
                    + _items(now["other_running"]) + "</div>")
@@ -1810,46 +1913,74 @@ def _now_html(now: dict[str, Any]) -> str:
         out.append('<div class="card"><h3>Planned</h3><ul>' + "".join(
             f"<li>{_id(x['id'])} {_e(x['title'])}</li>"
             for x in now["planned"]) + "</ul></div>")
-    out.append("</section>")
-    return "".join(out)
-
-
-def _rows_html(rows: Rows) -> str:
-    """`rows` as markup, each id in them as `_id` shows one."""
-
-    def line(text: str) -> str:
-        return ANY_ID_RE.sub(lambda m: _id(m[0]), _e(text))
-
-    return '<div class="body"><dl>' + "".join(
-        f"<dt>{_e(label)}</dt><dd>{'<br>'.join(line(x) for x in lines)}</dd>"
-        for label, lines in rows
-    ) + "</dl></div>"
-
-
-def _overview_html(told: dict[str, Any]) -> str:
-    """The strip and the chapters, newest first: what `rk story` prints."""
-    head, rows = _strip_rows(told)
-    year: str = told["project"]["last"][:4]
-    out: list[str] = [
-        f'<section id="overview"><h2>{_e(head)}</h2><div class="card">'
-        f"{_rows_html(rows)}</div></section>",
-        '<section id="chapters"><h2>Stages, newest first</h2>',
-    ]
-    for k, b in enumerate(reversed(told["stages"])):
-        op: str = " open" if b["open"] or k < HTML_OPEN_CLOSED else ""
-        out.append(
-            f'<details class="stage" id="chapter-{_e(b["id"])}"{op}><summary>'
-            f"{_id(b['id'])} <b>{_e(b['title'])}</b> "
-            f'<span class="mute">{_e(_chapter_head(b, year))}</span></summary>'
-            f"{_rows_html(_chapter_rows(b))}</details>"
-        )
-    if not told["stages"]:
-        out.append('<p class="mute">no stage yet</p>')
     return "".join([*out, "</section>"])
 
 
+def _live(s: dict[str, Any]) -> str:
+    """The card of an open stage: who works on it, what runs, what waits for the
+    user."""
+    listed: str = f"rk list --stage {s['id']}"
+    since: str = f" since {_e(s['since'])}" if s["since"] else ""
+    who: str = (f"claimed by <code>{_e(s['claim8'])}</code>{since}" if s["claim"]
+                else "not claimed by a session")
+    out: str = (
+        f'<div class="card live" id="stage-{_e(s["id"])}">'
+        f"{_id(s['id'])} <b>{_e(s['title'])}</b> "
+        f'<span class="mute">{who}</span>{_goal_html(s)}'
+    )
+    if s["running"]:
+        out += "<h3>Running</h3>" + _items(
+            s["running"], s["running_total"], f"{listed} --status running")
+    else:
+        out += '<p class="mute">nothing running</p>'
+    if s["needs_you"]:
+        out += "<h3>Waiting for you</h3>" + _items(
+            s["needs_you"], s["needs_you_total"], f"{listed} --owner user")
+    if s["decided"]:
+        out += "<h3>Decided (pinned first)</h3>" + _items(
+            s["decided"], s["decided_total"], f"{listed} --type decision --all")
+    return out + "</div>"
+
+
 def _month(b: dict[str, Any]) -> str:
+    """The month a stage belongs to: that of its end, else of its start."""
     return (b["to"] or b["from"] or b["last"])[:7] or "undated"
+
+
+def _past_html(stages: list[dict[str, Any]]) -> str:
+    """The closed stages by month, newest first; the oldest months one line each."""
+    # newest month first, inside a month the later stage first (sorted is stable)
+    past: list[dict[str, Any]] = sorted(
+        [b for b in stages if not b["open"] and b["status"] != "planned"][::-1],
+        key=_month, reverse=True,
+    )
+    if not past:
+        return '<p class="mute">no closed stage yet</p>'
+    unfolded: list[str] = [b["id"] for b in past[:HTML_OPEN_CLOSED]]
+    out: list[str] = []
+    for k, month in enumerate(dict.fromkeys(map(_month, past))):
+        group: list[dict[str, Any]] = [b for b in past if _month(b) == month]
+        if k < HTML_MONTHS:
+            out.append(f"<h3>{_e(month)}</h3>")
+            out += [
+                _fold(f"stage-{b['id']}", b["id"] in unfolded, _head(b), _body(b))
+                for b in group
+            ]
+            continue
+        ids: str = ", ".join(_id(b["id"]) for b in group)
+        n: int = sum(b["entries"] for b in group)
+        out.append(
+            f'<p><b>{_e(month)}</b> {ids} <span class="tag">{n} entries</span></p>')
+    return "".join(out)
+
+
+def _unstaged_html(u: dict[str, Any]) -> str:
+    """What stands outside a stage, "" for nothing."""
+    if not u["entries"]:
+        return ""
+    return (f'<p class="mute">Outside a stage: '
+            f"{_count(u['entries'], 'entry', 'entries')} ({_e(_by_type(u))}). "
+            f"<code>rk list --all</code></p>{_items(u['items'])}")
 
 
 def render_html(told: dict[str, Any]) -> str:
@@ -1858,17 +1989,7 @@ def render_html(told: dict[str, Any]) -> str:
     first by month; older stages fold, the oldest months to one line. An id is text
     with `rk show <ID>` as its hint."""
     p: dict[str, Any] = told["project"]
-    stages: list[dict[str, Any]] = told["stages"]
-    # newest month first, inside a month the later stage first (sorted is stable)
-    past: list[dict[str, Any]] = sorted(
-        [b for b in stages if not b["open"] and b["status"] != "planned"][::-1],
-        key=_month, reverse=True,
-    )
-    by_month: dict[str, list[dict[str, Any]]] = {}
-    for b in past:
-        by_month.setdefault(_month(b), []).append(b)
-    months: list[str] = list(by_month)  # newest first: past is newest first
-    parts: list[str] = [
+    return "".join([
         '<!doctype html><html lang="en"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
         f"<title>Project story</title><style>{CSS}</style></head><body><main>",
@@ -1881,50 +2002,20 @@ def render_html(told: dict[str, Any]) -> str:
         "<code>rk show &lt;ID&gt;</code>.</p>",
         _overview_html(told),
         _releases_html(told),
-        _strip(stages, p["last"]),
+        _strip(told["stages"], p["last"]),
         _now_html(told["now"]),
         '<section id="past"><h2>Past stages, newest first</h2>',
-    ]
-    shown: int = 0
-    if not past:
-        parts.append('<p class="mute">no closed stage yet</p>')
-    for k, mo in enumerate(months):
-        group: list[dict[str, Any]] = by_month[mo]
-        if k >= HTML_MONTHS:  # one line per old month
-            ids: str = ", ".join(_id(b["id"]) for b in group)
-            n: int = sum(b["entries"] for b in group)
-            parts.append(f'<p><b>{_e(mo)}</b> {ids} <span class="tag">{n} entries'
-                         "</span></p>")
-            continue
-        parts.append(f"<h3>{_e(mo)}</h3>")
-        for b in group:
-            op: str = " open" if shown < HTML_OPEN_CLOSED else ""
-            shown += 1
-            parts.append(
-                f'<details class="stage" id="stage-{_e(b["id"])}"{op}>'
-                f"<summary>{_head(b)}</summary>"
-                f"{_body(b)}</details>"
-            )
-    u: dict[str, Any] = told["unstaged"]
-    if u["entries"]:
-        kinds: str = ", ".join(f"{n} {_e(k)}" for k, n in u["by_type"].items())
-        many: str = "entry" if u["entries"] == 1 else "entries"
-        parts.append(f'<p class="mute">Outside a stage: {u["entries"]} {many} '
-                     f"({kinds}). <code>rk list --all</code></p>"
-                     + _items(u["items"]))
-    parts.append("</section></main></body></html>\n")
-    return "".join(parts)
+        _past_html(told["stages"]),
+        _unstaged_html(told["unstaged"]),
+        "</section></main></body></html>\n",
+    ])
 
 
-ANY_ID_RE: re.Pattern[str] = re.compile(r"\b[A-Z]{1,3}-[1-9][0-9]*\b")
-def _count(n: int, word: str) -> str:
-    return f"{n} {word}" + ("" if n == 1 else "s")
-
-
-# ---- cli -------------------------------------------------------------------
+# ---- rk story -----------------------------------------------------------------------
 
 
 def _since(value: str) -> str:
+    """The value of --since; refuses what is no day."""
     if value == "":  # the default
         return value
     if not DAY_RE.match(value):
@@ -1936,16 +2027,8 @@ def _since(value: str) -> str:
     return value
 
 
-def main(argv: list[str]) -> int:
-    """`rk story ...` or `rk trace ...`; `argv[0]` is the command name when rk.py
-    passes it (no name: `story`)."""
-    if argv and argv[0] in COMMANDS:
-        cmd: str = argv[0]
-        argv = argv[1:]
-    else:
-        cmd = "story"
-    if cmd == "trace":
-        return story.trace._trace_main(argv)
+def _options() -> argparse.ArgumentParser:
+    """The options of rk story."""
     p: argparse.ArgumentParser = argparse.ArgumentParser(
         prog="rk story",
         description="How the project evolved, stage by stage, and where it is "
@@ -1960,14 +2043,20 @@ def main(argv: list[str]) -> int:
     p.add_argument("--format", choices=("text", "json", "html"), default="text")
     p.add_argument("--full", "--all", dest="full", action="store_true",
                    help="every stage in full, every release (text)")
-    a: argparse.Namespace = p.parse_args(argv)
+    return p
+
+
+def main(argv: list[str]) -> int:
+    """`rk story ...` or `rk trace ...`; `argv[0]` is the command name when rk.py
+    passes it (no name: `story`)."""
+    if argv and argv[0] in COMMANDS:
+        name, *argv = argv
+        if name == "trace":
+            return story.trace._trace_main(argv)
+    a: argparse.Namespace = _options().parse_args(argv)
     try:
-        repo: Path = (
-            core.model.find_repo(a.repo, explicit=True) if a.repo
-            else core.model.find_repo(Path.cwd())
-        )
-        con: sqlite3.Connection = search.index.open_index(repo)
-        try:
+        repo: Path = ledger.inputs._repo(a)
+        with contextlib.closing(search.index.open_index(repo)) as con:
             visit: str = last_visit(repo, STATE_DIR)
             data: dict[str, Any] = build(
                 con, a.stage, a.since, repo, visit, lines_then(repo, STATE_DIR, visit))
@@ -1975,8 +2064,6 @@ def main(argv: list[str]) -> int:
                 thread(con, repo, b["id"]) for b in data["stages"]
                 if a.format == "text" and (a.stage or a.full and b["open"])
             ]
-        finally:
-            con.close()
     except core.model.LedgerError as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
