@@ -16,7 +16,7 @@ A new program file is a part of the old module it came from: the one it is named
 compared per old module, its parts together; `moved` lists the parts, which alone do
 not make the exit code 1. ledger/store.py reads as ledger_store.py, ledger/cli.py as
 ledger.py (FOLDERS): what is compared as text is a flat copy, what runs is the tree; a
-loaded __init__.py is not told.
+loaded __init__.py is not told. Two files that would read as one name stop the run.
 
 The old rk is `git archive` of <old commit>, the new one a copy of the tree this file
 stands in (uncommitted changes count). Both run in a temp folder, with their own HOME,
@@ -222,16 +222,22 @@ MOVED: dict[str, str] = {
     "ledger/git/teardown": "ledger/teardown",
     "ledger/show/views": "ledger/views",
     "ledger/show/doctor": "ledger/checks",
+    "ledger/core/stage": "stage",
+    "ledger/story/trace": "trace",
+    "kit/sync": "sync",
 }
 
 
 def flat_stem(path: str) -> str:
     """The flat name of a module given as folder/stem: "ledger/store" is ledger_store,
-    "ledger/cli" is ledger, "scripts/rk" is rk."""
+    "ledger/cli" is ledger, "rk" is rk; of deeper folders the last one counts, so
+    "ledger/core/constants" is core_constants."""
     folder, _, stem = MOVED.get(path, path).rpartition("/")
-    if folder not in FOLDERS:
+    if not folder:
         return stem
-    return folder if stem == FOLDERS[folder] else f"{folder}_{stem}"
+    if stem == FOLDERS.get(folder):
+        return folder
+    return f"{folder.rpartition('/')[2]}_{stem}"
 
 
 def flat_text(text: str, modules: set[str]) -> str:
@@ -277,18 +283,34 @@ def flat_text(text: str, modules: set[str]) -> str:
     return text
 
 
+def refuse_same_names(modules: list[str]) -> None:
+    """Ends the run when two of `modules` have one flat name: one would overwrite the
+    other, and an old file left beside its new folder would not be seen."""
+    read_as: dict[str, str] = {}
+    for m in modules:
+        first: str = read_as.setdefault(flat_stem(m), m)
+        if first != m:
+            sys.exit(
+                f"{SCRIPTS}/{first}.py and {SCRIPTS}/{m}.py both read as "
+                f"{flat_stem(m)}.py: one is left over, or needs a name of its own in "
+                "MOVED (scripts/same_rk.py)"
+            )
+
+
 def flat_copy(tree: Path, dest: Path) -> Path:
     """A copy of `tree` in `dest` to be read, not run: the modules in folders (and
     those of MOVED) are flat files under their old names, and every program and test
-    names them so. A tree without such folders is returned as it is."""
+    names them so. A tree without such folders is returned as it is; one where two
+    files get the same name is refused."""
     top: Path = tree / SCRIPTS
-    modules: set[str] = {
-        m for p in top.rglob("*.py")
-        for m in [p.relative_to(top).with_suffix("").as_posix()]
-        if p.stem != "__init__" and ("/" in m or m in MOVED)
-    }
+    every: list[str] = sorted(
+        p.relative_to(top).with_suffix("").as_posix() for p in top.rglob("*.py")
+        if p.stem != "__init__"
+    )
+    modules: set[str] = {m for m in every if "/" in m or m in MOVED}
     if not any("/" in m for m in modules):
         return tree
+    refuse_same_names(every)
     for d in TOPS:
         if (tree / d).is_dir():
             shutil.copytree(tree / d, dest / d, ignore=SKIP)
@@ -832,7 +854,7 @@ class Item(NamedTuple):
 
 def program_files(tree: Path) -> list[Path]:
     """The program modules under `tree`/src/research_kit: every .py but the tests and,
-    in a commit before T-678, the scenarios."""
+    in a commit before T-678, the scenarios (same_tests.py compares both)."""
     return sorted(
         p for p in (tree / "src" / "research_kit").rglob("*.py")
         if not p.name.startswith(("test_", "test-"))

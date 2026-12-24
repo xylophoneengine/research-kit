@@ -8,6 +8,7 @@ findings: changes a clean-up step may make, listed for the critic to read.
 
 A test file is one named test_* or test-* or *.test.* under src/, adapters/, scripts/,
 tests/; one that moved is held against the file of its name at the old place.
+A scenario file is any other file in a folder `scenarios` there, but .md.
 Found:
 - a test file, a test or an assert that is gone, a test with other decorators; in an
   assert `module.` in front of a name and the way a module is named (rk_x,
@@ -15,6 +16,8 @@ Found:
 - a line gone from a test that is no Python file (but one that copies program files,
   a `cp` of them: it and the new ones are listed);
 - a fixture or golden file (every other test file) with other bytes;
+- a scenario file that is gone, or whose code changed (comments and line breaks do not
+  count), with each changed line of its syntax tree;
 - a name replaced on an rk module whose own file has no def, class or assignment of
   it (a name it only imports is a copy: replacing it changes nothing for the others);
 - a replacement of a name that was on an rk module before and is gone, or whose
@@ -26,6 +29,7 @@ Found:
 - a class of a test file with other bases or decorators;
 - a test that reads the text of a module which has new files (named after it, or
   with a name that left it) that the test does not name.
+What the old commit shows against itself is left out.
 Not found: other changes of a test's code (set-up, an expected value kept in a
 variable, an early return); read the test diff for those.
 Both sides are read as same_rk.flat_copy gives them: ledger/store.py is ledger_store.py.
@@ -74,6 +78,19 @@ def test_files(tree: Path) -> dict[str, Path]:
             if p.name.startswith(("test_", "test-")) or ".test." in p.name:
                 out[p.relative_to(tree).as_posix()] = p
     return out
+
+
+def scenario_files(tree: Path) -> dict[str, Path]:
+    """The scenarios, their runner and fixtures, each by its path below the folder
+    `scenarios`, since that folder has moved (T-678)."""
+    tests: set[Path] = set(test_files(tree).values())
+    return {
+        p.relative_to(folder).as_posix(): p
+        for top in TOPS for folder in (tree / top).rglob("scenarios")
+        for p in folder.rglob("*")
+        if p.is_file() and p.suffix != ".md" and p not in tests
+        and not {"node_modules", "__pycache__"} & set(p.parts)
+    }
 
 
 # ---- the rk modules ---------------------------------------------------------------
@@ -561,6 +578,27 @@ STAND_IN: re.Pattern[str] = re.compile(
 )
 
 
+def shape(path: Path) -> str:
+    """The code of a Python file, one value a line, so that each change is seen."""
+    return ast.dump(ast.parse(path.read_text(encoding="utf-8")), indent=1)
+
+
+def scenario_findings(old: Path, new: Path) -> list[str]:
+    """The scenario files of `old` that `new` lacks or has with other content."""
+    now: dict[str, Path] = scenario_files(new)
+    out: list[str] = []
+    for rel, path in sorted(scenario_files(old).items()):
+        if rel not in now:
+            out.append(f"scenarios/{rel}: the scenario file is gone")
+        elif path.suffix == ".py":
+            lines: str = same_rk.changed(shape(path), shape(now[rel]))
+            if lines:
+                out.append(f"scenarios/{rel}: the scenario file changed:{lines}")
+        elif path.read_bytes() != now[rel].read_bytes():
+            out.append(f"scenarios/{rel}: the fixture changed")
+    return out
+
+
 def findings(old: Path, new: Path) -> tuple[list[str], list[str]]:
     """What is found, and what R3 allows but the critic shall read."""
     was: dict[str, Path] = test_files(old)
@@ -589,7 +627,7 @@ def findings(old: Path, new: Path) -> tuple[list[str], list[str]]:
         shared_names(list(group.values()))
     before: dict[str, TestFile] = parsed[0]
     after: dict[str, TestFile] = parsed[1]
-    out: list[str] = []
+    out: list[str] = scenario_findings(old, new)
     listed: list[str] = []
 
     for rel, path in sorted(was.items()):
@@ -716,6 +754,14 @@ def findings(old: Path, new: Path) -> tuple[list[str], list[str]]:
     return list(dict.fromkeys(out)), listed
 
 
+def news(old: Path, new: Path) -> tuple[list[str], list[str]]:
+    """`findings` without what `old` shows against itself already: equal trees give
+    none, though a flat copy has no harness.py that its tests may name."""
+    found, listed = findings(old, new)
+    known: set[str] = set(findings(old, old)[0])
+    return [x for x in found if x not in known], listed
+
+
 def main(argv: list[str]) -> int:
     if len(argv) != 1 or argv[0].startswith("-"):
         print(__doc__, file=sys.stderr)
@@ -723,7 +769,7 @@ def main(argv: list[str]) -> int:
     base: Path = Path(tempfile.mkdtemp(prefix="sametests-")).resolve()
     try:
         same_rk.export(argv[0], base / "old")
-        found, listed = findings(
+        found, listed = news(
             same_rk.flat_copy(base / "old", base / "flat" / "old"),
             same_rk.flat_copy(same_rk.ROOT, base / "flat" / "new"),
         )
