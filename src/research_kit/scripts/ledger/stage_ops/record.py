@@ -1,17 +1,25 @@
-"""The record of a closed stage: written from what the ledger holds of it.
+"""Why a stage opens, and the record of a closed one, made from what the ledger holds.
 
 A part of the ledger store: __init__.py lists all of them.
+
+A `StageRecord` is the text of LEDGER.md in the folder of a closed stage. It is made
+from the ledger lines up to the close, so that it is the same whenever it is made again.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import os
 import re
 from pathlib import Path
 
 from research_kit.scripts import ledger
 from research_kit.scripts.ledger import core
+
+Events = list[tuple[int, dict[str, object]]]  # the lines of the ledger, with numbers
+Spans = list[tuple[int, int]]  # (open line, close line) of each time a stage was open
+OpenSpans = list[tuple[int, "int | None"]]  # the same, None while it is still open
 
 # line 2 of the record of a reopened stage: which close the record is of
 RECORD_MARK: str = "<!-- rk:stage-record {sid} close {end} -->"
@@ -25,237 +33,342 @@ WHY_FORMS: str = (  # T-508: what a stage needs when it opens
 )
 
 
+# ---- why a stage opens --------------------------------------------------------------
+
+
 def _from_ids(
-    state: dict[str, core.model.Entry],
-    given: list[str],
-    st: core.model.Entry | None = None,
+    state: core.model.State, given: list[str], st: core.model.Entry | None = None
 ) -> list[str]:
-    """--from: the decisions a stage comes from, also replaced ones, as real ids. For
-    a stage `st` that is there already: never its own sign-off, and once it is closed
-    an event will do (what the day arranged)."""
-    closed: bool = st is not None and st.status == "done"
+    """--from: the decisions a stage comes from, also replaced ones, as real ids. `st`:
+    the stage when it is there already."""
     ids: list[str] = ledger.inputs._links(state, given, "--from")
-    for x in (state[i] for i in ids):
-        if x.type != "decision" and not (closed and x.type == "event"):
-            way: str = (
-                f" (rk set {x.id} --type decision, with --owner, --then and --because, "
-                "makes it one)" if x.type == "event" else ""
-            )
-            raise core.model.LedgerError(
-                f"--from: {x.id} is {core.model._a(x.type)}; a stage comes from "
-                f"decisions{way}"
-            )
-        if x.status == "dropped":
-            raise core.model.LedgerError(
-                f"--from: {x.id} is dropped; it decided nothing"
-            )
-        if st and core.stage._signed_off(st, x):
-            raise core.model.LedgerError(
-                f"--from: {x.id} signed {st.id} off; name what it was opened from, "
-                "or leave --from out"
-            )
+    for i in ids:
+        _check_origin(state[i], st)
     return ids
 
 
+def _check_origin(x: core.model.Entry, st: core.model.Entry | None) -> None:
+    """Refuses `x` when stage `st` cannot come from it: no decision, a dropped one, the
+    stage's own sign-off. For a closed stage an event will do (what the day
+    arranged)."""
+    closed: bool = st is not None and st.status == "done"
+    if x.type != "decision" and not (closed and x.type == "event"):
+        way: str = (
+            f" (rk set {x.id} --type decision, with --owner, --then and --because, "
+            "makes it one)" if x.type == "event" else ""
+        )
+        raise core.model.LedgerError(
+            f"--from: {x.id} is {core.model._a(x.type)}; a stage comes from "
+            f"decisions{way}"
+        )
+    if x.status == "dropped":
+        raise core.model.LedgerError(
+            f"--from: {x.id} is dropped; it decided nothing"
+        )
+    if st and core.stage._signed_off(st, x):
+        raise core.model.LedgerError(
+            f"--from: {x.id} signed {st.id} off; name what it was opened from, "
+            "or leave --from out"
+        )
+
+
 def _opening(
-    state: dict[str, core.model.Entry],
+    state: core.model.State,
     a: argparse.Namespace | ledger.request.NewEntry,
     cmd: str,
     links: list[str],
 ) -> dict[str, object]:
-    """The fields that say why a stage opens; its `links` get the decisions."""
+    """The fields that say why a stage opens; its `links` get the decisions. Refuses
+    when one of --why, --why-by and --from is missing."""
     ids: list[str] = _from_ids(state, a.from_)
     if a.why is None or a.why_by is None or not ids:
         raise core.model.LedgerError(f"{cmd} needs {WHY_FORMS}")
     return {
-        "why": ledger.inputs._one_line(a.why, "--why"), "why_by": a.why_by,
-        "why_from": ", ".join(ids), "links": core.model._union(links, ids),
-    }  # fmt: skip
+        "why": ledger.inputs._one_line(a.why, "--why"),
+        "why_by": a.why_by,
+        "why_from": ", ".join(ids),
+        "links": core.model._union(links, ids),
+    }
 
 
-def _stamps(ev: dict[str, object] | None) -> str:
-    rules: object = ev.get("rules") if ev else None
+# ---- when a stage was open ----------------------------------------------------------
+
+
+def fields_of(ev: dict[str, object]) -> dict[str, object]:
+    """The fields an event sets; none when it has no such part."""
+    f: object = ev.get("f")
+    return f if isinstance(f, dict) else {}
+
+
+def _close_line(events: Events, sid: str) -> int | None:
+    """Line of the event that made stage `sid` done (None while it is not)."""
+    line: int | None = None
+    for n, ev in events:
+        if ev.get("id") == sid and "status" in (f := fields_of(ev)):
+            line = n if f["status"] == "done" else None
+    return line
+
+
+def _until_close(events: Events, sid: str) -> Events:
+    """The lines up to the one that closed stage `sid`, their last one; [] while it is
+    not closed."""
+    end: int | None = _close_line(events, sid)
+    k: int = next((k for k, (n, _) in enumerate(events, 1) if n == end), 0)
+    return events[:k]
+
+
+def _stage_spans(events: Events, sids: set[str]) -> dict[str, OpenSpans]:
+    """For each stage in `sids`: (open line, close line or None) of each time it
+    was open, from its add or a reopen to the next close."""
+    out: dict[str, OpenSpans] = {s: [] for s in sids}
+    for n, ev in events:
+        sp: OpenSpans | None = out.get(str(ev.get("id")))
+        if sp is None:
+            continue
+        status: object = fields_of(ev).get("status")
+        is_open: bool = bool(sp) and sp[-1][1] is None
+        if status == "open" and not is_open:
+            sp.append((n, None))
+        elif status == "done" and is_open:
+            sp[-1] = (sp[-1][0], n)
+    return out
+
+
+def _with_add_span(found: OpenSpans, add: int) -> OpenSpans:
+    """A stage's spans as its record and doctor count them: `found` (from
+    `_stage_spans`), and for a stage added not open (imported done) its add line
+    as span 0, closed on that line, so a later reopen counts as one."""
+    return found if found and found[0][0] == add else [(add, add), *found]
+
+
+def _record_spans(events: Events, sid: str, add: int) -> OpenSpans:
+    """A stage's spans as its record counts them: a stage added planned starts
+    at its stage-open (the planned add is no close, the open no reopen); any
+    other stage as `_with_add_span`."""
+    found: OpenSpans = _stage_spans(events, {sid})[sid]
+    if fields_of(dict(events)[add]).get("status") == "planned":
+        return found
+    return _with_add_span(found, add)
+
+
+# ---- the text of the record ---------------------------------------------------------
+
+
+class StageRecord:
+    """The record of a closed stage as of its last close. Only a later change of the
+    title is read from behind the close (D-43): the head keeps the title of the close,
+    a line below it names the new one."""
+
+    def __init__(self, events: Events, sid: str) -> None:
+        """Reads from `events` what the record of stage `sid` needs."""
+        upto: Events = _until_close(events, sid)
+        self.later: Events = events[len(upto):]
+        self.end: int = upto[-1][0]
+        self.by_line: dict[int, dict[str, object]] = dict(upto)
+        self.state: core.model.State = core.model.fold(upto)
+        self.st: core.model.Entry = self.state[sid]
+        self.spans: Spans = [
+            (lo, self.end if hi is None else hi)
+            for lo, hi in _record_spans(upto, sid, self.st.lines[0])
+        ]
+        # the add line, or the stage-open of a planned add
+        self.first: int = self.spans[0][0]
+        # the lines are in the order of their times, not of their numbers
+        at: dict[int, int] = {n: k for k, (n, _) in enumerate(upto)}
+        self.window: list[dict[str, object]] = [
+            ev for n, ev in upto
+            if any(at[lo] <= at[n] <= at[hi] for lo, hi in self.spans)
+        ]
+
+    def text(self) -> str:
+        """The whole record: the entries of the stage, those touched while it was open,
+        the decisions by owner, what is left open, the kits, sessions and rules seen."""
+        st: core.model.Entry = self.st
+        touched: set[object] = {ev.get("id") for ev in self.window} - {st.id}
+        mine: list[core.model.Entry] = [
+            e for e in self.state.values() if e.stage == st.id and e.id != st.id
+        ]
+        other: list[core.model.Entry] = [
+            e for e in self.state.values() if e.id in touched and e.stage != st.id
+        ]
+        every: list[core.model.Entry] = [*mine, *other]
+        return "\n".join([
+            *self._head(),
+            *_part(f"Entries of the stage ({len(mine)})", [_line(e) for e in mine]),
+            *_part(
+                f"Entries touched in the window, not of the stage ({len(other)})",
+                [f"{_line(e)} [{core.model._stage_word(e)}]" for e in other],
+            ),
+            *_part("Decisions by owner", _by_owner(every)),
+            *_part("Left open", [_line(e) for e in every if core.model._is_open(e)]),
+            "",
+            "## Seen in the window",
+            f"kit: {self._seen('kit')}",
+            f"sid: {self._seen('sid')}",
+            f"rules at open: {_stamps(self.by_line[self.first])}",
+            f"rules at close: {_stamps(self.by_line[self.end])}",
+        ]) + "\n"
+
+    def _head(self) -> list[str]:
+        """The lines above the entries. Only a reopened stage has the mark and the part
+        that lists its reopens."""
+        reopens: list[str] = [
+            self._reopen(lo, closed)
+            for (lo, _), (_, closed) in zip(self.spans[1:], self.spans)
+        ]
+        mark: str = RECORD_MARK.format(sid=self.st.id, end=self.end)
+        return [
+            f"# Ledger of stage {self.st.id} {self.st.title} (generated)",
+            *self._renamed(),
+            *([mark] if reopens else []),
+            "",
+            f"Generated from {ledger.constants.LEDGER_REL} by rk.py when the stage was "
+            "closed; frozen",
+            "with the stage. Do not edit: hand edits are blocked.",
+            self._window_line(),
+            *(_part(f"Reopened ({len(reopens)})", reopens) if reopens else []),
+        ]
+
+    def _renamed(self) -> list[str]:
+        """The line that names the last title given after the close, if it differs."""
+        out: list[str] = []
+        for _, ev in self.later:
+            f: dict[str, object] = fields_of(ev)
+            if ev.get("id") != self.st.id or "title" not in f:
+                continue
+            line: str = f"renamed to {f['title']} on {str(ev.get('ts'))[:10]}"
+            out = [] if f["title"] == self.st.title else [line]
+        return out
+
+    def _window_line(self) -> str:
+        """The line that says when the stage was open: its times per span, not across
+        the gaps."""
+        if len(self.spans) == 1:
+            return self.one_span_line()
+        return "Window: ledger lines " + ", ".join(
+            f"{lo} to {hi} ({self.by_line[lo].get('ts')} to "
+            f"{self.by_line[hi].get('ts')})"
+            for lo, hi in self.spans
+        ) + "."
+
+    def one_span_line(self) -> str:
+        """The window line as 0.2.3 wrote it, from the first opening to the close. Never
+        change this literal: records without a mark are known by it."""
+        from_ts: object = (  # created: an imported stage's --date, as in 0.2.4
+            self.st.created if self.first == self.st.lines[0]
+            else self.by_line[self.first].get("ts")
+        )
+        return (
+            f"Window: ledger lines {self.first} to {self.end}, {from_ts} to "
+            f"{self.st.updated}."
+        )
+
+    def _reopen(self, line: int, closed: int) -> str:
+        """The reopen at `line` of the stage that was closed at line `closed`: when, by
+        whom, why."""
+        ev: dict[str, object] = self.by_line[line]
+        why: object = fields_of(ev).get("reason")
+        tail: str = (
+            f": {core.model._cut(why)}" if isinstance(why, str) and why.strip() else ""
+        )
+        since: str = f"close at line {closed}"
+        if closed == self.first:  # imported not open: its add was no close
+            status: object = fields_of(self.by_line[closed]).get("status")
+            since = f"import at line {closed} ({status})"
+        return (
+            f"- line {line}, {str(ev.get('ts'))[:10]}, {ev.get('who')}, after the "
+            f"{since}{tail}"
+        )
+
+    def _seen(self, key: str) -> str:
+        """The values the events of the window have for `key`, each once."""
+        vals: list[str] = [str(ev[key]) for ev in self.window if ev.get(key)]
+        return ", ".join(dict.fromkeys(vals)) or "none"
+
+
+def _part(title: str, lines: list[str]) -> list[str]:
+    """A part of the record with its heading; `none` when it has no lines."""
+    return ["", f"## {title}", *(lines or ["none"])]
+
+
+def _line(e: core.model.Entry) -> str:
+    """An entry in the record; a dropped or shelved one with its reason."""
+    why: object = e.extra.get("reason")
+    tail: str = ""
+    if e.status in ("dropped", "shelved") and isinstance(why, str) and why:
+        tail = f" -- reason: {core.model._cut(why)}"
+    return f"- {e.id} {e.type} {e.status} ({e.owner}) {e.title}{tail}"
+
+
+def _by_owner(entries: list[core.model.Entry]) -> list[str]:
+    """The decisions among `entries` below the name of who made them; the status only of
+    one that is no longer in force."""
+    decisions: list[core.model.Entry] = [e for e in entries if e.type == "decision"]
+    out: list[str] = []
+    for who in sorted({e.owner for e in decisions}):
+        out.append(f"### {who}")
+        out += [
+            f"- {e.id} {e.title}" + ("" if e.status == "done" else f" ({e.status})")
+            for e in decisions if e.owner == who
+        ]
+    return out
+
+
+def _stamps(ev: dict[str, object]) -> str:
+    """The stamps of the rule files that event `ev` carries, `none` without any."""
+    rules: object = ev.get("rules")
     if not isinstance(rules, dict) or not rules:
         return "none"
     return ", ".join(f"{k} {v}" for k, v in sorted(rules.items()))
 
 
-def render_stage_record(
-    events: list[tuple[int, dict[str, object]]], sid: str
-) -> str:
-    """The record of closed stage `sid` as of its close: a function of the ledger
-    lines up to the close alone (no clock), so it is the same when made again.
-    Stage entries, entries touched in the window (the stage's open spans: add or
-    reopen to close), decisions by owner, what is left open, the kit, session
-    and rule values seen. A reopened stage's record also carries RECORD_MARK and
-    a `Reopened` part; a stage never reopened gets no such line. The one thing
-    read after the close (D-43): a later title change adds the line `renamed to
-    <title> on <date>` (the last one) below the head, which keeps the title at
-    the close."""
-    upto: list[tuple[int, dict[str, object]]] = _until_close(events, sid)
-    end: int = upto[-1][0]
-    at: dict[int, int] = {n: k for k, (n, _) in enumerate(upto)}  # by time, not line
-    state: dict[str, core.model.Entry] = core.model.fold(upto)
-    st: core.model.Entry = state[sid]
-    spans: list[tuple[int, int]] = [
-        (lo, end if hi is None else hi)
-        for lo, hi in _record_spans(upto, sid, st.lines[0])
-    ]
-    first: int = spans[0][0]  # the add line, or the stage-open of a planned add
-    added_closed: bool = spans[0] == (first, first)  # span 0 is the add line only
-    window: list[tuple[int, dict[str, object]]] = [
-        (n, v) for n, v in upto if any(at[lo] <= at[n] <= at[hi] for lo, hi in spans)
-    ]
-    by_line: dict[int, dict[str, object]] = dict(upto)
-    from_ts: object = (  # created: an imported stage's --date, as in 0.2.4
-        st.created if first == st.lines[0] else by_line[first].get("ts")
-    )
-    window_line: str = (  # one span: the form of 0.2.3, byte for byte
-        f"Window: ledger lines {first} to {end}, {from_ts} to {st.updated}."
-        if len(spans) == 1
-        else "Window: ledger lines " + ", ".join(  # times per span, not across gaps
-            f"{lo} to {hi} ({by_line[lo].get('ts')} to {by_line[hi].get('ts')})"
-            for lo, hi in spans
-        ) + "."
-    )
-    add_f: object = by_line[st.lines[0]].get("f")
-    add_status: object = add_f.get("status") if isinstance(add_f, dict) else None
-    reopens: list[str] = []
-    for k, ((lo, _), (_, closed)) in enumerate(zip(spans[1:], spans)):
-        ev: dict[str, object] = by_line[lo]
-        f: object = ev.get("f")
-        why: object = f.get("reason") if isinstance(f, dict) else None
-        tail: str = (
-            f": {core.model._cut(why)}"
-            if isinstance(why, str) and why.strip()
-            else ""
-        )
-        since: str = (  # span 0 of a stage imported not open was no close
-            f"import at line {closed} ({add_status})"
-            if k == 0 and added_closed
-            else f"close at line {closed}"
-        )
-        reopens.append(
-            f"- line {lo}, {str(ev.get('ts'))[:10]}, {ev.get('who')}, after the "
-            f"{since}{tail}"
-        )
-    touched: set[object] = {v.get("id") for _, v in window} - {sid}
-    mine: list[core.model.Entry] = [
-        e for e in state.values() if e.stage == sid and e.id != sid
-    ]
-    other: list[core.model.Entry] = [
-        e for e in state.values() if e.id in touched and e.stage != sid
-    ]
-
-    def line(e: core.model.Entry) -> str:
-        why: object = e.extra.get("reason")  # beside a dropped entry: the why
-        tail: str = (
-            f" -- reason: {core.model._cut(why)}"
-            if e.status in ("dropped", "shelved") and isinstance(why, str) and why
-            else ""
-        )
-        return f"- {e.id} {e.type} {e.status} ({e.owner}) {e.title}{tail}"
-
-    def part(title: str, lines: list[str]) -> list[str]:
-        return ["", f"## {title}", *(lines or ["none"])]
-
-    decs: list[core.model.Entry] = [
-        e for e in [*mine, *other] if e.type == "decision"
-    ]
-    by_owner: list[str] = []
-    for who in sorted({e.owner for e in decs}):
-        by_owner += [f"### {who}"] + [
-            f"- {e.id} {e.title}" + ("" if e.status == "done" else f" ({e.status})")
-            for e in decs
-            if e.owner == who
-        ]
-
-    def seen(key: str) -> str:
-        vals: list[str] = [str(v[key]) for _, v in window if v.get(key)]
-        return ", ".join(dict.fromkeys(vals)) or "none"
-
-    close_ev: dict[str, object] = by_line[end]
-    renamed: list[str] = []  # D-43: a title change after the close, the last one
-    for _, v in events[len(upto):]:
-        nf: object = v.get("f")
-        if v.get("id") == sid and isinstance(nf, dict) and "title" in nf:
-            renamed = [f"renamed to {nf['title']} on {str(v.get('ts'))[:10]}"]
-            if nf["title"] == st.title:  # back to the title at the close
-                renamed = []
-    out: list[str] = [
-        _record_head(st),
-        *renamed,
-        *([RECORD_MARK.format(sid=sid, end=end)] if reopens else []),
-        "",
-        f"Generated from {ledger.constants.LEDGER_REL} by rk.py when the stage was "
-        "closed; frozen",
-        "with the stage. Do not edit: hand edits are blocked.",
-        window_line,
-        *(part(f"Reopened ({len(reopens)})", reopens) if reopens else []),
-        *part(f"Entries of the stage ({len(mine)})", [line(e) for e in mine]),
-        *part(
-            f"Entries touched in the window, not of the stage ({len(other)})",
-            [f"{line(e)} [{core.model._stage_word(e)}]" for e in other],
-        ),
-        *part("Decisions by owner", by_owner),
-        *part(
-            "Left open",
-            [line(e) for e in [*mine, *other] if core.model._is_open(e)],
-        ),
-        "",
-        "## Seen in the window",
-        f"kit: {seen('kit')}",
-        f"sid: {seen('sid')}",
-        f"rules at open: {_stamps(by_line[first])}",
-        f"rules at close: {_stamps(close_ev)}",
-    ]
-    return "\n".join(out) + "\n"
+def render_stage_record(events: Events, sid: str) -> str:
+    """The record of closed stage `sid` as of its close (`StageRecord`)."""
+    return StageRecord(events, sid).text()
 
 
-def _record_head(st: core.model.Entry) -> str:
-    return f"# Ledger of stage {st.id} {st.title} (generated)"
+# ---- the file -----------------------------------------------------------------------
 
 
-def _record_current(
-    text: str | None, events: list[tuple[int, dict[str, object]]], sid: str
-) -> bool:
-    """Whether `text` is the record of the last close of stage `sid`: its first
-    line (the title at the close) and its RECORD_MARK match the record made now.
-    A record without the mark (a stage never reopened, or written by 0.2.3 and
-    earlier) matches by its `Window:` line in the 0.2.3 form, frozen here so
-    that a later change of the record's wording does not make it stale."""
+def _record_current(text: str | None, events: Events, sid: str) -> bool:
+    """Whether `text` is the record of the last close of stage `sid`: its head (the
+    title at the close, a later one below it) and its mark are those of the record made
+    now. One without the mark (a stage never reopened, or written by 0.2.3 and earlier)
+    is known by its window line, whose form is frozen, so that a later change of the
+    record's wording does not make it stale."""
     if text is None:
         return False
-    want: str = render_stage_record(events, sid)
-    if text.split("\n", 1)[0] != want.split("\n", 1)[0]:
-        return False
-
-    def renamed(t: str) -> str | None:
-        """The `renamed to` line below the head (D-43), if there is one."""
-        second: list[str] = t.split("\n", 2)[1:2]
-        return second[0] if second and second[0].startswith("renamed to ") else None
-
-    if renamed(text) != renamed(want):  # a title change after the close
+    record: StageRecord = StageRecord(events, sid)
+    want: str = record.text()
+    if _titles(text) != _titles(want):
         return False
     mark: re.Match[str] | None = RECORD_MARK_RE.search(text)
-    if mark is not None:
-        now: re.Match[str] | None = RECORD_MARK_RE.search(want)
-        return now is not None and now.group(0) == mark.group(0)
-    upto: list[tuple[int, dict[str, object]]] = _until_close(events, sid)
-    end: int = upto[-1][0]
-    st: core.model.Entry = core.model.fold(upto)[sid]
-    lo: int = _record_spans(upto, sid, st.lines[0])[0][0]  # add line, or the open
-    from_ts: object = st.created if lo == st.lines[0] else dict(upto)[lo].get("ts")
-    old: str = (  # 0.2.3: one span, add to close; never change this literal
-        f"Window: ledger lines {lo} to {end}, {from_ts} to {st.updated}."
-    )
-    return old in text.split("\n")
+    if mark is None:
+        return record.one_span_line() in text.split("\n")
+    now: re.Match[str] | None = RECORD_MARK_RE.search(want)
+    return now is not None and now.group(0) == mark.group(0)
+
+
+def _titles(text: str) -> tuple[str, str]:
+    """The head of a record and the `renamed to` line below it, "" without one."""
+    head, _, rest = text.partition("\n")
+    second: str = rest.split("\n", 1)[0]
+    return head, second if second.startswith("renamed to ") else ""
 
 
 def _file_text(path: Path) -> str | None:
     """A file's text; None if it is not there or not readable."""
     try:
         return path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+
+
+def _first_line(path: Path) -> str | None:
+    """First line of a file; None if it is not there or not readable."""
+    try:
+        with path.open(encoding="utf-8", errors="replace") as fh:
+            return fh.readline().rstrip("\n")
     except OSError:
         return None
 
@@ -269,19 +382,9 @@ def _record_folder(repo: Path, st: core.model.Entry) -> Path | None:
     return None if core.model._imported(st) and not os.path.isdir(folder) else folder
 
 
-def _first_line(path: Path) -> str | None:
-    """First line of a file; None if it is not there or not readable."""
-    try:
-        with path.open(encoding="utf-8", errors="replace") as fh:
-            return fh.readline().rstrip("\n")
-    except OSError:
-        return None
-
-
 def _write_stage_record(repo: Path, st: core.model.Entry) -> str:
-    """Write LEDGER.md into the folder of the closed stage `st`; the receipt line.
-    Only stage-close calls this; the file is never edited by hand. A file that
-    is there without the generated header is not overwritten."""
+    """Writes LEDGER.md into the folder of the closed stage `st`; the receipt line.
+    Refuses to write over a file that is no record of this stage."""
     rel: str = f"{core.model._stage_dir(st)}{ledger.constants.STAGE_RECORD}"
     folder: Path | None = _record_folder(repo, st)
     if folder is None:
@@ -289,90 +392,27 @@ def _write_stage_record(repo: Path, st: core.model.Entry) -> str:
             f"no {ledger.constants.STAGE_RECORD}: {st.id} has no folder "
             f"{core.model._stage_dir(st)}"
         )
+    path: Path = folder / ledger.constants.STAGE_RECORD
     tmp: Path = folder / (ledger.constants.STAGE_RECORD + ".tmp")
     again: str = f"; then run rk stage-close {st.id} to write it"
     try:
         text: str = render_stage_record(core.store.read_events(repo), st.id)
-        have: str | None = _first_line(folder / ledger.constants.STAGE_RECORD)
+        have: str | None = _first_line(path)
         # its own record under any title (a rename between closes, bughunt M1)
-        own: re.Pattern[str] = re.compile(
-            rf"# Ledger of stage {re.escape(st.id)} \S+ \(generated\)"
-        )
-        if have is not None and not own.fullmatch(have):
+        own: str = rf"# Ledger of stage {re.escape(st.id)} \S+ \(generated\)"
+        if have is not None and not re.fullmatch(own, have):
             raise core.model.LedgerError(
                 f"{st.id} is closed, but {rel} is there and is not a generated "
                 f"record: not overwritten; move it away{again}"
             )
         folder.mkdir(parents=True, exist_ok=True)
         core.model.write_utf8(tmp, text)
-        core.model.replace_file(tmp, folder / ledger.constants.STAGE_RECORD)
+        core.model.replace_file(tmp, path)
     except OSError as err:
-        try:
+        with contextlib.suppress(OSError):
             tmp.unlink(missing_ok=True)
-        except OSError:
-            pass
         raise core.model.LedgerError(
             f"{st.id} is closed, but {rel} could not be written: {err.strerror}"
             f"; fix that{again}"
         ) from None
     return f"wrote {rel}"
-
-
-def _close_line(events: list[tuple[int, dict[str, object]]], sid: str) -> int | None:
-    """Line of the event that made stage `sid` done (None while it is not)."""
-    line: int | None = None
-    for n, ev in events:
-        f: object = ev.get("f")
-        if ev.get("id") == sid and isinstance(f, dict) and "status" in f:
-            line = n if f["status"] == "done" else None
-    return line
-
-
-def _until_close(
-    events: list[tuple[int, dict[str, object]]], sid: str
-) -> list[tuple[int, dict[str, object]]]:
-    """The lines up to the one that closed stage `sid`, their last one; [] while it is
-    not closed."""
-    end: int | None = _close_line(events, sid)
-    k: int = next((k for k, (n, _) in enumerate(events, 1) if n == end), 0)
-    return events[:k]
-
-
-def _stage_spans(
-    events: list[tuple[int, dict[str, object]]], sids: set[str]
-) -> dict[str, list[tuple[int, int | None]]]:
-    """For each stage in `sids`: (open line, close line or None) of each time it
-    was open, from its add or a reopen to the next close."""
-    out: dict[str, list[tuple[int, int | None]]] = {s: [] for s in sids}
-    for n, ev in events:
-        f: object = ev.get("f")
-        sp: list[tuple[int, int | None]] | None = out.get(str(ev.get("id")))
-        if sp is None or not isinstance(f, dict):
-            continue
-        if f.get("status") == "open" and (not sp or sp[-1][1] is not None):
-            sp.append((n, None))
-        elif f.get("status") == "done" and sp and sp[-1][1] is None:
-            sp[-1] = (sp[-1][0], n)
-    return out
-
-
-def _with_add_span(
-    found: list[tuple[int, int | None]], add: int
-) -> list[tuple[int, int | None]]:
-    """A stage's spans as its record and doctor count them: `found` (from
-    `_stage_spans`), and for a stage added not open (imported done) its add line
-    as span 0, closed on that line, so a later reopen counts as one."""
-    return found if found and found[0][0] == add else [(add, add), *found]
-
-
-def _record_spans(
-    events: list[tuple[int, dict[str, object]]], sid: str, add: int
-) -> list[tuple[int, int | None]]:
-    """A stage's spans as its record counts them: a stage added planned starts
-    at its stage-open (the planned add is no close, the open no reopen); any
-    other stage as `_with_add_span`."""
-    found: list[tuple[int, int | None]] = _stage_spans(events, {sid})[sid]
-    f: object = dict(events)[add].get("f")
-    if isinstance(f, dict) and f.get("status") == "planned":
-        return found
-    return _with_add_span(found, add)

@@ -1,6 +1,10 @@
-"""The chats of a stage.
+"""rk stage-sessions and rk token: the chats of a stage, the file token of a session.
 
 A part of the ledger store: __init__.py lists all of them.
+
+A session is a pair (harness, id). What a session is and where its chat lies stands in
+the records that the hooks write at its start; for Claude Code the chats without a
+record are searched for (DB-298). `StageChats` joins the two for one stage.
 """
 
 from __future__ import annotations
@@ -11,20 +15,22 @@ import itertools
 import json
 import os
 import re
+from collections.abc import Iterator
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from research_kit.scripts import constants, ledger
-from research_kit.scripts.ledger import core
+from research_kit.scripts.ledger import core, stage_ops
 
 BIG_TRANSCRIPT: int = 100_000_000  # bytes: the close guide's size check (push limit)
+Record = dict[str, object]  # a session or teammate, as the hooks write it
 
 
-# ---- stage sessions (DB-265, D-532..D-535) -------------------------------------
+# ---- what the ledger and the records say (DB-265, D-532..D-535) ---------------------
 
 
-def session_records(repo: Path) -> list[dict[str, object]]:
+def session_records(repo: Path) -> list[Record]:
     """The records of pm/sessions/records.jsonl (the hooks append one per session and
     teammate at its start, hook/session.py `_note_session`), in file order; [] for no
     file. A line that is no JSON object is skipped."""
@@ -32,7 +38,7 @@ def session_records(repo: Path) -> list[dict[str, object]]:
         raw: bytes = (repo / constants.SESSIONS_REL).read_bytes()
     except FileNotFoundError:
         return []
-    out: list[dict[str, object]] = []
+    out: list[Record] = []
     for line in raw.splitlines():
         try:
             obj: object = json.loads(line.decode("utf-8"))
@@ -44,26 +50,20 @@ def session_records(repo: Path) -> list[dict[str, object]]:
 
 
 def stage_sessions(
-    events: list[tuple[int, dict[str, object]]],
-    stage: str,
-    state: dict[str, core.model.Entry],
+    events: stage_ops.record.Events, stage: str, state: core.model.State
 ) -> list[tuple[str, str]]:
     """(harness, sid) of every session of `stage`, first seen first: the session of
-    each of its claims (with the claim event's harness) and the writer of each event
-    of the stage or of its entries (id `stage`, f.stage `stage`, or an id whose entry
-    in `state` is of `stage` now). harness '' for an event written before events
-    carried it; such a pair goes when the same sid is also seen with a harness."""
+    each of its claims (with the claim event's harness) and the writer of each of its
+    events (`_of_stage`). harness '' for an event written before events carried it;
+    such a pair goes when the same sid is also seen with a harness."""
     seen: dict[tuple[str, str], None] = {}
     for _, ev in events:
-        f: object = ev.get("f")
-        fields: dict[str, object] = f if isinstance(f, dict) else {}
-        e: core.model.Entry | None = state.get(str(ev.get("id")))
-        if ev.get("id") != stage and fields.get("stage") != stage and not (
-            e is not None and e.stage == stage
-        ):
+        if not _of_stage(ev, stage, state):
             continue
         tool: object = ev.get("harness")
-        claimed: object = fields.get("session") if ev.get("ev") == "claim" else None
+        claimed: object = None
+        if ev.get("ev") == "claim":
+            claimed = stage_ops.record.fields_of(ev).get("session")
         for sid in (claimed, ev.get("sid")):
             if isinstance(sid, str) and sid.strip():
                 seen[(tool if isinstance(tool, str) else "", sid.strip())] = None
@@ -71,46 +71,27 @@ def stage_sessions(
     return [(h, s) for h, s in seen if h or s not in named]
 
 
-def _merged(recs: list[dict[str, object]], key: str) -> list[dict[str, object]]:
+def _of_stage(ev: dict[str, object], stage: str, state: core.model.State) -> bool:
+    """Whether an event is one of `stage` or of its entries: of the stage itself, one
+    that puts an entry into it, or one on an entry that is in it now."""
+    if ev.get("id") == stage or stage_ops.record.fields_of(ev).get("stage") == stage:
+        return True
+    e: core.model.Entry | None = state.get(str(ev.get("id")))
+    return e is not None and e.stage == stage
+
+
+def _merged(recs: list[Record], key: str) -> list[Record]:
     """`recs` merged by the value of `key` (first seen first); a later record's
     non-empty fields win (a teammate's start line, then its stop line with the
     transcript)."""
-    out: dict[str, dict[str, object]] = {}
+    out: dict[str, Record] = {}
     for r in recs:
         k: str = str(r.get(key))
         out[k] = {**out.get(k, {}), **{f: v for f, v in r.items() if v}}
     return list(out.values())
 
 
-def _size(path: Path) -> int | None:
-    """Bytes of a transcript: a file's size, a folder's files summed (Vibe keeps a
-    session as a folder); None when there is neither."""
-    if path.is_file():
-        return path.stat().st_size
-    if not path.is_dir():
-        return None
-    return sum(
-        os.path.getsize(os.path.join(d, n))
-        for d, _, names in os.walk(path) for n in names
-        if os.path.isfile(os.path.join(d, n))
-    )
-
-
-def _session_row(r: dict[str, object], who: str) -> str:
-    """One row of rk stage-sessions: harness, role, `who`, then the transcript with
-    exists yes/no, its size and a flag over 100 MB; else the export command."""
-    head: str = f"{r.get('harness') or '-'}  {r.get('role')}  {who}"
-    path: object = r.get("transcript")
-    if isinstance(path, str) and path:
-        size: int | None = _size(Path(path))
-        if size is None:
-            return f"{head}  {path}  exists no"
-        big: str = "  OVER 100 MB" if size > BIG_TRANSCRIPT else ""
-        return f"{head}  {path}  exists yes  {size / 1e6:.1f} MB{big}"
-    export: object = r.get("export")
-    if isinstance(export, str) and export:
-        return f"{head}  export: {export}"
-    return f"{head}  no transcript recorded"
+# ---- a chat of Claude Code ----------------------------------------------------------
 
 
 def _chat_folders(repo: Path, near: Path | None = None) -> list[Path]:
@@ -154,10 +135,12 @@ def _chat_head(path: Path) -> tuple[str, str, str]:
     return "", "", start
 
 
-def _chat_record(role: str, path: Path, **more: object) -> dict[str, object]:
+def _chat_record(role: str, path: Path, **more: object) -> Record:
     """A record as `session_records` gives it, for a chat file found by a search."""
-    return {"sid": path.stem, "harness": "claude-code", "role": role,
-            "transcript": str(path), **more}
+    return {
+        "sid": path.stem, "harness": "claude-code", "role": role,
+        "transcript": str(path), **more,
+    }
 
 
 def _moment(stamp: str) -> float:
@@ -166,6 +149,9 @@ def _moment(stamp: str) -> float:
         return datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()
     except ValueError:
         return 0.0
+
+
+# ---- teammates that ran in a pane ---------------------------------------------------
 
 
 def _started(chat: Path) -> list[tuple[str, float]]:
@@ -189,56 +175,88 @@ def _started(chat: Path) -> list[tuple[str, float]]:
     return out
 
 
-def pane_mates(leads: dict[str, list[Path]], repo: Path) -> list[dict[str, object]]:
-    """Records of the teammates of the Claude Code `leads` (id: its chats) that ran in
-    a pane, by start (DB-298): each is a session of its own whose chat names its team
-    and its name there; its own record calls it a lead and names no parent. Its lead is
-    the one whose chat says it started that name in that team, of several the nearest
-    in time: after a /clear the lead has a new id, its team keeps the old one. Else it
-    is the lead the team is named after, session-<first 8 of its id>. A file last
-    changed before a lead's chat began is not for that lead (not before its record:
-    that may be hours late)."""
-    folders: dict[Path, None] = {}
-    began: dict[str, float] = {}
-    named: dict[str, list[tuple[str, float]]] = {}
-    for lead, own in leads.items():
-        began[lead] = min((_moment(_chat_head(c)[2]) for c in own), default=0.0)
-        for chat in own:
-            if chat.parent not in folders:
-                folders.update(dict.fromkeys(_chat_folders(repo, chat.parent)))
-            if _chat_head(chat)[0]:  # a teammate itself: it starts none in a pane
-                continue
-            for who, at in _started(chat):
-                named.setdefault(who, []).append((lead, at))
-    found: list[tuple[str, dict[str, object]]] = []
-    for path in (p for d in folders for p in d.glob("*.jsonl")):
+class PaneLeads:
+    """The Claude Code leads of a stage and whom they started in a pane. A teammate in a
+    pane is a session of its own: its chat names its team and its name there, its own
+    record calls it a lead and names no parent."""
+
+    def __init__(self, leads: dict[str, list[Path]], repo: Path) -> None:
+        """Reads the chats of `leads` (id: its chats)."""
+        self.began: dict[str, float] = {}
+        self.folders: dict[Path, None] = {}  # where chats of the project lie
+        self.started: dict[str, list[tuple[str, float]]] = {}  # agent id: lead, time
+        for lead, own in leads.items():
+            starts: list[float] = [_moment(_chat_head(c)[2]) for c in own]
+            self.began[lead] = min(starts, default=0.0)
+            for chat in own:
+                if chat.parent not in self.folders:
+                    near: list[Path] = _chat_folders(repo, chat.parent)
+                    self.folders.update(dict.fromkeys(near))
+                if _chat_head(chat)[0]:  # a teammate itself: it starts none in a pane
+                    continue
+                for who, at in _started(chat):
+                    self.started.setdefault(who, []).append((lead, at))
+
+    def mate(self, path: Path) -> tuple[str, Record] | None:
+        """(start, record) of the teammate whose chat is `path`; None when no lead here
+        has it. A file last changed before a lead's chat began is not for that lead
+        (not before its record: that may be hours late)."""
         try:
             changed: float = path.stat().st_mtime
         except OSError:  # removed a moment ago
-            continue
-        able: list[str] = [s for s in leads if s != path.stem and began[s] <= changed]
+            return None
+        able: list[str] = [
+            s for s, began in self.began.items() if s != path.stem and began <= changed
+        ]
         if not able:
-            continue
+            return None
         team, name, start = _chat_head(path)
-        born: float = _moment(start) or changed
-        mine: list[str] = [s for _, s in sorted((
-            (abs(born - at), s) for s, at in named.get(f"{name}@{team}", ())
-            if s in able and began[s] <= born  # not the same name before a /clear
-        ), key=lambda x: x[0])] or [s for s in able if team == f"session-{s[:8]}"]
-        if mine:
-            found.append((start, _chat_record(
-                "teammate", path, parent=mine[0], agent_id=path.stem, name=name)))
+        lead: str | None = self._lead_of(name, team, _moment(start) or changed, able)
+        if lead is None:
+            return None
+        return start, _chat_record(
+            "teammate", path, parent=lead, agent_id=path.stem, name=name
+        )
+
+    def _lead_of(
+        self, name: str, team: str, born: float, able: list[str]
+    ) -> str | None:
+        """The one of `able` whose chat says it started that name in that team, of
+        several the nearest in time: after a /clear the lead has a new id, its team
+        keeps the old one. Else the lead the team is named after, session-<first 8 of
+        its id>."""
+        near: list[tuple[float, str]] = [
+            (abs(born - at), s) for s, at in self.started.get(f"{name}@{team}", ())
+            if s in able and self.began[s] <= born  # not the same name before a /clear
+        ]
+        if near:
+            return min(near, key=lambda x: x[0])[1]
+        return next((s for s in able if team == f"session-{s[:8]}"), None)
+
+
+def pane_mates(leads: dict[str, list[Path]], repo: Path) -> list[Record]:
+    """Records of the teammates of the Claude Code `leads` (id: its chats) that ran in
+    a pane, by start (DB-298)."""
+    known: PaneLeads = PaneLeads(leads, repo)
+    found: list[tuple[str, Record]] = [
+        mate for folder in known.folders for path in folder.glob("*.jsonl")
+        if (mate := known.mate(path)) is not None
+    ]
     return [r for _, r in sorted(found, key=lambda x: (x[0], str(x[1]["sid"])))]
 
 
-def _helper_records(chat: Path) -> list[dict[str, object]]:
+# ---- helpers that ran inside a session ----------------------------------------------
+
+
+def _helper_records(chat: Path) -> list[Record]:
     """Records of the helpers that ran inside the Claude Code session of `chat`, by
     their files agent-<agent id>.jsonl in <sid>/subagents/ beside it, those of a
     Workflow in workflows/<run>/ there."""
     below: Path = chat.with_suffix("") / "subagents"
     return [
-        _chat_record("teammate", f, sid=f.stem[6:], agent_id=f.stem[6:],
-                     parent=chat.stem)
+        _chat_record(
+            "teammate", f, sid=f.stem[6:], agent_id=f.stem[6:], parent=chat.stem
+        )
         for deep in ("", "workflows/*/")
         for f in sorted(below.glob(f"{deep}agent-*.jsonl"))
     ]
@@ -266,7 +284,7 @@ def _own_calls(log: Path) -> tuple[float, ...]:
     return tuple(out)
 
 
-def _is_own_call(r: dict[str, object]) -> bool:
+def _is_own_call(r: Record) -> bool:
     """Whether helper record `r` is a call of Claude Code's own (`_own_calls`), not a
     lost chat: its file does not exist and such a call was made within 5 seconds of
     its start. Web calls do not count: they lie as close to helpers with a chat."""
@@ -281,104 +299,182 @@ def _is_own_call(r: dict[str, object]) -> bool:
     return any(abs(start - at) <= 5 for at in _own_calls(log))
 
 
+# ---- the rows of rk stage-sessions --------------------------------------------------
+
+
+def _size(path: Path) -> int | None:
+    """Bytes of a transcript: a file's size, a folder's files summed (Vibe keeps a
+    session as a folder); None when there is neither."""
+    if path.is_file():
+        return path.stat().st_size
+    if not path.is_dir():
+        return None
+    return sum(
+        os.path.getsize(os.path.join(d, n))
+        for d, _, names in os.walk(path) for n in names
+        if os.path.isfile(os.path.join(d, n))
+    )
+
+
+def _session_row(r: Record, who: str) -> str:
+    """One row: harness, role, `who`, then the transcript with exists yes/no, its size
+    and a flag over 100 MB; else the export command."""
+    head: str = f"{r.get('harness') or '-'}  {r.get('role')}  {who}"
+    path: object = r.get("transcript")
+    if isinstance(path, str) and path:
+        size: int | None = _size(Path(path))
+        if size is None:
+            return f"{head}  {path}  exists no"
+        big: str = "  OVER 100 MB" if size > BIG_TRANSCRIPT else ""
+        return f"{head}  {path}  exists yes  {size / 1e6:.1f} MB{big}"
+    export: object = r.get("export")
+    if isinstance(export, str) and export:
+        return f"{head}  export: {export}"
+    return f"{head}  no transcript recorded"
+
+
+def _mate_row(r: Record) -> str:
+    """The row of a teammate, by its name or its agent id."""
+    return _session_row(r, str(r.get("name") or r.get("agent_id")))
+
+
+class StageChats:
+    """The sessions of a stage, each with its teammates and the transcripts."""
+
+    def __init__(self, repo: Path, ref: str) -> None:
+        """Reads the ledger and the records, searches for what no record names; `ref`
+        names the stage."""
+        events: stage_ops.record.Events = core.store.read_events(repo)
+        state: core.model.State = core.model.fold(events)
+        self.stage: str = core.model.resolve(state, ref, stage=True)
+        self.recs: list[Record] = session_records(repo)
+        self.pairs: list[tuple[str, str]] = stage_sessions(events, self.stage, state)
+        searched: dict[str, list[Path]] = self._search_leads(repo)
+        panes: list[Record] = pane_mates(searched, repo)
+        self.recs += panes
+        for p in panes:
+            self.recs += _helper_records(Path(str(p["transcript"])))
+        # the sessions whose teammates stand below them
+        self.heads: set[str] = {
+            *(s for h, s in self.pairs if self._records("lead", h, s)),
+            *searched,
+            *(str(p["sid"]) for p in panes),
+        }
+        self.recs = [
+            r for r in self.recs
+            if r.get("parent") not in self.heads or not _is_own_call(r)
+        ]
+        self.pairs = [  # a teammate's own id (its shell's rk writes): listed under its
+            # lead; a worker's worker (its parent a teammate) keeps its own row (DB-270
+            # N1)
+            (h, s) for h, s in self.pairs
+            if not any(
+                r.get("parent") in self.heads for r in self._records("teammate", h, s)
+            )
+        ]
+
+    def _records(self, role: str, h: str, sid: str) -> list[Record]:
+        """The records of `role` with `sid`; with harness `h` unless it is ''."""
+        return [
+            r for r in self.recs if r.get("role") == role and r.get("sid") == sid
+            and (not h or r.get("harness") == h)
+        ]
+
+    def _search_leads(self, repo: Path) -> dict[str, list[Path]]:
+        """Claude Code's leads and where the chats of each are; adds a record for a lead
+        without one, by its id, and for the helpers of each."""
+        searched: dict[str, list[Path]] = {}
+        for h, sid in self.pairs:
+            if h not in ("", "claude-code") or self._records("teammate", h, sid):
+                continue
+            if self._records("lead", h, sid):
+                searched[sid] = list(dict.fromkeys(
+                    Path(str(r["transcript"]))
+                    for r in self._records("lead", "claude-code", sid)
+                    if r.get("transcript")
+                ))
+            else:
+                chats: list[Path] = [d / f"{sid}.jsonl" for d in _chat_folders(repo)]
+                there: list[Path] = [c for c in chats if c.is_file()]
+                self.recs += [_chat_record("lead", c) for c in there]
+                searched[sid] = there or chats  # gone: its teammates may still be there
+            for chat in searched[sid]:
+                self.recs += _helper_records(chat)
+        return searched
+
+    def rows(self) -> Iterator[str]:
+        """What rk stage-sessions prints, line by line."""
+        lone: int = sum(  # a teammate row whose lead is not of the stage (DB-270 N3)
+            1 for h, s in self.pairs
+            if not self._records("lead", h, s) and self._records("teammate", h, s)
+        )
+        yield (
+            f"{self.stage}: {len(self.pairs) - lone} sessions (its claims and events); "
+            f"records: {constants.SESSIONS_REL}"
+        )
+        for h, sid in self.pairs:
+            leads: list[Record] = self._records("lead", h, sid)
+            yield from self._lead(sid, leads) if leads else self._no_lead(h, sid)
+
+    def _lead(self, sid: str, leads: list[Record]) -> Iterator[str]:
+        """The rows of a session with the records `leads`, its teammates below it."""
+        tools: list[str] = sorted({str(r.get("harness")) for r in leads})
+        if len(tools) > 1:  # an old event names no harness: every match is shown
+            yield f"note: {sid} has records of {', '.join(tools)}: check which ran it"
+        for tool in tools:
+            mine: list[Record] = [r for r in leads if r.get("harness") == tool]
+            for r in _merged(mine, "transcript"):
+                yield _session_row(r, sid)
+            yield from self._mates(sid, tool)
+
+    def _no_lead(self, h: str, sid: str) -> Iterator[str]:
+        """The rows of a session that no record calls a lead: a teammate whose lead is
+        not of the stage, or one without any record."""
+        mates: list[Record] = self._records("teammate", h, sid)
+        for r in _merged(mates, "agent_id"):
+            yield _mate_row(r)
+        if not mates:
+            yield f"{h or '-'}  lead  {sid}  no record"
+            # only there they are searched for
+            yield from self._mates(sid, "claude-code")
+
+    def _mates(self, sid: str, tool: str) -> Iterator[str]:
+        """The rows of a lead's teammates, below one that ran in a pane its helpers."""
+        for r in self._below(sid, tool):
+            yield "  " + _mate_row(r)
+            if r.get("sid") in self.heads:
+                for k in self._below(str(r["sid"]), tool):
+                    yield "    " + _mate_row(k)
+
+    def _below(self, sid: str, tool: str) -> list[Record]:
+        """The teammates of session `sid` of harness `tool`, one record for each."""
+        return _merged([
+            r for r in self.recs if r.get("role") == "teammate"
+            and r.get("parent") == sid and r.get("harness") == tool
+        ], "agent_id")
+
+
 def _cmd_stage_sessions(a: argparse.Namespace) -> int:
     """rk stage-sessions S-n (D-532): each session of the stage with its teammates and
     the transcript each recorded at its start, for Claude Code also what no record
     names: a lead's chat by its id, teammates that ran in a pane, the helpers of both
     (DB-298); writes nothing."""
-    repo: Path = ledger.inputs._repo(a)
-    events: list[tuple[int, dict[str, object]]] = core.store.read_events(repo)
-    state: dict[str, core.model.Entry] = core.model.fold(events)
-    stage: str = core.model.resolve(state, a.id, stage=True)
-    recs: list[dict[str, object]] = session_records(repo)
-    pairs: list[tuple[str, str]] = stage_sessions(events, stage, state)
-
-    def records_of(role: str, h: str, sid: str) -> list[dict[str, object]]:
-        """The records of `role` with `sid`; with harness `h` unless it is ''."""
-        return [
-            r for r in recs if r.get("role") == role and r.get("sid") == sid
-            and (not h or r.get("harness") == h)
-        ]
-
-    def below(sid: str, tool: str) -> list[dict[str, object]]:
-        """The teammates of session `sid` of harness `tool`, one record for each."""
-        return _merged([
-            x for x in recs if x.get("role") == "teammate"
-            and x.get("parent") == sid and x.get("harness") == tool
-        ], "agent_id")
-
-    def show_mates(sid: str, tool: str) -> None:
-        """Print the teammates of a lead, below one that ran in a pane its helpers."""
-        for r in below(sid, tool):
-            print("  " + _session_row(r, str(r.get("name") or r.get("agent_id"))))
-            for k in below(str(r["sid"]), tool) if r.get("sid") in heads else ():
-                print("    " + _session_row(k, str(k.get("name") or k.get("agent_id"))))
-
-    searched: dict[str, list[Path]] = {}  # Claude Code's leads: where each chat is
-    for h, sid in pairs:
-        if h not in ("", "claude-code") or records_of("teammate", h, sid):
-            continue
-        if not records_of("lead", h, sid):
-            chats: list[Path] = [d / f"{sid}.jsonl" for d in _chat_folders(repo)]
-            there: list[Path] = [c for c in chats if c.is_file()]
-            recs += [_chat_record("lead", c) for c in there]
-            searched[sid] = there or chats  # gone: its teammates may still be there
-        else:
-            searched[sid] = list(dict.fromkeys(
-                Path(str(r["transcript"]))
-                for r in records_of("lead", "claude-code", sid) if r.get("transcript")
-            ))
-        for chat in searched[sid]:
-            recs += _helper_records(chat)
-    panes: list[dict[str, object]] = pane_mates(searched, repo)
-    recs += panes
-    for p in panes:
-        recs += _helper_records(Path(str(p["transcript"])))
-    heads: set[str] = {s for h, s in pairs if records_of("lead", h, s)}
-    heads |= {*searched, *(str(p["sid"]) for p in panes)}  # theirs stand below them
-    recs = [r for r in recs if r.get("parent") not in heads or not _is_own_call(r)]
-    pairs = [  # a teammate's own id (its shell's rk writes): listed under its lead;
-        # a worker's worker (its parent a teammate) keeps its own row (DB-270 N1)
-        (h, s) for h, s in pairs
-        if not any(r.get("parent") in heads for r in records_of("teammate", h, s))
-    ]
-    lone: int = sum(  # a teammate row whose lead is not of the stage (DB-270 N3)
-        1 for h, s in pairs
-        if not records_of("lead", h, s) and records_of("teammate", h, s)
-    )
-    print(f"{stage}: {len(pairs) - lone} sessions (its claims and events); records: "
-          f"{constants.SESSIONS_REL}")
-    for h, sid in pairs:
-        leads: list[dict[str, object]] = records_of("lead", h, sid)
-        if not leads:
-            mates: list[dict[str, object]] = records_of("teammate", h, sid)
-            for r in _merged(mates, "agent_id"):  # its lead is not of the stage
-                print(_session_row(r, str(r.get("name") or r.get("agent_id"))))
-            if not mates:
-                print(f"{h or '-'}  lead  {sid}  no record")
-                show_mates(sid, "claude-code")  # only there they are searched for
-            continue
-        found: list[str] = sorted({str(r.get("harness")) for r in leads})
-        if len(found) > 1:  # an old event names no harness: every match is shown
-            print(f"note: {sid} has records of {', '.join(found)}: check which ran it")
-        for hv in found:
-            mine: list[dict[str, object]] = [x for x in leads if x.get("harness") == hv]
-            for r in _merged(mine, "transcript"):
-                print(_session_row(r, sid))
-            show_mates(sid, hv)
+    for row in StageChats(ledger.inputs._repo(a), a.id).rows():
+        print(row)
     return 0
+
+
+# ---- rk token -----------------------------------------------------------------------
 
 
 def _code(st: core.model.Entry) -> str:
     """A stage's code (`03b` of `03b-paper-x`); its id for a title without one."""
-    return (
-        st.title.split("-", 1)[0]
-        if ledger.constants.STAGE_RE.match(st.title)
-        else st.id
-    )
+    if ledger.constants.STAGE_RE.match(st.title):
+        return st.title.split("-", 1)[0]
+    return st.id
 
 
-def token(state: dict[str, core.model.Entry], sess: str) -> str:
+def token(state: core.model.State, sess: str) -> str:
     """The file token of session `sess` (D-154, R7): the code of the stage it
     claims, else its short token (`sid_token`); '' without an id."""
     mine: core.model.Entry | None = core.model._claimed(state, sess)
@@ -386,16 +482,54 @@ def token(state: dict[str, core.model.Entry], sess: str) -> str:
 
 
 def _cmd_token(a: argparse.Namespace) -> int:
-    """Read-only: the calling session's file token (nothing without a session
+    """rk token, read-only: the calling session's file token (nothing without a session
     id); --stages: `S-n <code> <claiming session's token or ->` per open stage
     (hooks)."""
-    state: dict[str, core.model.Entry] = core.store.load(ledger.inputs._repo(a))
+    state: core.model.State = core.store.load(ledger.inputs._repo(a))
     if not a.stages:
-        tok: str = token(state, core.model.session_id())
-        if tok:
+        if tok := token(state, core.model.session_id()):
             print(tok)
         return 0
     for st in sorted(state.values(), key=lambda x: x.lines[0]):
         if st.type == "stage" and st.status == "open":
             print(f"{st.id} {_code(st)} {core.model.sid_token(st.claim) or '-'}")
     return 0
+
+
+# ---- the options --------------------------------------------------------------------
+
+
+def options(
+    commands: argparse._SubParsersAction[argparse.ArgumentParser],
+    common: argparse.ArgumentParser,
+) -> None:
+    """The options of rk stage-sessions."""
+    commands.add_parser(
+        "stage-sessions",
+        parents=[common],
+        description="Read-only: every session of stage ID (its claims, the writers "
+        "of its and its entries' events), each with its teammates and the transcript "
+        f"each recorded at its start ({constants.SESSIONS_REL}): path, exists, size, a "
+        "flag over 100 MB; opencode's export command; 'no record' for a session that "
+        "recorded nothing; Claude Code chats without a record are searched for.",
+    ).add_argument("id")
+
+
+def token_options(
+    commands: argparse._SubParsersAction[argparse.ArgumentParser],
+    common: argparse.ArgumentParser,
+) -> None:
+    """The options of rk token."""
+    commands.add_parser(
+        "token",
+        parents=[common],
+        description="Read-only: the file token of the calling session (the code of "
+        "the stage it claims, else the first 8 characters of "
+        f"{ledger.constants.SID_NAMES} (an opencode id, ses_..., gives its last 8); "
+        "nothing without one), for handoff-<date>-<token>.md, auto-<stamp>-<token>.md "
+        "and pm/logs/team/<run>-<token>/.",
+    ).add_argument(
+        "--stages",
+        action="store_true",
+        help="one line per open stage: S-n, its code, the claiming sid8 or -",
+    )

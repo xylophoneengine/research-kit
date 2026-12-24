@@ -36,7 +36,7 @@ import argparse
 from collections.abc import Callable
 from pathlib import Path
 
-from research_kit.scripts import agents, constants, ledger
+from research_kit.scripts import agents, ledger
 from research_kit.scripts.ledger import core, entry_ops, git, show, stage_ops
 
 SEARCH_LIMIT: int = 20
@@ -209,107 +209,11 @@ def _parser() -> argparse.ArgumentParser:
     pr: argparse.ArgumentParser = sub.add_parser("recent", parents=[common])
     pr.add_argument("-n", type=int, default=10)
     sub.add_parser("render", parents=[common])
-    sub.add_parser(
-        "token",
-        parents=[common],
-        description="Read-only: the file token of the calling session (the code of "
-        "the stage it claims, else the first 8 characters of "
-        f"{ledger.constants.SID_NAMES} "
-        "(an opencode id, ses_..., gives its last 8); nothing "
-        "without one), for handoff-<date>-<token>.md, auto-<stamp>-<token>.md and "
-        "pm/logs/team/<run>-<token>/.",
-    ).add_argument(
-        "--stages",
-        action="store_true",
-        help="one line per open stage: S-n, its code, the claiming sid8 or -",
-    )
-    pz: argparse.ArgumentParser = sub.add_parser("stage-close", parents=[common])
-    pz.add_argument("id")
-    pz.add_argument("--sign-off", default=None)
-    pz.add_argument("--ref", action="append", default=[])
-    pz.add_argument(
-        "--unchecked", default=None, metavar="WHY",
-        help="close without a checked result: why; the stage shows as not checked",
-    )
-    prs: argparse.ArgumentParser = sub.add_parser(
-        "stage-result",
-        parents=[common],
-        description="The result of stage ID. --file stores the draft and prints what "
-        "the ledger says of the records each sentence names; an agent that did not do "
-        "the work reads this and writes the verdicts; stage-close needs every one "
-        "`supported`. A closed stage takes what it lacks with --afterwards; an open "
-        "one takes only a missing why and origin that way.",
-    )
-    prs.add_argument("id")
-    drafts = prs.add_mutually_exclusive_group()
-    drafts.add_argument(
-        "--file",
-        default=None,
-        metavar="DRAFT",
-        help=f"a text file: at most {ledger.constants.RESULT_MAX} lines, one "
-        "sentence each, its records at the end, as in `... released (T-5, D-3)`; "
-        "clears the verdicts",
-    )
-    drafts.add_argument(
-        "--verdicts", default=None, metavar="FILE",
-        help="a text file, one line per sentence: supported, too strong: WHY, or "
-        "wrong: WHY; --who names who checked, not the author of the draft",
-    )
-    prs.add_argument(
-        "--turns", action="append", default=[], metavar="ID[,ID...]",
-        help=f"the turning points of the stage, at most {ledger.constants.TURNS_MAX} "
-        "(repeatable)",
-    )
-    prs.add_argument(
-        "--afterwards", action="store_true",
-        help="stores what the stage lacks, in any order; a checked result, a why, an "
-        "origin and turns that are there stay; an open stage takes only --why and "
-        "--from this way; on a closed one --from also takes events",
-    )
-    prs.add_argument(
-        "--why", default=None, metavar="TEXT",
-        help="with --afterwards: why the stage was opened, when nothing says so",
-    )
-    ledger.options.origin(prs)
-    po: argparse.ArgumentParser = sub.add_parser("stage-open", parents=[common])
-    po.add_argument("id")
-    po.add_argument("--follows", default=None)
-    ledger.options.opening(po)
-    po.set_defaults(imported=False, legacy_id=None)  # for _check_names
-    sub.add_parser(
-        "stage-claim",
-        parents=[common],
-        description=f"The calling session ({ledger.constants.SID_NAMES}) claims open "
-        "stage "
-        "ID, also one another session claims; its claim on another stage ends.",
-    ).add_argument("id")
-    pf: argparse.ArgumentParser = sub.add_parser(
-        "stage-unclaim",
-        parents=[common],
-        description="Any session frees open stage ID (a pause): plain open, no "
-        "session; a running task of it is named, not refused.",
-    )
-    pf.add_argument("id")
-    pf.add_argument(
-        "--note", default=None,
-        help="required: why; added to the note and stored as the stage's `reason`",
-    )
-    sub.add_parser(
-        "stage-sessions",
-        parents=[common],
-        description="Read-only: every session of stage ID (its claims, the writers "
-        "of its and its entries' events), each with its teammates and the "
-        "transcript each recorded "
-        f"at its start ({constants.SESSIONS_REL}): path, exists, size, a flag "
-        "over 100 MB; "
-        "opencode's export command; 'no record' for a session that recorded nothing; "
-        "Claude Code chats without a record are searched for.",
-    ).add_argument("id")
-    pr: argparse.ArgumentParser = sub.add_parser("stage-rename", parents=[common])
-    pr.add_argument("id")
-    pr.add_argument("topic")
-    pr.add_argument("--note", default=None)
-    pr.set_defaults(imported=False, legacy_id=None)  # for _check_names
+    stage_ops.sessions.token_options(sub, common)
+    stage_ops.closing.options(sub, common)
+    stage_ops.opening.options(sub, common)
+    stage_ops.sessions.options(sub, common)
+    stage_ops.opening.rename_options(sub, common)
     pv: argparse.ArgumentParser = sub.add_parser(
         "reref",
         parents=[common],
