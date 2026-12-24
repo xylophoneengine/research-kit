@@ -17,8 +17,9 @@ nothing, and commits, pushes and installs still go to the lead.
 Each may pipe into grep, head, tail or wc. No
 `cd ... &&` before it, no `>` after it: the script writes its files itself.
 
-Shell lines that a script makes up (random, changed by a program) are never run, only
-judged by the program under test. One such line ended programs of the user.
+Shell lines that a script makes up (random, changed by a program) never run on this
+computer: the program under test judges them. Must they run, the lead starts that in a
+throwaway container; send the script's path. One such line ended programs of the user.
 
 ## Network
 
