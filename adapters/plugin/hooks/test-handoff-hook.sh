@@ -191,8 +191,8 @@ out="$(CLAUDE_PROJECT_DIR="$M/sub" bash "$H" post)"; lacks submodule-local-post 
 # stub rk: the real session.py composes the start block (I4) from a stub doctor --start
 # (doctor.txt, exit code doctor.rc) and a stub list, so the cut at 3 lines is testable;
 # ledger.py finds the repo; no recall.py next to them: no session block. session.py comes
-# through rk.py's _session (its loader handed in, DB-172)
-PS="$(mktemp -d)"; cp "$(dirname "$RK")/session.py" "$(dirname "$RK")/ledger.py" "$RK" "$PS/"
+# by its import once rk.py is loaded, from a folder of the name it has in the package
+PS="$(mktemp -d)/scripts"; mkdir "$PS"; cp "$(dirname "$RK")/session.py" "$(dirname "$RK")/ledger.py" "$RK" "$PS/"
 cat > "$PS/stub.py" <<'EOF'
 import importlib.util
 import sys
@@ -220,7 +220,8 @@ if a[:1] == ["session-start"]:
     spec = importlib.util.spec_from_file_location("rk_stub_main", here / "rk.py")
     rk = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(rk)
-    sys.exit(rk._session().main(a, run))
+    from research_kit.scripts import session
+    sys.exit(session.main(a, run))
 EOF
 printf '#!/bin/sh\nexec "%s" -I "%s" "$@"\n' "$(command -v python3)" "$PS/stub.py" > "$PS/rk$X"; runnable "$PS/rk$X"
 printf '%s\n' "kit 0.9.0 (stub)" "AGENTS.md 2026-11-01a, kit 2026-11-13e: run /rk-sync" \

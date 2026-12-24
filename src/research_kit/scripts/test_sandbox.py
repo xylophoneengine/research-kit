@@ -52,8 +52,8 @@ def load(name: str, file: str) -> ModuleType:
     return mod
 
 
-sb: ModuleType = load("rk_sandbox", "sandbox.py")
-hook_mod: ModuleType = load("rk_hook", "hook.py")
+sb: ModuleType = load("sandbox_t", "sandbox.py")
+hook_mod: ModuleType = load("hook_t", "hook.py")
 
 
 def git(args: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:

@@ -42,7 +42,7 @@ def load(name: str, file: str) -> ModuleType:
     return mod
 
 
-caps: ModuleType = load("rk_caps", "caps.py")
+caps: ModuleType = load("caps_t", "caps.py")
 stand: ModuleType = load("test_stand_in", "test_stand_in.py")
 
 

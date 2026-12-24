@@ -24,12 +24,10 @@ import os
 import posixpath
 import re
 import sqlite3
-import sys
 from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from types import ModuleType
 from typing import Any, TypeVar
 
 _T = TypeVar("_T")
@@ -157,21 +155,7 @@ SemanticProvider = Callable[[str, list[tuple[str, str]]], list[tuple[str, float]
 # ---- location, schema, open --------------------------------------------------
 
 
-# rk.py's loader of a file next to it; rk.py's `_load_sibling` (or ui.py's loader)
-# puts it here when it loads this file (DB-213: one copy of the load-by-path code)
-LOAD: list[Callable[[str, str], ModuleType]] = []
-
-
-def _ledger() -> ModuleType:
-    """ledger.py next to this file, loaded on first use (a rebuild only) through
-    the loader in LOAD under the name the kit's other modules share, so
-    LedgerError is one class."""
-    if "rk_ledger" in sys.modules:
-        return sys.modules["rk_ledger"]
-    if not LOAD:
-        raise ImportError("rkindex.py needs rk.py's loader for ledger.py: load it "
-                          "with rk._load_sibling()")
-    return LOAD[0]("rk_ledger", "ledger.py")
+# ledger.py is imported where it is used, on a rebuild only: a read needs none of it
 
 
 @functools.cache
@@ -316,9 +300,11 @@ def _open_file(repo: Path) -> sqlite3.Connection:
 def _delete_damaged(repo: Path) -> bool:
     """Deletes the index file if it is still damaged: another session may have built it
     anew since this one looked. False while another one is at it here."""
+    from research_kit.scripts import ledger
+
     path: Path = index_dir(repo) / INDEX_FILE
     with path.with_name(MEND_FILE).open("ab+") as fh:  # closing it frees the lock
-        if not _ledger()._try_lock(fh):
+        if not ledger._try_lock(fh):
             return False
         if damaged(repo):
             for tail in ("", "-wal", "-shm"):
@@ -453,6 +439,8 @@ def _rows(
 ]:
     """(entries, links, files, fts) rows of (rid, folded Entry) pairs. The
     Entry class is ledger.py's, loaded at run time: Any here."""
+    from research_kit.scripts import ledger
+
     entries: list[tuple[object, ...]] = []
     links: list[tuple[str, str, str]] = []
     files: list[tuple[str, str, str]] = []
@@ -478,7 +466,7 @@ def _rows(
             links += [  # one field at a time, as the add-time note (DB-145)
                 (eid, x, "says-replaces")
                 for f in ("title", "note", "desc")
-                for x in _ledger().says_replaces(str(d[f]))
+                for x in ledger.says_replaces(str(d[f]))
                 if x != eid
             ]
         for x in d["files"]:
@@ -641,7 +629,8 @@ def _by_time(events: list[tuple[int, dict[str, Any]]]) -> dict[int, int]:
 
 def _refill(con: sqlite3.Connection, repo: Path) -> None:
     """The full rebuild, inside the caller's write transaction."""
-    led: ModuleType = _ledger()
+    from research_kit.scripts import ledger as led
+
     path: Path = _ledger_path(repo)
     with path.open("rb") as fh:
         mtime: int = os.fstat(fh.fileno()).st_mtime_ns
@@ -710,7 +699,8 @@ def _tail(con: sqlite3.Connection, path: Path, meta: dict[str, str]) -> str:
     tail = tail[: _whole(tail)]
     if not tail:
         return "fresh"
-    led: ModuleType = _ledger()
+    from research_kit.scripts import ledger as led
+
     state: dict[str, Any] = {}
     rids: dict[str, int] = {}
     try:

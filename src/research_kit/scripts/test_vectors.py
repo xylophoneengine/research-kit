@@ -47,9 +47,9 @@ def _load(name: str, file: str) -> ModuleType:
 
 th: ModuleType = _load("test_rkindex", "test_rkindex.py")  # fixture, repo_dir
 rkindex: ModuleType = th.rkindex
-vectors: ModuleType = _load("rk_vectors", "vectors.py")
-recall: ModuleType = _load("rk_recall", "recall.py")
-recall.LOAD[:] = [_load]  # as rk.py's loader does (DB-199)
+vectors: ModuleType = importlib.import_module("research_kit.scripts.vectors")
+recall: ModuleType = importlib.import_module("research_kit.scripts.recall")
+stand: ModuleType = importlib.import_module("research_kit.scripts.test_stand_in")
 
 MODEL: str = "leaf-ir-int8@abcd1234"
 DIM: int = 4
@@ -90,12 +90,12 @@ def run(argv: list[str]) -> tuple[int, str]:
 def semantic_on(
     repo: Path, folder: Path | None, why: str = "", emb: object = fake,
 ) -> Iterator[None]:
-    """The `semantic` key set, rk_semantic stubbed (sr11 builds it), and
+    """The `semantic` key set, semantic.py stubbed (sr11 builds it), and
     vectors.load returning `emb` (or raising it when it is an exception)."""
     (repo / "pm" / "config.json").write_text(
         json.dumps({"pm": "tracked", "semantic": "leaf-ir-int8"})
     )
-    stub: ModuleType = ModuleType("rk_semantic")
+    stub: ModuleType = ModuleType("semantic")
 
     def ready(setup: str) -> tuple[Path | None, str]:
         assert setup == "leaf-ir-int8", setup
@@ -109,13 +109,12 @@ def semantic_on(
 
     setattr(stub, "ready", ready)
     old_load: object = vectors.load
-    sys.modules["rk_semantic"] = stub
     vectors.load = load
     try:
-        yield
+        with stand.swapped(semantic=stub):
+            yield
     finally:
         vectors.load = old_load
-        sys.modules.pop("rk_semantic", None)
 
 
 # ---- R9: one row per (id, model), stale rows ----------------------------------
@@ -336,10 +335,11 @@ def test_index_loads_nothing() -> None:
         "import importlib.util, sys\n"
         "s = importlib.util.spec_from_file_location('rk', sys.argv[1])\n"
         "rk = importlib.util.module_from_spec(s); s.loader.exec_module(rk)\n"
-        "m = rk._load_sibling('rk_recall', 'recall.py')\n"
+        "from research_kit.scripts import recall as m\n"
         "for act in ('status', 'rebuild'):\n"
         "    assert m.main(['index', act, '--repo', sys.argv[2]]) == 0\n"
-        "names = ('rk_vectors', 'rk_semantic', 'onnxruntime', 'tokenizers', 'numpy')\n"
+        "names = ('research_kit.scripts.vectors', 'research_kit.scripts.semantic',\n"
+        "         'onnxruntime', 'tokenizers', 'numpy')\n"
         "print('loaded:', [n for n in names if n in sys.modules])\n"
     )
     with th.repo_dir() as repo:
@@ -395,7 +395,7 @@ def test_real_model_cosines() -> None:  # DB-207, blind12 F7
     finds the packages and the model folder (RK_MODEL_DIR, else the per-machine
     folder: `rk semantic on` puts it there). The cosines are measured values of
     the pinned model (int8 ONNX, CPU), allowed 1e-3 of drift."""
-    sem: ModuleType = _load("rk_semantic", "semantic.py")
+    sem: ModuleType = importlib.import_module("research_kit.scripts.semantic")
     folder: Path | None
     why: str
     folder, why = sem.ready(sem.DEFAULT)

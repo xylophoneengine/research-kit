@@ -28,7 +28,7 @@ import time
 import traceback
 from collections.abc import Callable, Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from importlib.machinery import ModuleSpec
+from importlib.machinery import ModuleSpec, SourceFileLoader
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -42,6 +42,7 @@ _spec: ModuleSpec | None = importlib.util.spec_from_file_location(
 assert _spec is not None and _spec.loader is not None
 ui: ModuleType = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(ui)
+stand: ModuleType = importlib.import_module("research_kit.scripts.test_stand_in")
 
 WINDOWS: bool = os.name == "nt"
 REAL_DIST: Path = ui.DIST
@@ -3433,8 +3434,9 @@ def test_api_story_200() -> None:
         assert headers["content-type"].startswith("application/json"), headers
         assert headers["cache-control"] == "no-store", headers
         got: dict[str, Any] = json.loads(body)
-        story: Any = ui._load_ledger("rk_story", "story.py")
-        con: Any = ui._load_ledger("rk_index", "rkindex.py").open_index(repo)
+        story: Any = importlib.import_module("research_kit.scripts.story")
+        rkindex: Any = importlib.import_module("research_kit.scripts.rkindex")
+        con: Any = rkindex.open_index(repo)
         try:
             want: dict[str, Any] = json.loads(json.dumps(
                 story.build(con, repo=repo, visit=VISIT_AT)))
@@ -3466,7 +3468,7 @@ def test_api_story_query() -> None:
 @contextlib.contextmanager
 def story_with(**fns: Any) -> Iterator[None]:
     """story.py with `fns` in place of its own functions, for the block."""
-    story: Any = ui._load_ledger("rk_story", "story.py")
+    story: Any = importlib.import_module("research_kit.scripts.story")
     gone: object = object()
     old: dict[str, Any] = {k: getattr(story, k, gone) for k in fns}
     for k, v in fns.items():
@@ -3573,7 +3575,7 @@ def ago(minutes: float) -> str:
 
 
 def visit_file(repo: Path) -> Path:
-    story: Any = ui._load_ledger("rk_story", "story.py")
+    story: Any = importlib.import_module("research_kit.scripts.story")
     return ui.STATE_DIR / story.visit_name(repo)
 
 
@@ -3603,7 +3605,7 @@ def test_visit_moves_only_after_30_minutes() -> None:
             assert post_json(base, "/api/visit", {}) == (200, {"stored": True})
             d = json.loads(visit_file(repo).read_text())
             assert d["before"] == (before or last) and is_now(d["last"]), (last, d)
-        story: Any = ui._load_ledger("rk_story", "story.py")
+        story: Any = importlib.import_module("research_kit.scripts.story")
         assert story.last_visit(repo, ui.STATE_DIR) == VISIT_AT
         # one computer, many projects: the file is no viewer's state file
         assert ui._read_states(prune=True) == [] and visit_file(repo).is_file()
@@ -3728,7 +3730,7 @@ def test_visit_keeps_the_lines() -> None:
     were at a visit, and visits enough for a page that stays open."""
     with story_running(STORY[:2]) as (repo, base):
         ledger_file: Path = repo / "pm" / "ledger.jsonl"
-        story: Any = ui._load_ledger("rk_story", "story.py")
+        story: Any = importlib.import_module("research_kit.scripts.story")
 
         def visit() -> dict[str, Any]:
             assert post_json(base, "/api/visit", {}) == (200, {"stored": True})
@@ -3946,8 +3948,9 @@ def test_api_trace() -> None:
     with story_running(LINEAGE) as (repo, base):
         status, tr = get_json(base, "/api/trace?id=T-1")
         assert status == 200, (status, tr)
-        story: Any = ui._load_ledger("rk_story", "story.py")
-        con: Any = ui._load_ledger("rk_index", "rkindex.py").open_index(repo)
+        story: Any = importlib.import_module("research_kit.scripts.story")
+        rkindex: Any = importlib.import_module("research_kit.scripts.rkindex")
+        con: Any = rkindex.open_index(repo)
         try:
             want: dict[str, Any] = json.loads(json.dumps(story.trace(con, "T-1")))
         finally:
@@ -3979,7 +3982,7 @@ def test_api_find() -> None:
     with story_running(LINEAGE) as (repo, base):
         status, got = get_json(base, "/api/find?q=plain+text+files")
         assert status == 200, (status, got)
-        recall: Any = ui._load_ledger("rk_recall", "recall.py")
+        recall: Any = importlib.import_module("research_kit.scripts.recall")
         out: io.StringIO = io.StringIO()
         with contextlib.redirect_stdout(out):
             rc: int = recall.main(["find", "--repo", str(repo), "--limit", "10",
@@ -4001,50 +4004,59 @@ def test_api_find() -> None:
         assert status == 200 and odd["hits"] == [], (status, odd)
 
 
+@contextlib.contextmanager
+def story_loads_anew(before: Callable[[], object]) -> Iterator[None]:
+    """story.py counts as not loaded inside the block; each load of it calls `before`
+    first, when Python has put the still empty module into sys.modules."""
+    real: Callable[..., None] = SourceFileLoader.exec_module
+    old: ModuleType | None = stand.forget("story")
+
+    def exec_module(self: SourceFileLoader, module: ModuleType) -> None:
+        if module.__name__ == "research_kit.scripts.story":
+            before()
+        real(self, module)
+
+    try:
+        with mock.patch.object(SourceFileLoader, "exec_module", exec_module):
+            yield
+    finally:
+        stand.forget("story")
+        if old is not None:
+            stand.put("story", old)
+
+
 def test_two_requests_at_once_get_a_whole_module() -> None:
     """T-556: the first requests of a page come together; the second must not get
     a module that the first is still loading."""
-    with tempfile.TemporaryDirectory() as d:
-        (Path(d) / "slow.py").write_text(
-            "import time\ntime.sleep(0.2)\nready = 1\n", encoding="utf-8"
-        )
-        real: str = str(ui.__file__)
+    loads: list[None] = []
+
+    def slow() -> None:
+        loads.append(time.sleep(0.2))
+
+    with story_running(LINEAGE) as (_repo, base), story_loads_anew(slow):
         got: list[bool] = []
 
         def ask() -> None:
-            got.append(hasattr(ui._load_ledger("rk_slow", "slow.py"), "ready"))
+            got.append(get_json(base, "/api/story")[0] == 200)
 
-        ui.__file__ = str(Path(d) / "ui.py")
-        try:
-            asks: list[threading.Thread] = [
-                threading.Thread(target=ask) for _ in range(4)
-            ]
-            for t in asks:
-                t.start()
-            for t in asks:
-                t.join()
-        finally:
-            ui.__file__ = real
-            sys.modules.pop("rk_slow", None)
+        asks: list[threading.Thread] = [threading.Thread(target=ask) for _ in range(4)]
+        for t in asks:
+            t.start()
+        for t in asks:
+            t.join()
         assert got == [True] * 4, got
+        assert len(loads) == 1, loads  # one module, loaded once
 
 
 def test_a_failed_load_is_not_kept() -> None:
-    """The next request loads the module again, as rk.py's loader does."""
-    with tempfile.TemporaryDirectory() as d:
-        (Path(d) / "broken.py").write_text("1 / 0\n", encoding="utf-8")
-        real: str = str(ui.__file__)
-        ui.__file__ = str(Path(d) / "ui.py")
-        try:
-            for _ in range(2):
-                try:
-                    ui._load_ledger("rk_broken", "broken.py")
-                except ZeroDivisionError:
-                    continue
-                raise AssertionError("a half module was handed out")
-        finally:
-            ui.__file__ = real
-            sys.modules.pop("rk_broken", None)
+    """The next request loads the module again."""
+    with story_loads_anew(lambda: 1 / 0):
+        for _ in range(2):
+            try:
+                importlib.import_module("research_kit.scripts.story")
+            except ZeroDivisionError:
+                continue
+            raise AssertionError("a half module was handed out")
 
 
 def test_api_find_leaves_stdout_alone() -> None:
@@ -4055,7 +4067,7 @@ def test_api_find_leaves_stdout_alone() -> None:
         real: Any = sys.stdout
         seen: list[bool] = []
         patched: list[tuple[ModuleType, Any]] = []
-        for name in ("rk_rkindex", "rk_index"):
+        for name in ("research_kit.scripts.rkindex",):
             mod: ModuleType | None = sys.modules.get(name)
             if mod is None:
                 continue

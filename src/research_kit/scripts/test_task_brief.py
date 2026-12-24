@@ -23,10 +23,15 @@ from collections.abc import Callable
 from importlib.machinery import ModuleSpec
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 HERE: Path = Path(__file__).resolve().parent
 PKG: Path = HERE.parent
 RK: Path = HERE / "rk.py"
+# loaded by path, rk.py makes the package research_kit known
+_spec: ModuleSpec | None = importlib.util.spec_from_file_location("rk", RK)
+assert _spec is not None and _spec.loader is not None
+_spec.loader.exec_module(importlib.util.module_from_spec(_spec))
 TMP: Path = Path(tempfile.mkdtemp(prefix="test_task_brief-"))
 DENY_ENV: tuple[str, ...] = (
     "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "OPENCODE_SESSION_ID",
@@ -781,16 +786,7 @@ def test_the_brief_text_lives_in_the_template_only() -> None:
 def test_a_failed_render_leaves_the_task_open_and_writes_no_file() -> None:
     """crit14 B m1: the task is marked running only after the brief is written; a
     template that cannot be read exits 1 with the task open and no file."""
-    def load(name: str, file: str) -> Any:
-        spec = importlib.util.spec_from_file_location(name, HERE / file)
-        assert spec is not None and spec.loader is not None
-        mod: Any = importlib.util.module_from_spec(spec)
-        sys.modules[name] = mod
-        spec.loader.exec_module(mod)
-        return mod
-
-    tb: Any = load("rk_taskbrief_t", "taskbrief.py")
-    tb.LOAD.append(load)
+    tb: Any = importlib.import_module("research_kit.scripts.taskbrief")
     good: Path = tb.TEMPLATE
     r: Path = repo("failpath")
     tb.TEMPLATE = TMP / "no-such-template.md"
@@ -809,35 +805,18 @@ def test_a_failed_start_leaves_no_brief_behind() -> None:
     """DB-269: when marking the task running fails after the brief is written, the
     brief is removed again (refused, exit 2, task open, no file); a rerun writes
     round 1."""
-    loaded: list[str] = []
+    tb: Any = importlib.import_module("research_kit.scripts.taskbrief")
+    ledger: Any = importlib.import_module("research_kit.scripts.ledger")
 
-    def load(name: str, file: str) -> Any:
-        spec: ModuleSpec | None = importlib.util.spec_from_file_location(
-            name, HERE / file
-        )
-        assert spec is not None and spec.loader is not None
-        mod: Any = importlib.util.module_from_spec(spec)
-        sys.modules[name] = mod
-        loaded.append(name)
-        spec.loader.exec_module(mod)
-        if isinstance(getattr(mod, "LOAD", None), list):  # as rk.py's loader does
-            mod.LOAD[:] = [load]
-        if name == "rk_ledger":  # the start fails inside ledger.append's build
-            def fail(*_: object) -> dict[str, object]:
-                raise mod.LedgerError("simulated failure of the start")
-
-            mod.make_event = fail
-        return mod
+    def fail(*_: object) -> dict[str, object]:
+        raise ledger.LedgerError("simulated failure of the start")
 
     r: Path = repo("failstart")
-    try:
-        tb: Any = load("rk_taskbrief_f", "taskbrief.py")
+    # the start fails inside ledger.append's build
+    with mock.patch.object(ledger, "make_event", fail):
         rc: int = tb.main(
             ["T-1", "--to", "sr2", "--repo", str(r)], lambda *_: ("c", "m", "high")
         )
-    finally:  # the patched ledger stays out of later in-process tests
-        for name in loaded:
-            sys.modules.pop(name, None)
     assert rc == 2, rc
     assert status_of(r, "T-1") == "open"
     assert not list(team_dir(r).glob("*")), list(team_dir(r).glob("*"))

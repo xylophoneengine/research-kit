@@ -8,6 +8,9 @@ The Python suites load this file by path and use
   bare_env(HOME=...)    a child's environment with nothing of this one
   bare_path(folder...)  its PATH: the folders, git and the system's tools, no rk
   BASH                  the bash that runs the hook launcher
+  forget(name)          rk's module `name` is loaded anew by its next import
+  put(name, module)     ... or is `module`, a stand-in, from then on
+  swapped(name=module)  ... or only inside a `with`
 The .sh suites run the shell lines of `test_stand_in.py sh` (SHELL).
 
 On macOS and Linux these are the plain things the suites did before. On Windows
@@ -20,6 +23,7 @@ On macOS and Linux these are the plain things the suites did before. On Windows
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import io
 import os
@@ -33,11 +37,13 @@ import tempfile
 import time
 import traceback
 import zipfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from importlib.machinery import ModuleSpec
 from pathlib import Path
+from types import ModuleType
 
 WINDOWS: bool = os.name == "nt"
+PACKAGE: str = "research_kit.scripts"
 
 
 def _git_root() -> Path:
@@ -172,6 +178,45 @@ def _lf_write_text(
 
 if WINDOWS:
     setattr(Path, "write_text", _lf_write_text)
+
+
+# ---- rk's modules -----------------------------------------------------------------
+
+# Python keeps a loaded module in two places, sys.modules and a name in its package, and
+# `from <package> import x` asks the package first: both change here. A module
+# that took x at its top keeps the x it has.
+
+
+def forget(name: str) -> ModuleType | None:
+    """The next import of rk's module `name` reads its file anew; returns the module
+    there was."""
+    package: ModuleType | None = sys.modules.get(PACKAGE)
+    if package is not None:
+        vars(package).pop(name, None)
+    return sys.modules.pop(f"{PACKAGE}.{name}", None)
+
+
+def put(name: str, module: ModuleType | None) -> ModuleType | None:
+    """The next import of rk's module `name` gives `module` (None: it fails, as for a
+    missing file); returns the module there was. rk.py is loaded before."""
+    old: ModuleType | None = forget(name)
+    if module is not None:
+        setattr(importlib.import_module(PACKAGE), name, module)
+    sys.modules[f"{PACKAGE}.{name}"] = module  # type: ignore[assignment]  # Python's own
+    return old
+
+
+@contextlib.contextmanager
+def swapped(**modules: ModuleType | None) -> Iterator[None]:
+    """`put` for each of rk's modules named; afterwards they are as before."""
+    old: dict[str, ModuleType | None] = {n: put(n, m) for n, m in modules.items()}
+    try:
+        yield
+    finally:
+        for name, module in old.items():
+            forget(name)
+            if module is not None:
+                put(name, module)
 
 
 # ---- the .sh suites ---------------------------------------------------------------
@@ -383,6 +428,50 @@ def test_write_text_writes_lf() -> None:
         for write in (Path.write_text, _lf_write_text):
             write(f, "ü\nb\n", encoding="utf-8")
             assert f.read_bytes() == "ü\nb\n".encode(), write
+
+
+def test_a_module_is_forgotten_and_replaced_in_both_places() -> None:
+    """In a process of its own: rk's start lines, then the imports a module does."""
+    code: str = (
+        "import importlib.util, sys, types\n"
+        "def load(name, path):\n"
+        "    s = importlib.util.spec_from_file_location(name, path)\n"
+        "    m = importlib.util.module_from_spec(s)\n"
+        "    s.loader.exec_module(m)\n"
+        "    return m\n"
+        "stand = load('stand', sys.argv[1])\n"
+        "load('hook', sys.argv[2])\n"  # it makes the package known
+        "def caps():\n"
+        "    from research_kit.scripts import caps\n"
+        "    return caps\n"
+        "first = caps()\n"
+        "assert caps() is first\n"
+        "assert stand.forget('caps') is first\n"
+        "second = caps()\n"
+        "assert second is not first and second.__file__ == first.__file__\n"
+        "fake = types.ModuleType('fake')\n"
+        "assert stand.put('caps', fake) is second and caps() is fake\n"
+        "import research_kit.scripts.caps\n"
+        "assert research_kit.scripts.caps is fake\n"
+        "assert stand.put('caps', first) is fake and caps() is first\n"
+        "with stand.swapped(caps=None):\n"
+        "    try:\n"
+        "        caps()\n"
+        "    except ImportError:\n"
+        "        pass\n"
+        "    else:\n"
+        "        raise AssertionError('a missing module was imported')\n"
+        "assert caps() is first\n"
+        "stand.forget('caps')\n"
+        "with stand.swapped(caps=fake):\n"
+        "    assert caps() is fake\n"
+        "assert caps() not in (fake, first)\n"  # there was none: read anew
+    )
+    p: subprocess.CompletedProcess[str] = _run(
+        [sys.executable, "-I", "-c", code, __file__,
+         str(Path(__file__).with_name("hook.py"))], bare_env()
+    )
+    assert (p.returncode, p.stderr) == (0, ""), p
 
 
 def test_the_shell_lines_make_a_program() -> None:

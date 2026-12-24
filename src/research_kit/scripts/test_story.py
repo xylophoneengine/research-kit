@@ -27,24 +27,22 @@ from unittest import mock
 
 
 def load(name: str, file: str) -> ModuleType:
-    """`file` next to this one: -I drops the script dir from sys.path; it hands
-    itself to a module with a LOAD list, as rk.py's loader does (DB-199, DB-213)."""
-    if name in sys.modules:
-        return sys.modules[name]
-    spec: ModuleSpec | None = importlib.util.spec_from_file_location(
-        name, Path(__file__).with_name(file)
-    )
-    assert spec is not None and spec.loader is not None
-    mod: ModuleType = importlib.util.module_from_spec(spec)
-    sys.modules[name] = mod  # dataclasses look the module up here
-    spec.loader.exec_module(mod)
-    lst: object = getattr(mod, "LOAD", None)
-    if isinstance(lst, list):
-        lst[:] = [load]
+    """rk's module `name`, which is `file` next to this one and no installed rk's.
+    rk.py, loaded by path first, makes the package research_kit known."""
+    if "rk" not in sys.modules:
+        spec: ModuleSpec | None = importlib.util.spec_from_file_location(
+            "rk", Path(__file__).with_name("rk.py")
+        )
+        assert spec is not None and spec.loader is not None
+        rk: ModuleType = importlib.util.module_from_spec(spec)
+        sys.modules["rk"] = rk
+        spec.loader.exec_module(rk)
+    mod: ModuleType = importlib.import_module(f"research_kit.scripts.{name}")
+    assert Path(str(mod.__file__)).samefile(Path(__file__).with_name(file)), mod
     return mod
 
 
-story: ModuleType = load("rk_story", "story.py")
+story: ModuleType = load("story", "story.py")
 os.environ.pop("CLAUDE_CODE_SESSION_ID", None)  # hermetic: no claims
 os.environ.pop("RK_SESSION_ID", None)  # read first by the core (arch1-r6 I6)
 os.environ.pop("CODEX_THREAD_ID", None)  # a Codex shell sets it; read by the core
@@ -54,7 +52,7 @@ os.environ.pop("RK_VIBE_PID", None)
 # rk keeps the lines it wrote in its cache folder: never the real ~/.cache
 _CACHE: tempfile.TemporaryDirectory[str] = tempfile.TemporaryDirectory()
 os.environ["XDG_CACHE_HOME"] = _CACHE.name
-for _var in load("rk_ledger", "ledger.py").GIT_LOCAL_ENV:  # run inside a git hook
+for _var in load("ledger", "ledger.py").GIT_LOCAL_ENV:  # run inside a git hook
     os.environ.pop(_var, None)
 os.environ["GIT_CONFIG_GLOBAL"] = os.devnull  # no git setting of this computer
 os.environ["GIT_CONFIG_NOSYSTEM"] = "1"
@@ -177,7 +175,7 @@ def fixture(lines: list[str] | None = None) -> Iterator[tuple[Path, Any]]:
     """A temp repo and an open index on it (RK_INDEX_DIR in the temp dir)."""
     with tmpdir() as tmp, env(RK_INDEX_DIR=str(tmp / "idx")):
         repo: Path = mk_repo(tmp, ledger_lines() if lines is None else lines)
-        rkindex: ModuleType = load("rk_index", "rkindex.py")
+        rkindex: ModuleType = load("rkindex", "rkindex.py")
         con: Any = rkindex.open_index(repo)
         try:
             yield repo, con
@@ -758,7 +756,7 @@ def test_pin_and_milestone_from_the_real_flags() -> None:
         rk("add", "decision", "something else", "--owner", "user", "--desc", "d", *why)
         rk("add", "task", "ship it", "--note", "n", "--desc", "d")
         rk("set", "T-1", "--milestone", "0.9.0")
-        rkindex: ModuleType = load("rk_index", "rkindex.py")
+        rkindex: ModuleType = load("rkindex", "rkindex.py")
         con: Any = rkindex.open_index(repo)
         try:
             s: dict[str, Any] = story.build(con)
@@ -1530,7 +1528,7 @@ def test_trace_main_cli() -> None:
 def project() -> Iterator[tuple[Path, Callable[..., str]]]:
     """An empty project and `rk`, which runs one of rk's own commands in it and
     gives what it printed; a refusal fails the test."""
-    ledger: ModuleType = load("rk_ledger", "ledger.py")
+    ledger: ModuleType = load("ledger", "ledger.py")
     with tmpdir() as tmp, env(RK_INDEX_DIR=str(tmp / "idx")):
         repo: Path = mk_repo(tmp, [])
 
@@ -1546,7 +1544,7 @@ def project() -> Iterator[tuple[Path, Callable[..., str]]]:
 
 @contextlib.contextmanager
 def index_of(repo: Path) -> Iterator[Any]:
-    con: Any = load("rk_index", "rkindex.py").open_index(repo)
+    con: Any = load("rkindex", "rkindex.py").open_index(repo)
     try:
         yield con
     finally:
@@ -1996,7 +1994,7 @@ def test_lines_of_a_visit() -> None:
 
 def test_story_reads_the_visit_and_never_moves_it() -> None:
     """`rk story` uses the visit of the viewer, from the viewer's own folder."""
-    assert story.STATE_DIR == load("rk_ui", "ui.py").STATE_DIR
+    assert story.STATE_DIR == load("ui", "ui.py").STATE_DIR
     old: Path = story.STATE_DIR
     with fixture(strip_lines()) as (repo, _con):
         story.STATE_DIR = repo
@@ -2822,7 +2820,7 @@ def test_trace_commit() -> None:
 
 def test_story_runs_no_git() -> None:
     """The page and the text load without git; a thread asks it."""
-    ledger: ModuleType = load("rk_ledger", "ledger.py")
+    ledger: ModuleType = load("ledger", "ledger.py")
     real: Callable[..., Any] = ledger._git_run
     asked: list[object] = []
 
@@ -2850,7 +2848,7 @@ def test_build_while_another_session_logs() -> None:
     """An entry logged between two reads of the index: the story shows the state of
     its first read, and the next one has the entry."""
     with fixture() as (repo, con):
-        rkindex: ModuleType = load("rk_index", "rkindex.py")
+        rkindex: ModuleType = load("rkindex", "rkindex.py")
         real: Callable[..., Any] = story._all
         logged: list[str] = []
 

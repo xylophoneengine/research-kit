@@ -68,7 +68,7 @@ def load(name: str, file: str) -> ModuleType:
     return mod
 
 
-hook_mod: ModuleType = load("rk_hook", "hook.py")
+hook_mod: ModuleType = load("hook_t", "hook.py")
 stand: ModuleType = load("test_stand_in", "test_stand_in.py")
 BASH: str = stand.BASH
 

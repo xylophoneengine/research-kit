@@ -35,7 +35,6 @@ import datetime
 import errno
 import hashlib
 import http.server
-import importlib.util
 import json
 import mimetypes
 import os
@@ -52,11 +51,19 @@ import webbrowser
 from concurrent.futures import ThreadPoolExecutor
 from email.message import Message
 from http.server import BaseHTTPRequestHandler
-from importlib.machinery import ModuleSpec
 from pathlib import Path
 from types import FrameType, ModuleType
 from typing import Any
 from urllib.parse import parse_qs, quote, unquote
+
+# started as a file, not as the installed command: Python then does not know the
+# package this file is in. It is made known here, sys.path stays as it was
+if not __package__:
+    _kit: ModuleType = ModuleType("research_kit")
+    _kit.__path__ = [str(Path(__file__).resolve().parents[1])]
+    sys.modules.setdefault("research_kit", _kit)
+
+from research_kit.scripts import ledger, notes
 
 DIST: Path = Path(__file__).resolve().parent.parent / "ui" / "dist"
 # One <port>.json per running viewer, for --status and --statusline.
@@ -109,37 +116,8 @@ class ThreadingHTTPServer(http.server.ThreadingHTTPServer):
         self.server_name, self.server_port = self.server_address[:2]
 
 
-# requests run at the same time and a module may load another one: no request gets
-# a half-loaded module
-LOAD_LOCK: threading.RLock = threading.RLock()
 # searches by meaning in turn: ten at once took 6 s, ten in a row take 1 s
 FIND_LOCK: threading.Lock = threading.Lock()
-
-
-def _load_ledger(name: str = "rk_ledger", file: str = "ledger.py") -> ModuleType:
-    """`file` next to this file: python3 -I drops the script dir from sys.path."""
-    with LOAD_LOCK:
-        if name in sys.modules:
-            return sys.modules[name]
-        spec: ModuleSpec | None = importlib.util.spec_from_file_location(
-            name, Path(__file__).with_name(file)
-        )
-        assert spec is not None and spec.loader is not None
-        mod: ModuleType = importlib.util.module_from_spec(spec)
-        sys.modules[name] = mod  # dataclasses look the module up here
-        try:
-            spec.loader.exec_module(mod)
-        except BaseException:
-            sys.modules.pop(name, None)
-            raise
-        load: object = getattr(mod, "LOAD", None)
-        if isinstance(load, list):  # story.py, recall.py load through it (DB-199)
-            load[:] = [_load_ledger]
-        return mod
-
-
-ledger: ModuleType = _load_ledger()
-notes: ModuleType = _load_ledger("rk_notes", "notes.py")
 BODY_MAX: int = 65536  # WRITE-GUARD (e): the largest POST body read
 # WRITE-GUARD (f): each POST route and the exact keys and types of its body
 WRITE_ROUTES: dict[str, dict[str, type]] = {
@@ -260,8 +238,8 @@ def _story_data(repo: Path, query: str) -> tuple[int, dict[str, Any]]:
         return 400, {"error": "expected visit=<ISO time with its zone>"}
     since: str = sinces[0] if sinces else ""
     stage: str = stages[0] if stages else ""
-    story: Any = _load_ledger("rk_story", "story.py")
-    rkindex: Any = _load_ledger("rk_index", "rkindex.py")
+    from research_kit.scripts import rkindex, story
+
     visit: str = visits[0] if visits else story.last_visit(repo, STATE_DIR)
     had: frozenset[str] | None = story.lines_then(repo, STATE_DIR, visit)
     data: dict[str, Any] = {}
@@ -288,8 +266,9 @@ def _thread_data(repo: Path, query: str) -> tuple[int, dict[str, Any]]:
     if len(stages) != 1 or not re.fullmatch(r"([A-Z]+-[0-9]+)?", stages[0]):
         return 400, {"error": "expected one stage id, or stage= for outside a stage"}
     sid: str = stages[0]
-    story: Any = _load_ledger("rk_story", "story.py")
-    con: Any = _load_ledger("rk_index", "rkindex.py").open_index(repo)
+    from research_kit.scripts import rkindex, story
+
+    con: Any = rkindex.open_index(repo)
     try:
         if sid and not con.execute(
             "SELECT 1 FROM entries WHERE id = ? AND type = 'stage'", (sid,)
@@ -328,7 +307,8 @@ def _visit(repo: Path) -> bool:
     dated: `lines` all of them in the order in which they came, `had` how many there
     were at each visit (story.lines_then). A broken file counts as no earlier visit.
     Whether it could be stored."""
-    story: Any = _load_ledger("rk_story", "story.py")
+    from research_kit.scripts import story
+
     name: str = story.visit_name(repo)
     with VISIT_LOCK:
         try:
@@ -390,8 +370,8 @@ def _trace_data(repo: Path, query: str) -> tuple[int, dict[str, Any]]:
         root, depth, side = _trace_query(query)
     except ValueError as e:
         return 400, {"error": str(e)}
-    story: Any = _load_ledger("rk_story", "story.py")
-    rkindex: Any = _load_ledger("rk_index", "rkindex.py")
+    from research_kit.scripts import rkindex, story
+
     con: Any = rkindex.open_index(repo)
     try:
         return 200, story.trace(con, root, depth, side, repo=repo)
@@ -412,7 +392,8 @@ def _find_data(repo: Path, query: str) -> tuple[int, dict[str, Any]]:
     if len(limits) > 1 or (limits and not (
             re.fullmatch(r"[0-9]{1,3}", limits[0]) and 1 <= int(limits[0]) <= 100)):
         return 400, {"error": "expected limit 1 to 100"}
-    recall: Any = _load_ledger("rk_recall", "recall.py")
+    from research_kit.scripts import recall
+
     try:  # DB-132: returned, not printed: stdout is process-wide, a lock is not
         with FIND_LOCK:
             data: dict[str, Any] = recall.find_data(
@@ -867,7 +848,7 @@ def make_handler(repo: Path, dist: Path) -> type[BaseHTTPRequestHandler]:
             body: dict[str, Any] | None = self._guard(WRITE_ROUTES[path])
             if body is None:
                 return
-            data: dict[str, object]
+            data: dict[str, Any]
             try:
                 if path == "/api/visit":  # touches no file of the project
                     data = {"stored": _visit(repo)}

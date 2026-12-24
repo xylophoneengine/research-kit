@@ -13,16 +13,21 @@ one denylist scan: the gate and the `rk task-brief` test (arch4 R10) import it.
 
 from __future__ import annotations
 
-import importlib.util
 import os
 import re
 import subprocess
 import sys
 import tempfile
 from collections.abc import Callable
-from importlib.machinery import ModuleSpec
 from pathlib import Path
 from types import ModuleType
+
+# started as a file, not as the installed command: Python then does not know the
+# package this file is in. It is made known here, sys.path stays as it was
+if not __package__:
+    _kit: ModuleType = ModuleType("research_kit")
+    _kit.__path__ = [str(Path(__file__).resolve().parents[1])]
+    sys.modules.setdefault("research_kit", _kit)
 
 PKG: Path = Path(__file__).resolve().parents[1]  # research_kit/
 RK: Path = PKG / "scripts" / "rk.py"
@@ -209,11 +214,8 @@ def scenario(home: Path) -> list[str]:
 
 def size(home: Path) -> list[str]:
     """Gate part 3: one line per setup whose core AGENTS.md is over the limit."""
-    spec: ModuleSpec | None = importlib.util.spec_from_file_location("rk_core", RK)
-    if spec is None or spec.loader is None:
-        raise RuntimeError(f"cannot load {RK}")
-    rk: ModuleType = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(rk)
+    from research_kit.scripts import rk
+
     sizes: dict[str, int] = {
         k: len(text.encode("utf-8")) for k, text in rk.core_variants().items()
     }

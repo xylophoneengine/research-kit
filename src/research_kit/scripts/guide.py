@@ -17,8 +17,9 @@ import shlex
 import sys
 from collections.abc import Callable, Collection
 from pathlib import Path
-from types import ModuleType
 from typing import cast
+
+from research_kit.scripts import caps, ledger
 
 GUIDES: Path = Path(__file__).resolve().parents[1] / "guides"
 LIMIT: int = 20_000  # bytes per topic and harness (m9: Claude Code cuts at 30,000)
@@ -27,20 +28,6 @@ TOPIC_RE: re.Pattern[str] = re.compile(r"[a-z][a-z0-9-]*")
 SLOT_RE: re.Pattern[str] = re.compile(
     r"\{\{(ASK|SPAWN|MESSAGE|ROSTER|DONE|WAIT|PATH:[A-Za-z0-9._-]+)\}\}"
 )
-
-# rk.py's loader of a file next to it (`_load_sibling`), put here when rk.py loads
-# this file (DB-172: one copy of the load-by-path code)
-LOAD: list[Callable[[str, str], ModuleType]] = []
-
-
-def _sibling(name: str, file: str) -> ModuleType:
-    if not LOAD:
-        raise ImportError(f"guide.py needs rk.py's loader for {file}")
-    return LOAD[0](name, file)
-
-
-def _caps() -> ModuleType:
-    return _sibling("rk_caps", "caps.py")
 
 
 def topics() -> list[str]:
@@ -54,7 +41,9 @@ def topics() -> list[str]:
 def _slot(name: str, verbs: dict[str, dict[str, str]]) -> str:
     if not name.startswith("PATH:"):
         return verbs[name]["form"]
-    path: str = _sibling("rk_hook", "hook.py").shipped(name[5:])
+    from research_kit.scripts import hook  # here: a large file for one topic
+
+    path: str = hook.shipped(name[5:])
     if not Path(path).is_file():
         raise ValueError(f"{{{{{name}}}}}: the package ships no {name[5:]}")
     return shlex.quote(path)  # quoted as the delete refusal quotes it
@@ -101,7 +90,7 @@ def select_setup(text: str, values: dict[str, str]) -> str:
     """`text` with the `rk:when` parts of a repo with these `ledger.core_values`: a
     part stays when, on each axis it names, the repo's value is among the names; a
     value rk does not know ("") keeps every part of its axis."""
-    axes: dict[str, tuple[str, ...]] = _sibling("rk_ledger", "ledger.py").CORE_AXES
+    axes: dict[str, tuple[str, ...]] = ledger.CORE_AXES
 
     def keep(names: list[str]) -> bool:
         return all(
@@ -116,7 +105,6 @@ def render(text: str, harness: str) -> str:
     """`text` for `harness`: its parts and the common text (`select`), the
     placeholders filled. ValueError for an unknown harness (argument or marker), a
     broken part or an unknown placeholder."""
-    caps: ModuleType = _caps()
     verbs: dict[str, dict[str, str]] = cast(
         "dict[str, dict[str, str]]", caps.load(harness)["verbs"]
     )
@@ -134,7 +122,6 @@ def harness_table(harness: str) -> str:
     """The generated topic: one row per verb, one column per known harness. Under any
     harness but Claude Code only its own column: a plain shell or Codex names no
     other tool (G1, G4)."""
-    caps: ModuleType = _caps()
     names: list[str] = caps.known() if harness == "claude-code" else [harness]
     verbs: list[dict[str, dict[str, str]]] = [
         cast("dict[str, dict[str, str]]", caps.load(h)["verbs"]) for h in names
@@ -180,7 +167,6 @@ def main(argv: list[str]) -> int:
     topic for that harness, else the detected one. Unknown topic: the list on
     stdout, exit 2; unknown --for: argparse names the known ones on stderr, exit 2;
     a broken capability file or a missing shipped script: one stderr line, exit 1."""
-    caps: ModuleType = _caps()
     p: argparse.ArgumentParser = argparse.ArgumentParser(
         prog="rk guide", description="Print a guide topic for the agent tool in use."
     )

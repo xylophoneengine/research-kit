@@ -333,16 +333,21 @@ from __future__ import annotations
 
 import argparse
 import difflib
-import importlib.util
 import io
 import itertools
 import json
 import os
 import re
 import sys
-from importlib.machinery import ModuleSpec
 from pathlib import Path
 from types import ModuleType
+
+# started as a file, not as the installed command: Python then does not know the
+# package this file is in. It is made known here, sys.path stays as it was
+if not __package__:
+    _kit: ModuleType = ModuleType("research_kit")
+    _kit.__path__ = [str(Path(__file__).resolve().parents[1])]
+    sys.modules.setdefault("research_kit", _kit)
 
 TEMPLATE_DIR: Path = Path(__file__).resolve().parents[1] / "template"
 APPENDIX: str = "## Project appendix"
@@ -403,57 +408,19 @@ _EXCL_LABEL: str = ".git/info/exclude"
 _PM_MODES: tuple[str, ...] = ("local", "tracked")
 
 
-def _load_sibling(name: str, file: str) -> ModuleType:
-    """`file` next to this file: python3 -I drops the script dir from sys.path; one
-    module is loaded once (`name` in sys.modules), a failed load is not kept.
-    A module with a LOAD list gets this loader in it: recall.py, story.py,
-    semantic.py and session.py load their siblings through it (DB-172, DB-199)."""
-    if name in sys.modules:
-        return sys.modules[name]
-    spec: ModuleSpec | None = importlib.util.spec_from_file_location(
-        name, Path(__file__).with_name(file)
-    )
-    if spec is None or spec.loader is None:
-        raise ImportError(file)
-    mod: ModuleType = importlib.util.module_from_spec(spec)
-    sys.modules[name] = mod  # dataclasses look the module up here
-    try:
-        spec.loader.exec_module(mod)
-    except BaseException:
-        sys.modules.pop(name, None)
-        raise
-    load: object = getattr(mod, "LOAD", None)
-    if isinstance(load, list):
-        load[:] = [_load_sibling]
-    return mod
-
-
-def _session() -> ModuleType:
-    """session.py (rk session-start, rk pointers), this file's loader in it."""
-    return _load_sibling("rk_session", "session.py")
-
-
-def _semantic() -> ModuleType:
-    """semantic.py (rk semantic), this file's loader in it; only `rk semantic`
-    loads it here (the hooks never do, D-303)."""
-    return _load_sibling("rk_semantic", "semantic.py")
-
-
-def _trail() -> ModuleType:
-    """trail.py (the commit hook, rk trail), this file's loader in it."""
-    return _load_sibling("rk_trail", "trail.py")
-
-
 def _install_hook(repo_dir: Path) -> None:
-    for line in _trail().install_hook(repo_dir):
+    from research_kit.scripts import trail
+
+    for line in trail.install_hook(repo_dir):
         print(line)
 
 
 # Not for a hook: it runs on every Bash and Edit, most of them need no ledger, and
 # ledger.py is the largest file to load. `main` hands a hook to hook.py before anything
-# here uses `ledger`; hook.py loads it through LOAD for the rules that ask it.
+# here uses `ledger`; hook.py imports it in the rules that ask it. The other modules
+# are imported by the command that needs them.
 if sys.argv[1:2] != ["hook"]:
-    ledger: ModuleType = _load_sibling("rk_ledger", "ledger.py")
+    from research_kit.scripts import ledger
 
 
 def _harness() -> str:
@@ -576,7 +543,9 @@ def render_core(template: str, values: dict[str, str]) -> str:
     """The core template for a repo with these `ledger.core_values`: its parts
     (`guide.select_setup`) and the common text; line 2 says which values the text
     was written for."""
-    text: str = _load_sibling("rk_guide", "guide.py").select_setup(template, values)
+    from research_kit.scripts import guide
+
+    text: str = guide.select_setup(template, values)
     line1, sep, rest = text.partition("\n")
     return f"{line1}{sep}{ledger.written_for(values)}\n{rest}"
 
@@ -669,6 +638,8 @@ def tier_of(
     is the name of an agent file (`config_name`). One warning line at most: a
     malformed line's, else (DB-243) the first skipped well-formed line whose cli no
     harness uses; a known cli of another harness is silent."""
+    from research_kit.scripts import taskbrief
+
     cli_of: str | None = TIER_CLI_OF.get(harness)
     known: list[str] = sorted(set(TIER_CLI_OF.values()))
     bad: str | None = None
@@ -683,8 +654,7 @@ def tier_of(
             unknown = (line.group(1), m.group(1))
     default: tuple[str, str, str] = (TIER_CLI, TIER_DEFAULT_MODEL[role], TIER_EFFORT)
     used: str = f"the default ({', '.join(default[:2])}, effort {default[2]}) is used"
-    no_tier: dict[str, str] = _load_sibling(
-        "rk_taskbrief", "taskbrief.py").NO_TIER  # one source of the two texts
+    no_tier: dict[str, str] = taskbrief.NO_TIER  # one source of the two texts
     if harness in no_tier:
         default, used = (TIER_CLI_OF[harness], "", ""), no_tier[harness]
     if bad is not None:
@@ -1190,6 +1160,8 @@ def cmd_sync(
 
     `pm` None: the mode is read from pm/config.json. `git_policy` None: the
     appendix `Git policy:` line stays."""
+    from research_kit.scripts import trail
+
     if pm is not None and pm not in _PM_MODES:
         print(f"pm must be one of {_PM_MODES}")
         return 1
@@ -1346,11 +1318,11 @@ def cmd_sync(
     for _src, dst in files:
         print(f"create {dst.relative_to(repo_dir).as_posix()}")
 
-    hook, hook_path = _trail().hook_state(repo_dir)
+    hook, hook_path = trail.hook_state(repo_dir)
     if not write and hook == "missing":
         print("commit hook: missing (--write installs it)")
     elif not write and hook == "foreign":  # nothing --write can do: no change
-        print(_trail().foreign_line(hook_path))
+        print(trail.foreign_line(hook_path))
 
     ptr_changed: bool = ptr_new != ptr_old
     if not (writes or dirs or files or compact_changed or ptr_changed
@@ -1416,12 +1388,22 @@ def _lookup(argv: list[str]) -> int:
     if not Path(__file__).with_name(file).is_file():
         print(f"error: rk {argv[0]} needs {file}, which this kit does not have yet")
         return 1
-    mod: ModuleType = _load_sibling(f"rk_{file[:-3]}", file)
+    from research_kit.scripts import notes
+
+    mod: ModuleType
+    if argv[0] in STORY_COMMANDS:
+        from research_kit.scripts import story
+
+        mod = story
+    else:
+        from research_kit.scripts import recall
+
+        mod = recall
     if argv[0] not in mod.COMMANDS:
         print(f"error: rk {argv[0]}: {file} of this kit does not have it yet")
         return 1
     rc: int = mod.main(argv)
-    _inbox_notice(_load_sibling("rk_notes", "notes.py"), argv[1:])
+    _inbox_notice(notes, argv[1:])
     return rc
 
 
@@ -1548,17 +1530,19 @@ def main() -> int:
     has its own session id in its input and goes to hook.py at once."""
     argv: list[str] = sys.argv[1:]
     if argv[:1] == ["hook"]:
-        return _load_sibling("rk_hook", "hook.py").main(_drop_who(argv)[1:])
+        from research_kit.scripts import hook
+
+        return hook.main(_drop_who(argv)[1:])
     outer: bool = not ledger.REPAIR  # not a command that runs within another
     repo: Path | None = None
     if outer and argv and argv[0] not in UNTOLD_BY:
         repo = _ledger_repo(argv)
-    ledger.REPAIR = True  # pyrefly: ignore[missing-attribute] -- loaded by path
+    ledger.REPAIR = True
     try:
         return _main(repo)
     finally:
         if outer:
-            ledger.REPAIR = False  # pyrefly: ignore[missing-attribute] -- loaded by path
+            ledger.REPAIR = False
             _tell(repo, argv)
 
 
@@ -1573,39 +1557,52 @@ def _main(joins: Path | None) -> int:
     if joins is not None:
         ledger.MENDED.extend(ledger.join_copies(joins))
     if len(sys.argv) > 1 and sys.argv[1] in SESSION_COMMANDS:  # I4, I5: the hooks'
-        return _session().main(sys.argv[1:], _inproc)
+        from research_kit.scripts import session
+
+        return session.main(sys.argv[1:], _inproc)
     if len(sys.argv) > 1 and sys.argv[1] == "caps":  # W6: the capability files
-        return _load_sibling("rk_caps", "caps.py").main(
-            sys.argv[2:], ledger.sandbox_off(Path.cwd())
-        )
+        from research_kit.scripts import caps
+
+        return caps.main(sys.argv[2:], ledger.sandbox_off(Path.cwd()))
     if len(sys.argv) > 1 and sys.argv[1] == "task-brief":  # W8 (D-417)
-        return _load_sibling("rk_taskbrief", "taskbrief.py").main(
-            sys.argv[2:], repo_tier
-        )
+        from research_kit.scripts import taskbrief
+
+        return taskbrief.main(sys.argv[2:], repo_tier)
     if len(sys.argv) > 1 and sys.argv[1] == "handoff":  # W3: the PreCompact body
         if sys.argv[2:] in HANDOFF_HELP_CALLS:  # DB-269: help exits 0, as elsewhere
             print(HANDOFF_HELP)
             return 0
-        return _load_sibling("rk_hook", "hook.py").snapshot_main(sys.argv[2:])
+        from research_kit.scripts import hook
+
+        return hook.snapshot_main(sys.argv[2:])
     if len(sys.argv) > 1 and sys.argv[1] == "guide":  # W5: the guide topics
-        return _load_sibling("rk_guide", "guide.py").main(sys.argv[2:])
+        from research_kit.scripts import guide
+
+        return guide.main(sys.argv[2:])
     if len(sys.argv) > 1 and sys.argv[1] == "ui":
-        return _load_sibling("rk_ui", "ui.py").main(sys.argv[2:])
+        from research_kit.scripts import ui
+
+        return ui.main(sys.argv[2:])
     if len(sys.argv) > 1 and sys.argv[1] == "run":  # DB-254: one sandboxed command
-        return _load_sibling("rk_sandbox", "sandbox.py").main(
-            sys.argv[2:], ledger.sandbox_off
-        )
-    if len(sys.argv) > 1 and sys.argv[1] == "semantic":
-        return _semantic().main(sys.argv[2:])
+        from research_kit.scripts import sandbox
+
+        return sandbox.main(sys.argv[2:], ledger.sandbox_off)
+    if len(sys.argv) > 1 and sys.argv[1] == "semantic":  # no hook loads it (D-303)
+        from research_kit.scripts import semantic
+
+        return semantic.main(sys.argv[2:])
     if len(sys.argv) > 1 and sys.argv[1] in (*RECALL_COMMANDS, *STORY_COMMANDS):
         return _lookup(sys.argv[1:])
     rc: int
     if len(sys.argv) > 1 and sys.argv[1] == "trail":
-        rc = _trail().main(sys.argv[2:])
-        _inbox_notice(_load_sibling("rk_notes", "notes.py"), sys.argv[2:])
+        from research_kit.scripts import notes, trail
+
+        rc = trail.main(sys.argv[2:])
+        _inbox_notice(notes, sys.argv[2:])
         return rc
     if len(sys.argv) > 1 and sys.argv[1] in (*ledger.COMMANDS, *NOTES_COMMANDS):
-        notes: ModuleType = _load_sibling("rk_notes", "notes.py")
+        from research_kit.scripts import notes
+
         rc = (
             notes.main(sys.argv[1:]) if sys.argv[1] in NOTES_COMMANDS
             else ledger.main(sys.argv[1:])

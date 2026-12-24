@@ -31,8 +31,10 @@ from collections.abc import Callable, Collection
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from types import ModuleType
 from typing import Any
+
+from research_kit.scripts import ledger as led
+from research_kit.scripts import rkindex as ix
 
 COMMANDS: tuple[str, ...] = (
     "find", "inforce", "brief", "focus", "index", "pin", "unpin"
@@ -203,31 +205,7 @@ class Line:
 # ---- modules, repo, small helpers ---------------------------------------------
 
 
-# rk.py's loader of a file next to it; rk.py's `_load_sibling` (or ui.py's loader)
-# puts it here when it loads this file (DB-199: one copy of the load-by-path code)
-LOAD: list[Callable[[str, str], ModuleType]] = []
-
-
-def _sibling(name: str, file: str) -> ModuleType:
-    """`file` next to this file, as module `name`, through the loader in LOAD."""
-    if name not in sys.modules and not Path(__file__).with_name(file).is_file():
-        raise RecallError(f"this kit has no {file} yet")
-    if not LOAD:
-        raise ImportError(f"recall.py needs rk.py's loader for {file}: load it "
-                          "with rk._load_sibling()")
-    return LOAD[0](name, file)
-
-
-def _index() -> ModuleType:
-    return _sibling("rk_rkindex", "rkindex.py")
-
-
-def _ledger() -> ModuleType:
-    return _sibling("rk_ledger", "ledger.py")
-
-
 def _repo(a: argparse.Namespace) -> Path:
-    led: ModuleType = _ledger()
     found: Path = (
         led.find_repo(a.repo, explicit=True) if a.repo else led.find_repo(Path.cwd())
     )
@@ -236,7 +214,7 @@ def _repo(a: argparse.Namespace) -> Path:
 
 def _sid(a: argparse.Namespace) -> str:
     given: str | None = getattr(a, "sid", None)
-    return given.strip() if given is not None else _ledger().session_id()
+    return given.strip() if given is not None else led.session_id()
 
 
 def clip(text: str, width: int) -> str:
@@ -332,7 +310,7 @@ def _tagged(x: Line) -> str:
 
 def _suspects(con: sqlite3.Connection) -> list[tuple[str, str]]:
     """(decision still in force, decision that says it replaces it) pairs."""
-    found: list[tuple[str, str]] = _index().suspects(con)
+    found: list[tuple[str, str]] = ix.suspects(con)
     return found
 
 
@@ -342,7 +320,7 @@ def _newest(con: sqlite3.Connection) -> dict[str, str]:
     to their end; the last pair of an old one wins. Only these change what is
     shown. Same-subject chains (`_same_subject`) never do: they are a hint."""
     step: dict[str, str] = {
-        old: new for old, new in _index().suspects(con) if old != new
+        old: new for old, new in ix.suspects(con) if old != new
     }
     out: dict[str, str] = {}
     for old, new in step.items():
@@ -359,7 +337,7 @@ def _same_subject(con: sqlite3.Connection) -> dict[str, str]:
     """Older decision in force -> the newest one whose title starts with the
     same words (the index's chains). One rule said twice, or two rules that
     both hold: the index cannot tell, so this is only ever shown as a hint."""
-    pairs: list[tuple[str, str]] = getattr(_index(), "chains", lambda con: [])(con)
+    pairs: list[tuple[str, str]] = getattr(ix, "chains", lambda con: [])(con)
     return {old: new for old, new in pairs if old != new}
 
 
@@ -399,7 +377,8 @@ def _successors(
     olds: list[str] = [x.id for x in lines if not x.inforce]
     if not olds:
         return {}
-    story: ModuleType = _sibling("rk_story", "story.py")
+    from research_kit.scripts import story  # here: it imports this module
+
     ents: dict[str, dict[str, Any]] = {
         r["id"]: json.loads(r["json"])
         for r in con.execute(
@@ -504,7 +483,7 @@ def _about(con: sqlite3.Connection, repo: Path, rel: str) -> tuple[str, list[Lin
     # resolved: the index compares with the resolved ledger path (a symlinked
     # project dir, /tmp on macOS)
     where: str = (repo.resolve() / rel).as_posix()
-    for h in _index().about_file(con, where, inforce=True):
+    for h in ix.about_file(con, where, inforce=True):
         x: Line = _from_hit(h)
         key = next((t[len(MENTION):] for t in x.terms if t.startswith(MENTION)), key)
         x.why = x.why or "ref"
@@ -548,7 +527,7 @@ def brief(
     ).fetchall()
     if not rows:
         return "", []
-    stage: str = _index().claimed_stage(con, sid) if sid else ""
+    stage: str = ix.claimed_stage(con, sid) if sid else ""
     newest: dict[str, str] = _newest(con)
     older: dict[str, list[str]] = _older(newest)
     by_id: dict[str, sqlite3.Row] = {r["id"]: r for r in rows}
@@ -655,11 +634,10 @@ def focus(
     at such a start)."""
     if not sid:
         return ""
-    ix: ModuleType = _index()
     now: datetime = datetime.now().astimezone()
     stage: str = ix.claimed_stage(con, sid)
     note: str = f"ledger records; {FOCUS_COMPACT}" if compact else "ledger records"
-    tok: str = _ledger().sid_token(sid)  # D-497
+    tok: str = led.sid_token(sid)  # D-497
     head: list[str] = [f"[rk focus] session {tok} ({note})"]
     if stage:
         row: sqlite3.Row | None = con.execute(
@@ -762,7 +740,7 @@ def _mark(con: sqlite3.Connection, repo: Path, sid: str, keys: list[str]) -> Non
     if DEFER:
         PENDING.append((repo, sid, keys))
     else:
-        _index().mark_shown(con, sid, keys)
+        ix.mark_shown(con, sid, keys)
 
 
 def confirm() -> None:
@@ -771,7 +749,6 @@ def confirm() -> None:
     PENDING.clear()
     for repo, sid, keys in todo:
         try:
-            ix: ModuleType = _index()
             con: sqlite3.Connection = ix.open_index(repo, sync=False)
             try:
                 ix.mark_shown(con, sid, keys)
@@ -800,7 +777,6 @@ def session_block(repo: Path, sid: str, mode: str, budget: int) -> str:
 def _session_block(repo: Path, sid: str, mode: str, budget: int) -> str:
     if budget < MIN_BLOCK:
         return ""
-    ix: ModuleType = _index()
     con: sqlite3.Connection = ix.open_index(repo)
     try:
         if con.execute("SELECT 1 FROM entries LIMIT 1").fetchone() is None:
@@ -840,7 +816,7 @@ def _session_block(repo: Path, sid: str, mode: str, budget: int) -> str:
 def _forgetful(con: sqlite3.Connection) -> bool:
     """The in-memory fallback index: what was shown is not kept, so a pointer
     would come again on every prompt; pointers stay silent then."""
-    return bool(_index().is_memory(con))
+    return bool(ix.is_memory(con))
 
 
 class _Gate:
@@ -871,7 +847,7 @@ class _Gate:
         """At most one entry in RARE_SHARE holds `term` anywhere, or RARE_MIN do."""
         if term not in self._rare:
             most: float = max(RARE_MIN, self.n / RARE_SHARE)
-            self._rare[term] = _index().held(self.con, term) <= most
+            self._rare[term] = ix.held(self.con, term) <= most
         return self._rare[term]
 
     def passes(self, h: Line) -> bool:
@@ -940,7 +916,6 @@ def note_search(repo: Path, sid: str) -> None:
 
 def _note(repo: Path, sid: str, key: str, *drop: str) -> str:
     if sid:
-        ix: ModuleType = _index()
         # not open_index: its fallback in memory costs a build and keeps no mark
         con: sqlite3.Connection = ix._open_file(repo)
         try:
@@ -963,7 +938,6 @@ def may_ask(repo: Path, sid: str) -> bool:
 def _stop(repo: Path, sid: str) -> str:
     if not sid or _recall_off(repo):
         return ""
-    ix: ModuleType = _index()
     con: sqlite3.Connection = ix.open_index(repo)
     try:
         if (
@@ -1007,7 +981,6 @@ def _pointers(repo: Path, sid: str, text: str, kind: str, budget: int) -> str:
         return ""
     if _recall_off(repo):
         return ""
-    ix: ModuleType = _index()
     min_rel: float = float(getattr(ix, "GATE_REL", GATE_REL))
     command: frozenset[str] = frozenset()
     if call or (kind == "prompt" and text.startswith("/")):
@@ -1084,7 +1057,6 @@ def _file_pointers(repo: Path, sid: str, path: str, budget: int) -> str:
     rel: str | None = _rel_path(repo, path)
     if rel is None:
         return ""
-    ix: ModuleType = _index()
     con: sqlite3.Connection = ix.open_index(repo)
     try:
         key: str = f"f:{rel}"
@@ -1177,7 +1149,6 @@ def find_lines(
     stage ranks first, `semantic`: the provider, only from `_cmd_find`, `events`:
     list the type event too), a replaced decision moved below its newest. The one
     copy of these steps."""
-    ix: ModuleType = _index()
     hits: list[Any] = ix.search(
         con, text, types=types, inforce=inforce,
         stage=_stage_ref(con, stage) if stage else "",
@@ -1189,7 +1160,7 @@ def find_lines(
 
 def _events_left_out(con: sqlite3.Connection, text: str, stage: str = "") -> int:
     """How many events the words of `text` match (D-641: a search skips them)."""
-    return len(_index().search(
+    return len(ix.search(
         con, text, types=("event",), stage=_stage_ref(con, stage) if stage else "",
         limit=ALL,
     ))
@@ -1207,7 +1178,6 @@ def _semantic(
     (None, "") without the key or with an unreadable config (D-250: nothing
     loaded). rk find and the viewer's search use it (D-668), the hooks never
     do (D-303)."""
-    led: ModuleType = _ledger()
     try:
         setup: object = led.read_config(repo).get("semantic")
     except led.LedgerError:
@@ -1222,16 +1192,17 @@ def _semantic(
 
     try:
         folder: Path | None
-        sem: ModuleType = _sibling("rk_semantic", "semantic.py")
+        from research_kit.scripts import semantic as sem
+
         folder, why = sem.ready(setup)
         if folder is None:
             if not why.startswith(sem.UNSUPPORTED):  # nothing to fix there (D-356)
                 hint(why)
             return None, why
-        ix: ModuleType = _index()
         if ix.is_memory(con):
             return None, IN_MEMORY
-        vx: ModuleType = _sibling("rk_vectors", "vectors.py")
+        from research_kit.scripts import vectors as vx
+
         embed: Callable[[list[str], bool], list[bytes]] = vx.load(folder)
         docs: list[tuple[str, str]] = ix.docs(con)
         left: int = vx.embed(con, folder.name, embed, docs)[1]
@@ -1266,7 +1237,7 @@ def _blended(
         con, text, types, inforce_only, stage, sid, guarded if provider else None,
         events,
     )
-    backend: str = _index().backend(con)
+    backend: str = ix.backend(con)
     if any(x.meaning for x in found):
         return found, f"{backend}+vec:{said}", ""
     return found, backend, failed[0] if failed else "" if provider else said
@@ -1275,12 +1246,11 @@ def _blended(
 def find_data(repo: Path, text: str, limit: int) -> dict[str, object]:
     """What `rk find --json --limit <limit> -- <text>` prints, returned (the
     viewer's /api/find); no type, stage or in-force filter."""
-    ix: ModuleType = _index()
     con: sqlite3.Connection = ix.open_index(repo)
     try:
-        own: bool = bool(_ledger().own_event(repo))
+        own: bool = bool(led.own_event(repo))
         found, backend, _why = _blended(
-            repo, con, text, sid=_ledger().session_id(), events=own, quiet=True
+            repo, con, text, sid=led.session_id(), events=own, quiet=True
         )
         left: int = 0 if own else _events_left_out(con, text)
         return _json_block(found, limit, backend, events=left)
@@ -1330,11 +1300,10 @@ def _print_lines(
 
 def _cmd_find(a: argparse.Namespace) -> int:
     repo: Path = _repo(a)
-    ix: ModuleType = _index()
     con: sqlite3.Connection = ix.open_index(repo)
     try:
         text: str = " ".join(a.text)
-        own: bool = bool(_ledger().own_event(repo))
+        own: bool = bool(led.own_event(repo))
         found, backend, why = _blended(
             repo, con, text, (a.type,) if a.type else (), a.in_force,
             a.stage or "", _sid(a), own,
@@ -1365,7 +1334,6 @@ def _cmd_inforce(a: argparse.Namespace) -> int:
     line per listed decision that another one says it replaces, and one `same
     subject?:` line per group of listed decisions whose titles start alike."""
     repo: Path = _repo(a)
-    ix: ModuleType = _index()
     con: sqlite3.Connection = ix.open_index(repo)
     try:
         stage: str = _stage_ref(con, a.stage) if a.stage else ""
@@ -1416,7 +1384,7 @@ def _cmd_inforce(a: argparse.Namespace) -> int:
 
 
 def _cmd_brief(a: argparse.Namespace) -> int:
-    con: sqlite3.Connection = _index().open_index(_repo(a))
+    con: sqlite3.Connection = ix.open_index(_repo(a))
     try:
         text: str = brief(con, _sid(a), a.budget)[0]
     finally:
@@ -1428,10 +1396,10 @@ def _cmd_brief(a: argparse.Namespace) -> int:
 
 def _cmd_focus(a: argparse.Namespace) -> int:
     if not _sid(a):  # nobody can be said to claim, run or log anything
-        print(f"rk focus: no session id ({_ledger().SID_NAMES} is not set); "
+        print(f"rk focus: no session id ({led.SID_NAMES} is not set); "
               "give --sid SID", file=sys.stderr)
         return 0
-    con: sqlite3.Connection = _index().open_index(_repo(a))
+    con: sqlite3.Connection = ix.open_index(_repo(a))
     try:
         text: str = focus(con, _sid(a), compact=a.compact)
     finally:
@@ -1448,7 +1416,7 @@ def _suggest(repo: Path) -> int:
     SUGGEST_MAX at most. Each
     in the find line shape (rel = its share of the best score), then why.
     ponytail: a word list and a link count, no judgement; the user picks."""
-    con: sqlite3.Connection = _index().open_index(repo)
+    con: sqlite3.Connection = ix.open_index(repo)
     try:
         rows: list[sqlite3.Row] = con.execute(
             "SELECT * FROM entries WHERE inforce = 1 AND pin = 0 "
@@ -1481,7 +1449,6 @@ def _cmd_pin(a: argparse.Namespace) -> int:
     """pin / unpin: one `set` event {"pin": true|false} per entry that changes;
     an unknown id refuses the whole call, an entry already in that state writes
     nothing. `pin --suggest` lists candidates instead (`_suggest`)."""
-    led: ModuleType = _ledger()
     repo: Path = _repo(a)
     if getattr(a, "suggest", False):
         if a.ids:
@@ -1533,7 +1500,6 @@ def _cmd_pin(a: argparse.Namespace) -> int:
 
 def _cmd_index(a: argparse.Namespace) -> int:
     repo: Path = _repo(a)
-    ix: ModuleType = _index()
     folder: Path = ix.index_dir(repo)
     if a.embed and a.action not in ("status", "rebuild"):
         raise RecallError("--embed goes with status or rebuild")
@@ -1558,7 +1524,6 @@ def _cmd_index(a: argparse.Namespace) -> int:
         if damaged and ix.is_memory(con):
             print(INDEX_HELD)
             return 1
-        led: ModuleType = _ledger()
         try:
             setup: object = led.read_config(repo).get("semantic")
         except led.LedgerError:
@@ -1584,14 +1549,17 @@ def _cmd_index(a: argparse.Namespace) -> int:
             return 1
         found: Path | None
         why: str
-        found, why = _sibling("rk_semantic", "semantic.py").ready(setup)
+        from research_kit.scripts import semantic
+
+        found, why = semantic.ready(setup)
         if found is None:
             print(f"vectors: {why}")
             return 1
         if ix.is_memory(con):
             print(f"vectors: {IN_MEMORY}")
             return 1
-        vx: ModuleType = _sibling("rk_vectors", "vectors.py")
+        from research_kit.scripts import vectors as vx
+
         docs: list[tuple[str, str]] = ix.docs(con)
         try:
             emb: Callable[[list[str], bool], list[bytes]] = vx.load(found)
@@ -1650,12 +1618,12 @@ def _parser() -> argparse.ArgumentParser:
     b: argparse.ArgumentParser = cmd(
         "brief", "The decisions in force as the session-start hook prints them."
     )
-    b.add_argument("--sid", default=None, help=f"default: {_ledger().SID_NAMES}")
+    b.add_argument("--sid", default=None, help=f"default: {led.SID_NAMES}")
     b.add_argument("--budget", type=int, default=BRIEF_BUDGET, help="characters")
     fo: argparse.ArgumentParser = cmd(
         "focus", "Where a session stands: stage, running, staged, needs you, last."
     )
-    fo.add_argument("--sid", default=None, help=f"default: {_ledger().SID_NAMES}")
+    fo.add_argument("--sid", default=None, help=f"default: {led.SID_NAMES}")
     fo.add_argument("--compact", action="store_true",
                     help="as printed after a compaction")
     for name in ("pin", "unpin"):
@@ -1691,7 +1659,6 @@ HANDLERS: dict[str, Callable[[argparse.Namespace], int]] = {
 
 def main(argv: list[str]) -> int:
     a: argparse.Namespace = _parser().parse_args(argv)
-    led: ModuleType = _ledger()
     try:
         return HANDLERS[a.cmd](a)
     except (RecallError, led.LedgerError) as e:

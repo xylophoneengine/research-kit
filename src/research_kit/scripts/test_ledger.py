@@ -36,7 +36,7 @@ assert _spec is not None and _spec.loader is not None
 rk: ModuleType = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(rk)
 L: ModuleType = rk.ledger
-stand: ModuleType = rk._load_sibling("test_stand_in", "test_stand_in.py")
+stand: ModuleType = importlib.import_module("research_kit.scripts.test_stand_in")
 Entry = L.Entry
 # no session id unless a test sets one (env(...)): claims, the default stage and
 # the session start lines depend on it, and the gate may run inside a session
@@ -4036,7 +4036,7 @@ def test_session_id_lookup() -> None:  # arch1-r6 R12, I6
     for kv, want in cases:
         with env(**kv):
             assert L.session_id() == want, (kv, L.session_id())
-    hook: ModuleType = rk._load_sibling("rk_hook_sid", "hook.py")
+    hook: ModuleType = importlib.import_module("research_kit.scripts.hook")
     assert hook.SID_CHAIN == L.SID_CHAIN  # drift: hook.py keeps its own copy (D-288)
     for kv, want in cases:  # and its lookup agrees
         with env(**kv):
@@ -4202,7 +4202,7 @@ def test_sid_token() -> None:  # D-497, R15, I9 (DB-256)
         ("ses_12345678\n", "ses_1234"),
         ("aaaaaaaa-session-a", "aaaaaaaa"), ("", ""),
     ]
-    hook: ModuleType = rk._load_sibling("rk_hook_tok", "hook.py")
+    hook: ModuleType = importlib.import_module("research_kit.scripts.hook")
     for sid, want in cases:
         assert (L.sid_token(sid), hook._sid_token(sid)) == (want, want), sid
     oa: str = "ses_d89c25287ffeOsnkyojBNu3Uao"
@@ -4453,7 +4453,8 @@ def git(repo: Path, *args: str) -> None:
 def commit_all(repo: Path) -> None:
     if not (repo / ".git").exists():
         git(repo, "init", "-q")
-        t: ModuleType = rk._trail()  # the commit hook as rk init leaves it (T-498)
+        # the commit hook as rk init leaves it (T-498)
+        t: ModuleType = importlib.import_module("research_kit.scripts.trail")
         for rel, text in ((t.COPY, t.HOOK), ("hooks/commit-msg", t.SHIM)):
             path: Path = repo / ".git" / rel
             path.parent.mkdir(exist_ok=True)
@@ -12967,7 +12968,7 @@ def test_on_without_an_add() -> None:
 
 def test_every_reader_repairs() -> None:
     """Whatever reads the ledger first after the pull repairs it and says so."""
-    ui: ModuleType = rk._load_sibling("rk_ui", "ui.py")
+    ui: ModuleType = importlib.import_module("research_kit.scripts.ui")
     double: tuple[dict[str, object], ...] = (
         raw_add("T-1", "10:00", "first task", "s1"),
         raw_add("T-1", "10:01", "second task", "s2"),

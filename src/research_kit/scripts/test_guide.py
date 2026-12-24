@@ -44,12 +44,12 @@ def _load_rk() -> ModuleType:
 
 
 rkmod: ModuleType = _load_rk()
-guide: ModuleType = rkmod._load_sibling("rk_guide", "guide.py")
-caps: ModuleType = rkmod._load_sibling("rk_caps", "caps.py")
-hook: ModuleType = rkmod._load_sibling("rk_hook", "hook.py")
+guide: ModuleType = importlib.import_module("research_kit.scripts.guide")
+caps: ModuleType = importlib.import_module("research_kit.scripts.caps")
+hook: ModuleType = importlib.import_module("research_kit.scripts.hook")
 # the W9 denylist scan, one copy (spec W9, N4)
-plain: ModuleType = rkmod._load_sibling("rk_plainshell", "plainshell.py")
-stand: ModuleType = rkmod._load_sibling("test_stand_in", "test_stand_in.py")
+plain: ModuleType = importlib.import_module("research_kit.scripts.plainshell")
+stand: ModuleType = importlib.import_module("research_kit.scripts.test_stand_in")
 
 
 def env(**extra: str) -> dict[str, str]:

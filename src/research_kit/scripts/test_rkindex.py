@@ -55,8 +55,9 @@ def _load(name: str, file: str) -> ModuleType:
     return mod
 
 
-ledger: ModuleType = _load("rk_ledger", "ledger.py")
-rkindex: ModuleType = _load("rkindex", "rkindex.py")
+_load("rk", "rk.py")  # it makes the package research_kit known
+ledger: ModuleType = importlib.import_module("research_kit.scripts.ledger")
+rkindex: ModuleType = importlib.import_module("research_kit.scripts.rkindex")
 
 S1: str = "sess-one"
 S2: str = "sess-two"
@@ -1612,13 +1613,11 @@ def test_shown_survives_rebuild() -> None:
 
 
 FRESH_PROBE: str = """
-import builtins, importlib.util, io, os, sys
+import builtins, io, os, sys
 from pathlib import Path
 repo = Path(sys.argv[1])
-spec = importlib.util.spec_from_file_location("rkindex", sys.argv[2])
-mod = importlib.util.module_from_spec(spec)
-sys.modules["rkindex"] = mod
-spec.loader.exec_module(mod)
+sys.path.insert(0, str(Path(sys.argv[2]).parents[2]))
+from research_kit.scripts import rkindex as mod
 target = os.path.realpath(repo / "pm" / "ledger.jsonl")
 def guarded(real):
     def call(file, *a, **k):
@@ -1634,7 +1633,7 @@ assert [h.id for h in mod.search(con, "splitting the ledgers")][:1] == ["D-2"]
 assert [h.id for h in mod.about_file(con, "src/a.py")][:1] == ["D-2"]
 assert mod.sync(con, repo) == "fresh"
 assert not mod.is_memory(con)
-loaded = [m for m in sys.modules if m in ("ledger", "rk_ledger")]
+loaded = [m for m in sys.modules if m.startswith("research_kit.scripts.ledger")]
 assert not loaded, loaded
 print("fresh ok")
 """

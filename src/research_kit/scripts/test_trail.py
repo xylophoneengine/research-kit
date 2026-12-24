@@ -32,7 +32,7 @@ _spec: ModuleSpec | None = importlib.util.spec_from_file_location(
 assert _spec is not None and _spec.loader is not None
 rk: ModuleType = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(rk)
-stand: ModuleType = rk._load_sibling("test_stand_in", "test_stand_in.py")
+stand: ModuleType = importlib.import_module("research_kit.scripts.test_stand_in")
 if stand.WINDOWS:  # sh, awk and sed are Git's own there
     os.environ["PATH"] = stand.bare_path() + os.pathsep + os.environ["PATH"]
 
@@ -50,7 +50,7 @@ OWN_HOOK: str = "#!/bin/sh\necho own\n"
 
 def trail() -> ModuleType:
     """trail.py, loaded in each test: a missing file fails them one by one."""
-    return rk._load_sibling("rk_trail", "trail.py")
+    return importlib.import_module("research_kit.scripts.trail")
 
 
 def script(name: str, text: str) -> Path:

@@ -18,7 +18,8 @@ import sys
 import threading
 from collections.abc import Callable
 from pathlib import Path
-from types import ModuleType
+
+from research_kit.scripts import ledger
 
 COMMANDS: tuple[str, ...] = ("session-start", "pointers")  # rk.py dispatches them
 CEILING: int = 9500  # characters of one hook's output (Claude Code cuts at 10,000)
@@ -51,21 +52,6 @@ COMPARE: str = (
 
 # `rk <argv>` run in this process: (exit code, stdout, with stderr when merged)
 Run = Callable[[list[str], bool], tuple[int, str]]
-
-
-# rk.py's loader of a file next to it (`_load_sibling`); rk.py's `_session` puts it
-# here when it loads this file (DB-172: one copy of the load-by-path code)
-LOAD: list[Callable[[str, str], ModuleType]] = []
-
-
-def _sibling(name: str, file: str) -> ModuleType:
-    """`file` next to this file, as module `name`, through rk.py's loader; a clear
-    ImportError when this file was loaded some other way (crit5 m2)."""
-    if not LOAD:
-        raise ImportError(
-            f"session.py needs rk.py's loader for {file}: load it with rk._session()"
-        )
-    return LOAD[0](name, file)
 
 
 # ---- recall, held to a wait and a budget ---------------------------------------
@@ -107,12 +93,13 @@ def _recall(
 
     def run() -> None:
         try:
-            mod: ModuleType = _sibling("rk_recall", "recall.py")
-            mod.DEFER = True  # pyrefly: ignore[missing-attribute] -- loaded by path
-            getattr(mod, "PENDING", []).clear()  # a stub recall has none
-            box[1] = getattr(mod, "confirm", None)
+            from research_kit.scripts import recall  # here: loading it may fail or hang
+
+            recall.DEFER = True
+            getattr(recall, "PENDING", []).clear()  # a stub recall has none
+            box[1] = getattr(recall, "confirm", None)
             # the printed newline counts: recall may fill up to budget - 1 characters
-            box[0] = getattr(mod, func)(*args, budget - 1)
+            box[0] = getattr(recall, func)(*args, budget - 1)
         except BaseException:  # SystemExit and KeyboardInterrupt in recall too
             box[0] = None
 
@@ -180,7 +167,7 @@ def _prefix_types(repo: Path) -> dict[str, str]:
     """{id prefix: type} of the repo (rk's own table, pm/kinds included); {} when it
     cannot be read."""
     try:
-        types: dict[str, str] = _sibling("rk_ledger", "ledger.py").known_types(repo)
+        types: dict[str, str] = ledger.known_types(repo)
     except Exception:  # noqa: BLE001 - the header then keeps rk's own counts
         return {}
     return {p: t for t, p in types.items()}
@@ -307,11 +294,10 @@ def start_block(
 def _moved(repo: Path, budget: int) -> tuple[str, Callable[[], None]]:
     """(the lines on entries whose number changed that this computer's user was not
     told yet, as many as fit in `budget` characters; the call that counts them told)."""
-    led: ModuleType = _sibling("rk_ledger", "ledger.py")
-    said: dict[str, str] = led.untold(repo)
+    said: dict[str, str] = ledger.untold(repo)
     text: str = _fit("\n".join(said), budget)
     keys: list[str] = [said[x] for x in text.split("\n")] if text else []
-    return text and text + "\n", lambda: led.told(repo, keys)
+    return text and text + "\n", lambda: ledger.told(repo, keys)
 
 
 # ---- the commands ---------------------------------------------------------------
@@ -321,7 +307,8 @@ def _verb_line() -> str:
     """The verb line of the detected harness (caps.py, I3), the first line of the
     start block; '' when caps.py cannot say (a start block never fails for it)."""
     try:
-        caps: ModuleType = _sibling("rk_caps", "caps.py")
+        from research_kit.scripts import caps
+
         return str(caps.verb_line(caps.detect()))
     except Exception:  # noqa: BLE001 - no line rather than no start block
         return ""
@@ -332,14 +319,13 @@ def _rules_line(repo: Path) -> str:
     worktree lacks, when pm/ is local only: AGENTS.md and pm/kinds/ are not in git
     then. '' elsewhere, when it lacks none, and when it cannot be told."""
     try:
-        led: ModuleType = _sibling("rk_ledger", "ledger.py")
         here: Path = Path.cwd().resolve()
         top: Path = next(
             d for d in (here, *here.parents) if os.path.lexists(d / ".git")
         )
-        main: Path = led._main_checkout(top)
+        main: Path = ledger._main_checkout(top)
         if (main == top or main != repo.resolve()
-                or led.read_config(main)["pm"] != "local"):
+                or ledger.read_config(main)["pm"] != "local"):
             return ""
         files: list[Path] = [
             main / "AGENTS.md", *sorted((main / "pm" / "kinds").glob("*.md"))
@@ -354,7 +340,7 @@ def _rules_line(repo: Path) -> str:
 
 
 def _sid() -> str:
-    return str(_sibling("rk_ledger", "ledger.py").session_id())  # the one lookup
+    return str(ledger.session_id())  # the one lookup
 
 
 def _repo(given: str | None) -> Path | None:
@@ -364,7 +350,7 @@ def _repo(given: str | None) -> Path | None:
         repo: Path = Path(given)
     else:
         try:
-            repo = _sibling("rk_ledger", "ledger.py").find_repo(Path.cwd())
+            repo = ledger.find_repo(Path.cwd())
         except Exception:  # noqa: BLE001 - no ledger: nothing to say
             return None
     return repo if (repo / "pm" / "ledger.jsonl").is_file() else None

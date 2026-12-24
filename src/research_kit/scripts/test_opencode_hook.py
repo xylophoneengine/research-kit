@@ -65,8 +65,8 @@ def _load_codex() -> ModuleType:
 
 
 cx: ModuleType = _load_codex()
-plainshell: ModuleType = cx.load("rk_plainshell", "plainshell.py")
-caps: ModuleType = cx.load("rk_caps", "caps.py")
+plainshell: ModuleType = cx.load("plainshell_t", "plainshell.py")
+caps: ModuleType = cx.load("caps_t", "caps.py")
 
 
 def _recorded_id(m: re.Match[str]) -> str:

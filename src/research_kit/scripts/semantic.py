@@ -31,6 +31,8 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any, NamedTuple
 
+from research_kit.scripts import ledger
+
 COMMANDS: tuple[str, ...] = ("on", "off", "status")
 KEY: str = "semantic"  # the key in pm/config.json
 DEFAULT: str = "leaf-ir-int8"
@@ -115,19 +117,8 @@ SETUPS: dict[str, Setup] = {
     )
 }
 
-# rk.py's loader of a file next to it (`rk._semantic` puts it here), for the repo
-# side of the commands; ready() and fetch() need none of it
-LOAD: list[Callable[[str, str], ModuleType]] = []
 # the URL opener; None = urllib's (imported on first fetch); tests put a fake here
 opener: Callable[..., Any] | None = None
-
-
-def _sibling(name: str, file: str) -> ModuleType:
-    if not LOAD:
-        raise ImportError(
-            f"semantic.py needs rk.py's loader for {file}: load it with rk._semantic()"
-        )
-    return LOAD[0](name, file)
 
 
 # ---- is this machine one the runtime exists for ------------------------------
@@ -390,13 +381,11 @@ def _write_key(repo: Path, led: ModuleType, setup: str | None) -> bool:
 
 
 def _vectors_modules() -> tuple[ModuleType, ModuleType]:
-    """(vectors, rkindex) through rk's loader; SemanticError when one will not
-    load."""
+    """(vectors, rkindex); SemanticError when one will not load."""
     try:
-        return (
-            _sibling("rk_vectors", "vectors.py"),
-            _sibling("rk_rkindex", "rkindex.py"),
-        )
+        from research_kit.scripts import rkindex, vectors
+
+        return vectors, rkindex
     except (ImportError, OSError) as e:
         raise SemanticError(str(e)) from None
 
@@ -567,25 +556,24 @@ def main(argv: list[str]) -> int:
     if a.action != "off" and cause:  # D-307: say it, write nothing
         print(cause)
         return 1 if a.action == "on" else 0
-    led: ModuleType = _sibling("rk_ledger", "ledger.py")
     repo: Path | None
     try:
         repo = (
-            led.find_repo(a.repo, explicit=True) if a.repo
-            else led.find_repo(Path.cwd())
+            ledger.find_repo(a.repo, explicit=True) if a.repo
+            else ledger.find_repo(Path.cwd())
         )
-    except led.LedgerError as e:
+    except ledger.LedgerError as e:
         if a.action != "status":  # status outside a repo: what the machine has
             print(e)
             return 1
         repo = None
     if a.action == "on":
         assert repo is not None
-        return _on(repo, led)
+        return _on(repo, ledger)
     if a.action == "off":
         assert repo is not None
-        return _off(repo, led)
-    return _status(repo, led)
+        return _off(repo, ledger)
+    return _status(repo, ledger)
 
 
 if __name__ == "__main__":

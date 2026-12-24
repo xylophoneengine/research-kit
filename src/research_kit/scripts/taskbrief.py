@@ -22,6 +22,8 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any, TextIO
 
+from research_kit.scripts import caps, guide, ledger
+
 COMMANDS: tuple[str, ...] = ("task-brief",)  # rk.py dispatches it
 TEMPLATE: Path = Path(__file__).resolve().parents[1] / "template" / "task-brief.md"
 ROLES: dict[str, str] = {  # name prefix -> role (the roster of `rk guide team`)
@@ -41,18 +43,8 @@ NO_TIER: dict[str, str] = {
     "vibe": "the worker runs on the session's model",
 }
 
-# rk.py's loader of a file next to it (`_load_sibling`), put here when rk.py loads
-# this file (DB-172: one copy of the load-by-path code)
-LOAD: list[Callable[[str, str], ModuleType]] = []
-
 # (cli, model, effort) of a role in a repo for a harness; rk.py's `repo_tier`
 Tier = Callable[[Path, str, str], tuple[str, str, str]]
-
-
-def _sibling(name: str, file: str) -> ModuleType:
-    if not LOAD:
-        raise ImportError(f"taskbrief.py needs rk.py's loader for {file}")
-    return LOAD[0](name, file)
 
 
 class Refused(Exception):
@@ -171,7 +163,6 @@ def render(
     one pass, so a value is never read as a token. A missing or
     unknown git policy is `user commits`, as core section 7 says: "" would keep the
     parts of every policy, and they contradict each other."""
-    guide: ModuleType = _sibling("rk_guide", "guide.py")
     text: str = guide.select_setup(template, {**setup, "git": setup["git"] or "user"})
     text = guide.select(
         text, "sandbox", ("on", "off"), lambda names: setup["sandbox"] in names
@@ -214,7 +205,6 @@ def main(argv: list[str], tier: Tier) -> int:
     p.add_argument("--repo", type=Path, default=None)
     p.add_argument("--who", default="lead")
     a: argparse.Namespace = p.parse_args(argv)
-    ledger: ModuleType = _sibling("rk_ledger", "ledger.py")
     try:
         return _run(ledger, a, tier)
     except (Refused, ledger.LedgerError) as e:
@@ -248,7 +238,6 @@ def _run(ledger: ModuleType, a: argparse.Namespace, tier: Tier) -> int:
     extra: str = read_append(a.append) if a.append is not None else ""
     reports: Path = reports_dir(ledger, repo, state, e)
     rnd: int = pick_round(reports, a.to, a.round)
-    caps: ModuleType = _sibling("rk_caps", "caps.py")
     harness: str = caps.detect()
     setup: dict[str, str] = ledger.core_values(repo)
     setup["sandbox"] = "off" if ledger.sandbox_off(repo) else "on"

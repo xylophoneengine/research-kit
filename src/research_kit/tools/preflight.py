@@ -20,6 +20,14 @@ import sys
 import urllib.error
 import urllib.request
 from pathlib import Path
+from types import ModuleType
+
+# started as a file, not as the installed command: Python then does not know the
+# package this file is in. It is made known here, sys.path stays as it was
+if not __package__:
+    _kit: ModuleType = ModuleType("research_kit")
+    _kit.__path__ = [str(Path(__file__).resolve().parents[1])]
+    sys.modules.setdefault("research_kit", _kit)
 
 LOCAL_API: str = "http://127.0.0.1:23119/api/users/0"
 WEB_API: str = "https://api.zotero.org/users"
@@ -80,10 +88,7 @@ def mcp_env_blocks() -> list[tuple[str, dict[str, str]]]:
 
 def harness() -> str:
     """The agent tool this runs in, as rk detects it (scripts/caps.py)."""
-    scripts: str = str(Path(__file__).resolve().parents[1] / "scripts")
-    if scripts not in sys.path:  # -I leaves it out
-        sys.path.insert(0, scripts)
-    import caps  # pyrefly: ignore[missing-import] -- on sys.path, see above
+    from research_kit.scripts import caps
 
     return caps.detect()
 

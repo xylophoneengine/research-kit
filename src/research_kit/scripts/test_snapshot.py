@@ -191,11 +191,11 @@ def test_a_spent_budget_is_named_not_the_timeout() -> None:  # DB-229
     from types import ModuleType
 
     spec: ModuleSpec | None = importlib.util.spec_from_file_location(
-        "rk_hook", HERE / "hook.py"
+        "hook_t", HERE / "hook.py"
     )
     assert spec is not None and spec.loader is not None
     hook: ModuleType = importlib.util.module_from_spec(spec)
-    sys.modules["rk_hook"] = hook
+    sys.modules["hook_t"] = hook
     spec.loader.exec_module(hook)
     r: Path = repo("spent")
     slow: Path = wrapper("slow-spent", "exec sleep 30\n")

@@ -7,6 +7,7 @@ Run: python3 -I test_recall.py (prints PASS/FAIL per test)."""
 from __future__ import annotations
 
 import argparse
+import builtins
 import contextlib
 import hashlib
 import importlib.util
@@ -36,7 +37,9 @@ assert _spec is not None and _spec.loader is not None
 rk: ModuleType = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(rk)
 ledger: ModuleType = rk.ledger
-recall: ModuleType = rk._load_sibling("rk_recall", "recall.py")
+recall: ModuleType = importlib.import_module("research_kit.scripts.recall")
+rkindex: ModuleType = importlib.import_module("research_kit.scripts.rkindex")
+stand: ModuleType = importlib.import_module("research_kit.scripts.test_stand_in")
 
 RK_PY: Path = Path(__file__).with_name("rk.py")
 SID_ENV: str = "CLAUDE_CODE_SESSION_ID"
@@ -189,14 +192,14 @@ def seeded(repo: Path) -> None:
 
 def index_of(repo: Path) -> object:
     """An open, synced index connection (caller closes)."""
-    return recall._index().open_index(repo)
+    return rkindex.open_index(repo)
 
 
 def shown(repo: Path, sid: str, keys: list[str]) -> set[str]:
     """Those of `keys` the index holds as shown to `sid`."""
     con: object = index_of(repo)
     try:
-        got: set[str] = recall._index().shown(con, sid, keys)
+        got: set[str] = rkindex.shown(con, sid, keys)
         return got
     finally:
         con.close()  # type: ignore[attr-defined]
@@ -205,7 +208,7 @@ def shown(repo: Path, sid: str, keys: list[str]) -> set[str]:
 def mark(repo: Path, sid: str, keys: list[str]) -> None:
     con: object = index_of(repo)
     try:
-        recall._index().mark_shown(con, sid, keys)
+        rkindex.mark_shown(con, sid, keys)
     finally:
         con.close()  # type: ignore[attr-defined]
 
@@ -215,7 +218,7 @@ def age_shown(repo: Path, sid: str, key: str, minutes: int) -> None:
     then: str = (datetime.now(timezone.utc) - timedelta(minutes=minutes)).isoformat(
         timespec="seconds"
     )
-    con: sqlite3.Connection = recall._index().open_index(repo)
+    con: sqlite3.Connection = rkindex.open_index(repo)
     try:
         done: int = con.execute(
             "UPDATE shown SET ts = ? WHERE sid = ? AND key = ?", (then, sid, key)
@@ -617,8 +620,27 @@ SETUP: str = "leaf-ir-int8"
 MODEL: str = "leaf-ir-int8@1a2b3c4d"  # the store folder's name
 UNSUPPORTED: str = "meaning-based search needs onnxruntime 1.32: not available on"
 HEAVY: tuple[str, ...] = (
-    "rk_vectors", "rk_semantic", "onnxruntime", "tokenizers", "numpy"
+    "research_kit.scripts.vectors", "research_kit.scripts.semantic",
+    "onnxruntime", "tokenizers", "numpy",
 )
+
+
+@contextlib.contextmanager
+def imports() -> Iterator[list[str]]:
+    """The full names the import statements inside the block ask for, whether or not
+    the module was loaded before."""
+    asked: list[str] = []
+    real: Callable[..., Any] = builtins.__import__
+
+    def spy(
+        name: str, globals: Any = None, locals: Any = None, fromlist: Any = (),
+        level: int = 0,
+    ) -> Any:
+        asked.extend([name, *(f"{name}.{x}" for x in fromlist or ())])
+        return real(name, globals, locals, fromlist, level)
+
+    with mock.patch.object(builtins, "__import__", spy):
+        yield asked
 
 
 def key_set(repo: Path, raw: str = "") -> None:
@@ -632,7 +654,7 @@ def key_set(repo: Path, raw: str = "") -> None:
 def semantic_stubs(
     repo: Path, cos: dict[str, float], why: str = "", fail: str = ""
 ) -> Iterator[list[tuple[object, ...]]]:
-    """rk_semantic and rk_vectors as stubs in sys.modules (arch3 DECISIONS 4),
+    """semantic.py and vectors.py as stubs (arch3 DECISIONS 4),
     to the INTERFACES of the design: ready() gives the store folder, or `why`
     when set; the provider scores the ids of `cos` it is handed; `fail`
     ("load" or "provider") raises VectorsError there. Yields the calls."""
@@ -675,24 +697,14 @@ def semantic_stubs(
 
         return score
 
-    sem: ModuleType = ModuleType("rk_semantic")
+    sem: ModuleType = ModuleType("semantic")
     vars(sem).update(ready=ready, UNSUPPORTED=UNSUPPORTED)
-    vx: ModuleType = ModuleType("rk_vectors")
+    vx: ModuleType = ModuleType("vectors")
     vars(vx).update(
         VectorsError=VectorsError, load=load, embed=embed, provider=provider
     )
-    old: dict[str, ModuleType | None] = {
-        k: sys.modules.get(k) for k in ("rk_semantic", "rk_vectors")
-    }
-    sys.modules.update(rk_semantic=sem, rk_vectors=vx)
-    try:
+    with stand.swapped(semantic=sem, vectors=vx):
         yield calls
-    finally:
-        for k, v in old.items():
-            if v is None:
-                sys.modules.pop(k, None)
-            else:
-                sys.modules[k] = v
 
 
 def test_find_without_the_key_loads_nothing() -> None:  # arch3 R1, D-250
@@ -703,45 +715,31 @@ def test_find_without_the_key_loads_nothing() -> None:  # arch3 R1, D-250
             ("find", "wrapper", "--explain"),
         ]
         before: list[str] = [ok(repo, *a) for a in argv]
-        loaded: list[str] = []
-        real: Callable[[str, str], ModuleType] = recall._sibling
-
-        def spy(name: str, file: str) -> ModuleType:
-            loaded.append(name)
-            return real(name, file)
-
-        recall._sibling = spy
-        try:
+        with imports() as loaded:
             with semantic_stubs(repo, {"D-9": 0.9}) as calls:
                 for raw in ('{"pm": "tracked"}', "not json", '{"semantic": ""}'):
                     key_set(repo, raw)
                     assert [ok(repo, *a) for a in argv] == before, raw
-            assert calls == [] and not {"rk_semantic", "rk_vectors"} & set(loaded)
-        finally:
-            recall._sibling = real
+        assert calls == [] and not {
+            "research_kit.scripts.semantic", "research_kit.scripts.vectors"
+        } & set(loaded)
 
 
 def test_hook_paths_never_load_the_semantic_modules() -> None:  # arch3 R2, D-303
     with repo_dir() as repo:
         seeded(repo)
         key_set(repo)
-        for name in HEAVY:
+        for name in ("semantic", "vectors"):
+            stand.forget(name)
+        for name in ("onnxruntime", "tokenizers", "numpy"):
             sys.modules.pop(name, None)
-        loaded: list[str] = []
-        real: Callable[[str, str], ModuleType] = recall._sibling
-
-        def spy(name: str, file: str) -> ModuleType:
-            loaded.append(name)
-            return real(name, file)
-
-        recall._sibling = spy
-        try:
+        with imports() as loaded:
             assert recall.pointers(repo, S2, PROMPT)
             assert recall.session_block(repo, S1, "start", 9500)
             assert ok(repo, "index", "status").startswith("index: ")
-        finally:
-            recall._sibling = real
-        assert not {"rk_semantic", "rk_vectors"} & set(loaded), loaded
+        assert not {
+            "research_kit.scripts.semantic", "research_kit.scripts.vectors"
+        } & set(loaded), loaded
         assert not [m for m in HEAVY if m in sys.modules], sys.modules.keys()
 
 
@@ -755,9 +753,9 @@ def test_find_fuses_with_a_ready_provider() -> None:  # arch3 R5, R13
             out: list[str] = ok(repo, "find", *q, "--limit", "0").splitlines()
             got: dict[str, Any] = json.loads(ok(repo, "find", *q, "--json"))
             said: list[str] = ok(repo, "find", *q, "--explain").splitlines()
-        con: sqlite3.Connection = recall._index().open_index(repo)
+        con: sqlite3.Connection = rkindex.open_index(repo)
         try:
-            docs: list[tuple[str, str]] = recall._index().docs(con)
+            docs: list[tuple[str, str]] = rkindex.docs(con)
         finally:
             con.close()
         assert calls[:4] == [
@@ -918,9 +916,9 @@ def test_find_is_silent_on_an_unsupported_machine_with_an_unknown_setup() -> Non
         q: tuple[str, ...] = ("keep", "the", "event", "log")
         plain: str = ok(repo, "find", *q)
         key_set(repo, json.dumps({"pm": "tracked", "semantic": "nope"}))
-        old: ModuleType | None = sys.modules.pop("rk_semantic", None)
+        old: ModuleType | None = stand.forget("semantic")
         try:
-            sem: ModuleType = recall._sibling("rk_semantic", "semantic.py")
+            sem: ModuleType = importlib.import_module("research_kit.scripts.semantic")
             facts: dict[str, str] = {
                 "python_version": "3.9", "sys_platform": "linux",
                 "platform_machine": "x86_64", "platform_release": "6.8.0",
@@ -931,10 +929,9 @@ def test_find_is_silent_on_an_unsupported_machine_with_an_unknown_setup() -> Non
             out, err = find_stderr(repo, *q)
             assert out == plain and 'unknown semantic setup "nope"' in err, err
         finally:
-            if old is None:
-                sys.modules.pop("rk_semantic", None)
-            else:
-                sys.modules["rk_semantic"] = old
+            stand.forget("semantic")
+            if old is not None:
+                stand.put("semantic", old)
 
 
 def test_find_partial_coverage_stays_silent_on_stderr() -> None:  # DB-206, D-349
@@ -960,10 +957,10 @@ def fake_model(texts: list[str], is_query: bool) -> list[bytes]:
 def real_vectors(
     repo: Path, emb: Callable[[list[str], bool], list[bytes]] = fake_model
 ) -> Iterator[None]:
-    """The key set, rk_semantic stubbed (ready: a store folder), and the real
+    """The key set, semantic.py stubbed (ready: a store folder), and the real
     vectors.py with load() giving `emb`."""
     key_set(repo)
-    sem: ModuleType = ModuleType("rk_semantic")
+    sem: ModuleType = ModuleType("semantic")
 
     def ready(setup: str) -> tuple[Path | None, str]:
         return repo.parent / "models" / MODEL, ""
@@ -972,19 +969,14 @@ def real_vectors(
         return emb
 
     vars(sem).update(ready=ready)
-    old: ModuleType | None = sys.modules.get("rk_semantic")
-    sys.modules["rk_semantic"] = sem
-    vx: ModuleType = recall._sibling("rk_vectors", "vectors.py")
+    vx: ModuleType = importlib.import_module("research_kit.scripts.vectors")
     real_load: object = vx.load
     vx.load = load
     try:
-        yield
+        with stand.swapped(semantic=sem):
+            yield
     finally:
         vx.load = real_load
-        if old is None:
-            sys.modules.pop("rk_semantic", None)
-        else:
-            sys.modules["rk_semantic"] = old
 
 
 def test_find_blends_only_when_every_entry_has_a_vector() -> None:  # D-349, F1
@@ -1016,7 +1008,7 @@ def test_in_memory_index_points_to_no_embed() -> None:  # arch3 m5
     with repo_dir() as repo:
         seeded(repo)
         with real_vectors(repo):
-            mem: sqlite3.Connection = recall._index()._memory(repo)
+            mem: sqlite3.Connection = rkindex._memory(repo)
             try:
                 assert recall._semantic(repo, mem) == (None, recall.IN_MEMORY)
             finally:
@@ -1471,7 +1463,7 @@ def test_compact_block_names_a_decision_once() -> None:  # DB-129
         assert not dup, dup
         assert "- D-7 lead: the index lives outside the repo" in lines, lines
         # what no tier names still counts in the brief's last line
-        con: sqlite3.Connection = recall._index().open_index(repo)
+        con: sqlite3.Connection = rkindex.open_index(repo)
         try:
             total: int = con.execute(
                 "SELECT count(*) FROM entries WHERE inforce = 1"
@@ -1488,7 +1480,7 @@ def test_compact_block_keeps_the_pinned_descriptions_first() -> None:  # DB-129
         seeded(repo)
         for i in range(8):  # this session's own decisions: a long anchor
             decide(repo, f"own ruling {i} " + "about the thing " * 6, "lead", S1)
-        con: sqlite3.Connection = recall._index().open_index(repo)
+        con: sqlite3.Connection = rkindex.open_index(repo)
         try:
             pins: list[str] = recall.brief(con, S1, 9500)[0].splitlines()
             focus: str = recall.focus(con, S1, compact=True)
@@ -1680,11 +1672,11 @@ def _hook() -> ModuleType:
 def _session() -> ModuleType:
     """session.py (rk session-start, rk pointers) as rk.py loads it; its recall calls
     go to the `recall` module of this test."""
-    return rk._session()
+    return importlib.import_module("research_kit.scripts.session")
 
 
 def _shown_rows(repo: Path) -> int:
-    con: sqlite3.Connection = recall._index().open_index(repo)
+    con: sqlite3.Connection = rkindex.open_index(repo)
     try:
         return int(con.execute("SELECT count(*) FROM shown").fetchone()[0])
     finally:
@@ -1697,7 +1689,7 @@ def test_a_late_recall_marks_nothing_as_shown() -> None:  # DB-131
     hook: ModuleType = _session()
     wait: float = hook.RECALL_WAIT
     hook.RECALL_WAIT = 0.3
-    ix: ModuleType = recall._index()
+    ix: ModuleType = rkindex
     real: Callable[..., object] = ix.search
     given_up: threading.Event = threading.Event()
 
@@ -1768,7 +1760,8 @@ def test_rk_session_start_and_pointers_commands() -> None:  # T-275 I4, I5, R8, 
         )
         assert start.returncode == 0 and start.stderr == "", start
         out: str = start.stdout
-        verbs: str = rk._load_sibling("rk_caps", "caps.py").verb_line("none")
+        caps: ModuleType = importlib.import_module("research_kit.scripts.caps")
+        verbs: str = caps.verb_line("none")
         # W6: the verb line leads the block, then the ledger lines
         assert out.startswith(verbs + "\nkit ") and "\nopen " in out, out
         assert hook_compare_line() in out and "[rk focus]" in out, out
@@ -2399,17 +2392,17 @@ def test_may_ask_when_nothing_is_known() -> None:  # a hook never stops blindly
         (repo / "pm" / "config.json").write_text('{"recall": "off"}')
         assert recall.may_ask(repo, S1)
         (repo / "pm" / "config.json").unlink()
-        real: Callable[..., None] = recall._index().mark_shown
-        recall._index().mark_shown = lambda *_: None  # the stop cannot be noted
+        real: Callable[..., None] = rkindex.mark_shown
+        rkindex.mark_shown = lambda *_: None  # the stop cannot be noted
         try:
             assert recall.may_ask(repo, S1)  # it would come again and again
         finally:
-            recall._index().mark_shown = real
+            rkindex.mark_shown = real
         assert not recall.may_ask(repo, S1)  # control
 
 
 def test_which_commands_are_a_search() -> None:  # D-640
-    story: ModuleType = rk._load_sibling("rk_story", "story.py")
+    story: ModuleType = importlib.import_module("research_kit.scripts.story")
     with repo_dir() as repo:
         seeded(repo)
         for argv, counts in (
@@ -2588,16 +2581,16 @@ def test_hook_functions_never_raise() -> None:  # contract 4
         assert got[3:] == ["", "", ""], got[3:]
     with repo_dir() as repo:  # the index module itself raises
         seeded(repo)
-        real: Callable[[], ModuleType] = recall._index
+        real: Callable[..., sqlite3.Connection] = rkindex.open_index
 
-        def broken() -> ModuleType:
+        def broken(*_: object, **__: object) -> sqlite3.Connection:
             raise RuntimeError("index module is broken")
 
-        recall._index = broken
+        rkindex.open_index = broken
         try:
             assert [f(repo) for f in calls] == [""] * 6
         finally:
-            recall._index = real
+            rkindex.open_index = real
 
 
 def test_hook_text_is_a_record_with_owner_and_no_home_path() -> None:  # AG-4
@@ -2623,7 +2616,7 @@ def test_hook_text_is_a_record_with_owner_and_no_home_path() -> None:  # AG-4
 
 def damage_index(repo: Path) -> Path:
     """Overwrite the first page of the table `entries`; the index file."""
-    ix: ModuleType = recall._index()
+    ix: ModuleType = rkindex
     ix.open_index(repo).close()
     file: Path = ix.index_dir(repo) / ix.INDEX_FILE
     con: sqlite3.Connection = sqlite3.connect(str(file))

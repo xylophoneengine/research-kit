@@ -36,8 +36,10 @@ import sys
 import textwrap
 from collections.abc import Callable
 from pathlib import Path
-from types import ModuleType, SimpleNamespace
+from types import SimpleNamespace
 from typing import Any
+
+from research_kit.scripts import ledger, recall, rkindex, trail
 
 COMMANDS: tuple[str, ...] = ("story", "trace")  # the names rk.py hands to main()
 
@@ -64,19 +66,6 @@ ITEMS_MAX: int = 1000  # changes in the strip's data: a busy week, all of it
 LINE_KEY: int = 8  # characters that stand for one ledger line in the visit file
 # where the viewer keeps its files, and so the user's visits (ui.py, a test compares)
 STATE_DIR: Path = Path.home() / ".cache" / "research-kit" / "ui"
-
-
-# rk.py's loader of a file next to it; rk.py's `_load_sibling` (or ui.py's loader)
-# puts it here when it loads this file (DB-199: one copy of the load-by-path code)
-LOAD: list[Callable[[str, str], ModuleType]] = []
-
-
-def _sibling(name: str, file: str) -> ModuleType:
-    """`file` next to this one, as module `name`, through the loader in LOAD."""
-    if not LOAD:
-        raise ImportError(f"story.py needs rk.py's loader for {file}: load it "
-                          "with rk._load_sibling()")
-    return LOAD[0](name, file)
 
 
 # ---- build -----------------------------------------------------------------
@@ -171,7 +160,6 @@ def _home(con: sqlite3.Connection) -> Path:
 def _prefixes(con: sqlite3.Connection) -> dict[str, str]:
     """{type: id prefix} of the project, pm/kinds included; rk's own types when a
     file there cannot be read."""
-    ledger: ModuleType = _sibling("rk_ledger", "ledger.py")
     try:
         types: dict[str, str] = ledger.known_types(_home(con))
     except (OSError, ValueError, ledger.LedgerError):
@@ -282,7 +270,6 @@ def build(
             return build(con, stage, since, repo, visit, had)
         finally:
             con.execute("ROLLBACK")
-    ledger: ModuleType = _sibling("rk_ledger", "ledger.py")
     rows: list[dict[str, Any]] = _all(
         con,
         "SELECT id, type, title, status, owner, stage, created, updated, "
@@ -476,7 +463,7 @@ def _block(
         [m for m in mem if m["status"] in OPEN_STATUSES],
         key=lambda m: (m["owner"] != "user", -_num(m["id"])),
     )
-    tok: Callable[[str], str] = _sibling("rk_ledger", "ledger.py").sid_token  # D-497
+    tok: Callable[[str], str] = ledger.sid_token  # D-497
     sess: list[str] = sorted({tok(v["sid"]) for v in window if v["sid"]})
     claim: str = str(s.get("claim") or "")
     return {
@@ -554,7 +541,7 @@ def _now(
         claim: str = str(s.get("claim") or "")
         out.append({
             "id": s["id"], "title": s["title"], "claim": claim,
-            "claim8": _sibling("rk_ledger", "ledger.py").sid_token(claim),  # D-497
+            "claim8": ledger.sid_token(claim),  # D-497
             "since": _day(claims[-1]["ts"]) if claim and claims else "",
             "running": running[:RUNNING_MAX], "running_total": len(running),
             "needs_you": waits[:LIST_MAX], "needs_you_total": len(waits),
@@ -588,7 +575,7 @@ def visit_name(repo: Path) -> str:
 
 
 def _when(ts: str) -> datetime.datetime | None:
-    at: datetime.datetime | None = _sibling("rk_trail", "trail.py")._when(ts)
+    at: datetime.datetime | None = trail._when(ts)
     return at
 
 
@@ -619,7 +606,7 @@ def last_visit(repo: Path, folder: Path) -> str:
 
 def _keyed(repo: Path) -> list[tuple[str, bytes]]:
     """Each line of the ledger with its short hash, in the order of the file."""
-    raw: bytes = (repo / _sibling("rk_ledger", "ledger.py").LEDGER_REL).read_bytes()
+    raw: bytes = (repo / ledger.LEDGER_REL).read_bytes()
     size: int = LINE_KEY // 4 * 3  # base64: four characters for three bytes
     return [
         (base64.b64encode(hashlib.sha256(x).digest()[:size]).decode(), x)
@@ -707,7 +694,6 @@ def _strip_data(
     lines that were not here then (`_new_lines`); they count whatever their date, since
     those of a second computer come later. Without it the time decides, and a visit
     dated ahead of the clock is none."""
-    ledger: ModuleType = _sibling("rk_ledger", "ledger.py")
     now: datetime.datetime = datetime.datetime.now().astimezone()
     then: datetime.datetime | None = _when(visit)
     ahead: bool = then is not None and then > now
@@ -786,7 +772,6 @@ def _strip_data(
 def _needs(state: dict[str, Any], again: dict[str, list[str]]) -> list[dict[str, str]]:
     """What waits for the user: their open entries, but none put aside on purpose;
     then the open stages that only lack the sign-off."""
-    ledger: ModuleType = _sibling("rk_ledger", "ledger.py")
     mine: list[tuple[Any, str]] = [
         (e, f"{e.type} for you, {e.status}") for e in state.values()
         if e.owner == "user" and e.type not in ("deferred", "stage")
@@ -817,7 +802,6 @@ def _chapter(
     """Why stage `b` was opened, its result, its turning points and what is left.
     `mem`: its entries; `ended`: the event with the last status of each entry;
     `events`: rk's own events exist here (`own_event`)."""
-    ledger: ModuleType = _sibling("rk_ledger", "ledger.py")
     s: Any = state[b["id"]]
     f: dict[str, str] = ledger.stage_texts(s)
     result: list[dict[str, Any]] = [
@@ -909,7 +893,6 @@ def _reasons(
     through or ""), ("", "") for none. As `trail.gaps` counts one: a decision that
     names the work or that it links, a debt or an event at either end of a link, else
     the reason of a task it links; the first in ledger order."""
-    ledger: ModuleType = _sibling("rk_ledger", "ledger.py")
     rank: dict[str, int] = {i: k for k, i in enumerate(state)}
     named: dict[str, str] = {}  # work -> the decision that says it follows
     linked: dict[str, str] = {}  # work -> the debt or event that links it
@@ -958,8 +941,6 @@ def thread(con: sqlite3.Connection, repo: Path, sid: str) -> dict[str, Any]:
     """The way from the decisions of stage `sid` to the work, its commits and how we
     know it worked; `sid` "": what stands outside a stage. Asks git. KeyError for an
     id that is no stage."""
-    ledger: ModuleType = _sibling("rk_ledger", "ledger.py")
-    trail: ModuleType = _sibling("rk_trail", "trail.py")
     state: dict[str, Any] = {
         r["id"]: ledger.Entry(**json.loads(r["json"]))
         for r in _all(con, "SELECT id, json FROM entries ORDER BY first_line")
@@ -1058,7 +1039,6 @@ def _row(
 ) -> dict[str, Any]:
     """One row of a thread: the reason `did` ("": none), what became of it, its work
     and what is missing. `bare`: the tasks without a reason."""
-    ledger: ModuleType = _sibling("rk_ledger", "ledger.py")
     out: dict[str, Any] = {
         "decision": {}, "because": "", "then": "", "state": "", "work": work,
         "gaps": [],
@@ -1327,7 +1307,7 @@ def _work(c: dict[str, Any]) -> str:
 def _chapter_rows(b: dict[str, Any]) -> Rows:
     """The chapter of a stage: why, result, turning points, what is open."""
     c: dict[str, Any] = b["chapter"]
-    old: str = _sibling("rk_ledger", "ledger.py").NOT_RECORDED
+    old: str = ledger.NOT_RECORDED
     why: str = c["why"]
     if why and why != old:
         why = {"user": f'"{why}"', "agent": f"{why} (written by the agent)"}.get(
@@ -1397,7 +1377,7 @@ def render_thread(t: dict[str, Any]) -> list[str]:
         f"  comes from {o['id']} {o['by'] or '-'}: {_cut(o['title'])}"
         for o in t["origin"]
     ]
-    old: str = _sibling("rk_ledger", "ledger.py").NOT_RECORDED
+    old: str = ledger.NOT_RECORDED
     for r in t["rows"]:
         d: dict[str, Any] = r["decision"]
         marks: list[str] = [
@@ -1977,8 +1957,7 @@ def _holders(repo: Path) -> dict[str, list[str]]:
     keeps no owners, so this reads the ledger."""
     out: dict[str, list[str]] = {}
     owner: dict[str, str] = {}
-    events: list[tuple[int, dict[str, Any]]] = _sibling(
-        "rk_ledger", "ledger.py").read_events(repo)
+    events: list[tuple[int, dict[str, Any]]] = ledger.read_events(repo)
     for _, ev in events:
         eid: str = ev["id"]
         f: dict[str, Any] = ev["f"]
@@ -2016,8 +1995,8 @@ def _built(
           "by": _critic(r["owner"])} for r in reviews if r["status"] in wanted]
         for wanted in (FINISHED, ("open", "running"))
     )
-    ledger: ModuleType = _sibling("rk_ledger", "ledger.py")
-    text: str = ledger.proof(SimpleNamespace(**e))
+    entry: Any = SimpleNamespace(**e)
+    text: str = ledger.proof(entry)
     review: bool = _is_review(e)
     return {
         "built": ", ".join(e.get("holders") or filter(None, [e["owner"]])),
@@ -2125,7 +2104,7 @@ def trace(
         "SELECT 1 FROM files WHERE path = ?", (root,)
     ).fetchone():
         return _trace_path(con, ents, nbr, root)
-    c: Any = _sibling("rk_trail", "trail.py").of_commit(repo, root)
+    c: Any = trail.of_commit(repo, root)
     if c is None:
         raise KeyError(root)
     return {
@@ -2241,7 +2220,6 @@ def _trace_path(
 ) -> dict[str, Any]:
     """Entries that name `path`, newest first, with the decisions and events behind
     them (a decision may have become an event, D-641)."""
-    rkindex: ModuleType = _sibling("rk_index", "rkindex.py")
     if os.path.isabs(path):  # the index knows the project by its real path
         path = os.path.realpath(path)
     norm: str = rkindex._file_key(con, path) or rkindex._norm(path)
@@ -2490,13 +2468,12 @@ def _trace_main(argv: list[str]) -> int:
                    metavar="N", help="steps from the root (1 to 6; default 2)")
     p.add_argument("--json", action="store_true", help="the graph as one JSON line")
     a: argparse.Namespace = p.parse_args(argv)
-    ledger: ModuleType = _sibling("rk_ledger", "ledger.py")
     try:
         repo: Path = (
             ledger.find_repo(a.repo, explicit=True) if a.repo
             else ledger.find_repo(Path.cwd())
         )
-        con: sqlite3.Connection = _sibling("rk_index", "rkindex.py").open_index(repo)
+        con: sqlite3.Connection = rkindex.open_index(repo)
         try:
             tr: dict[str, Any] = trace(
                 con, a.root, a.depth, "up" if a.up else "down" if a.down else "both",
@@ -2510,7 +2487,7 @@ def _trace_main(argv: list[str]) -> int:
         what: str = "entry" if ID_RE.match(a.root) else "commit or file"
         print(f"error: no {what} {a.root}", file=sys.stderr)
         return 1
-    _sibling("rk_recall", "recall.py").note_search(repo, ledger.session_id())
+    recall.note_search(repo, ledger.session_id())
     if a.json:
         print(json.dumps(tr))
     else:
@@ -2543,13 +2520,12 @@ def main(argv: list[str]) -> int:
     p.add_argument("--full", "--all", dest="full", action="store_true",
                    help="every stage in full, every release (text)")
     a: argparse.Namespace = p.parse_args(argv)
-    ledger: ModuleType = _sibling("rk_ledger", "ledger.py")
     try:
         repo: Path = (
             ledger.find_repo(a.repo, explicit=True) if a.repo
             else ledger.find_repo(Path.cwd())
         )
-        con: sqlite3.Connection = _sibling("rk_index", "rkindex.py").open_index(repo)
+        con: sqlite3.Connection = rkindex.open_index(repo)
         try:
             visit: str = last_visit(repo, STATE_DIR)
             data: dict[str, Any] = build(
@@ -2566,7 +2542,7 @@ def main(argv: list[str]) -> int:
     if a.stage and not data["stages"]:
         print(f"error: no stage {a.stage}", file=sys.stderr)
         return 1
-    _sibling("rk_recall", "recall.py").note_search(repo, ledger.session_id())
+    recall.note_search(repo, ledger.session_id())
     if a.format == "json":
         print(json.dumps(data))
     elif a.format == "html":

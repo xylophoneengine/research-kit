@@ -30,7 +30,7 @@ _spec: ModuleSpec | None = importlib.util.spec_from_file_location(
 assert _spec is not None and _spec.loader is not None
 rk: ModuleType = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(rk)
-stand: ModuleType = rk._load_sibling("test_stand_in", "test_stand_in.py")
+stand: ModuleType = importlib.import_module("research_kit.scripts.test_stand_in")
 
 REAL_TEMPLATE: Path = rk.TEMPLATE_DIR
 RK_PY: Path = Path(__file__).with_name("rk.py")
@@ -2506,9 +2506,9 @@ HOOKS: Path = PLUGIN_ROOT / "hooks"
 
 def _hook_module() -> ModuleType:
     """hook.py beside rk.py, loaded by path (D-131: the hooks' one implementation;
-    0.3.2 W1: it moved from the plugin's hooks/rk_hook.py into the package)."""
+    0.3.2 W1: it moved from the plugin's hooks folder into the package)."""
     spec: ModuleSpec | None = importlib.util.spec_from_file_location(
-        "rk_hook", RK_PY.parent / "hook.py"
+        "hook_t", RK_PY.parent / "hook.py"
     )
     assert spec is not None and spec.loader is not None
     mod: ModuleType = importlib.util.module_from_spec(spec)
@@ -2803,7 +2803,7 @@ def test_package_ships_the_modules_without_tests() -> None:  # blind9 F5, F6
     assert ex is not None, "no optional-dependencies table"
     keys: list[str] = re.findall(r"(?m)^(\w+) = \[", ex.group(1))
     assert keys == ["semantic"], keys
-    sem: ModuleType = rk._semantic()
+    sem: ModuleType = importlib.import_module("research_kit.scripts.semantic")
     items: list[str] = re.findall(r"(?m)^\s*'([^']+)',?\s*$", ex.group(1))
     assert [i.split(";")[0] for i in items] == [
         "onnxruntime>=1.32", "tokenizers>=1.0", "numpy"
@@ -2827,9 +2827,9 @@ def test_repo_holds_no_lock_or_compiled_requirements() -> None:  # T-310 R21
 
 
 def test_semantic_command_is_dispatched_to_semantic_py() -> None:  # T-310 R17
-    """`rk semantic` is listed and runs semantic.py with rk's loader."""
-    sem: ModuleType = rk._semantic()
-    assert sem.LOAD == [rk._load_sibling], sem.LOAD
+    """`rk semantic` is listed and runs semantic.py, on rk's own ledger.py."""
+    sem: ModuleType = importlib.import_module("research_kit.scripts.semantic")
+    assert sem.ledger is rk.ledger
     assert "semantic" in _rk_cli("--help").stdout
     h: subprocess.CompletedProcess[str] = _rk_cli("semantic", "--help")
     assert h.returncode == 0 and h.stdout.startswith("usage: rk semantic "), h
@@ -2866,7 +2866,8 @@ def test_story_and_trace_help_reach_story() -> None:
     """`rk story --help` and `rk trace --help` reach story.py, which ships with
     the kit and holds every command rk.py hands to it."""
     assert RK_PY.with_name("story.py").is_file(), "story.py is part of the kit"
-    have: tuple[str, ...] = rk._load_sibling("rk_story", "story.py").COMMANDS
+    story: ModuleType = importlib.import_module("research_kit.scripts.story")
+    have: tuple[str, ...] = story.COMMANDS
     assert set(have) == set(rk.STORY_COMMANDS), (have, rk.STORY_COMMANDS)
     for cmd in rk.STORY_COMMANDS:
         r: subprocess.CompletedProcess[str] = _rk_cli(cmd, "--help")
@@ -2885,62 +2886,108 @@ def test_recall_command_names_match_the_modules() -> None:
     """rk.py keeps the names as literals (no module load for other commands):
     they must equal recall.COMMANDS and hold every name of story.COMMANDS
     (story.py may still lack one: rk.py then says so)."""
-    recall: ModuleType = rk._load_sibling("rk_recall", "recall.py")
+    recall: ModuleType = importlib.import_module("research_kit.scripts.recall")
     assert rk.RECALL_COMMANDS == recall.COMMANDS, recall.COMMANDS
     taken: set[str] = {*rk.ledger.COMMANDS, *rk.NOTES_COMMANDS, "ui"}
     assert not {*rk.RECALL_COMMANDS, *rk.STORY_COMMANDS} & taken
-    story: ModuleType = rk._load_sibling("rk_story", "story.py")
+    story: ModuleType = importlib.import_module("research_kit.scripts.story")
     assert set(story.COMMANDS) == set(rk.STORY_COMMANDS), story.COMMANDS
 
 
 def test_session_loads_siblings_through_rk() -> None:  # DB-172
-    """session.py keeps no copy of rk.py's load-by-path code: rk.py hands its
-    loader in when it loads session.py."""
+    """session.py keeps no load-by-path code: it imports ledger.py, and gets the one
+    rk has, also when session.py itself was loaded some other way."""
     src: str = RK_PY.with_name("session.py").read_text(encoding="utf-8")
     assert "spec_from_file_location" not in src
-    session: ModuleType = rk._session()
-    assert session.LOAD == [rk._load_sibling], session.LOAD
-    assert session._sibling("rk_ledger", "ledger.py") is rk.ledger
-    # crit5 m2: loaded some other way, LOAD is empty: a clear ImportError
+    session: ModuleType = importlib.import_module("research_kit.scripts.session")
+    assert session.ledger is rk.ledger
     spec: ModuleSpec | None = importlib.util.spec_from_file_location(
-        "rk_session_bare", RK_PY.with_name("session.py")
+        "session_bare", RK_PY.with_name("session.py")
     )
     assert spec is not None and spec.loader is not None
     bare: ModuleType = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(bare)
-    try:
-        bare._sibling("rk_ledger", "ledger.py")
-    except ImportError as e:
-        assert "rk._session()" in str(e), e
-    else:
-        raise AssertionError("no ImportError with LOAD empty")
+    assert bare is not session and bare.ledger is rk.ledger
 
 
 def test_modules_load_siblings_through_rk() -> None:  # DB-199
-    """recall.py, story.py, semantic.py and session.py keep no copy of the
-    load-by-path code: rk.py's loader hands itself to each module it loads that
-    holds a LOAD list."""
-    for file in ("recall.py", "story.py", "semantic.py", "session.py"):
+    """No program module holds load-by-path code, and those that name ledger.py at
+    their top all have the one rk has."""
+    for file in (p.name for p in RK_PY.parent.glob("*.py") if p.name[:5] != "test_"):
         src: str = RK_PY.with_name(file).read_text(encoding="utf-8")
         assert "spec_from_file_location" not in src, file
-        mod: ModuleType = rk._load_sibling(f"rk_{file[:-3]}", file)
-        assert mod.LOAD == [rk._load_sibling], (file, mod.LOAD)
-        assert mod._sibling("rk_ledger", "ledger.py") is rk.ledger, file
+    for file in ("recall.py", "story.py", "semantic.py", "session.py"):
+        mod: ModuleType = importlib.import_module(f"research_kit.scripts.{file[:-3]}")
+        assert (mod.led if file == "recall.py" else mod.ledger) is rk.ledger, file
 
 
 def test_ledger_and_rkindex_load_through_rk() -> None:  # DB-213
-    """ledger.py (notes.py on first use) and rkindex.py (ledger.py on a rebuild)
-    keep no copy of the load-by-path code: rk.py's loader is in their LOAD.
-    ui.py and notes.py keep theirs: they load ledger.py while their own body
-    runs, before rk.py can hand a loader in, and ui.py also runs on its own."""
-    for file in ("ledger.py", "rkindex.py"):
-        src: str = RK_PY.with_name(file).read_text(encoding="utf-8")
+    """ledger.py, notes.py, ui.py and the index exist once, whoever asks for them:
+    the index had two names, one in recall.py and one in story.py and the viewer."""
+    for file in ("scripts/ledger.py", "scripts/rkindex.py", "tools/preflight.py"):
+        src: str = (RK_PY.parents[1] / file).read_text(encoding="utf-8")
         assert "spec_from_file_location" not in src, file
-    assert rk.ledger.LOAD == [rk._load_sibling], rk.ledger.LOAD
-    assert rk.ledger._notes() is rk._load_sibling("rk_notes", "notes.py")
-    idx: ModuleType = rk._load_sibling("rk_rkindex", "rkindex.py")
-    assert idx.LOAD == [rk._load_sibling], idx.LOAD
-    assert idx._ledger() is rk.ledger
+    notes: ModuleType = importlib.import_module("research_kit.scripts.notes")
+    ui: ModuleType = importlib.import_module("research_kit.scripts.ui")
+    assert notes.ledger is ui.ledger is rk.ledger and ui.notes is notes
+    recall: ModuleType = importlib.import_module("research_kit.scripts.recall")
+    story: ModuleType = importlib.import_module("research_kit.scripts.story")
+    assert recall.ix is story.rkindex and story.recall is recall
+
+
+# argv: a file that can be started as a file. In a folder with a research_kit of its own.
+START_PROBE: str = '''\
+import importlib, importlib.util, sys
+from pathlib import Path
+before = list(sys.path)
+file = Path(sys.argv[1]).resolve()
+sys.argv =[str(file), "hook"]  # as a hook call: rk.py loads no ledger
+spec = importlib.util.spec_from_file_location("started", file)
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+assert sys.path == before, sys.path
+first = [m for m in sys.modules if m.startswith("research_kit.scripts.")]
+scripts = file.parents[1] / "scripts"
+for p in scripts.glob("*.py"):
+    if not p.name.startswith("test_"):
+        importlib.import_module(f"research_kit.scripts.{p.stem}")
+assert sys.path == before, sys.path
+files = [m.__file__ for n, m in list(sys.modules.items())
+         if n != "started" and Path(getattr(m, "__file__", None) or "/").parent == scripts]
+assert len(files) == len(set(files)) > 15, files
+print(*sorted(first))
+'''
+
+
+def test_a_file_started_as_a_file_finds_its_own_package() -> None:
+    """The start lines make the package research_kit known and change nothing else:
+    sys.path stays, each module is loaded once, and a research_kit in the folder rk is
+    called in (a project's own) is not taken for it."""
+    with tempfile.TemporaryDirectory() as d:
+        for own in (Path(d) / "research_kit" / "scripts" / "ledger.py",
+                    Path(d) / "research_kit.py"):
+            own.parent.mkdir(parents=True, exist_ok=True)
+            own.write_text("raise SystemExit('the wrong package')\n")
+        for rel, loads in (
+            ("scripts/rk.py", ""), ("scripts/hook.py", ""),
+            ("scripts/plainshell.py", ""), ("tools/preflight.py", ""),
+            ("scripts/ui.py", "research_kit.scripts.ledger research_kit.scripts.notes"),
+        ):
+            p: subprocess.CompletedProcess[str] = subprocess.run(
+                [sys.executable, "-c", START_PROBE, str(RK_PY.parents[1] / rel)],
+                cwd=d, env=stand.bare_env(HOME=d), capture_output=True, text=True,
+                check=False,
+            )  # without -I: the folder is on sys.path
+            assert p.returncode == 0 and p.stdout.strip() == loads, (rel, p)
+
+
+class _BrokenTrail:
+    """An entry of sys.meta_path: trail.py is there and does not load."""
+
+    @staticmethod
+    def find_spec(name: str, path: object = None, target: object = None) -> None:
+        if name == "research_kit.scripts.trail":
+            raise SyntaxError("trail.py")
 
 
 def test_hook_takes_the_task_line_from_trail() -> None:  # T-502
@@ -2948,22 +2995,27 @@ def test_hook_takes_the_task_line_from_trail() -> None:  # T-502
     hint is only a hint: without trail.py, or with a broken one, a commit passes."""
     src: str = RK_PY.with_name("hook.py").read_text(encoding="utf-8")
     assert "Task: *" not in src and "spec_from_file_location" not in src
-    assert rk._load_sibling("rk_hook", "hook.py").LOAD == [rk._load_sibling]
-
-    def broken(name: str, file: str) -> ModuleType:
-        raise SyntaxError(file)
-
+    trail: ModuleType = importlib.import_module("research_kit.scripts.trail")
     h: ModuleType = _hook_module()
     with tempfile.TemporaryDirectory() as d:
         subprocess.run(["git", "init", "-q", d], check=True)
         (Path(d) / "pm").mkdir()
         (Path(d) / "pm/ledger.jsonl").write_text("")
         for load, want in (
-            ([rk._load_sibling], ("hint", h.COMMIT_HINT)), ([], ("", "")),
-            ([broken], ("", "")),
+            ("there", ("hint", h.COMMIT_HINT)), ("missing", ("", "")),
+            ("broken", ("", "")),
         ):
-            h.LOAD[:] = load
-            got: tuple[str, str] = h.verdict("git commit --allow-empty -m x", cwd=d)
+            with stand.swapped(trail=None if load == "missing" else trail):
+                if load == "broken":
+                    stand.forget("trail")
+                    sys.meta_path.insert(0, _BrokenTrail)
+                try:
+                    got: tuple[str, str] = h.verdict(
+                        "git commit --allow-empty -m x", cwd=d
+                    )
+                finally:
+                    if load == "broken":
+                        sys.meta_path.remove(_BrokenTrail)
             assert got == want, (load, got)
 
 
@@ -3216,7 +3268,7 @@ def test_unreadable_file_stops_before_the_first_write() -> None:
 
 def test_hook_call_loads_ledger_only_when_it_needs_it() -> None:
     """Every Bash and every Edit pays for what a hook loads: ledger.py comes in only
-    for a rule that asks it (here: is the sandbox switched off), through LOAD."""
+    for a rule that asks it (here: is the sandbox switched off)."""
     probe: str = (
         "import importlib.util, sys\n"
         "path = sys.argv[1]\n"
@@ -3225,7 +3277,8 @@ def test_hook_call_loads_ledger_only_when_it_needs_it() -> None:
         "rk = importlib.util.module_from_spec(spec)\n"
         "spec.loader.exec_module(rk)\n"  # as the installed `rk` does
         "code = rk.main()\n"
-        "print('ledger' if 'rk_ledger' in sys.modules else 'none', file=sys.stderr)\n"
+        "led = [m for m in sys.modules if m.startswith('research_kit.scripts.ledger')]\n"
+        "print('ledger' if led else 'none', file=sys.stderr)\n"
         "sys.exit(code)\n"
     )
     with tempfile.TemporaryDirectory() as d:
@@ -3260,7 +3313,7 @@ def test_hook_call_loads_ledger_only_when_it_needs_it() -> None:
 # hook.py with guards that raise what nobody expects; argv: hook.py, the hook's words
 CRASHING_HOOK: str = '''
 import importlib.util, sys
-spec = importlib.util.spec_from_file_location("rk_hook", sys.argv[1])
+spec = importlib.util.spec_from_file_location("hook_t", sys.argv[1])
 h = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(h)
 def boom(*a, **k):

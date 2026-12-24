@@ -26,35 +26,16 @@ instructions.
 from __future__ import annotations
 
 import argparse
-import importlib.util
 import json
 import os
 import re
 import sys
 import time
 from collections.abc import Callable
-from importlib.machinery import ModuleSpec
 from pathlib import Path
-from types import ModuleType
 from typing import Any, BinaryIO
 
-
-def _load_ledger() -> ModuleType:
-    """ledger.py next to this file: python3 -I drops the script dir from sys.path."""
-    name: str = "rk_ledger"
-    if name in sys.modules:
-        return sys.modules[name]
-    spec: ModuleSpec | None = importlib.util.spec_from_file_location(
-        name, Path(__file__).with_name("ledger.py")
-    )
-    assert spec is not None and spec.loader is not None
-    mod: ModuleType = importlib.util.module_from_spec(spec)
-    sys.modules[name] = mod  # dataclasses look the module up here
-    spec.loader.exec_module(mod)
-    return mod
-
-
-ledger: ModuleType = _load_ledger()
+from research_kit.scripts import ledger
 
 NOTES_REL: str = "pm/viewer-notes.jsonl"
 INBOX_REL: str = "pm/inbox.jsonl"
@@ -551,7 +532,7 @@ def _out(obj: object) -> None:
     print(json.dumps(obj))
 
 
-def _agent(raw: object) -> str:
+def _agent(raw: str) -> str:
     """--who of an agent's store write; `user` is the viewer's alone (crit2
     r2-m1: note add, inbox take and dismiss)."""
     who: str = ledger._name(raw, "--who")

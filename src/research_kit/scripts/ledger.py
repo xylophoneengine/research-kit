@@ -52,7 +52,7 @@ from datetime import date, datetime, timedelta
 from fractions import Fraction
 from pathlib import Path, PurePath
 from types import ModuleType
-from typing import Any, BinaryIO, TypeVar
+from typing import Any, BinaryIO, TypeVar, cast
 
 _T = TypeVar("_T")
 LEDGER_REL: str = "pm/ledger.jsonl"
@@ -1665,11 +1665,10 @@ def make_event(
 
 
 def event_harness() -> str:
-    """The harness a new event is written under (D-535): caps.detect through rk.py's
-    loader; '' when it detects none or no loader is set."""
-    if not LOAD:
-        return ""
-    caps: ModuleType = LOAD[0]("rk_caps", "caps.py")
+    """The harness a new event is written under (D-535): caps.detect; '' when it
+    detects none."""
+    from research_kit.scripts import caps
+
     harness: str = caps.detect()
     return "" if harness == caps.FALLBACK else harness
 
@@ -3819,8 +3818,9 @@ def add_entry(a: argparse.Namespace) -> str:
         files, commits = _trace_commits(repo, a.commit)
         if commits:
             f.update(files=files, commits=commits)
-            if LOAD:
-                f.update(LOAD[0]("rk_trail", "trail.py").changes(repo, commits))
+            from research_kit.scripts import trail
+
+            f.update(trail.changes(repo, commits))
         tasks: list[dict[str, object]] = _then_fields(state, who, a, eid, f)
         ev: dict[str, object] = make_event(who, "add", eid, f)
         if f["type"] == "stage" and not a.imported:
@@ -5791,28 +5791,14 @@ def _cmd_show(a: argparse.Namespace) -> int:
             for line in lines:
                 print(line)
         return 0
+    from research_kit.scripts import notes  # here: it imports this module
+
     own: str = own_event(repo)
     for i, e in enumerate(entries):
         if i:
             print()
-        _show_one(e, state, events, _notes().show_lines(repo, e.id, state), own)
+        _show_one(e, state, events, notes.show_lines(repo, e.id, state), own)
     return 0
-
-
-# rk.py's loader of a file next to it; rk.py's `_load_sibling` (or ui.py's loader)
-# puts it here when it loads this file (DB-213: one copy of the load-by-path code)
-LOAD: list[Callable[[str, str], ModuleType]] = []
-
-
-def _notes() -> ModuleType:
-    """notes.py next to this file (SHOW-NOTES), loaded on first use (it imports
-    this module) through the loader in LOAD."""
-    if "rk_notes" in sys.modules:
-        return sys.modules["rk_notes"]
-    if not LOAD:
-        raise ImportError("ledger.py needs rk.py's loader for notes.py: load it "
-                          "with rk._load_sibling()")
-    return LOAD[0]("rk_notes", "notes.py")
 
 
 def _work_line(e: Entry) -> str:
@@ -5982,8 +5968,10 @@ def _cmd_search(a: argparse.Namespace) -> int:
         print(f"{e.id} {word}: {e.title}{src}")
     if len(cap) < len(hits):
         print(_more(len(hits) - len(cap)))
-    if LOAD:  # a search of this session: its next question may be asked (D-640)
-        LOAD[0]("rk_recall", "recall.py").note_search(repo, session_id())
+    from research_kit.scripts import recall
+
+    # a search of this session: its next question may be asked (D-640)
+    recall.note_search(repo, session_id())
     return 0
 
 
@@ -7120,13 +7108,15 @@ def _task_branch(repo: Path, state: dict[str, Entry], e: Entry) -> str:
     """The branch of `e`: the recorded one, else t/<id> or t/<a number it had before>
     that exists and is not another entry's (trail.py `branch_of`); "" for none. One that
     may be of another entry too is not taken: a stderr warning says what to do."""
-    if e.branch or not LOAD:
-        return e.branch or f"t/{e.id}"
+    if e.branch:
+        return e.branch
+    from research_kit.scripts import trail
+
     for n in (e.id, *numbers_before(e)):
         br: str = f"t/{n}"
         if not _short(repo, f"refs/heads/{br}"):
             continue
-        may: list[str] = LOAD[0]("rk_trail", "trail.py").branch_of(repo, state, br)
+        may: list[str] = trail.branch_of(repo, state, br)
         if may == [e.id]:
             return br
         if e.id in may:
@@ -7265,25 +7255,29 @@ def trace_fields(
         )
         if "commits" in f:
             files, commits = f["files"], f["commits"]
-            if LOAD:  # what was settled by hand is not on the branch, and stays
-                kept: list[str] = LOAD[0]("rk_trail", "trail.py").given(
-                    repo, e, commits, getattr(a, "base", None)
-                )
-                # its files are read again below: the last trace of the branch may have
-                # stored them as its own; a commit gone from git leaves what is stored
-                again = [h for h in kept if _short(repo, h)]
-                gone: list[str] = [h for h in kept if h not in again]
-                here: set[object] = {x["path"] for x in files}
-                files = [*files, *(
-                    x for x in e.files if x["commit"] in gone and x["path"] not in here
-                )]
-                commits = _union(commits, gone)
-                f.update(files=files, commits=commits)
-    if not hashes and LOAD:  # close: _warn_unmerged after the write
+            from research_kit.scripts import trail
+
+            # what was settled by hand is not on the branch, and stays
+            kept: list[str] = trail.given(
+                repo, e, commits, getattr(a, "base", None)
+            )
+            # its files are read again below: the last trace of the branch may have
+            # stored them as its own; a commit gone from git leaves what is stored
+            again = [h for h in kept if _short(repo, h)]
+            gone: list[str] = [h for h in kept if h not in again]
+            here: set[object] = {x["path"] for x in files}
+            files = [*files, *(
+                x for x in e.files if x["commit"] in gone and x["path"] not in here
+            )]
+            commits = _union(commits, gone)
+            f.update(files=files, commits=commits)
+    if not hashes:  # close: _warn_unmerged after the write
+        from research_kit.scripts import trail
+
         known: list[str] = [*commits, *again]
         left: list[str] = []
         hashes = [*again, *(
-            h for h in LOAD[0]("rk_trail", "trail.py").commits_of(
+            h for h in trail.commits_of(
                 repo, e.id, a.cmd == "staged", not known, left
             ) if not any(h.startswith(c) or c.startswith(h) for c in known)
         )]
@@ -7302,8 +7296,10 @@ def trace_fields(
                 x for x in new[0] if x["path"] not in traced
             ]
             f.update({"files": [*keep, *fresh], "commits": _union(commits, new[1])})
-            if given and LOAD:
-                f.update(LOAD[0]("rk_trail", "trail.py").changes(
+            if given:
+                from research_kit.scripts import trail
+
+                f.update(trail.changes(
                     repo, new[1], str(e.extra.get("changes", ""))
                 ))
     if f:
@@ -7703,10 +7699,11 @@ def _findings(
     out += [(False, G_CLAIM_IGNORED, f"{sid} line {n}")  # DB-113 F1
             for n, sid in _ignored_claims(events) if only in (None, sid)]
     if ledger_wide:
+        from research_kit.scripts import trail
+
         out += [(False, _g_stamps(), line) for line in rules_behind(repo)]
-        if LOAD:
-            hook: list[str] = LOAD[0]("rk_trail", "trail.py").doctor_lines(repo)
-            out += [(False, G_HOOK, line) for line in hook]
+        hook: list[str] = trail.doctor_lines(repo)
+        out += [(False, G_HOOK, line) for line in hook]
         rows: list[tuple[int, dict[str, object]]] = _rows(raw)
         keys: set[str] = {
             line_key(ev)[:ON_HEX] for _, ev in rows if ev.get("ev") == "add"
@@ -7908,13 +7905,12 @@ RUN_USER: dict[str, str] = {  # its hook cannot ask, so it refuses the lead's --
 
 
 def _detected() -> str:
-    """The detected harness (caps.detect); '' when there is no loader or `caps.load`
-    refuses its capability file (ValueError). Callers read '' as unknown: the
-    advisory teardown tail, the plain `rk sync` hint, no CLAUDE.md made by rk init
-    or rk sync. A caps.py that fails to import is an install fault and raises."""
-    if not LOAD:
-        return ""
-    caps: ModuleType = LOAD[0]("rk_caps", "caps.py")
+    """The detected harness (caps.detect); '' when `caps.load` refuses its capability
+    file (ValueError). Callers read '' as unknown: the advisory teardown tail, the
+    plain `rk sync` hint, no CLAUDE.md made by rk init or rk sync. A caps.py that
+    fails to import is an install fault and raises."""
+    from research_kit.scripts import caps
+
     harness: str = caps.detect()
     try:
         caps.load(harness)
@@ -7938,16 +7934,19 @@ def _run_suffix() -> str:
     hook cannot ask (Codex, Vibe), RUN_ASKED where the guard that asks before a
     teardown --run is enforced (the hook asks once), RUN_ADVISORY where it is
     advisory and nothing asks. None of the five guards names teardown; `delete`
-    (the guard on removing things) stands for it. No loader, or a capability file
-    `caps.load` refuses (ValueError), gets the advisory text: no ask is proven; a
+    (the guard on removing things) stands for it. A capability file that
+    `caps.load` refuses (ValueError) gets the advisory text: no ask is proven; a
     caps.py that fails to import is an install fault and raises."""
     harness: str = _detected()
     if harness in RUN_USER:
         return RUN_USER[harness]
     if not harness:
         return RUN_ADVISORY
-    caps: ModuleType = LOAD[0]("rk_caps", "caps.py")
-    guards: dict[str, dict[str, str | None]] = caps.load(harness)["guards"]
+    from research_kit.scripts import caps
+
+    guards: dict[str, dict[str, str | None]] = cast(
+        "dict[str, dict[str, str | None]]", caps.load(harness)["guards"]
+    )
     return RUN_ASKED if guards["delete"]["event"] else RUN_ADVISORY
 
 
@@ -8361,7 +8360,8 @@ def _guard_notes(text: str, repo: Path) -> list[str]:
     try:
         if sandbox_off(repo):
             return []
-        hook: ModuleType = LOAD[0]("rk_hook", "hook.py")
+        from research_kit.scripts import hook
+
         for block in _brief_commands(text):
             for line in block:
                 words: list[str] = line.split()

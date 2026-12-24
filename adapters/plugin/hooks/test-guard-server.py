@@ -62,7 +62,9 @@ def main(rk_py: str) -> None:
     spec: ModuleSpec | None = importlib.util.spec_from_file_location("rkpy", rk_py)
     assert spec is not None and spec.loader is not None, rk_py
     rk: ModuleType = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(rk)
+    spec.loader.exec_module(rk)  # it makes the package research_kit known
+    stand: ModuleType = importlib.import_module("research_kit.scripts.test_stand_in")
+    last: ModuleType | None = None  # the hook module of the row before
     start_env: dict[str, str] = dict(os.environ)
     start_env.setdefault("RK_HARNESS", "claude-code")  # the launcher's default
     answers = sys.stdout.buffer
@@ -78,16 +80,21 @@ def main(rk_py: str) -> None:
             given.seek(0)
             os.environ.clear()
             os.environ.update(start_env, CLAUDE_PROJECT_DIR=project)
-            for name in [m for m in sys.modules if m.startswith("rk_")]:
-                del sys.modules[name]
+            for name in [m for m in sys.modules if m.startswith(f"{stand.PACKAGE}.")]:
+                stand.forget(name.rpartition(".")[2])
             sys.stdin = SimpleNamespace(  # type: ignore[assignment]  # all the hook uses
                 buffer=given, fileno=given.fileno, isatty=lambda: False
             )
             said: io.StringIO = io.StringIO()
             before: float = cpu()
             with contextlib.redirect_stdout(said):
-                rc: int = rk._load_sibling("rk_hook", "hook.py").main(["pre-tool"])
+                from research_kit.scripts import hook
+
+                rc: int = hook.main(["pre-tool"])
             ms: int = round(1000 * (cpu() - before))
+            if hook is last:  # the suite then says that this process is gone
+                sys.exit("two rows got the same hook module: one row's state in the next")
+            last = hook
             out: str = said.getvalue().rstrip("\n")
             verdict: str = "none"
             reason: str = ""

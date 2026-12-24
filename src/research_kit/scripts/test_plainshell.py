@@ -36,8 +36,8 @@ def _load(name: str, file: str) -> ModuleType:
     return mod
 
 
-ps: ModuleType = _load("rk_plainshell", "plainshell.py")
-guide: ModuleType = _load("rk_guide", "guide.py")  # topics() needs no rk loader
+ps: ModuleType = _load("plainshell_t", "plainshell.py")  # makes the package known
+guide: ModuleType = importlib.import_module("research_kit.scripts.guide")
 stand: ModuleType = _load("test_stand_in", "test_stand_in.py")
 
 

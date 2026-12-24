@@ -58,9 +58,13 @@ from datetime import datetime
 from pathlib import Path, PureWindowsPath
 from types import ModuleType
 
-# rk.py's loader of a file next to it, put here when rk.py loads this file (DB-172): for
-# trail.TASK_LINE alone, which has no copy here; the ledger is reached as said above
-LOAD: list[Callable[[str, str], ModuleType]] = []
+# started as a file, not as the installed command: Python then does not know the
+# package this file is in. It is made known here, sys.path stays as it was
+if not __package__:
+    _kit: ModuleType = ModuleType("research_kit")
+    _kit.__path__ = [str(Path(__file__).resolve().parents[1])]
+    sys.modules.setdefault("research_kit", _kit)
+
 # The hook's Python runs on Windows: native (win32), or MSYS / Cygwin under Git Bash
 # (their sys.platform is "msys" / "cygwin" and os.name is "posix").
 WINDOWS: bool = sys.platform.startswith(("win", "cygwin", "msys")) or os.name == "nt"
@@ -2625,13 +2629,15 @@ class _Judge:
         the line does not show the message, on an amend, in a repo without a ledger,
         and where _place has none."""
         got: _CommitWords | None = _commit_paths(words)
-        if got is None or not cwd or self.fed or self.texts is None or not LOAD:
+        if got is None or not cwd or self.fed or self.texts is None:
             return
         text: str = _commit_text(got[3], *self.texts)
         first: str = next((ln for ln in text.split("\n") if ln.strip()), "")
-        if not first or re.search(rf"(?<![A-Za-z0-9-]){TASK_ID}", first) or re.search(
-            LOAD[0]("rk_trail", "trail.py").TASK_LINE, text, re.M
-        ):
+        if not first or re.search(rf"(?<![A-Za-z0-9-]){TASK_ID}", first):
+            return
+        from research_kit.scripts import trail  # for TASK_LINE, which has no copy here
+
+        if re.search(trail.TASK_LINE, text, re.M):
             return
         place: tuple[str, str] | None = None if self.switched else self._place(cwd)
         if place is None or _ledger_root(place[0]) is None:
@@ -3900,8 +3906,10 @@ def guard_delete(data: dict[str, object] | None) -> int:
 
 def _sandbox_off(repo: str) -> bool:
     """D-692: the user switched rk's sandbox off (ledger.sandbox_off): a teammate's
-    line goes to the agent tool's own permission check. Without rk.py's loader: on."""
-    return bool(LOAD) and LOAD[0]("rk_ledger", "ledger.py").sandbox_off(Path(repo))
+    line goes to the agent tool's own permission check."""
+    from research_kit.scripts import ledger
+
+    return ledger.sandbox_off(Path(repo))
 
 
 def _waste_ask(cmd: str) -> str:
