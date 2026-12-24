@@ -41,6 +41,23 @@ jobs:
         run: sudo apt-get update -q && sudo apt-get install -qy zsh
       - run: python -I scripts/ci_suites.py
 
+  # what scripts/release_check.sh runs over the program code (settings in
+  # pyproject.toml); the same on every system
+  lint:
+    name: ruff and pyrefly
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.x"
+      - run: pip install ruff==0.17.3 pyrefly==1.4.1
+      - run: ruff check
+      - run: pyrefly check
+
   # the viewer's page is the same on every system: once is enough. Its server, which is
   # not, has its suite in the jobs above (test_ui.py)
   page:

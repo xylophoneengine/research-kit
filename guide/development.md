@@ -77,7 +77,8 @@ every setup, a repo gets only its own.
 The gate also runs `ruff check` (style and simple mistakes) and `pyrefly check`
 (wrong types, names that do not exist) over the program code, test files left
 out, with the settings in `pyproject.toml`; both commands run by hand from the
-repo root. A tool that is not on the `PATH` (a git client with a window has
+repo root. GitHub runs them at every push of `dev`, with ruff 0.17.3 and
+pyrefly 1.4.1. A tool that is not on the `PATH` (a git client with a window has
 a shorter one than a terminal) is skipped with a warning: the gate passes, and
 writes no pass stamp.
 
