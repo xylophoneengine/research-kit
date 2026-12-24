@@ -12939,6 +12939,80 @@ def test_a_sign_off_goes_by_time() -> None:  # D-655
             assert ("D-2 was logged before S-1 was reopened" in out) is not after, out
 
 
+def test_a_stage_signed_off_on_both_computers() -> None:  # T-722
+    """Both computers close S-1, each with its own sign-off: the stage keeps the two, so
+    neither can be made an event or be named as what the stage was opened from."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        write_lines(
+            repo, raw_add("S-1", "10:00", "01-paper-x"),
+            *(raw_add(i, at, i, type="decision", status="done", owner="user",
+                      links=["S-1"]) for i, at in (("D-1", "10:01"), ("D-2", "10:02"))),
+            *(raw_line("S-1", at, status="done", note="closed", links=[i], signed_off=i)
+              for i, at in (("D-1", "10:03"), ("D-2", "10:04"))),
+        )
+        assert STORE.load(repo)["S-1"].extra["signed_off"] == "D-1, D-2"
+        for i in ("D-1", "D-2"):
+            assert "it signed off S-1" in refused(repo, "set", i, "--type", "event")
+            assert f"{i} signed S-1 off" in refused(
+                repo, "stage-result", "S-1", "--afterwards", "--from", i
+            )
+
+
+def test_pull_of_a_stage_closed_on_both_computers() -> None:  # T-728
+    """Both computers close S-1 before they sync, for the first time or after a reopen.
+    With the kit's .gitattributes git does not stop on the stage's LEDGER.md; the next
+    rk command makes the file from the ledger, says so once, and both computers have
+    the same one."""
+    rel: str = "pm/stages/01-paper-x/LEDGER.md"
+    close: tuple[str, ...] = ("stage-close", "S-1", "--unchecked", "w", "--sign-off")
+    for how, again in itertools.product(HOWS, (False, True)):
+        with tempfile.TemporaryDirectory() as d, clock():
+            a, b = two_computers(Path(d))
+            (a / ".gitattributes").write_bytes(
+                (kit_files.TEMPLATE_DIR / "gitattributes").read_bytes()
+            )
+            if again:
+                log_decision(a, "first", "--link", "S-1")
+                rk_run(a, *close, "D-1")
+                rk_run(a, "reopen", "S-1", "--note", "more to do")
+            push(a)
+            pull(b, "merge")
+            for repo in (a, b):
+                log_decision(repo, f"ok {repo.name}", "--link", "S-1")
+                rk_run(repo, *close, "D-2" if again else "D-1")
+            push(a)
+            if how == "autostash":  # git never pulls over a file it does not know
+                git(b, "add", rel)
+            pull(b, how)
+            said: str = f"{rel} was made anew"
+            assert said in rk_run(b, "list"), (how, again)
+            assert said not in rk_run(b, "list"), (how, again)
+            events: list[Any] = STORE.read_events(b)
+            text: str = (b / rel).read_text(encoding="utf-8")
+            assert text == RECORD.render_stage_record(events, "S-1"), (how, again, text)
+            assert "ok A" in text and "ok B" in text, text
+            push(b)
+            same_view(a, b)
+            assert (a / rel).read_text(encoding="utf-8") == text, (how, again)
+            assert "made anew" not in rk_run(a, "list"), (how, again)
+
+
+def test_a_record_with_conflict_marks_is_left_alone() -> None:  # T-728
+    """A project without the new .gitattributes line: git stops on LEDGER.md, and what
+    the user has to settle there stays as git wrote it."""
+    with tempfile.TemporaryDirectory() as d, clock():
+        repo: Path = two_computers(Path(d))[0]
+        log_decision(repo, "ok", "--link", "S-1")
+        rk_run(repo, "stage-close", "S-1", "--unchecked", "w", "--sign-off", "D-1")
+        path: Path = repo / "pm/stages/01-paper-x/LEDGER.md"
+        text: str = path.read_text(encoding="utf-8")
+        marked: str = f"<<<<<<< HEAD\n{text}=======\n{text}>>>>>>> theirs\n"
+        path.write_text(marked, encoding="utf-8")
+        assert "made anew" not in rk_run(repo, "list")
+        assert path.read_text(encoding="utf-8") == marked
+
+
 def test_a_sign_off_moves_with_its_decision() -> None:  # crit36 finding 6
     """B closes S-1 with D-1, a number A's earlier decision has too. The stage names
     the decision that signed it off under its new number, and only that one is refused
@@ -14889,7 +14963,7 @@ def test_wait_for_git_has_an_end() -> None:
     waits: list[float] = []  # for git only: rk also sleeps when a file is held
 
     def waiting(seconds: float) -> None:
-        if sys._getframe(1).f_code.co_name == "_let_git_finish":
+        if sys._getframe(1).f_code.co_name == "let_git_finish":
             waits.append(seconds)
             assert len(waits) < 99, "rk waits for ever"
         else:
@@ -14969,7 +15043,7 @@ def test_reads_wait_once_for_a_killed_git() -> None:
     waits: list[float] = []  # for git only; each uses up the whole time
 
     def waiting(seconds: float) -> None:
-        if sys._getframe(1).f_code.co_name == "_let_git_finish":
+        if sys._getframe(1).f_code.co_name == "let_git_finish":
             waits.append(seconds)
         else:
             sleep(seconds)

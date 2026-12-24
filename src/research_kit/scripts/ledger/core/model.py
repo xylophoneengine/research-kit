@@ -633,6 +633,8 @@ def apply_fields(e: Entry, f: dict[str, object], n: int) -> None:
         elif key == "files":
             e.files = _check_files(val, n)
         elif isinstance(val, (str, bool)):
+            if key == "signed_off":  # closed on both computers: neither one is lost
+                val = ", ".join(union(ids_of(e.extra.get(key)), ids_of(val)))
             e.extra[key] = val
             if key == "date" and isinstance(val, str):
                 e.created = val

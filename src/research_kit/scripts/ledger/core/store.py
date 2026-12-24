@@ -417,7 +417,7 @@ def _git_at_work(repo: Path) -> bool:
         return True
 
 
-def _let_git_finish(repo: Path, until: float) -> bool:
+def let_git_finish(repo: Path, until: float) -> bool:
     """Waits while git is at work, until the time `until` (time.monotonic) at most;
     True when it is not."""
     while _git_at_work(repo):
@@ -446,7 +446,7 @@ def _wait_once(repo: Path, traces: tuple[int, ...]) -> None:
     """Waits for git before a second read, GIT_MAX_S at most. The cache is the point:
     a killed git leaves its lock for ever, so a process waits once for the same
     `traces`, and again only when git has changed something since (T-715)."""
-    _let_git_finish(repo, time.monotonic() + GIT_MAX_S)
+    let_git_finish(repo, time.monotonic() + GIT_MAX_S)
 
 
 def joined(raw: bytes, own: list[bytes]) -> bytes:
@@ -502,7 +502,7 @@ def _make_sure(repo: Path, data: bytes, until: float) -> None:
     `data` are in the ledger once git is done, or one line says that rk cannot tell."""
     try:
         for _ in range(OPEN_TRIES):
-            done: bool = _let_git_finish(repo, until)
+            done: bool = let_git_finish(repo, until)
             if not _put_back(repo, data) and done:
                 return
             if not done:
@@ -591,7 +591,7 @@ class _Write:
     def lock(self) -> BinaryIO:
         """The ledger with its lock taken; refuses a repo without one."""
         # it may have written half of the file so far
-        _let_git_finish(self.repo, self.until)
+        let_git_finish(self.repo, self.until)
         if not self.path.is_file():
             raise core.model.LedgerError(
                 f"no {ledger.constants.LEDGER_REL} in {self.repo}; run rk init"
@@ -630,7 +630,7 @@ class _Write:
         self.data = _line_bytes(self.raw, new)
         after: core.model.State = core.model.fold(parse(self.raw + self.data))
         if not ledger.constants.WINDOWS:  # there git waits: it replaces no open file
-            _let_git_finish(self.repo, self.until)  # it may have begun since
+            let_git_finish(self.repo, self.until)  # it may have begun since
         if is_file(fh, self.path):
             write_whole(fh, self.data)
             self.written = True

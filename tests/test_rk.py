@@ -374,8 +374,11 @@ def test_gitattributes_block() -> None:
         assert run(kit_setup.cmd_init, repo, ["paper"], "full", "user")[0] == 0
         ga: Path = repo / ".gitattributes"
         line: str = "pm/ledger.jsonl merge=union text eol=lf"
+        record: str = "pm/stages/*/LEDGER.md merge=union"  # T-728
         text: str = ga.read_text()
-        assert text == f"{kit_files.GI_START}\n{line}\n{kit_files.GI_END}\n", text
+        assert text == (
+            f"{kit_files.GI_START}\n{line}\n{record}\n{kit_files.GI_END}\n"
+        ), text
         above: str = "*.png binary\n"
         ga.write_text(above + text.replace(line, "OLD") + "tail")
         before: dict[str, bytes | None] = snapshot(repo)
@@ -1848,7 +1851,8 @@ def test_local_switch_to_tracked() -> None:
         assert _config_but_trail(repo) == CONFIG_TRACKED
         assert (repo / ".gitignore").read_text() == kit_files.gitignore_text(""), out
         line: str = "pm/ledger.jsonl merge=union text eol=lf"
-        want: str = f"{kit_files.GI_START}\n{line}\n{kit_files.GI_END}\n"
+        record: str = "pm/stages/*/LEDGER.md merge=union"  # T-728
+        want: str = f"{kit_files.GI_START}\n{line}\n{record}\n{kit_files.GI_END}\n"
         assert (repo / ".gitattributes").read_text() == want
         assert _excl(repo).read_bytes() == excl, "the exclude file was changed"
         code, out = run(kit_sync.cmd_sync, repo, True, False)  # now a tracked repo

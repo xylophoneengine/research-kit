@@ -684,9 +684,11 @@ def _parser() -> argparse.ArgumentParser:
 
 def main() -> int:
     """One rk command. A second ledger file that a cloud service left is joined first
-    (D-646, core.merge.join_copies). A number that two computers used for different
-    entries is repaired on the way (D-642, core.store.mended). A hook does none of this:
-    it has its own session id in its input and goes to hook/main.py at once."""
+    (D-646, core.merge.join_copies), and a stage's LEDGER.md that git joined from two
+    computers' is made anew (stage_ops.record.remake_joined). A number that two
+    computers used for different entries is repaired on the way (D-642,
+    core.store.mended). A hook does none of this: it has its own session id in its
+    input and goes to hook/main.py at once."""
     argv: list[str] = sys.argv[1:]
     if argv[:1] == ["hook"]:
         return RUN["hook"](_drop_who(argv))
@@ -703,7 +705,8 @@ def main() -> int:
 
 
 def _main(joins: Path | None) -> int:
-    """The command in sys.argv; first the second ledger files of `joins` are joined."""
+    """The command in sys.argv; first the second ledger files of the repo `joins` are
+    joined, and the records that git joined are made anew."""
     _utf8_stdio()
     sys.argv = [*sys.argv[:1], *_drop_who(sys.argv[1:])]
     if sys.argv[1:] == ["--version"]:  # I1, R7: the hook compares it with plugin.json
@@ -712,6 +715,7 @@ def _main(joins: Path | None) -> int:
     _vibe_session_env()
     if joins is not None:
         core.store.REPAIRS.keep(core.merge.join_copies(joins))
+        core.store.REPAIRS.keep(ledger.stage_ops.record.remake_joined(joins))
     if len(sys.argv) > 1 and sys.argv[1] in RUN:
         return RUN[sys.argv[1]](sys.argv[1:])
     a: argparse.Namespace = _parser().parse_args()
