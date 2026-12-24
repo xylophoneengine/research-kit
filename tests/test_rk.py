@@ -3435,7 +3435,9 @@ def test_hook_call_loads_ledger_only_when_it_needs_it() -> None:
         "rk = importlib.util.module_from_spec(spec)\n"
         "spec.loader.exec_module(rk)\n"  # as the installed `rk` does
         "code = rk.main()\n"
-        "led = [m for m in sys.modules if m.startswith('research_kit.scripts.ledger.')]\n"
+        # a folder's empty __init__.py is no part
+        "led = [n for n, m in sys.modules.items() if not hasattr(m, '__path__')\n"
+        "       and n.startswith('research_kit.scripts.ledger.')]\n"
         "print(*[m.rsplit('.', 1)[1] for m in led] or ['none'], file=sys.stderr)\n"
         "sys.exit(code)\n"
     )

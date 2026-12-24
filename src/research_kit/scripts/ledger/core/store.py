@@ -531,7 +531,7 @@ class _Write:
         self.written: bool = False  # from then on nothing is undone
         self.sure: bool = True  # the lines are in the file that is the ledger
 
-    def open(self) -> BinaryIO:
+    def lock(self) -> BinaryIO:
         """The ledger with its lock taken; refuses a repo without one."""
         # it may have written half of the file so far
         _let_git_finish(self.repo, self.until)
@@ -614,7 +614,7 @@ def append(
     """
     job: _Write = _Write(repo)
     try:
-        fh: BinaryIO = job.open()
+        fh: BinaryIO = job.lock()
     except BaseException as err:
         if undo is not None:
             undo()
