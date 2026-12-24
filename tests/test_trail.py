@@ -24,10 +24,18 @@ from datetime import datetime
 from importlib.machinery import ModuleSpec
 from pathlib import Path
 from types import ModuleType
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # -I drops it
 import test_stand_in as stand  # noqa: E402
+
+if TYPE_CHECKING:
+    from research_kit.scripts.ledger.core.model import Entry
+
+    class Read(Entry):
+        """An entry as the tests read it: into its file rows."""
+
+        files: list[dict[str, Any]]
 
 # loaded by path, rk.py makes the package known
 _spec: ModuleSpec | None = importlib.util.spec_from_file_location(
@@ -965,7 +973,7 @@ def put(repo: Path, name: str, text: str) -> None:
     git(repo, "add", name)
 
 
-def entry(repo: Path, eid: str) -> Any:
+def entry(repo: Path, eid: str) -> Read:
     return ledger_store.load(repo)[eid]
 
 
@@ -1327,7 +1335,9 @@ def test_settled_then_rebased() -> None:
     calls: list[str] = []
     real: Callable[..., Any] = ledger_git._git
 
-    def spy(at: Path, args: list[str], *rest: Any) -> Any:
+    def spy(
+        at: Path, args: list[str], *rest: bytes
+    ) -> subprocess.CompletedProcess[bytes] | None:
         calls.append(args[0])
         return real(at, args, *rest)
 

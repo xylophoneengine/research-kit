@@ -26,7 +26,7 @@ from datetime import datetime, timedelta
 from importlib.machinery import ModuleSpec
 from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 from types import ModuleType
-from typing import Any
+from typing import Any, BinaryIO
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # -I drops it
@@ -427,7 +427,7 @@ def test_windows_replace_retries() -> None:
     real: Callable[[Any, Any], None] = os.replace
     refusals: list[int] = [2]
 
-    def held(src: Any, dst: Any) -> None:
+    def held(src: str | Path, dst: str | Path) -> None:
         if refusals[0] > 0:
             refusals[0] -= 1
             raise PermissionError(13, "in use")
@@ -4292,7 +4292,7 @@ def test_vibe_session_walk_limits() -> None:  # 0.3.5 T1: 20 steps, cycles, time
         stand.stand_in(ps, f'#!/bin/sh\nprintf "{rows}"\n')
         ask: Callable[..., str] = subprocess.check_output
 
-        def patient(*args: Any, **kwargs: Any) -> str:
+        def patient(*args: object, **kwargs: object) -> str:
             """The 2 s that rk gives ps are 60 s: the stand-in may start late."""
             return ask(*args, **{**kwargs, "timeout": 60})
 
@@ -5811,7 +5811,7 @@ def test_stage_close_checks_again_under_the_lock() -> None:  # R5, DB-21
         lrun(repo, "close", "T-1", "--note", "ok")
         real: Callable[..., dict[str, Entry]] = STORE.append
 
-        def racing(*args: Any, **kw: Any) -> dict[str, Entry]:
+        def racing(*args: object, **kw: object) -> dict[str, Entry]:
             (repo / "pm/stages/01-paper-x").rename(root / "moved")
             return real(*args, **kw)
 
@@ -5951,7 +5951,7 @@ def test_reopened_stage_record_write_failure() -> None:  # blind11 F1
         first: str = rec.read_text()
         real: Callable[..., None] = os.replace
 
-        def deny(src: Any, dst: Any) -> None:
+        def deny(src: str | Path, dst: str | Path) -> None:
             if str(dst).endswith("LEDGER.md"):
                 raise OSError(13, "denied")
             real(src, dst)
@@ -6619,7 +6619,9 @@ def test_stage_open_rolls_back_rename() -> None:
         before: dict[str, bytes | None] = snapshot(Path(d))
         real: Any = MODEL.fold
 
-        def fold_fails_after_rename(events: Any) -> Any:
+        def fold_fails_after_rename(
+            events: list[dict[str, object]]
+        ) -> dict[str, Entry]:
             """append folds the new lines before it writes them; at that point the
             folder has been renamed: a failure after the rename, before the write."""
             if not pdir.exists():
@@ -7414,7 +7416,9 @@ def test_stage_rename_rolls_back() -> None:
         before: dict[str, bytes | None] = snapshot(Path(d))
         real: Any = MODEL.fold
 
-        def fold_fails_after_rename(events: Any) -> Any:
+        def fold_fails_after_rename(
+            events: list[dict[str, object]]
+        ) -> dict[str, Entry]:
             """append folds the new lines before it writes them; at that point the
             folder has been renamed: a failure after the rename, before the write."""
             if not old.exists():
@@ -9082,7 +9086,7 @@ def test_stage_record_write_failure_and_regenerate() -> None:
         folder: Path = repo / "pm/stages/01-paper-x"
         real: Callable[..., None] = os.replace
 
-        def deny(src: Any, dst: Any) -> None:
+        def deny(src: str | Path, dst: str | Path) -> None:
             if str(dst).endswith("LEDGER.md"):
                 raise OSError(13, "denied")
             real(src, dst)
@@ -9433,7 +9437,7 @@ def test_list_planned_line() -> None:
         assert len(shown) >= 2 and len(shown) + k == 12, (shown, k)  # R13: longer cut
 
 
-def _injected(*args: Any, **kwargs: Any) -> None:
+def _injected(*args: object, **kwargs: object) -> None:
     raise OSError(28, "injected: no space left on device")
 
 
@@ -13307,7 +13311,9 @@ def test_a_line_that_may_mean_another_entry() -> None:
     with tempfile.TemporaryDirectory() as d:
         repo: Path = new_repo(Path(d))
 
-        def old(eid: str, days: float, sid: str, ev: str = "set", **f: object) -> Any:
+        def old(
+            eid: str, days: float, sid: str, ev: str = "set", **f: object
+        ) -> dict[str, object]:
             return {**raw_line(eid, "", ev, sid, **f), "ts": days_ago(days)}
 
         one: Any = {**raw_add("T-1", "", "A's", "a"), "ts": days_ago(9)}
@@ -13966,7 +13972,7 @@ def test_full_disk_leaves_no_half_line() -> None:  # crit42, finding 4
     ordinary command: the ledger is as it was, and the next command works."""
     real: Callable[[int, Any], int] = os.write
 
-    def full(fd: int, data: Any) -> int:
+    def full(fd: int, data: bytes | memoryview) -> int:
         if len(data) < 20:
             raise OSError(errno.ENOSPC, "injected: no space left on device")
         return real(fd, data[:len(data) // 2])
@@ -14123,7 +14129,7 @@ def test_line_written_into_a_replaced_ledger() -> None:
         log_task(b, "other")
         real: Callable[..., None] = STORE._write_whole
 
-        def replacing(*args: Any) -> None:
+        def replacing(*args: object) -> None:
             STORE._write_whole = real
             put_file(a / CONST.LEDGER_REL, ledger_bytes(b))
             real(*args)
@@ -14271,7 +14277,7 @@ def cloud_run(seed: int, root: Path) -> None:
     now: list[Any] = [datetime.fromisoformat("2026-12-22T10:00:00+01:00"), a]
     real: Callable[..., dict[str, object]] = MODEL.make_event
 
-    def dated(*args: Any) -> dict[str, object]:
+    def dated(*args: object) -> dict[str, object]:
         now[0] += timedelta(seconds=rng.choice((0, 1, 60, 600)))
         at: datetime = now[0] + timedelta(minutes=ahead[now[1]])
         return {**real(*args), "ts": at.isoformat()}
@@ -14368,7 +14374,7 @@ def replaced_at_lock(repo: Path, times: int) -> Iterator[None]:
     real: Callable[[Any], None] = STORE._lock
     left: list[int] = [times]
 
-    def lock(fh: Any) -> None:
+    def lock(fh: BinaryIO) -> None:
         if left[0]:
             left[0] -= 1
             put_file(repo / CONST.LEDGER_REL, ledger_bytes(repo))
@@ -14525,7 +14531,7 @@ def test_file_errors_are_one_line() -> None:
     that nothing was written."""
     real: Callable[[int, Any], int] = os.write
 
-    def full(_: int, __: Any) -> int:
+    def full(_: int, __: object) -> int:
         raise OSError(errno.ENOSPC, "No space left on device")
 
     with tempfile.TemporaryDirectory() as d:
@@ -14711,7 +14717,7 @@ def test_teardown_looks_past_git_settings() -> None:
     changes shows although the user's setting hides those."""
     real: Callable[..., Any] = subprocess.run
 
-    def old_git(*args: Any, **kw: Any) -> Any:
+    def old_git(*args: object, **kw: dict[str, str]) -> object:  # read: kw["env"]
         if kw.get("env"):
             kw["env"] = {k: v for k, v in kw["env"].items() if k != "GIT_CONFIG_COUNT"}
         return real(*args, **kw)
@@ -14776,7 +14782,7 @@ def git_works(repo: Path, new: bytes, held: bool, early: bool) -> Iterator[None]
                 end()
         sleep(seconds)
 
-    def writing(*args: Any) -> None:
+    def writing(*args: object) -> None:
         STORE._write_whole = write
         begin()
         write(*args)

@@ -17,7 +17,14 @@ from collections.abc import Callable, Iterator
 from importlib.machinery import ModuleSpec
 from pathlib import Path
 from types import ModuleType
-from typing import Any
+from typing import TYPE_CHECKING, Any, Protocol
+
+if TYPE_CHECKING:
+    class Result(Protocol):
+        """What a test reads of runner.py's Result (loaded by path below)."""
+
+        status: str
+        report: str
 
 HERE: Path = Path(__file__).resolve().parent
 
@@ -114,7 +121,7 @@ def stub_plugin() -> Iterator[Path]:
         yield root
 
 
-def play(steps: list[dict[str, Any]], root: Path, **extra: Any) -> Any:
+def play(steps: list[dict[str, Any]], root: Path, **extra: object) -> Result:
     scn: dict[str, Any] = {
         "id": "T-1", "title": "self-test", "tags": ["current"], "steps": steps,
         **extra,

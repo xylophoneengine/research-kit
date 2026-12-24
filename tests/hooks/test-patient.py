@@ -20,7 +20,7 @@ import select
 import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import Any
 
 SLOWER: int = 10  # 2 s become 20
@@ -56,7 +56,10 @@ def slow_down() -> None:
         if self.is_alive():
             ran_out()
 
-    def slow_select(r: Any, w: Any, x: Any, timeout: float | None = None) -> Any:
+    def slow_select(
+        r: Iterable[object], w: Iterable[object], x: Iterable[object],
+        timeout: float | None = None,
+    ) -> tuple[list[object], list[object], list[object]]:
         return wait(r, w, x, None if timeout is None else timeout * since[2])
 
     def late_kill(pid: int, sig: int) -> None:  # so subprocess ends what is too late

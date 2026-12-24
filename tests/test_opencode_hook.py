@@ -214,7 +214,7 @@ def env(**kv: str | None) -> Iterator[None]:
                 os.environ[k] = v
 
 
-def _fill_cwd(v: Any, cwd: str) -> Any:
+def _fill_cwd(v: object, cwd: str) -> object:
     """`v` with `{cwd}` replaced in every string (a new object, key order kept)."""
     if isinstance(v, str):
         return v.replace("{cwd}", cwd)
@@ -229,7 +229,7 @@ def rec(name: str, cwd: Path) -> dict[str, Any]:
     """The stdin of record `name`, `{cwd}` filled in (a fresh copy)."""
     stdin: dict[str, Any] | None = FIXTURES[name]["stdin"]
     assert stdin is not None, f"{name}: the plugin must not call the launcher"
-    out: dict[str, Any] = _fill_cwd(stdin, str(cwd))
+    out: Any = _fill_cwd(stdin, str(cwd))
     return out
 
 

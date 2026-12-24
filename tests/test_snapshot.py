@@ -203,7 +203,7 @@ def test_a_spent_budget_is_named_not_the_timeout() -> None:  # DB-229
     old: str | None = os.environ.get("RK_BIN")
     limits: list[float] = []  # of each program the hook starts
 
-    def hung(*_args: Any, timeout: float, **_kwargs: Any) -> None:
+    def hung(*_args: object, timeout: float, **_kwargs: object) -> None:
         limits.append(timeout)
         raise subprocess.TimeoutExpired("rk", timeout)
 

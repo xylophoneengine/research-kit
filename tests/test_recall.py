@@ -22,7 +22,7 @@ import subprocess
 import sys
 import tempfile
 import traceback
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from datetime import datetime, timedelta, timezone
 from importlib.machinery import ModuleSpec
 from pathlib import Path
@@ -663,9 +663,10 @@ def imports() -> Iterator[list[str]]:
     real: Callable[..., Any] = builtins.__import__
 
     def spy(
-        name: str, globals: Any = None, locals: Any = None, fromlist: Any = (),
-        level: int = 0,
-    ) -> Any:
+        name: str, globals: Mapping[str, object] | None = None,
+        locals: Mapping[str, object] | None = None,
+        fromlist: Sequence[str] | None = (), level: int = 0,
+    ) -> ModuleType:
         asked.extend([name, *(f"{name}.{x}" for x in fromlist or ())])
         return real(name, globals, locals, fromlist, level)
 

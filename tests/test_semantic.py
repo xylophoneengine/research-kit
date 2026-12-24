@@ -15,6 +15,7 @@ import io
 import json
 import os
 import re
+import sqlite3
 import sys
 import tempfile
 import traceback
@@ -23,7 +24,7 @@ from collections.abc import Callable, Iterator
 from importlib.machinery import ModuleSpec
 from pathlib import Path
 from types import ModuleType
-from typing import Any
+from typing import Any, NoReturn
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # -I drops it
 import test_stand_in as stand  # noqa: E402
@@ -72,7 +73,7 @@ FILES: dict[str, bytes] = {  # a tiny stand-in for the model: same paths, same r
 # ---- helpers -----------------------------------------------------------------
 
 
-def _manifest(files: dict[str, bytes]) -> Any:
+def _manifest(files: dict[str, bytes]) -> object:
     return sem.Setup(
         REPO_ID, REV,
         tuple(
@@ -83,7 +84,7 @@ def _manifest(files: dict[str, bytes]) -> Any:
 
 
 @contextlib.contextmanager
-def env(files: dict[str, bytes] | None = None, **over: Any) -> Iterator[Path]:
+def env(files: dict[str, bytes] | None = None, **over: object) -> Iterator[Path]:
     """A temp RK_MODEL_DIR, the setup's manifest = `files`, runtime present and the
     machine supported unless `over` says otherwise (unsupported= the line, have=,
     opener=)."""
@@ -95,7 +96,7 @@ def env(files: dict[str, bytes] | None = None, **over: Any) -> Iterator[Path]:
     with tempfile.TemporaryDirectory() as d:
         os.environ["RK_MODEL_DIR"] = str(Path(d) / "models")
         sem.SETUPS = {SETUP: _manifest(FILES if files is None else files)}
-        why: str = over.get("unsupported", "")
+        why: object = over.get("unsupported", "")
         sem.unsupported = lambda env=None: why
         sem._have = over.get("have", lambda pkg: True)
         sem._version = lambda pkg: "9.9"
@@ -210,7 +211,11 @@ def stubs(
             calls.append(("load", folder.name))
             return emb
 
-        def _embed(con: Any, model: str, emb: Any, docs: Any, cap: Any = 64) -> Any:
+        def _embed(
+            con: sqlite3.Connection, model: str,
+            emb: Callable[[list[str], bool], list[bytes]],
+            docs: list[tuple[str, str]], cap: int | None = 64,
+        ) -> tuple[int, int]:
             name: str = getattr(emb, "__name__", str(emb))
             calls.append(("embed", model, name, len(docs), cap))
             return (len(docs), 0)
@@ -548,7 +553,7 @@ def test_on_when_it_cannot_embed_says_so() -> None:  # R17, exp15 not merged yet
     with env(opener=_opener(FILES, [])) as d:
         repo = _repo(d, {"pm": "tracked"})
 
-        def boom(folder: Path) -> Any:
+        def boom(folder: Path) -> NoReturn:
             raise sys.modules[
                 "research_kit.scripts.ledger.search.vectors"
             ].VectorsError("onnx runtime failed")
@@ -570,7 +575,11 @@ def test_on_catches_any_embedder_error_and_closes_the_index() -> None:  # crit7 
     class Ort(Exception):  # an onnxruntime error during inference
         pass
 
-    def infer(con: Any, model: str, emb: Any, docs: Any, cap: Any = 64) -> Any:
+    def infer(
+        con: sqlite3.Connection, model: str,
+        emb: Callable[[list[str], bool], list[bytes]],
+        docs: list[tuple[str, str]], cap: int | None = 64,
+    ) -> NoReturn:
         raise Ort("Non-zero status code returned while running\nnode x")
 
     with env(opener=_opener(FILES, [])) as d:
@@ -588,7 +597,7 @@ def test_on_catches_any_embedder_error_and_closes_the_index() -> None:  # crit7 
         assert CLOSED == [1], CLOSED  # and on the good one
         ledger_model: ModuleType = sys.modules["research_kit.scripts.ledger.core.model"]
 
-        def no_ledger(repo: Path, sync: bool = True) -> Any:
+        def no_ledger(repo: Path, sync: bool = True) -> NoReturn:
             raise ledger_model.LedgerError("pm/ledger.jsonl:3: broken")
 
         with stubs():
@@ -723,7 +732,7 @@ def test_status_loads_the_model_for_real() -> None:  # D-530, DB-264
             assert rc == 0 and out.splitlines()[1] == f"model: {_folder()} ok", out
             assert ("load", _folder().name) in calls and ("run", 1, True) in calls
 
-        def broken(folder: Path) -> Any:
+        def broken(folder: Path) -> NoReturn:
             raise sys.modules[
                 "research_kit.scripts.ledger.search.vectors"
             ].VectorsError(f"{folder.name}: model does not load: no enable_truncation")
@@ -739,7 +748,7 @@ def test_status_loads_the_model_for_real() -> None:  # D-530, DB-264
         class Ort(Exception):  # an onnxruntime error in the first run
             pass
 
-        def runs_badly(folder: Path) -> Any:
+        def runs_badly(folder: Path) -> Callable[[list[str], bool], list[bytes]]:
             def emb(texts: list[str], is_query: bool) -> list[bytes]:
                 raise Ort("Non-zero status code\nnode x")
 

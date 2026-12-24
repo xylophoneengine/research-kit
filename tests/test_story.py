@@ -14,6 +14,7 @@ import io
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -21,7 +22,7 @@ import traceback
 from collections.abc import Callable, Iterator
 from importlib.machinery import ModuleSpec
 from pathlib import Path
-from types import ModuleType
+from types import FrameType, ModuleType
 from typing import Any
 from unittest import mock
 
@@ -75,7 +76,8 @@ SID2: str = "bbbbbbbb-1111-2222-3333-444444444444"
 
 
 def ev(
-    ts: str, kind: str, eid: str, who: str = "lead", sid: str = SID, **f: Any
+    ts: str, kind: str, eid: str, who: object = "lead", sid: object = SID,
+    **f: object,
 ) -> str:
     """One ledger line; `ts` is `YYYY-MM-DDTHH:MM`."""
     obj: dict[str, Any] = {
@@ -87,7 +89,7 @@ def ev(
 
 def add(
     ts: str, eid: str, typ: str, title: str, status: str, stage: str,
-    owner: str = "lead", **f: Any,
+    owner: str = "lead", **f: object,
 ) -> str:
     return ev(
         ts, "add", eid, type=typ, title=title, status=status, owner=owner,
@@ -560,7 +562,7 @@ def test_html_size_scales_with_stages_not_entries() -> None:
             out.append(ev(f"{day}T17:00", "set", f"S-{k}", status="done"))
         return out
 
-    def count(_frame: Any, event: str, _arg: Any) -> None:
+    def count(_frame: FrameType, event: str, _arg: object) -> None:
         if event in ("call", "c_call"):
             calls[-1] += 1
 
@@ -2921,7 +2923,9 @@ def test_story_runs_no_git() -> None:
     real: Callable[..., Any] = ledger_git._git_run
     asked: list[object] = []
 
-    def spy(*a: Any, **kw: Any) -> Any:
+    def spy(
+        *a: object, **kw: object
+    ) -> subprocess.CompletedProcess[bytes] | None:
         asked.append(a)
         return real(*a, **kw)
 
@@ -2949,7 +2953,7 @@ def test_build_while_another_session_logs() -> None:
         real: Callable[..., Any] = story_data._all
         logged: list[str] = []
 
-        def slow(c: Any, sql: str) -> Any:
+        def slow(c: sqlite3.Connection, sql: str) -> list[dict[str, Any]]:
             out: Any = real(c, sql)
             if "FROM entries ORDER BY first_line" in sql and not logged:
                 logged.append(add("2026-03-06T09:00", "T-6", "task", "from elsewhere",

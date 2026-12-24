@@ -209,7 +209,7 @@ def vibe_dir(cache: Path) -> Path:
     return cache / "research-kit" / "vibe"
 
 
-def recorded(cache: Path, pid: int | None = None) -> Any:
+def recorded(cache: Path, pid: int | None = None) -> dict[str, str] | None:
     """The content of the session record of `pid` (this runner's), None without one."""
     f: Path = vibe_dir(cache) / f"{pid or os.getpid()}.json"
     return json.loads(f.read_text(encoding="utf-8")) if f.is_file() else None
@@ -569,7 +569,7 @@ def test_prompt_after_compaction() -> None:  # W5, D-511
     def prompt(d: dict[str, Any]) -> str:
         return context(vb("prompt", d, XDG_CACHE_HOME=str(cache), RK_BIN=str(cx.STUB)))
 
-    def count() -> Any:
+    def count() -> dict[str, int]:
         return json.loads(kept.read_text(encoding="utf-8"))
 
     assert prompt(ask) == "STUB pointers" and not kept.exists()  # no store: silent

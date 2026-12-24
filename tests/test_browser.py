@@ -292,10 +292,12 @@ def test_the_tab_file_is_read_and_replaced_under_the_lock() -> None:
     b: Bench = bench("lead")
     seen: list[str] = []
 
-    def spy(where: ModuleType, name: str, say: str) -> Any:
+    def spy(
+        where: ModuleType, name: str, say: str
+    ) -> contextlib.AbstractContextManager[object]:
         real: Callable[..., Any] = getattr(where, name)
 
-        def call(*a: Any, **k: Any) -> Any:
+        def call(*a: object, **k: object) -> object:
             seen.append(say)
             return real(*a, **k)
         return mock.patch.object(where, name, call)
@@ -419,7 +421,7 @@ def test_a_picture_goes_into_a_temp_folder_too() -> None:
     seen: list[str] = []
     real: Callable[..., Any] = subprocess.run
 
-    def run(*a: Any, **k: Any) -> Any:
+    def run(*a: object, **k: dict[str, str]) -> object:  # read: k["env"]
         seen.append(k["env"]["ORCA_BROWSER_SCREENSHOT_TMPDIR"])
         return real(*a, **k)
 

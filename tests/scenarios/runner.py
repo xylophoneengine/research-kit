@@ -29,11 +29,11 @@ import threading
 import time
 import traceback
 import uuid
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, overload
 
 HERE: Path = Path(__file__).resolve().parent
 PLUGIN: Path = HERE.parents[1] / "adapters" / "plugin"  # of the clone it lives in
@@ -142,7 +142,8 @@ def resolve_plugin_root(arg: str | None, env: Mapping[str, str]) -> Path:
 
 
 def remove_tree(path: Path) -> None:
-    def onerr(func: Any, p: str, _exc: Any) -> None:  # read-only files (git objects)
+    def onerr(func: Callable[..., object], p: str, _exc: object) -> None:
+        # read-only files (git objects)
         try:
             os.chmod(p, stat.S_IWRITE)
             func(p)
@@ -199,7 +200,11 @@ def cut_ledger(src: Path, dst: Path, cut_at: str | None) -> int:
     return kept
 
 
-def subst(obj: Any, values: dict[str, str]) -> Any:
+@overload
+def subst(obj: dict[str, Any], values: dict[str, str]) -> dict[str, Any]: ...
+@overload
+def subst(obj: object, values: dict[str, str]) -> object: ...
+def subst(obj: object, values: dict[str, str]) -> object:
     """Replace {name} in every string leaf (keys are left alone)."""
     if isinstance(obj, str):
         for k, v in values.items():
@@ -283,13 +288,13 @@ def _load_files(files: list[str]) -> list[tuple[dict[str, Any], Path]]:
     return found
 
 
-def _check_keys(what: str, got: Any, allowed: frozenset[str]) -> list[str]:
+def _check_keys(what: str, got: object, allowed: frozenset[str]) -> list[str]:
     if not isinstance(got, dict):
         return [f"{what} must be a dict"]
     return [f"{what}: unknown key '{k}'" for k in got if k not in allowed]
 
 
-def _validate_step(step: Any, where: str) -> list[str]:
+def _validate_step(step: dict[str, Any], where: str) -> list[str]:
     errs: list[str] = _check_keys(where, step, STEP_KEYS)
     if errs and not isinstance(step, dict):
         return errs

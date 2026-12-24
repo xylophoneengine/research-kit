@@ -412,7 +412,7 @@ def test_guard_looks_each_program_up_once() -> None:
     asked: list[str] = []
     real: Callable[..., str | None] = shutil.which
 
-    def which(cmd: str, *a: Any, **k: Any) -> str | None:
+    def which(cmd: str, *a: object, **k: object) -> str | None:
         asked.append(cmd)
         return real(cmd, *a, **k)
 

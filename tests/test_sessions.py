@@ -26,7 +26,7 @@ from collections.abc import Callable
 from importlib.machinery import ModuleSpec
 from pathlib import Path
 from types import ModuleType
-from typing import Any
+from typing import IO, Any
 from unittest import mock
 
 HERE: Path = Path(__file__).resolve().parent
@@ -612,7 +612,9 @@ def stage_repo(
     return r, Path(tempfile.mkdtemp(prefix="home-", dir=cx.TMP))
 
 
-def record(role: str, sid: str, transcript: Path | None, **more: Any) -> dict[str, Any]:
+def record(
+    role: str, sid: str, transcript: Path | None, **more: object
+) -> dict[str, Any]:
     """A line of records.jsonl as Claude Code's hooks write it."""
     return {
         "t": "2026-01-06T11:00:00+00:00", "sid": sid, "harness": "claude-code",
@@ -988,7 +990,7 @@ def test_first_lines_of_a_chat_are_read_once() -> None:
     opened: list[str] = []
     real: Callable[..., Any] = Path.open
 
-    def count(self: Path, *args: Any, **more: Any) -> Any:
+    def count(self: Path, *args: object, **more: object) -> IO[Any]:
         opened.append(self.name)
         return real(self, *args, **more)
 

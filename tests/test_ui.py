@@ -21,6 +21,7 @@ import select
 import shutil
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -32,9 +33,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.machinery import ModuleSpec, SourceFileLoader
 from pathlib import Path
 from types import ModuleType
-from typing import Any
+from typing import Any, TypeVar
 from unittest import mock
 from urllib.parse import urlsplit
+
+T = TypeVar("T")  # what the call that run_bounded guards gives back
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # -I drops it
 import test_stand_in as stand  # noqa: E402
@@ -1792,7 +1795,9 @@ def test_api_diff_asks_git_once_per_pair() -> None:
         calls: list[list[str]] = []
         real: Callable[..., Any] = ledger_git._git
 
-        def counted(at: Path, args: list[str], stdin: bytes = b"") -> Any:
+        def counted(
+            at: Path, args: list[str], stdin: bytes = b""
+        ) -> subprocess.CompletedProcess[bytes] | None:
             calls.append(args)
             return real(at, args, stdin)
 
@@ -2042,7 +2047,7 @@ def home(name: str) -> ModuleType:
 
 
 @contextlib.contextmanager
-def patched(**values: Any) -> Iterator[None]:
+def patched(**values: object) -> Iterator[None]:
     """Set values of the viewer's modules for the block (start port, tries,
     deadline...)."""
     old: dict[str, Any] = {k: getattr(home(k), k) for k in values}
@@ -2239,7 +2244,7 @@ def side_by_side(name: str, calls: int) -> Callable[..., Any]:
     real: Callable[..., Any] = getattr(home(name), name)
     gate: threading.Barrier = threading.Barrier(calls, timeout=30)
 
-    def together(*args: Any) -> Any:
+    def together(*args: object) -> object:
         gate.wait()
         return real(*args)
 
@@ -2662,7 +2667,7 @@ def test_state_write_unencodable_path() -> None:
         # a failure after the temp file exists (the replace): None, no temp file
         real_replace: Callable[..., None] = os.replace
 
-        def no_replace(src: Any, dst: Any) -> None:
+        def no_replace(src: str | Path, dst: str | Path) -> None:
             raise OSError(errno.EIO, "replace failed")
 
         os.replace = no_replace
@@ -2872,10 +2877,10 @@ def test_state_dir_must_be_there_and_no_symlink() -> None:
                 assert not viewer_running._state_dir_ok(), bad
 
 
-def run_bounded(fn: Callable[[], Any], seconds: float = 60) -> Any:
+def run_bounded(fn: Callable[[], T], seconds: float = 60) -> T:
     """fn() in a daemon thread; fails (instead of hanging) if it never ends. The limit
     is no measure of speed: a call that is at fault here waits for ever."""
-    box: list[Any] = []
+    box: list[T] = []
 
     def target() -> None:
         box.append(fn())
@@ -3518,7 +3523,7 @@ def test_api_story_query() -> None:
 
 
 @contextlib.contextmanager
-def story_with(**fns: Any) -> Iterator[None]:
+def story_with(**fns: Callable[..., object]) -> Iterator[None]:
     """The story with `fns` in place of its own functions, each in the file that
     defines it, for the block."""
     parts: list[ModuleType] = [
@@ -3546,7 +3551,8 @@ def test_api_story_gets_repo_and_visit() -> None:
     seen: list[tuple[Any, ...]] = []
 
     def build(
-        con: Any, stage: str = "", since: str = "", repo: Path | None = None,
+        con: sqlite3.Connection, stage: str = "", since: str = "",
+        repo: Path | None = None,
         visit: str = "", had: object = None,
     ) -> dict[str, Any]:
         assert had == f"lines at {visit}", had
@@ -3584,7 +3590,7 @@ def test_api_thread_route() -> None:
     outside a stage; exactly one stage id or nothing in it."""
     seen: list[tuple[Path, str]] = []
 
-    def thread(con: Any, repo: Path, sid: str) -> dict[str, Any]:
+    def thread(con: sqlite3.Connection, repo: Path, sid: str) -> dict[str, Any]:
         assert con.execute("SELECT count(*) FROM entries").fetchone()[0] == 3
         seen.append((repo, sid))
         return {"stage": sid, "origin": [], "rows": [], "silent": [], "commits": []}
@@ -3770,7 +3776,7 @@ def test_what_a_pull_brings_is_new_since_the_visit() -> None:
     if no_git("test_what_a_pull_brings_is_new_since_the_visit"):
         return
 
-    def line(hours: float, ev: str, eid: str, **f: Any) -> str:
+    def line(hours: float, ev: str, eid: str, **f: object) -> str:
         return json.dumps({"ts": ago(60 * hours), "who": "lead", "ev": ev, "id": eid,
                            "f": f}) + "\n"
 
@@ -4021,7 +4027,7 @@ def test_story_routes_write_nothing_under_pm() -> None:
     assert before == after, (sorted(before), sorted(after))
 
 
-def _ev(n: int, kind: str, eid: str, **f: Any) -> str:
+def _ev(n: int, kind: str, eid: str, **f: object) -> str:
     return json.dumps({
         "ts": f"2026-11-20T09:{n:02d}:00+01:00", "who": "lead", "ev": kind,
         "id": eid, "f": f,
@@ -4029,7 +4035,7 @@ def _ev(n: int, kind: str, eid: str, **f: Any) -> str:
 
 
 def _add(n: int, eid: str, typ: str, title: str, status: str, stage: str,
-         **f: Any) -> str:
+         **f: object) -> str:
     return _ev(n, "add", eid, type=typ, title=title, status=status, owner="user",
                stage=stage, note="n", links=f.pop("links", []), refs=[], **f)
 
@@ -4180,7 +4186,9 @@ def test_api_find_leaves_stdout_alone() -> None:
             if mod is None:
                 continue
 
-            def spy(*a: Any, _orig: Any = mod.search, **k: Any) -> Any:
+            def spy(
+                *a: object, _orig: Callable[..., object] = mod.search, **k: object
+            ) -> object:
                 seen.append(sys.stdout is real)
                 return _orig(*a, **k)
 
