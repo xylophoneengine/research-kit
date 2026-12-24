@@ -80,7 +80,8 @@ out, with the settings in `pyproject.toml`; both commands run by hand from the
 repo root. GitHub runs them at every push of `dev`, with ruff 0.17.3 and
 pyrefly 1.4.1. A tool that is not on the `PATH` (a git client with a window has
 a shorter one than a terminal) is skipped with a warning: the gate passes, and
-writes no pass stamp.
+writes no pass stamp. pyrefly reads the code as it runs on macOS, on GitHub also
+as on Linux; lines that only Windows reaches are not checked.
 
 Test suites run side by side, as many at a time as the machine has CPUs (at
 most 6). `RK_GATE_JOBS=1` runs them one after another; a larger whole number

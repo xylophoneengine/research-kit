@@ -57,6 +57,7 @@ jobs:
       - run: pip install ruff==0.17.3 pyrefly==1.4.1
       - run: ruff check
       - run: pyrefly check
+      - run: pyrefly check --python-platform linux
 
   # the viewer's page is the same on every system: once is enough. Its server, which is
   # not, has its suite in the jobs above (test_ui.py)
