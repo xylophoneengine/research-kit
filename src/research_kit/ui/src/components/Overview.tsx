@@ -759,7 +759,7 @@ function Stages({ data, ledger, ids }: { data: Story; ledger: Ledger; ids: Set<s
   );
 
   return (
-    <div ref={root}>
+    <div ref={root} className="@container">
       <h2 className="mb-1 text-base font-medium">Stages</h2>
       {/* it stays at the top of the page while the stages scroll by; over the marks */}
       <div data-bar className="sticky top-0 z-20 -mx-4 flex flex-wrap items-center gap-2 border-b bg-background px-4 py-2">
@@ -867,6 +867,11 @@ function Stages({ data, ledger, ids }: { data: Story; ledger: Ledger; ids: Set<s
   );
 }
 
+// The whole width carries something: one column, the strip first, or from 88rem on (then each
+// column has the 42rem that a list needs to stand as a table) the stages left and the strip
+// right. There the strip stays in view beside the stages and scrolls by itself: 5rem are the
+// app's header and the space above and below it. The outer box keeps the height that `hold`
+// gives it, and in two columns the inner one fills it, else the strip would lose its hold.
 export function Overview({ ledger, ids }: { ledger: Ledger; ids: Set<string> }) {
   const { data, error, reload } = useStory(ledger);
   const failed = error && <LoadError what="the overview" error={error} retry={() => void reload()} />;
@@ -878,10 +883,14 @@ export function Overview({ ledger, ids }: { ledger: Ledger; ids: Set<string> }) 
     );
   }
   return (
-    <div data-overview className="@container max-w-5xl space-y-6 p-4">
-      {failed}
-      <StripView s={data.strip} ids={ids} now={new Date()} />
-      <Stages data={data} ledger={ledger} ids={ids} />
+    <div data-overview className="@container grid grid-cols-1 p-4">
+      <div className="grid grid-cols-1 content-start gap-6 @min-[88rem]:grid-cols-2 @min-[88rem]:content-stretch">
+        {failed && <div className="col-span-full">{failed}</div>}
+        <div className="@container @min-[88rem]:sticky @min-[88rem]:top-4 @min-[88rem]:order-last @min-[88rem]:max-h-[calc(100vh-5rem)] @min-[88rem]:self-start @min-[88rem]:overflow-y-auto">
+          <StripView s={data.strip} ids={ids} now={new Date()} />
+        </div>
+        <Stages data={data} ledger={ledger} ids={ids} />
+      </div>
     </div>
   );
 }
