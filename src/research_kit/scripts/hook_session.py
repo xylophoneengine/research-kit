@@ -41,7 +41,7 @@ WALK_TIME: float = 2.0  # seconds _files looks through a project without pm/
 # recall.KIT_CALL's copy: a prompt that starts a skill of the kit, in any tool's form
 KIT_CALL: re.Pattern[str] = re.compile(
     r"[/@$](?:research-kit:)?(?:rk(?:-[a-z]+)*|research-kit|s-comp"
-    r"|surviving-compaction|team|waste|zotero)(?!\S)"
+    r"|surviving-compaction|browser|team|waste|zotero)(?!\S)"
 )
 # how a prompt starts that no user typed (D-640): Claude Code's message of another agent
 # or session (with or without its first line), its notice of a finished background task,

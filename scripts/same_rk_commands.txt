@@ -235,6 +235,7 @@ run -- echo hi                                           # refusal or output
 run -C . -- echo hi                                      # refusal: not a task tree
 semantic status
 semantic off
+browser                                                  # refusal: names the verbs
 ui --status
 ui --statusline
 ui --repo nowhere                                        # refusal

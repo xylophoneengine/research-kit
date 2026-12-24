@@ -64,7 +64,7 @@ TEXT_READ: int = 2000
 # also starts a file name, `$` a shell variable. hook.py has a copy
 KIT_CALL: re.Pattern[str] = re.compile(
     r"[/@$](?:research-kit:)?(?:rk(?:-[a-z]+)*|research-kit|s-comp"
-    r"|surviving-compaction|team|waste|zotero)(?!\S)"
+    r"|surviving-compaction|browser|team|waste|zotero)(?!\S)"
 )
 ALL: int = 1_000_000  # "no limit" for rkindex.search
 GATE_REL: float = 0.34  # the pointer gate's floor; rkindex.GATE_REL wins when set
