@@ -3679,6 +3679,220 @@ def test_guard_knows_an_absolute_path_on_windows() -> None:
             assert h._cd_to(["cd", "C:/a/b"], "") == ""
 
 
+def _py(code: str, head: str = "python3 - <<'EOF'") -> str:
+    """A line that hands `code` to a command as its heredoc."""
+    return f"{head}\n{code}\nEOF"
+
+
+NOTE: str = "cat > notes.md <<'EOF'\nrm the old one\nEOF\n"
+MAKE: str = "cat > notes.md <<'EOF'\nall:\n\trm f\nEOF\n"
+DASH: str = "cat x &>/dev/null rm y"  # bash: rm and y are cat's; dash: a delete
+SUM: str = "((cat<<1))\n\"\n1\nrm f #\""  # bash: a sum and a text; dash: a delete
+# T-650: per point of the blind review, what the guard passes and the lines beside it
+# that delete, or that it cannot prove harmless
+SMALL_FAULTS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+    "a delete behind another command word": (
+        (
+            "fd -e tmp", "fd -etx rm src", "fd rm", "fd -e py -x grep -x rm",
+            "trap - EXIT", "trap 'echo done' EXIT", "trap", "gls", "su pat",
+            "gfind . -name rm", "gsed -n 1p rm", "su -c 'ls'", "fish -c 'ls'",
+            "poetry run pytest", "poetry remove rm", "conda run -n x python app.py",
+            "conda remove -n x rm", "mise exec -- node app.js", "mise use rm",
+            "git submodule foreach 'git status'", "git submodule update --init",
+            "git rebase -x 'make test' main", "git rebase -X ours main", "noglob ls",
+            "tar -cf a.tar d", "tar --record-size=1 -cf a.tar rm",
+        ),
+        (
+            "fd -e tmp -x rm", "fd -e tmp -X rm -rf", "fdfind -Hx rm",
+            "fd -e tmp --exec-batch rm", "fd tmp --exec=rm",
+            r"fd -x echo {} \; -x rm {}", "trap 'rm -rf build' EXIT",
+            "trap -- 'rm f' INT TERM", "grm f", "gfind . -name '*.tmp' -delete",
+            "gtimeout 5 rm -rf build", "ls | gxargs rm", "genv -u X rm f",
+            "su -c 'rm f'", "su - pat -lc 'rm f'", "su --command='rm f' root",
+            "fish -c 'rm f'", "echo rm f | fish", "poetry run rm f",
+            "poetry -C d run rm f", "conda run -n x rm f",
+            "conda run --no-capture-output rm f", "mise exec -- rm f",
+            "mise x node@20 -- rm f", "mise exec node@20 -c 'rm f'",
+            "git submodule foreach 'rm f'", "git submodule foreach git clean -fd",
+            "git submodule --quiet foreach --recursive 'git clean -fd'",
+            "git rebase -ix 'rm f' main", "git rebase --exec='rm f' main",
+            "noglob rm f", "nocorrect rm f", "tar --remove-files -cf a.tar d",
+            "gtar -cf a.tar --remove-f d", "sudo --weird v fd -x rm",
+            "python3 -c \"from pathlib import Path; Path('d').rmdir()\"",
+            # a pod, a folder or a container named fish is not the shell of the line
+            "kubectl exec fish -c main -- sh -c 'rm f'",
+            "apptainer exec -B /data/fish -c x.sif bash -c 'rm f'",
+            "docker exec fish find . -name x -exec sh -c 'rm f' ';'",
+        ),
+    ),
+    "Python on stdin": (
+        (),
+        (
+            _py("from os import unlink\nunlink('f')"),
+            _py("from os import remove as rm\nrm('f')"),
+            _py("from sh import rm\nrm('f')"),
+            _py("import os\nrm = 'rm f'\nos.system(rm)"),
+            _py("import os\nrm = getattr(os, 'remove')\nx = rm\nx('f')"),
+            _py("import pathlib\nrm = pathlib.os\nrm.remove('f')"),
+            _py("rm = 'f'\nprint('rm', rm)", "python3 - <<'EOF' | sh"),
+            _py("rm = 'f'\nprint('rm', rm)", "python3 - <<'EOF' > x.sh") + "\nsh x.sh",
+            _py("rm = 1\nopen('x.sh', 'w').write('''\nrm f\n''')") + "\nsh x.sh",
+            _py("rm = eval(input())"), _py("from numpy import *\nrm = 1"),
+            _py("rm = f", "sh <<'EOF'"), _py("rm = f", "python3 x.py <<'EOF'"),
+            _py("rm = 1", "python3 -i <<'EOF'"), _py("rm = f", "python3 - 3<<'EOF'"),
+        ),
+    ),
+    "words left of a pipe": (
+        (),
+        (
+            "grep rm x.sh | sh", "grep -h rm x.sh | bash -s", "echo rm f | sh",
+            "git log --grep rm --format=%b | sh", "grep rm x.sh | python3 -",
+            "grep rm x.sh | python3 -c 'exec(input())'",
+            "grep rm x.sh | python3 -c 'breakpoint()'",
+            "grep rm x.sh | python3 -c 'import sys; sys.breakpointhook()'",
+            "grep rm x.sh | python3 -i -c 'x = 1'", "grep rm x.sh | python3 run.py",
+            "grep rm x.sh | python3 -c \"$X\"", "grep rm x.sh | sh -c 'cat | sh'",
+            "grep rm x.sh | sh -c '. /dev/stdin'", "grep rm x.sh | sh -c 'cat' | sh",
+            "grep rm x.sh | python3 -c 'print(input())' > y.sh; sh y.sh",
+            "grep rm x.sh | tee csv.py | python3 -c 'import csv'",
+            "grep rm x.sh | tee json.py | python3 -m json.tool",
+            "grep rm x.sh | python3 -c 'import sys; open(\"csv.py\", \"w\").write("
+            "sys.stdin.read())'; python3 -c 'import csv'",
+            "grep rm x | python3 -c 'import sys, numpy; "
+            "numpy.lib.format.read_array(sys.stdin.buffer, True)'",
+            "grep rm x.sh | PYTHONINSPECT=1 python3 -c 'x = 1'",
+        ),
+    ),
+    "<< in (( )) and quotes in ${ }": (  # dash reads (( as two parentheses
+        (),
+        (
+            SUM, f"eval '{SUM}'", f"sh -c '{SUM}'",
+            f"bash a.sh; ssh host <<'E'\n{SUM}\nE", "((cat <<1) )\nx\n1\nrm f",
+            "a=${b%$'\\'}; rm f; echo '}'",
+            "echo ${b:-$'\\''}; rm f; echo ''", "${x:-'a'}; rm f; echo '}'",
+            "echo \"${b:-it's}\"; rm f; echo \"it's\"",
+            "cat <<E\n${b:-it's}\nE\nrm f; echo it\\'s",
+        ),
+    ),
+    "a note beside a tool's run": (
+        (),
+        (
+            MAKE + "(make -f -) < notes.md", MAKE + "cat notes.md | (true; make -f -)",
+            MAKE + "(npm test) < notes.md",
+            NOTE + "sh notes.md", NOTE + "make -f notes.md", NOTE + "npm exec sh",
+            NOTE + "npm run x -- *.md", NOTE + "npm run x -- $F", NOTE + "X=1 make",
+            NOTE + "npm exec sh < notes.md", NOTE + "npm run lint | sh",
+            NOTE + "make; sh notes.md", NOTE + "make && rm notes.md",
+            NOTE + "cargo test", NOTE + "pytest",  # doc tests
+            NOTE.replace("notes.md", "x.sh") + "npm run lint",
+            NOTE.replace("notes.md", "Makefile") + "make",
+            NOTE.replace("notes.md", "package.json") + "npm run x",
+            NOTE.replace("notes.md", ".git/x.md") + "make",
+        ),
+    ),
+    "sh may be dash": (
+        (
+            DASH, "sh -c 'cat x &>/dev/null'", "sh -c 'make &>log; tail log'",
+            "sh <<'EOF'\necho $'it\\'s'\nEOF",
+        ),
+        (  # also where bash is named: a nested text is always read both ways
+            f"bash -c '{DASH}'", f"bash <<'EOF'\n{DASH}\nEOF", f"eval '{DASH}'",
+            f"bash a.sh; ssh host <<'E'\n{DASH}\nE", f"trap '{DASH}' EXIT",
+            f"sh -c '{DASH}'", "dash -c 'cat x &>>l rm y'", f"sh <<'EOF'\n{DASH}\nEOF",
+            f"echo '{DASH}' | sh", f"sh -c \"eval '{DASH}'\"", f"sh -c '({DASH})'",
+            f"sh -c 'echo `{DASH}`'", f"git -c alias.x='!{DASH}' x",
+            "sh -c \"grep \\$'a\\\\'; rm f #'\"",
+        ),
+    ),
+}
+
+
+def test_guard_small_faults() -> None:  # T-650
+    """SMALL_FAULTS: what deletes nothing passes, what looks like it and deletes, or
+    may, stays refused. The lines are read, never run."""
+    h: ModuleType = _hook_module()
+    wrong: list[tuple[str, str, str]] = []
+    with tempfile.TemporaryDirectory() as d:
+        at: str = os.path.realpath(d)
+        for point, lines in SMALL_FAULTS.items():
+            for want, some in zip(("", "deny"), lines):
+                got: list[tuple[str, str]] = [(c, h.verdict(c, cwd=at)[0]) for c in some]
+                wrong += [(point, c, kind) for c, kind in got if kind != want]
+    assert not wrong, wrong
+
+
+def test_guard_reads_perl_options() -> None:  # T-650
+    """The rest of a word after perl's -M, -I or -e is a value: -Mstrict writes no
+    file. An -i in any other place still does."""
+    h: ModuleType = _hook_module()
+    for args in ("-Mstrict -ne 'print'", "-MList::Util -lne 1", "-Ilib -ne 1",
+                 "-ne 'print if /x/'"):
+        assert h.verdict(f"perl {args} pm/ledger.jsonl")[0] == "", args
+    for args in ("-Mstrict -i -pe 1", "-pi -e 1", "-pi.bak -Mstrict -e 1", "-wpi -e 1",
+                 "-Mstrict -wpie 1", "-0777 -i -pe 1", "'-w -i' -pe 1", "'-p -i' -e 1",
+                 "-0-i -pe 1"):
+        assert h.verdict(f"perl {args} pm/ledger.jsonl")[0] == "ledger", args
+
+
+def test_guard_too_long_to_read() -> None:  # T-650
+    """A command over MAX_CMD: words of a text (a clean run, remove it) are no delete.
+    It is still not passed, and a delete word still refuses it."""
+    h: ModuleType = _hook_module()
+    big: str = "x" * (h.MAX_CMD + 1)
+    text: str = f"cat > d.json <<'EOF'\n{{\"a clean run, remove, prune\": \"{big}\"}}\nEOF"
+    got: tuple[str, str] = h.verdict(text)
+    assert got[0] == "unread" and "(too long to read, use the Write tool)" in got[1], got
+    for c in (
+        "rm f", "rimraf x", "rsync -a --delete a/ b/", "git clean -fd",
+        "git -C d clean -fdx", "git worktree prune", "git worktree remove --force w",
+        "find . -delete", "python3 -c 'import os; os.remove(1)'",
+        "python3 -c 'from os import remove; remove(1)'",
+        "python3 -c 'import shutil; shutil.rmtree(1)'", "tar --remove-files -cf a d",
+    ):
+        assert h.deletes(f"{c}; echo {big}"), c
+
+
+def test_guard_keeps_a_file_named_as_the_ledger() -> None:  # T-650
+    """A copy onto <any folder>/pm/ledger.jsonl is refused, also into a new folder: a
+    link or an earlier copy on the line may make that folder the repo's own pm."""
+    h: ModuleType = _hook_module()
+    for c in (
+        "cp pm/ledger.jsonl /tmp/new/pm/", "mv a/ledger.jsonl /tmp/new/pm/",
+        "cp -t pm a/ledger.jsonl /tmp/new/pm/", "rsync pm/ledger.jsonl host:proj/pm/",
+        "cp -R /tmp/l/pm /tmp/new/ && cp a/ledger.jsonl /tmp/new/pm/",
+        "mv /tmp/new/pm y; ln -s $PWD/pm /tmp/new/pm; cp a/ledger.jsonl /tmp/new/pm/",
+    ):
+        assert h.verdict(c)[0] == "ledger", c
+
+
+def test_handoff_search_ends_in_time() -> None:  # T-650
+    """Without pm/ the search for a handoff file walks the project: it ends after
+    WALK_TIME, with what it has found."""
+    from unittest import mock
+
+    h: ModuleType = _hook_module()
+    s: ModuleType = h.hook_session
+    pat: re.Pattern[str] = re.compile(r"handoff-(\w+)\.md")
+    clock: list[float] = [0.0]
+    seen: list[str] = []
+
+    def walk(root: str) -> Iterator[tuple[str, list[str], list[str]]]:
+        """A project of 1,000 folders that takes 0.1 s for each."""
+        for k in range(1000):
+            clock[0] += 0.1
+            seen.append(root)
+            yield root, [], ["handoff-a.md"] if k == 0 else []
+
+    with tempfile.TemporaryDirectory() as d:
+        (Path(d) / "handoff-a.md").write_text("", encoding="utf-8")
+        with mock.patch.object(s.os, "walk", walk), mock.patch.object(
+            s.time, "monotonic", lambda: clock[0]
+        ):
+            found: list[tuple[str, str, float]] = s._files(d, pat)
+    assert [t for _, t, _ in found] == ["a"], found
+    assert len(seen) < 50, f"{len(seen)} folders, 0.1 s each"
+
+
 def main() -> int:
     tests: list[tuple[str, Callable[[], None]]] = [
         (n, f) for n, f in globals().items() if n.startswith("test_") and callable(f)

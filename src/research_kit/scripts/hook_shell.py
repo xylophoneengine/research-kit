@@ -33,7 +33,10 @@ PKG_RUN: frozenset[str] = frozenset({"npx", "bunx", "pnpx"})
 PKG_EXEC: frozenset[str] = frozenset({"npm", "pnpm", "yarn", "bun"})
 SHELLS: frozenset[str] = frozenset({"bash", "sh", "zsh", "dash", "ksh"})
 # a pipeline into one of these runs what the commands before it print
-RUNNERS: frozenset[str] = SHELLS | {"eval", "source", ".", "ssh", "xargs", "parallel"}
+# (fish only as the command itself: a pod named fish must not hide the sh behind it)
+RUNNERS: frozenset[str] = SHELLS | {
+    "eval", "fish", "parallel", "source", "ssh", "xargs", ".",
+}
 WIN_RUNNERS: frozenset[str] = frozenset({"powershell", "pwsh", "cmd"})  # on Windows
 RESERVED: frozenset[str] = frozenset({
     "!", "{", "}", "if", "then", "elif", "else", "fi", "while", "until", "do", "done",
@@ -60,6 +63,8 @@ WRAPPERS: dict[str, frozenset[str]] = {
     "exec": frozenset({"-a"}),
     "command": frozenset(),
     "builtin": frozenset(),
+    "noglob": frozenset(),  # zsh, as nocorrect
+    "nocorrect": frozenset(),
     "nohup": frozenset(),
     "time": frozenset(),
     "setsid": frozenset(),
@@ -97,6 +102,20 @@ FLAGS: dict[str, frozenset[str]] = {
     }),
     "script": frozenset({"-a", "-d", "-e", "-F", "-k", "-p", "-q", "-r"}),
 }
+# tools that run another command, <tool> <verb> <command>, each with its verbs
+RUN_VERBS: dict[str, frozenset[str]] = {
+    "poetry": frozenset({"run"}), "pipenv": frozenset({"run"}),
+    "pdm": frozenset({"run"}), "hatch": frozenset({"run"}),
+    "pixi": frozenset({"run"}), "conda": frozenset({"run"}),
+    "mamba": frozenset({"run"}), "micromamba": frozenset({"run"}),
+    "mise": frozenset({"exec", "x"}),
+}
+# the GNU tools that Homebrew installs with a g before the name (grm, gcp): see _name
+GNU: frozenset[str] = frozenset({
+    "awk", "cp", "dd", "env", "find", "install", "ln", "mv", "nice", "nohup", "rm",
+    "rmdir", "sed", "sort", "stdbuf", "tar", "tee", "timeout", "truncate", "unlink",
+    "xargs",
+})
 # a heredoc body is data when every command of the line only shows or writes text
 TEXT_ONLY: frozenset[str] = frozenset({
     "cat", "tee", "echo", "printf", "true", ":", "cd", "mkdir", "ls", "wc", "head",
@@ -146,9 +165,9 @@ DEVICE: re.Pattern[str] = re.compile(r"/dev/(?:null|stdout|stderr|tty|fd/\d+)")
 WIN_ABSOLUTE: re.Pattern[str] = re.compile(r"[/\\]|[A-Za-z]:[/\\]")
 # see _net: the words _simple judges as a command word (python and shells are judged
 # anywhere in argv already)
-NET: frozenset[str] = DELETERS | PKG_RUN | PKG_EXEC | {
+NET: frozenset[str] = DELETERS | PKG_RUN | PKG_EXEC | frozenset(RUN_VERBS) | {
     "git", "find", "ssh", "eval", "watch", "rsync", "node", "nodejs", "perl", "env",
-    "flock", "script", "uv", "uvx",
+    "flock", "script", "uv", "uvx", "fd", "fdfind", "su", "tar",
 }
 NEST: int = 40  # $( ) / quote levels inside one pass (Python's stack)
 MAX_CMD: int = 100_000  # longer: not parsed (shlex is quadratic in one long word)
@@ -181,12 +200,16 @@ class _Lexer:
     """One left-to-right pass over a command, quoted as bash (or PowerShell) quotes it.
     run(): the shlex input of the top level, and `skels`, that of every $( ) /
     backtick / <( ) body; `docs`: heredoc bodies, numbered where their operator stood
-    (DOC<n>). Quoted ; & | ( ) < > are hidden (HIDE): a word of them is no operator."""
+    (DOC<n>). Quoted ; & | ( ) < > are hidden (HIDE): a word of them is no operator.
+    `dash`: as dash reads it, which is sh on Debian and Ubuntu: &> is a & and a >, $'
+    is a $ and a plain quote."""
 
     def __init__(self, text: str, ps: bool, work: list[int],
-                 skels: list[str] | None = None, docs: list[str] | None = None) -> None:
+                 skels: list[str] | None = None, docs: list[str] | None = None,
+                 dash: bool = False) -> None:
         self.s: str = text
         self.ps: bool = ps
+        self.dash: bool = dash
         self.work: list[int] = work  # characters scanned so far, shared per command
         self.esc: str = "`" if ps else "\\"
         self.skels: list[str] = [] if skels is None else skels
@@ -279,8 +302,8 @@ class _Lexer:
             elif c == '"':
                 body, i = self._dq(i + 1, True, nest + 1, n)
                 out.append('"' + body + '"')
-            elif two == "$'" and not self.ps:  # ANSI-C quoting: escapes kept literally
-                j = i + 2
+            elif two == "$'" and not (self.ps or self.dash):  # ANSI-C quoting:
+                j = i + 2  # escapes kept literally
                 while j < n and s[j] != "'":
                     j += 2 if s[j] == "\\" else 1
                 if j >= n:
@@ -305,7 +328,7 @@ class _Lexer:
                 out.append(f" <{DOC}{slot} ")
             else:
                 depth += 1 if c == "(" else -1 if c == ")" else 0
-                out.append(c)
+                out.append("& " if self.dash and two == "&>" else c)
                 i += 1
         if sub:
             raise _Unreadable("no closing )")
@@ -382,7 +405,7 @@ class _Lexer:
             raise _Unreadable("no closing backtick")
         self.spend(len(buf))
         inner: _Lexer = _Lexer(
-            "".join(buf), self.ps, self.work, self.skels, self.docs
+            "".join(buf), self.ps, self.work, self.skels, self.docs, self.dash
         )
         self._keep(inner._scan(0, False, nest + 1)[0])
         return i + 1
@@ -562,12 +585,12 @@ def _pipelines(toks: list[tuple[bool, str]], docs: list[str]) -> list[list[_Cmd]
 
 def _name(word: str, win: bool) -> str:
     """The command name of a word: last path part, lower case (macOS and Windows file
-    systems ignore case), no .exe on Windows."""
+    systems ignore case), no .exe on Windows, rm for Homebrew's grm (GNU)."""
     n: str = word.rsplit("/", 1)[-1].lower()
     if win:
         n = n.rsplit("\\", 1)[-1]
         n = n[:-4] if n.endswith(".exe") else n
-    return n
+    return n[1:] if n[:1] == "g" and n[1:] in GNU else n
 
 
 def _argv(words: list[str], win: bool) -> list[str]:

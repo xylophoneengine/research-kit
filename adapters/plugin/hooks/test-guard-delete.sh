@@ -69,7 +69,7 @@ state() {
 }
 state; ST0="$ST"
 # HOLDS: the rows of this file that the helpers ask; raise it with new rows
-HOLDS=2510 BOTH="" CPU_MS=0
+HOLDS=2526 BOTH="" CPU_MS=0
 both() { local BOTH=1; "$@"; }
 chain() { # chain <tool_name> <agent_id> <cwd> <command>: the hook's output, the old way
   # the command on jq's input, not as an argument: Linux allows 128 KB in one argument,
@@ -624,9 +624,10 @@ done
 # ... and when the code could reach a program or a delete (each names one in its text too)
 for p in 'import os' 'import shutil as s' 'from pathlib import os' 'import pathlib; pathlib.os' 'import runpy' \
   'getattr(Path("f"), "un" + "link")()' 'vars(Path)' 'Path.__dict__' '__builtins__' 'exec("x")' 'e = eval' \
-  'import sys; sys.modules' 'Path("d").rmdir()' $'match Path("f"):\n case Path(unlink=u): u()' 'from json import *' 'x ='; do
+  'import sys; sys.modules' $'match Path("f"):\n case Path(unlink=u): u()' 'from json import *' 'x ='; do
   t deny "$(hp $'rm f\n"y""")\n'"$p"$'\nprint("""x"')"; t ask "$(hp "$TR"$'\n"y""")\n'"$p"$'\nprint("""x"')"
 done
+t deny "$(hp "$TR"$'\n"y""")\nPath("d").rmdir()\nprint("""x"')"   # a delete by itself (T-650)
 # ... and when Python can get other code than its heredoc: piped in (zsh feeds the pipe and the
 # heredoc to it), the heredoc on another descriptor, another descriptor put on its input
 RMA=$'\nimport os\nos.remove(\'f\')\nA\n'
@@ -1457,6 +1458,28 @@ t deny 'curl -o pm/ledger.jsonl http://x'
 t none 'cp /tmp/config.json pm/'
 t none 'cp pm/ledger.jsonl /tmp/copy/'
 t none 'git commit -m "Add cp, rm and mv helpers"'
+
+# T-650: small faults, what passes and beside it what deletes (all forms: test_rk.py,
+# test_guard_small_faults and the tests after it)
+t deny 'fd -e tmp -x rm'
+t deny "trap 'rm -rf build' EXIT"
+t deny 'poetry run rm f'
+t none 'poetry run pytest'
+t deny $'python3 - <<\'EOF\'\nfrom os import remove as rm\nrm(1)\nEOF'
+t deny "grep rm x.sh | python3 -c 'exec(input())'"
+t deny $'((cat<<1))\n"\n1\nrm f #"'
+t deny $'cat > notes.md <<\'EOF\'\nall:\n\trm f\nEOF\n(make -f -) < notes.md'
+t none "sh -c 'cat x &>/dev/null'"
+t deny "sh -c 'cat x &>/dev/null rm y'"
+t deny "bash -c 'cat x &>/dev/null rm y'"
+t none "perl -Mstrict -ne 'print' pm/ledger.jsonl"
+t deny "perl -Mstrict -i -pe 1 pm/ledger.jsonl"
+t deny "perl '-w -i' -pe 1 pm/ledger.jsonl"
+t ask "cat > d.json <<'EOF'
+a clean run $big
+EOF"
+ta deny "echo a clean run $big"
+t deny "git clean -fd; echo $big"
 
 # umlauts and emoji through jq, the launcher and the process alike
 both t deny 'rm "Müller 🗑.txt"'; both t none 'echo "Grüße 🎉"'; both ta deny 'rm "Ärger ✓.md"'

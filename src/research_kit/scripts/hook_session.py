@@ -22,14 +22,22 @@ from research_kit.scripts import hook_base as base
 _CLAUSE_END: str = (
     r"(?=\s*(?:[.,;:!?]|$)|\s+(?:now|soon|the (?:session|context|chat)\b))"
 )
+# "Is the layout compact now?" and "I'm stopping here to ask why" announce nothing:
+# "compact now" starts a clause or follows a word that makes it a verb
 COMPACT_RE: re.Pattern[str] = re.compile(
     r"get ready for (a |the )?compact|ready for compaction"
-    r"|prepare for (a |the )?compact|\bi.?m stopping here"
+    r"|prepare for (a |the )?compact"
+    r"|\bi.?m stopping here(?=\s*(?:[-.,;:!?)\n–—]|$)"
+    r"|\s+(?:now|today|tonight|and|until|till|for (?:now|today|tonight|the)"
+    r"|because|since|so|please|then)\b)"
     r"|prepare (a |the )?compact(ion)?" + _CLAUSE_END
     + r"|\b(?:time to|let.?s|going to|about to|ready to) compact" + _CLAUSE_END
-    + r"|\bcompact(?:ing)? (?:now|soon)\b",
+    + r"|(?:^\s*|[-.,;:!?(&\n–—]\s*|\b(?:please|ok|okay|yes|so|then|now|let.?s|to|i|we"
+    r"|you|i.?ll|we.?ll|i.?m|we.?re|will|should|must|can|and|me|just|gonna)\s+)"
+    r"compact(?:ing)? (?:now|soon)\b|\b(?:am|are) compacting (?:now|soon)\b",
     re.I,
 )
+WALK_TIME: float = 2.0  # seconds _files looks through a project without pm/
 # recall.KIT_CALL's copy: a prompt that starts a skill of the kit, in any tool's form
 KIT_CALL: re.Pattern[str] = re.compile(
     r"[/@$](?:research-kit:)?(?:rk(?:-[a-z]+)*|research-kit|s-comp"
@@ -293,7 +301,8 @@ def _files(root: str, pat: re.Pattern[str]) -> list[tuple[str, str, float]]:
     """(path, token or '', mtime) of each file whose name fully matches `pat`, in
     pm/handoffs/compact/ only when `root` has pm/ (DB-95); without pm/ within 4
     levels of `root` (the folder the project names), outside .git,
-    node_modules, .build, .worktrees, .venv and WASTE. Symlinks skipped."""
+    node_modules, .build, .worktrees, .venv and WASTE; that walk ends after WALK_TIME
+    with what it has found (a huge project, a slow disk). Symlinks skipped."""
     out: list[tuple[str, str, float]] = []
     if base._has_pm(base._pm_root(root)):
         d: Path = _compact_dir(root)
@@ -303,7 +312,10 @@ def _files(root: str, pat: re.Pattern[str]) -> list[tuple[str, str, float]]:
             found = []
     else:
         found = []
+        by: float = time.monotonic() + WALK_TIME
         for w, dirs, names in os.walk(root):
+            if time.monotonic() > by:
+                break
             depth: int = 0 if w == root else os.path.relpath(w, root).count(os.sep) + 1
             dirs[:] = [] if depth >= 3 else [x for x in dirs if x not in PRUNE]
             found += [os.path.join(w, n) for n in names]

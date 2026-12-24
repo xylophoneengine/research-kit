@@ -466,13 +466,17 @@ g="$(PATH="$NJ" /bin/bash "$SHIM/prompt-hook.sh" <<<'{"prompt":"compact the tabl
 [ -z "$g" ] || { echo "FAIL prompt hook fired on: compact the table"; fail=1; }
 # hunt finding 8: "compact" as an adjective is no announcement; common announcements fire
 for p in "Prepare a compact table of the open debts, one row each." "prepare the compact summary for sr2" \
-  "let's compact the table first" "claim stopping here is wrong"; do
+  "let's compact the table first" "claim stopping here is wrong" "Is the layout compact now?" \
+  "make the table compact now" "the view looks compact now" "I'm stopping here to ask why it fails"; do
   g="$(bash "$SHIM/prompt-hook.sh" <<<"{\"prompt\":\"$p\"}")"
   [ -z "$g" ] || { echo "FAIL prompt hook fired on: $p"; fail=1; }
 done
 for p in "ok, time to compact now, write the handoff" "let's compact" "we are about to compact." \
   "compact now please" "prepare for compaction" "prepare for a compact" "Prepare the compact." \
-  "I'm stopping here" "ready for compaction?" "going to compact the session"; do
+  "I'm stopping here" "ready for compaction?" "going to compact the session" "please compact now" \
+  "ok, compact now" "I will compact soon" "I'm stopping here for today" "I'm stopping here, thanks" \
+  "commit and compact now" "let me compact now" "we are compacting now" "just compact now" \
+  "gonna compact now" "I'm stopping here because I am tired" "I'm stopping here please write the handoff"; do
   g="$(bash "$SHIM/prompt-hook.sh" <<<"{\"prompt\":\"$p\"}")"
   has "prompt-fires: $p" "research-kit:surviving-compaction" "$g"
 done
