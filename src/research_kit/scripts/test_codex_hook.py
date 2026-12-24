@@ -385,7 +385,7 @@ def test_shell_write_target_follows_cd_and_workdir() -> None:  # DB-244
         ("cd ~/notes && echo x >> STATUS.md", "none"),
         ("mkdir -p out && cd out; echo x > STATUS.md", "deny"),
     ):
-        if hook_mod.WINDOWS and re.search(r"\bcd .*(STATUS\.md|ledger\.jsonl)", cmd):
+        if hook_mod.base.WINDOWS and re.search(r"\bcd .*(STATUS\.md|ledger\.jsonl)", cmd):
             want = "deny"  # the hook follows no cd there: the name alone counts
         for harness in ("codex", "claude-code"):  # Claude Code's project: its env
             got: str = decision(hook("pre-tool", bash(r, cmd), harness=harness,

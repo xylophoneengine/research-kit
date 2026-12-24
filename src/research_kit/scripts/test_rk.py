@@ -2507,7 +2507,10 @@ HOOKS: Path = PLUGIN_ROOT / "hooks"
 
 def _hook_module() -> ModuleType:
     """hook.py beside rk.py, loaded by path (D-131: the hooks' one implementation;
-    0.3.2 W1: it moved from the plugin's hooks folder into the package)."""
+    0.3.2 W1: it moved from the plugin's hooks folder into the package).
+    Its parts are read anew too: what a test sets on one is gone with the next load."""
+    for part in RK_PY.parent.glob("hook_*.py"):
+        stand.forget(part.stem)
     spec: ModuleSpec | None = importlib.util.spec_from_file_location(
         "hook_t", RK_PY.parent / "hook.py"
     )
@@ -2544,13 +2547,13 @@ def test_hook_windows_bash_rules() -> None:
         "cmd <<'EOF'\ndel /q x\nEOF",
     ]
     for windows in (True, False):
-        h.WINDOWS = windows
+        h.base.WINDOWS = windows
         got: list[bool] = [h.deletes(c) for c in cases]
         assert got == [windows] * len(cases), (windows, got)
     # D-270 (R9 withdrawn, DB-100 m2 open): on Windows a heredoc body is read with
     # bash quoting whoever reads it, so a PowerShell body bash cannot read is unread
     # (the lead is asked, an agent denied): a ceiling
-    h.WINDOWS = True
+    h.base.WINDOWS = True
     assert h.deletes("cat <<'EOF' | pwsh -Command -\nRemove-Item x\nEOF")
     # keep-asserts (T-267 rounds 1 and 2): a body a shell may run denies, as at 6db75ea
     comment: str = "echo \\<#\nrm -rf y\n#>"
@@ -2596,10 +2599,10 @@ def test_hook_windows_bash_rules() -> None:
         "cat <<'EOF' | pwsh -Command -\nWrite-Host \"a`\"b\"\nEOF",
     ]
     for windows in (True, False):
-        h.WINDOWS = windows
+        h.base.WINDOWS = windows
         kinds: list[str] = [h.verdict(c)[0] for c in ps_cases]
         assert kinds == ["unread" if windows else ""] * len(ps_cases), (windows, kinds)
-    h.WINDOWS = False
+    h.base.WINDOWS = False
     assert h.deletes("rm -rf x") and not h.deletes("ls -la")
     assert h.guarded_file("C:\\proj\\pat\\r\\PM\\Ledger.JSONL") == "ledger"
     assert h.guarded_file("C:/r\\pm\\stages\\03b/LEDGER.md") == "record"
@@ -2965,16 +2968,19 @@ def test_a_file_started_as_a_file_finds_its_own_package() -> None:
     """The start lines make the package research_kit known and change nothing else:
     sys.path stays, each module is loaded once, and a research_kit in the folder rk is
     called in (a project's own) is not taken for it."""
-    parts: list[str] = [*sorted(p.stem for p in RK_PY.parent.glob("ledger*.py")), "notes"]
+    ledger, hooks = (
+        [f"research_kit.scripts.{p.stem}" for p in sorted(RK_PY.parent.glob(mask))]
+        for mask in ("ledger*.py", "hook_*.py")
+    )
     with tempfile.TemporaryDirectory() as d:
         for own in (Path(d) / "research_kit" / "scripts" / "ledger.py",
                     Path(d) / "research_kit.py"):
             own.parent.mkdir(parents=True, exist_ok=True)
             own.write_text("raise SystemExit('the wrong package')\n")
         for rel, loads in (
-            ("scripts/rk.py", ""), ("scripts/hook.py", ""),
+            ("scripts/rk.py", ""), ("scripts/hook.py", " ".join(hooks)),
             ("scripts/plainshell.py", ""), ("tools/preflight.py", ""),
-            ("scripts/ui.py", " ".join(f"research_kit.scripts.{x}" for x in parts)),
+            ("scripts/ui.py", " ".join([*ledger, "research_kit.scripts.notes"])),
         ):
             p: subprocess.CompletedProcess[str] = subprocess.run(
                 [sys.executable, "-c", START_PROBE, str(RK_PY.parents[1] / rel)],
@@ -2996,7 +3002,9 @@ class _BrokenTrail:
 def test_hook_takes_the_task_line_from_trail() -> None:  # T-502
     """hook.py keeps no copy of trail.TASK_LINE and none of the load-by-path code. The
     hint is only a hint: without trail.py, or with a broken one, a commit passes."""
-    src: str = RK_PY.with_name("hook.py").read_text(encoding="utf-8")
+    src: str = "".join(
+        p.read_text(encoding="utf-8") for p in RK_PY.parent.glob("hook*.py")
+    )
     assert "Task: *" not in src and "spec_from_file_location" not in src
     trail: ModuleType = importlib.import_module("research_kit.scripts.trail")
     h: ModuleType = _hook_module()
@@ -3323,8 +3331,11 @@ def boom(*a, **k):
     if "--answered" in sys.argv:
         h._deny("the guard's own answer")
     raise KeyError("a secret path")
-h.guard_delete = h.ledger_guard = h.guard_patch = h.prompt = boom
-h.opencode_patch_guard = h.opencode_codemode_guard = h._vibe_write_guard = boom
+h.files.guard_delete = h.files.ledger_guard = h.files.guard_patch = boom
+h.hook_session.prompt = boom
+h.files.opencode_patch_guard = h.files.opencode_codemode_guard = boom
+h.vibe._vibe_write_guard = boom
+h.base._hook_input = boom
 sys.exit(h.main([a for a in sys.argv[2:] if a != "--answered"]))
 '''
 
@@ -3461,6 +3472,11 @@ def test_hook_crash_says_whether_the_call_may_run() -> None:
         rc, out, err = _hook_run([*start, "prompt"], {"prompt": "rm"}, top)
         assert rc == 70 and out.startswith("KeyError in _dispatch"), (rc, out)
         assert "a secret path" not in out and "Traceback" in err, (out, err)
+        # a fault in another file of the hooks: the note names that file
+        rc, out, _ = _hook_run([*start, "start"], {"session_id": "s1"}, top)
+        assert rc == 70 and re.match(
+            r"KeyError in handoff, hook_session\.py line \d+", out
+        ), (rc, out)
 
 
 def test_hook_input_nested_too_deep_stays_refused() -> None:
@@ -3579,7 +3595,7 @@ def test_guard_on_windows_reads_a_message_as_text() -> None:
     """On Windows a comma or an = inside quotes starts no command, nor does the = of a
     test in bash. What PowerShell runs there stays refused."""
     h: ModuleType = _hook_module()
-    h.WINDOWS = True
+    h.base.WINDOWS = True
     text: list[str] = [
         'git commit -m "Add cp, rm and mv helpers"',
         'git commit -m "Fix a, del old text"',
@@ -3614,7 +3630,7 @@ def test_guard_takes_a_drive_letter_for_a_path() -> None:
     h: ModuleType = _hook_module()
     paths: tuple[str, ...] = ("/a/b.txt", "C:/a/b.txt", "'C:\\a\\b.txt'", "'\\a\\b'")
     for windows in (False, True):
-        h.WINDOWS = windows
+        h.base.WINDOWS = windows
         passed: list[str] = [
             p for p in paths if h.verdict(f"git checkout {p}")[0] != "ask"
         ]
@@ -3638,7 +3654,7 @@ def test_guard_knows_an_absolute_path_on_windows() -> None:
         return text[1:3] == ":/" or text[:2] == "//"
 
     h: ModuleType = _hook_module()
-    h.WINDOWS = True
+    h.base.WINDOWS = True
     with tempfile.TemporaryDirectory() as d:
         repo: Path = Path(os.path.realpath(d)) / "repo"
         (repo / "pm").mkdir(parents=True)
@@ -3658,8 +3674,8 @@ def test_guard_knows_an_absolute_path_on_windows() -> None:
                 assert h._cd_to(["cd", to], "") == os.path.normpath(to), to
                 assert h._git_split(["-C", to, "status"])[2] == to, to
         assert h._cd_to(["cd", "a/b"], "") == "" == h._cd_to(["cd", "C:a"], "")
-        h.WINDOWS = os.name == "nt"
-        if not h.WINDOWS:  # a folder may be named C: there
+        h.base.WINDOWS = os.name == "nt"
+        if not h.base.WINDOWS:  # a folder may be named C: there
             assert h._cd_to(["cd", "C:/a/b"], "") == ""
 
 

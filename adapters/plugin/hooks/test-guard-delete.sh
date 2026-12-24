@@ -260,8 +260,8 @@ t deny "docker exec c sh -c 'x; rm y'"; t deny 'git commit -m "a; rm b" && rm c'
 t deny "find . -name 'a;b' -delete"; t deny "git log --format='%h'; git clean -f"; t deny "git --no-pager log -S 'a; rm b' | sh"
 t none "cat <<<'a; rm b'"; t deny "bash <<<'a; rm b'"; t deny "eval 'a; rm b'"; t deny "watch 'a; rm b'"; t deny "awk '{print}'; rm f"  # cat: DB-86, was deny
 # the rules live in hook.py (D-131); the hooks never allow (D-309): no "allow" or 'allow'
-# in hook.py, none in the launcher (DB-178: both quote styles)
-[ "$(grep -cE "[\"']allow[\"']" "$HOOKPY")" = 0 ] || { echo "FAIL hook.py has an allow site"; fail=1; }
+# in hook.py and its parts, none in the launcher (DB-178: both quote styles)
+[ "$(cat "${HOOKPY%.py}"*.py | grep -cE "[\"']allow[\"']")" = 0 ] || { echo "FAIL hook.py has an allow site"; fail=1; }
 for f in "$HOOKS"/*.sh; do
   case "${f##*/}" in test-*) continue;; esac
   grep -qE "[\"']allow[\"']|permissionDecision.*allow" "$f" && { echo "FAIL wrapper ${f##*/} has an allow"; fail=1; }

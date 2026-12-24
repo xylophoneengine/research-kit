@@ -64,7 +64,7 @@ def main(rk_py: str) -> None:
     rk: ModuleType = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(rk)  # it makes the package research_kit known
     stand: ModuleType = importlib.import_module("research_kit.scripts.test_stand_in")
-    last: ModuleType | None = None  # the hook module of the row before
+    last: tuple[ModuleType, ...] = ()  # hook.py and its state of the row before
     start_env: dict[str, str] = dict(os.environ)
     start_env.setdefault("RK_HARNESS", "claude-code")  # the launcher's default
     answers = sys.stdout.buffer
@@ -92,9 +92,11 @@ def main(rk_py: str) -> None:
 
                 rc: int = hook.main(["pre-tool"])
             ms: int = round(1000 * (cpu() - before))
-            if hook is last:  # the suite then says that this process is gone
+            now: tuple[ModuleType, ...] = (hook, hook.base)
+            # the suite then says that this process is gone
+            if any(a is b for a, b in zip(now, last)):
                 sys.exit("two rows got the same hook module: one row's state in the next")
-            last = hook
+            last = now
             out: str = said.getvalue().rstrip("\n")
             verdict: str = "none"
             reason: str = ""
