@@ -157,16 +157,13 @@ def _head_lines(repo: Path, raw: bytes) -> tuple[int, int | None]:
 
 def _asked(repo: Path, path: str, stops: dict[str, bool]) -> str:
     """What git can be asked instead of `path`: the first folder above it that is a
-    link or a repo of its own (behind one git refuses every path, and with it the
-    whole call), else `path`. `stops`: the folders looked at so far."""
+    link or a submodule (behind one git refuses every path, and with it the whole
+    call), else `path`. `stops`: the submodules, and the folders looked at so far."""
     parts: list[str] = path.split("/")
     for n in range(1, len(parts)):
         up: str = "/".join(parts[:n])
         if up not in stops:
-            at: str = os.path.join(repo, up)
-            stops[up] = up not in ("", ".", "..") and (
-                os.path.islink(at) or os.path.exists(os.path.join(at, ".git"))
-            )
+            stops[up] = os.path.islink(os.path.join(repo, up))
         if stops[up]:
             return up
     return path
@@ -176,11 +173,17 @@ def _ignored(repo: Path, refs: list[str]) -> set[str]:
     """Those of `refs` git ignores (`check-ignore`; works for missing files too;
     tracked files are never ignored; what lies behind an ignored link is). Empty set
     when git cannot tell."""
-    stops: dict[str, bool] = {}
+    if not refs:
+        return set()
+    ls: subprocess.CompletedProcess[bytes] | None = git._git(
+        repo, ["ls-files", "-s", "-z"])
+    stops: dict[str, bool] = {
+        x.split("\t", 1)[1]: True
+        for x in (ls.stdout.decode(errors="replace") if ls else "").split("\0")
+        if x.startswith("160000 ")  # a submodule, fetched or not
+    }
     asked: dict[str, str] = {r: _asked(repo, r, stops) for r in refs}
     paths: list[str] = list(dict.fromkeys(asked.values()))
-    if not paths:
-        return set()
     res: subprocess.CompletedProcess[bytes] | None = git._git(
         repo, ["check-ignore", "--stdin", "-z"], "\0".join(paths).encode() + b"\0"
     )

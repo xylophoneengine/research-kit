@@ -14801,7 +14801,7 @@ def test_doctor_path_behind_a_link_keeps_the_ignore_check() -> None:
         assert group(out, L.G_IGNORED_GONE) == ["T-1 build/gone.md"], out
 
 
-def test_many_files_behind_a_link_are_one_question_to_git() -> None:
+def test_files_git_refuses_to_judge_do_not_hide_the_others() -> None:
     with tempfile.TemporaryDirectory() as d:
         repo: Path = new_repo(Path(d))
         git(repo, "init", "-q")
@@ -14811,12 +14811,15 @@ def test_many_files_behind_a_link_are_one_question_to_git() -> None:
                 (repo / name).symlink_to(repo / "real", target_is_directory=True)
         except OSError:  # Windows without the right to make links
             return
-        (repo / ".gitignore").write_text("/data\n")
-        inner: Path = repo / "sub"  # a repo of its own: git refuses its files too
-        inner.mkdir()
-        git(inner, "init", "-q")
+        (repo / ".gitignore").write_text("/data\n*.log\n")
+        # a submodule that was not fetched: an empty folder, and git refuses its files
+        git(repo, "update-index", "--add", "--cacheinfo", f"160000,{'1' * 40},lost")
+        # a clone in the folder that is no submodule: git answers for its files
+        (repo / "clone").mkdir()
+        git(repo / "clone", "init", "-q")
         refs: list[str] = [
-            f"{x}/{i}.md" for x in ("data", "link", "sub") for i in range(9)]
+            f"{x}/{i}.md" for x in ("data", "link", "lost") for i in range(9)]
+        refs += ["clone/a.md", "clone/b.log", "c.log"]
         calls: list[list[str]] = []
         real: Callable[..., subprocess.CompletedProcess[bytes] | None] = GIT._git
 
@@ -14829,8 +14832,9 @@ def test_many_files_behind_a_link_are_one_question_to_git() -> None:
         with mock.patch.object(GIT, "_git", counted):
             got: set[str] = CHECKS._ignored(repo, refs)
         # what lies behind an ignored link is ignored with it
-        assert got == {r for r in refs if r.startswith("data/")}, got
-        assert len(calls) == 1, calls
+        want: set[str] = {r for r in refs if r.startswith("data/") or ".log" in r}
+        assert got == want, got ^ want
+        assert len(calls) == 2, calls  # the submodules, then all paths at once
 
 
 def test_commit_files_with_a_git_before_2_31() -> None:
