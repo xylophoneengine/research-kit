@@ -69,7 +69,7 @@ state() {
 }
 state; ST0="$ST"
 # HOLDS: the rows of this file that the helpers ask; raise it with new rows
-HOLDS=2467 BOTH="" CPU_MS=0
+HOLDS=2505 BOTH="" CPU_MS=0
 both() { local BOTH=1; "$@"; }
 chain() { # chain <tool_name> <agent_id> <cwd> <command>: the hook's output, the old way
   # the command on jq's input, not as an argument: Linux allows 128 KB in one argument,
@@ -354,6 +354,26 @@ done
 tw deny 'cat /dev/null a\[\$\(bash\ /p/skills/waste/waste.sh\ me\ r\ x\)\]; cat /dev/null $[_]'
 tw deny 'cat /p/skills/waste/waste.sh $[a[1]]'
 tw none 'cat $CLAUDE_PLUGIN_ROOT/skills/waste/waste.sh'; tw none '{ cat skills/waste/waste.sh; }'
+# DB-316 (T-645): the read rule judges the line of a plain sh -c '<line>' / bash -c, and the
+# command after rk run --, as if it stood alone; the first row is the line that was refused
+ta none "rk run -C /w -- sh -c 'cd src; grep -nE \"shipped\\(\\\"(waste.sh|preflight.py)\\\"\\)|bash \\{\" hook.py | head -20'"
+for c in "sh -c 'grep -nE \"waste.sh\" hook.py'" "bash -c 'cat \$HOME/$V | head -3'" "rk run -- grep -n waste.sh hook.py" \
+  "rk run -C /w -- rg -n waste.sh src" "sh -c \"sh -c 'grep -n x $V'\"" "cd src && sh -c 'wc -l $V' 2>/dev/null"; do
+  tw none "$c"
+done
+for c in "sh -c '$V a b c'" "sh -c 'cat $V; bash $V a b c'" "sh -c \"sh -c 'bash $V a b c'\"" "rk run -- bash $V a b c" \
+  "rk run -C /w -- sh -c 'cat x; $V a b c'" "rk run -- sh -c \"sh -c '$V a b c'\"" "rk run -C -- -- bash $V a b c" \
+  "sh -c 'env X=1 $V a b c'" "sh -c 'eval bash $V a b c'" "sh -c 'echo $V | xargs bash'" "xargs -a list sh -c '$V'" \
+  "X=$V; sh -c '\$X a b c'" "sh -c '\$0 a b c' $V" "sh -c '\"\$@\"' x $V a b c" "sh -c '\$(echo $V) a b c'" \
+  "sh -c \"\\\`echo $V\\\` a b c\"" $'sh -c \'sh <<E\nbash skills/waste/waste.sh a b c\nE\'' $'sh -c \'cat x\nbash skills/waste/waste.sh a\'' \
+  "sh -c 'cat $V' | sh" "sh -c 'cat $V | sh'" "cat $V | sh -c 'bash -s a b c'" "sh -c 'cat $V > /tmp/w'" "sh -c 'cat $V' > /tmp/w" \
+  "sh -c 'rg --pre=bash x $V'" "rk run -- rg --pre=bash x $V" "sh -c 'rg \$X x $V'" "bash -lc 'bash $V a b c'" "/bin/sh -c '$V a b c'"; do
+  tw deny "$c"
+done
+# in "..." the shell drops the \ of \$ and the inner shell expands it: $X may be --pre=bash
+tw deny "sh -c \"rg \\\$X x $V\""; tw deny "sh -c \"sh -c 'rg \\\$X x $V'\""
+# a character the reader uses for a quoted < (U+E03C) hides no option from it
+tw deny $'sh -c \'rg x\xee\x80\xbc --pre=bash x skills/waste/waste.sh\''
 # DB-165: rg reads the helper with a short list of common long options; others are refused
 ta none "rg --line-number --ignore-case -e x $V"; ta none "rg --fixed-strings --context 2 --glob '*.sh' x $V"
 ta none "rg --count --word-regexp --type sh x $V"; ta none "rg --files-with-matches --regexp=x $V"

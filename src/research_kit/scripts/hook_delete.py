@@ -1492,7 +1492,24 @@ def _waste_read_only(cmd: str) -> bool:
     plain: bool = all(w[0] in team.READERS for w in cmds) and team._plain_vars(cmd)
     if not plain and _expands(line):
         return False
-    return not subs and all(team._reads(w) for w in cmds)
+    return not subs and all(_waste_reads(w, cmd) for w in cmds)
+
+
+def _waste_reads(w: list[str], cmd: str) -> bool:
+    """DB-316: the words `w` of a simple command of `cmd` only read (team._reads); so
+    does rk run [-C <dir>] -- <words> when those do, and a plain sh -c '<line>' (also
+    bash; no other option or word) when _waste_read_only says so of the line. Not when
+    the inner shell may read the line otherwise than it stands here: with \\$ (in "..."
+    the outer shell drops the \\, shlex keeps it), or an unprintable character in `cmd`
+    (_words shows hook_shell.HIDE's as separators)."""
+    if w[:2] == ["rk", "run"]:
+        w = w[4:] if w[2:3] == ["-C"] else w[2:]
+        if w[:1] != ["--"] or len(w) < 2:
+            return False
+        w = w[1:]
+    if len(w) == 3 and w[0] in ("sh", "bash") and w[1] == "-c":
+        return cmd.isprintable() and "\\$" not in w[2] and _waste_read_only(w[2])
+    return team._reads(w)
 
 
 def _ps_del(skel: str) -> bool:
