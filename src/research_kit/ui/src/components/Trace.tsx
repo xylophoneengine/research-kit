@@ -14,7 +14,7 @@ import { cardStage, chainEnd, formatRoute, parseRoute, shownStatus, type Ledger,
 import { StageChip } from "@/components/Board";
 import { Maximize2Icon } from "lucide-react";
 import {
-  extend, fetchTrace, notDrawn, pathTo, selectHref, trees, type Brief, type Check, type CommitTrace, type EntryTrace,
+  extend, fetchTrace, notDrawn, pathTo, reachable, selectHref, trees, type Brief, type Check, type CommitTrace, type EntryTrace,
   type PathTrace, type TraceNode, type Twig,
 } from "@/lib/trace";
 import { cn } from "@/lib/utils";
@@ -555,6 +555,7 @@ export function Trace({
     viewed.current = has || viewed.current === selected ? selected : null;
   }, [selected, has]);
 
+  const reach = useMemo(() => reachable(ledger.entries, root), [ledger, root]);
   const left = t ? notDrawn(t) : [];
   // the kit walks two steps, from a commit's entries one
   const steps = t?.kind === "commit" ? 1 : 2;
@@ -631,7 +632,7 @@ export function Trace({
       )}
       {/* from the ledger alone: it stands while the trace loads; a file or commit has none until
           an entry is selected */}
-      <TimeStrip root={root} selected={selected} entries={ledger.entries} />
+      <TimeStrip root={root} selected={selected} entries={ledger.entries} near={(id) => drawn.has(id) || reach.has(id)} />
     </div>
   );
 }

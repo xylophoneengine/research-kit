@@ -3,12 +3,12 @@
 // one in the chart does (D-712). It says order in time and nothing else, so it has a thin
 // grey line and no look of the legend.
 import { useContext, useEffect, useRef } from "react";
-import { ChevronLeftIcon, ChevronRightIcon, MapPinIcon } from "lucide-react";
+import { ChevronLeftIcon, ChevronRightIcon, MapPinIcon, SearchIcon } from "lucide-react";
 import { InOverlay } from "@/components/IdLink";
 import { TypeBadge, typeNumber } from "@/components/TypeBadge";
 import { Button } from "@/components/ui/button";
 import { fmtTs, type Entry } from "@/lib/ledger";
-import { selectHref } from "@/lib/trace";
+import { selectHref, traceHref } from "@/lib/trace";
 import { cn } from "@/lib/utils";
 
 const SIDE = 15; // cards to each side of the present one
@@ -47,7 +47,12 @@ function Step({ href, later }: { href?: string; later?: boolean }) {
   );
 }
 
-export function TimeStrip({ root, selected, entries }: { root: string; selected: string | null; entries: Entry[] }) {
+export function TimeStrip({ root, selected, entries, near }: {
+  root: string;
+  selected: string | null;
+  entries: Entry[];
+  near: (id: string) => boolean; // the chart holds it or can grow to it; else its card is pale
+}) {
   const over = useContext(InOverlay);
   const row = useRef<HTMLOListElement>(null);
   const present = entries.find((e) => e.id === selected) ?? entries.find((e) => e.id === root);
@@ -91,6 +96,7 @@ export function TimeStrip({ root, selected, entries }: { root: string; selected:
                 aria-current={e.id === selected ? "true" : undefined}
                 className={cn(
                   "block w-44 rounded-md border bg-card px-2 py-1 outline-none hover:bg-muted",
+                  !near(e.id) && "border-dashed bg-transparent text-muted-foreground",
                   e.id === selected && SELECTED,
                   "focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:ring-inset",
                 )}
@@ -107,6 +113,20 @@ export function TimeStrip({ root, selected, entries }: { root: string; selected:
                   {e.title}
                 </span>
               </a>
+              {/* no way to it from the origin: its own trace is one click away. It lies on the
+                  card's corner by its margins, which take its whole width back */}
+              {!near(e.id) && (
+                <Button asChild variant="ghost" size="icon-xs" className="mt-1 mr-1 -ml-7">
+                  <a
+                    href={traceHref(e.id)}
+                    data-own={e.id}
+                    aria-label={`trace of ${e.id}`}
+                    title="not connected to this trace: open its own"
+                  >
+                    <SearchIcon />
+                  </a>
+                </Button>
+              )}
             </li>
           );
         })}

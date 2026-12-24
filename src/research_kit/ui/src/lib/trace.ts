@@ -140,6 +140,21 @@ export function pathTo(entries: Entry[], root: string, to: string, drawn: Set<st
   return path;
 }
 
+// every entry that pathTo finds a way to from `root`
+export function reachable(entries: Entry[], root: string): Set<string> {
+  const { place, links } = graph(entries);
+  const out = new Set<string>();
+  for (const way of [-1, 1]) {
+    const seen = new Set([root]); // grows while it is walked
+    for (const p of seen) {
+      if (p !== root && links(p).size > HUB) continue;
+      for (const n of links(p)) if ((place(n) - place(p)) * way > 0) seen.add(n);
+    }
+    for (const id of seen) out.add(id);
+  }
+  return out;
+}
+
 // `t` with the `paths` (from pathTo) drawn: each goes on from its last card that is there
 export function extend(t: EntryTrace, entries: Entry[], paths: string[][]): EntryTrace {
   if (paths.length === 0) return t;

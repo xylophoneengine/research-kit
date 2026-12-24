@@ -2,7 +2,7 @@
 import { expect, test, vi } from "vitest";
 import { entry, tnode, traced } from "@/lib/fakeServer";
 import { formatRoute, parseRoute, type Entry } from "@/lib/ledger";
-import { extend, notDrawn, pathTo, traceHref, trees, type Twig } from "@/lib/trace";
+import { extend, notDrawn, pathTo, reachable, traceHref, trees, type Twig } from "@/lib/trace";
 
 // "T-481(T-478 T-480)": a card and the ones under it
 const show = (of: Twig[]): string =>
@@ -108,6 +108,16 @@ test("no path: a zigzag, a hub on the way, a link that only records a supersede"
   expect(pathTo(old, "D-2", "D-1")).toEqual(["D-1"]);
   old[1].extra = { supersedes: "D-1" };
   expect(pathTo(old, "D-2", "D-1")).toBeNull();
+});
+
+test("reachable: exactly the entries that have a path", () => {
+  const many = Array.from({ length: 11 }, (_, i) => `T-${20 + i} D-1`);
+  const es = book("T-1", "D-1 T-1", "T-2 D-1", "T-3 T-2", "T-4 T-1", "T-5", ...many); // D-1 is a hub
+  expect([...reachable(es, "T-2")].sort()).toEqual(["D-1", "T-2", "T-3"]);
+  for (const root of es.map((e) => e.id)) {
+    const by = es.map((e) => e.id).filter((id) => id === root || pathTo(es, root, id));
+    expect([...reachable(es, root)].sort()).toEqual(by.sort());
+  }
 });
 
 test("of two paths of one length the one that is partly drawn", () => {

@@ -59,6 +59,20 @@ const selected = (): (string | null)[] =>
 const range = (from: number, to: number): string[] => Array.from({ length: to - from + 1 }, (_, i) => `T-${from + i}`);
 
 describe("the time line under an entry's trace (D-682)", () => {
+  test("an entry without a way from the origin is pale and has a looking glass for its own trace", async () => {
+    serve([task(101), task(102, { links: ["T-101"] }), task(103)]);
+    await open("#/trace?root=T-102");
+    const glass = (): string[] => [...strip().querySelectorAll("[data-own]")].map((x) => x.getAttribute("data-own") ?? "");
+    expect(glass()).toEqual(["S-9", "T-103"]);
+    const pale = cards().filter((c) => c.className.includes("border-dashed")).map((c) => c.getAttribute("data-at"));
+    expect(pale).toEqual(["S-9", "T-103"]);
+    const own = strip().querySelector('[data-own="T-103"]');
+    expect(own?.getAttribute("href")).toBe("#/trace?root=T-103&e=T-103");
+    expect(own?.getAttribute("aria-label")).toBe("trace of T-103");
+    await go("#/trace?root=T-103&e=T-103"); // now the others have none
+    expect(glass()).toEqual(["S-9", "T-101", "T-102"]);
+  });
+
   test("15 to each side of the present one, oldest left; a button is off at its end", async () => {
     serve([...FORTY, task(500, { stage: "" })]);
     await open("#/trace?root=T-120");
