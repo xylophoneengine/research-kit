@@ -160,7 +160,7 @@ def _from_ids(
 
 def _opening(
     state: dict[str, ledger.model.Entry],
-    a: argparse.Namespace,
+    a: argparse.Namespace | ledger.add.NewEntry,
     cmd: str,
     links: list[str],
 ) -> dict[str, object]:

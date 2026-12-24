@@ -60,7 +60,7 @@ def proof(e: ledger.model.Entry) -> str:
     return str(e.extra["checked"]) or NOT_CHECKED
 
 
-def _checked_of(a: argparse.Namespace) -> str:
+def _checked_of(a: argparse.Namespace | ledger.add.NewEntry) -> str:
     """--checked (close, staged, land), "" when it is not given."""
     return ledger.inputs.no_placeholder(
         (getattr(a, "checked", None) or "").strip(), "--checked"

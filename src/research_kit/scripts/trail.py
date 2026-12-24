@@ -1002,12 +1002,11 @@ def settle(repo: Path, who: str, pairs: list[tuple[str, str]]) -> list[str]:
         ]  # fmt: skip
         if free:  # rk add event --commit, in the same write
             title: str = f"no task needed: {_count(len(free), 'commit')}"
-            a: argparse.Namespace = ledger.cli._parser().parse_args(
-                ["add", "event", title]
+            types: dict[str, str] = ledger.model.known_types(repo)
+            event, kind = ledger.add.check(
+                ledger.add.NewEntry("event", title), types, own
             )
-            new, f = ledger.entries._add_step(a, ledger.model.known_types(repo), own)(
-                state
-            )
+            new, f = ledger.add.build(event, kind, state, types["event"])
             f["files"], f["commits"] = ledger.git._trace_commits(repo, free)
             f.update(changes(repo, free))
             out.append(ledger.model.make_event(who, "add", new, f))

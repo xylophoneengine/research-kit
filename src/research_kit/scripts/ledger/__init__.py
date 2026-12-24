@@ -16,7 +16,9 @@ the entry, comes last. Others import the package and write ledger.model.fold(...
   stages: a stage is opened, claimed, renamed
   sessions: the chats of a stage
   views: list, show, search, recent, render
-  entries: add and import
+  options: options and help texts that several commands share
+  add: rk add, a new entry; one class for each kind
+  importing: rk import, entries from files
   changes: start, close, drop, reopen, staged, land, set, supersede
   checks: doctor and the brief check
   stage_close: the result of a stage, and its close
@@ -32,16 +34,18 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:  # for the type checker and the editor; Python itself skips it
     from research_kit.scripts.ledger import (
+        add,
         changes,
         checks,
         cli,
         decisions,
-        entries,
         git,
+        importing,
         inputs,
         mend,
         model,
         numbers,
+        options,
         record,
         refs,
         rules,

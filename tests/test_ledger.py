@@ -47,7 +47,10 @@ CHECKS: ModuleType = importlib.import_module("research_kit.scripts.ledger.checks
 MEND: ModuleType = importlib.import_module("research_kit.scripts.ledger.mend")
 RECORD: ModuleType = importlib.import_module("research_kit.scripts.ledger.record")
 DECISIONS: ModuleType = importlib.import_module("research_kit.scripts.ledger.decisions")
-ENTRIES: ModuleType = importlib.import_module("research_kit.scripts.ledger.entries")
+ADD: ModuleType = importlib.import_module("research_kit.scripts.ledger.add")
+IMPORTING: ModuleType = importlib.import_module(
+    "research_kit.scripts.ledger.importing"
+)
 INPUTS: ModuleType = importlib.import_module("research_kit.scripts.ledger.inputs")
 REFS: ModuleType = importlib.import_module("research_kit.scripts.ledger.refs")
 RULES: ModuleType = importlib.import_module("research_kit.scripts.ledger.rules")
@@ -3272,6 +3275,25 @@ def test_import_happy_and_equals_add() -> None:
         assert no_ts(repo) == no_ts(other)
 
 
+def test_import_stores_links_as_ids() -> None:  # DB-346
+    """A link given as a label, or two in one value, is stored as real ids, as rk add
+    does; a "@KEY" too, also one whose row comes later."""
+    with tempfile.TemporaryDirectory() as d:
+        root: Path = Path(d)
+        repo: Path = new_repo(root)
+        rows: Path = write_rows(root, [
+            {"type": "task", "title": "a", "source": "P.md:1", "label": "x/W1"},
+            {"type": "task", "title": "b", "source": "P.md:2",
+             "link": ["x/W1", "@late", "T-1, x/W1"]},
+            {"type": "task", "title": "c", "source": "P.md:3", "key": "late",
+             "link": ["T-1,T-2"]},
+        ])
+        code, out = lrun(repo, "import", str(rows))
+        assert code == 0, out
+        st: dict[str, Any] = STORE.load(repo)
+        assert (st["T-2"].links, st["T-3"].links) == (["T-1", "T-3"], ["T-1", "T-2"])
+
+
 def test_import_failure_writes_nothing() -> None:
     with tempfile.TemporaryDirectory() as d:
         root: Path = Path(d)
@@ -3690,7 +3712,7 @@ def test_import_help_documents_rows() -> None:
             pass
     text: str = buf.getvalue()
     for key in (
-        *ENTRIES.IMPORT_STR_KEYS, *ENTRIES.IMPORT_LIST_KEYS, "@KEY", "FILE [FILE ...]"
+        *IMPORTING.STR_KEYS, *IMPORTING.LIST_KEYS, "@KEY", "FILE [FILE ...]"
     ):
         assert key in text, key
     assert "required: type, title, source" in text and "order given" in text, text
@@ -3934,7 +3956,7 @@ def test_stage_folder() -> None:
         code, out = lrun(repo, "add", "stage", "paper-scan", "--open")
         assert code == 0, out
         folder: Path = repo / "pm/stages/01-paper-scan"
-        assert sorted(p.name for p in folder.iterdir()) == sorted(ENTRIES.STAGE_DIRS)
+        assert sorted(p.name for p in folder.iterdir()) == sorted(ADD.STAGE_DIRS)
         assert STORE.load(repo)["S-1"].refs == ["pm/stages/01-paper-scan/"]
         kept: Path = repo / "pm/stages/01b-software-x/notes/old.md"
         kept.parent.mkdir(parents=True)
@@ -4067,7 +4089,7 @@ def test_stage_dirs_match_agents() -> None:
         for ln in block.splitlines()[2:]
         if ln.strip() and ln.split()[0].endswith("/")
     ]
-    assert tuple(dirs) == ENTRIES.STAGE_DIRS, dirs
+    assert tuple(dirs) == ADD.STAGE_DIRS, dirs
 
 
 # ---- kit / sid / rules on events (P2) ---------------------------------------
@@ -6154,7 +6176,7 @@ def test_add_stage_open_computes_nn() -> None:  # W1 T1, Q2, Q11, Q12
         assert evs[0]["f"]["refs"] == ["pm/stages/01-paper-x/"], evs[0]
         assert evs[0]["rules"] == {"AGENTS.md": "2026-01-01a"}, evs[0]
         folder: Path = repo / "pm/stages/01-paper-x"
-        assert sorted(p.name for p in folder.iterdir()) == sorted(ENTRIES.STAGE_DIRS)
+        assert sorted(p.name for p in folder.iterdir()) == sorted(ADD.STAGE_DIRS)
         out = lrun(repo, "add", "stage", "software-y", "--open")[1]
         assert out.startswith("logged S-2: 02-software-y\n"), out
         lrun(repo, "add", "stage", "07-paper-old", "--imported", "--source", "a:1")
@@ -6218,7 +6240,7 @@ def test_add_stage_plans() -> None:
     with tempfile.TemporaryDirectory() as d:
         repo: Path = new_repo(Path(d))
         (repo / "a.md").write_text("a")
-        dirs: str = " ".join(f"{s}/" for s in ENTRIES.STAGE_DIRS)
+        dirs: str = " ".join(f"{s}/" for s in ADD.STAGE_DIRS)
         assert MODEL.STATUSES[-1] == "shelved" and "planned" in MODEL.STATUSES
         assert STATUS._queue_end(STORE.load(repo)) == "1"  # no stage yet
         code, out = lrun(repo, "add", "stage", "paper-scan")
@@ -6227,7 +6249,7 @@ def test_add_stage_plans() -> None:
             f"folder pm/stages/P-1-paper-scan/ ({dirs})\n"
         ), out
         folder: Path = repo / "pm/stages/P-1-paper-scan"
-        assert sorted(p.name for p in folder.iterdir()) == sorted(ENTRIES.STAGE_DIRS)
+        assert sorted(p.name for p in folder.iterdir()) == sorted(ADD.STAGE_DIRS)
         st: Any = STORE.load(repo)
         assert st["S-1"].status == "planned" and st["S-1"].title == "paper-scan"
         assert st["S-1"].refs == ["pm/stages/P-1-paper-scan/"], st["S-1"].refs
@@ -6419,7 +6441,7 @@ def test_stage_open_basic() -> None:
         assert not (repo / old).exists(), "P folder must be gone"
         assert (repo / new / "notes/a.md").read_text() == "a"
         assert sorted(p.name for p in (repo / new).iterdir()) == sorted(
-            ENTRIES.STAGE_DIRS
+            ADD.STAGE_DIRS
         )
         evs: list[dict[str, Any]] = jl(repo)[n:]  # one set on the stage, one per ref
         by_id: dict[str, dict[str, Any]] = {e["id"]: e for e in evs}
@@ -7123,7 +7145,7 @@ def test_stage_rename_open() -> None:
         assert not (repo / old).exists()
         assert (repo / new / "notes/a.md").read_text() == "a"
         assert sorted(p.name for p in (repo / new).iterdir()) == sorted(
-            ENTRIES.STAGE_DIRS
+            ADD.STAGE_DIRS
         )
         evs: list[dict[str, Any]] = jl(repo)[n:]  # one set on the stage, one per entry
         by_id: dict[str, dict[str, Any]] = {e["id"]: e for e in evs}
@@ -11797,7 +11819,7 @@ def test_add_imported_needs_no_desc() -> None:
 
 def test_add_builds_the_stand_in_owner_only_after_every_refusal() -> None:  # DB-120
     """No `lead` stand-in is made for an entry that is refused (the order of
-    checks in `_add_step`); an accepted add without --owner still gets it."""
+    checks in `ledger.add.check`); an accepted add without --owner still gets it."""
     real: Callable[[str, str], str] = MODEL._name
     made: list[str] = []
 

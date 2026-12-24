@@ -24,7 +24,9 @@ TITLE_CUT: str = (
 # ---- what follows from a decision (D-636), how we know a task worked (D-639) --
 
 
-def _check_decision(a: argparse.Namespace, typ: str, what: str) -> bool:
+def _check_decision(
+    a: argparse.Namespace | ledger.add.NewEntry, typ: str, what: str
+) -> bool:
     """Whether one of the four decision options is given; refused on another type."""
     given: bool = bool(
         a.then or a.then_task or a.because is not None or a.rejected is not None
@@ -37,7 +39,9 @@ def _check_decision(a: argparse.Namespace, typ: str, what: str) -> bool:
     return given
 
 
-def _why_fields(a: argparse.Namespace, need: str = "") -> dict[str, object]:
+def _why_fields(
+    a: argparse.Namespace | ledger.add.NewEntry, need: str = ""
+) -> dict[str, object]:
     """--because and --rejected as fields. `need`: the command (add decision,
     supersede) that is refused without what follows and without --because."""
     f: dict[str, object] = {}
@@ -64,7 +68,7 @@ def _why_fields(a: argparse.Namespace, need: str = "") -> dict[str, object]:
 def _then_fields(
     state: dict[str, ledger.model.Entry],
     who: str,
-    a: argparse.Namespace,
+    a: argparse.Namespace | ledger.add.NewEntry,
     eid: str,
     f: dict[str, object],
 ) -> list[dict[str, object]]:
@@ -152,7 +156,9 @@ def _then_fields(
 
 
 def _say_then(
-    state: dict[str, ledger.model.Entry], e: ledger.model.Entry, a: argparse.Namespace
+    state: dict[str, ledger.model.Entry],
+    e: ledger.model.Entry,
+    a: argparse.Namespace | ledger.add.NewEntry,
 ) -> None:
     """Receipt of --then and --then-task: what follows, entries with their status."""
     if not a.then and not a.then_task:

@@ -164,7 +164,10 @@ def _check_label(state: dict[str, ledger.model.Entry], label: str, eid: str) -> 
 
 
 def _check_names(
-    state: dict[str, ledger.model.Entry], typ: str, title: str, a: argparse.Namespace
+    state: dict[str, ledger.model.Entry],
+    typ: str,
+    title: str,
+    a: argparse.Namespace | ledger.add.NewEntry,
 ) -> None:
     """The other direction of label uniqueness. A new stage's title and code must
     not name an entry already; an imported one only not a --label label (legacy
@@ -260,7 +263,7 @@ def _need_note(a: argparse.Namespace) -> str:
     return note
 
 
-def _desc_of(a: argparse.Namespace) -> str:
+def _desc_of(a: argparse.Namespace | ledger.add.NewEntry) -> str:
     """The stripped --desc of a command ('' when not given); a placeholder is
     refused (`no_placeholder`), except on an import."""
     desc: str = (getattr(a, "desc", None) or "").strip()

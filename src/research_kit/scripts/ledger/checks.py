@@ -884,7 +884,7 @@ def _cmd_brief_check(a: argparse.Namespace) -> int:
             "or by its label, first on the line (TASK: T-<n> or TASK: 03b/W2). "
             "A work item that already has a task is reused, not added again: "
             "rk set <label> --owner <teammate>. Else open one: "
-            f'rk add task "<work item>" --owner <teammate> {ledger.entries.NOTE_KEYS} '
+            f'rk add task "<work item>" --owner <teammate> {ledger.add.NOTE_KEYS} '
             '--desc "<text>" --label '
             "<stage code>/<item> [--stage S-n]. Messages without a DELIVERABLE: "
             "line are not checked."

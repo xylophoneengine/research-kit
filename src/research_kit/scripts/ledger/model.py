@@ -115,6 +115,9 @@ class Entry:
     unclaimed: str = ""  # an open stage rk stage-unclaim freed: the old holder
 
 
+State = dict[str, Entry]  # the ledger folded: every entry by its id
+
+
 # ---- reading and folding ----------------------------------------------------
 
 

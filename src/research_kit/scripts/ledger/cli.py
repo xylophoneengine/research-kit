@@ -48,91 +48,6 @@ COMMANDS: frozenset[str] = frozenset(
     }
 )
 SEARCH_LIMIT: int = 20
-DESC_HELP: str = (
-    "for a human reader, full sentences: what was done, why, which files in "
-    "words (--note is the agent trace)"
-)
-DESC_NEEDED_HELP: str = "required unless the entry has a desc: " + DESC_HELP
-NOTE_REASON: str = (
-    "why it has this status now (added as a new line of the note and stored as "
-    "the entry's `reason`)"
-)
-NOTE_REASON_HELP: str = "required: " + NOTE_REASON
-DESC_REPLACE_HELP: str = "replaces the desc: " + DESC_HELP
-
-
-def _link_arg(p: argparse.ArgumentParser) -> None:
-    """--link ID (repeatable); T-422: --links is an alias (the often-typed
-    plural) and a value may list several ids, A,B,C."""
-    p.add_argument(
-        "--link", "--links", dest="link", action="append", default=[],
-        metavar="ID[,ID...]", help="link to these entries (repeatable)",
-    )
-DESC_REQUIRED_HELP: str = "required (imports exempt): " + DESC_HELP
-COMMIT_HELP: str = (
-    "a commit that holds the work (repeatable): its files are stored; for a "
-    "fix made without a task branch"
-)
-
-
-PIN_HELP: str = (
-    "pin it: it matters beyond its moment (a standing rule, a change of direction)"
-)
-MILESTONE_HELP: str = "a release or submission this entry marks, e.g. 0.3.0"
-
-
-CHECKED_HELP: str = (
-    "how we know it worked: a test, a run, or the user looked at it; without it the "
-    f"finished entry shows as `{ledger.status.NOT_CHECKED}` (land and close keep what "
-    "staged stored)"
-)
-
-
-def _decision_args(p: argparse.ArgumentParser) -> None:
-    """The options of a decision (D-636), shared by add, set and supersede."""
-    p.add_argument(
-        "--then",
-        action="append",
-        default=[],
-        metavar="WHAT",
-        help="a decision needs it, what follows (repeatable): "
-        f"{ledger.decisions.THEN_FORMS}",
-    )
-    p.add_argument(
-        "--then-task", action="append", default=[], metavar="TITLE",
-        help="log this task with the decision and name it as what follows "
-        "(repeatable)",
-    )
-    p.add_argument(
-        "--because", default=None, metavar="TEXT",
-        help="a decision needs it: what triggered it, in the user's words where "
-        "there are any",
-    )
-    p.add_argument(
-        "--rejected", default=None, metavar="TEXT",
-        help="the options a decision turned down, one line",
-    )
-
-
-def _opening_args(p: argparse.ArgumentParser) -> None:
-    """Why a stage opens (T-508), shared by stage-open and add stage --open."""
-    p.add_argument(
-        "--why", default=None, metavar="TEXT",
-        help="a stage that opens needs it: why, in one or two sentences, in the "
-        "user's words when they gave a reason; it is never changed later",
-    )
-    p.add_argument(
-        "--why-by", choices=("user", "agent"), default=None,
-        help="a stage that opens needs it: whose words --why holds",
-    )
-    _from_arg(p)
-
-
-def _from_arg(p: argparse.ArgumentParser) -> None:
-    p.add_argument(
-        "--from", dest="from_", action="append", default=[], metavar="D-n[,D-n]",
-        help="the decisions the stage comes from (repeatable)",
-    )
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -141,44 +56,7 @@ def _parser() -> argparse.ArgumentParser:
     common.add_argument("--who", default="lead")
     p: argparse.ArgumentParser = argparse.ArgumentParser(prog="rk")
     sub = p.add_subparsers(dest="cmd", required=True)
-    pa: argparse.ArgumentParser = sub.add_parser("add", parents=[common])
-    pa.add_argument("type")
-    pa.add_argument("title")
-    pa.add_argument("--owner", default=None)
-    pa.add_argument("--stage", default=None)
-    pa.add_argument("--note", default="")
-    pa.add_argument("--desc", default="", help=DESC_REQUIRED_HELP)
-    _link_arg(pa)
-    pa.add_argument("--ref", action="append", default=[])
-    pa.add_argument("--status", choices=ledger.model.STATUSES, default=None)
-    pa.add_argument(
-        "--checked", default=None, metavar="TEXT",
-        help="with --status done: how we know it worked (a test, a run, or the user "
-        f"looked at it); without it the entry shows as `{ledger.status.NOT_CHECKED}`",
-    )
-    pa.add_argument("--imported", action="store_true")
-    pa.add_argument("--source", default=None)
-    lab = pa.add_mutually_exclusive_group()
-    lab.add_argument("--legacy-id", default=None)
-    lab.add_argument("--label", default=None, help="unique; e.g. 03b/W4")
-    pa.add_argument("--date", default=None)
-    pa.add_argument("--open", action="store_true")
-    pa.add_argument("--follows", default=None)
-    place = pa.add_mutually_exclusive_group()
-    place.add_argument("--before", default=None, metavar="S")
-    place.add_argument("--after", default=None, metavar="S")
-    pa.add_argument("--pin", action="store_true", help=PIN_HELP)
-    pa.add_argument("--milestone", default=None, metavar="NAME", help=MILESTONE_HELP)
-    pa.add_argument(
-        "--commit", action="append", default=[],
-        help="on an event: a commit it stands for (repeatable); its files are stored",
-    )
-    pa.add_argument(
-        "--next", default=None, metavar="TEXT",
-        help="on an event that says what we were on: the next step",
-    )
-    _decision_args(pa)
-    _opening_args(pa)
+    ledger.add.options(sub, common)
     ps: argparse.ArgumentParser = sub.add_parser("start", parents=[common])
     ps.add_argument("ids", nargs="+", metavar="ID")
     ps.add_argument("--owner", default=None)
@@ -186,23 +64,28 @@ def _parser() -> argparse.ArgumentParser:
         "--branch", default=None,
         help="the task branch, when it is not t/<ID>; staged and land read it",
     )
-    ps.add_argument("--desc", default=None, help=DESC_REPLACE_HELP)  # T-422
+    ps.add_argument("--desc", default=None, help=ledger.options.DESC_REPLACES)  # T-422
     for name in ("close", "drop", "shelve", "reopen"):
         pc: argparse.ArgumentParser = sub.add_parser(name, parents=[common])
         pc.add_argument("ids", nargs="+", metavar="ID")
-        pc.add_argument("--note", default=None, help=NOTE_REASON_HELP)
+        pc.add_argument("--note", default=None, help=ledger.options.NOTE_REASON)
         pc.add_argument("--ref", action="append", default=[])
         if name != "reopen":
-            _link_arg(pc)
+            ledger.options.link(pc)
         # T-422: reopen takes --desc too; there it replaces the desc
         pc.add_argument(
-            "--desc", default=None,
-            help=DESC_REPLACE_HELP if name == "reopen" else DESC_NEEDED_HELP,
+            "--desc",
+            default=None,
+            help=ledger.options.DESC_REPLACES
+            if name == "reopen"
+            else ledger.options.DESC_NEEDED,
         )
         if name == "close":
-            pc.add_argument("--commit", action="append", default=[], help=COMMIT_HELP)
             pc.add_argument(
-                "--checked", default=None, metavar="TEXT", help=CHECKED_HELP
+                "--commit", action="append", default=[], help=ledger.options.COMMIT
+            )
+            pc.add_argument(
+                "--checked", default=None, metavar="TEXT", help=ledger.options.CHECKED
             )
     for name in ("staged", "land"):  # D-50, D-51
         pg: argparse.ArgumentParser = sub.add_parser(name, parents=[common])
@@ -214,7 +97,7 @@ def _parser() -> argparse.ArgumentParser:
         )
         pg.add_argument(
             "--desc", default=None,
-            help=DESC_NEEDED_HELP + "; stored only on an entry that has none",
+            help=ledger.options.DESC_NEEDED + "; stored only on an entry that has none",
         )
         pg.add_argument(
             "--branch", default=None,
@@ -225,8 +108,12 @@ def _parser() -> argparse.ArgumentParser:
             help="diff against this branch (default: pm/config.json `base`, "
             "else main)",
         )
-        pg.add_argument("--commit", action="append", default=[], help=COMMIT_HELP)
-        pg.add_argument("--checked", default=None, metavar="TEXT", help=CHECKED_HELP)
+        pg.add_argument(
+            "--commit", action="append", default=[], help=ledger.options.COMMIT
+        )
+        pg.add_argument(
+            "--checked", default=None, metavar="TEXT", help=ledger.options.CHECKED
+        )
         pg.add_argument("--ref", action="append", default=[])
         if name == "land":
             pg.add_argument("--stage", default=None, help="only this stage's")
@@ -244,8 +131,8 @@ def _parser() -> argparse.ArgumentParser:
     notes.add_argument(
         "--note-replace", default=None, help="replaces the whole note ('' clears it)"
     )
-    pt.add_argument("--desc", default=None, help=DESC_REPLACE_HELP)
-    _link_arg(pt)
+    pt.add_argument("--desc", default=None, help=ledger.options.DESC_REPLACES)
+    ledger.options.link(pt)
     pt.add_argument(  # T-422: records the files of work that landed without them
         "--commit", action="append", default=[],
         help="a commit that holds the entry's work (repeatable): its files are "
@@ -261,18 +148,18 @@ def _parser() -> argparse.ArgumentParser:
         "--ref-drop", action="append", default=[], metavar="PATH",
         help="removes this ref (exactly as shown by show); the history keeps it",
     )
-    moveto = pt.add_mutually_exclusive_group()
-    moveto.add_argument("--before", default=None, metavar="S")
-    moveto.add_argument("--after", default=None, metavar="S")
+    ledger.options.place(pt)
     pins = pt.add_mutually_exclusive_group()
     pins.add_argument(
         "--pin", dest="pin", action="store_const", const=True, default=None,
-        help=PIN_HELP,
+        help=ledger.options.PIN,
     )
     pins.add_argument(
         "--no-pin", dest="pin", action="store_const", const=False, help="unpin it"
     )
-    pt.add_argument("--milestone", default=None, metavar="NAME", help=MILESTONE_HELP)
+    pt.add_argument(
+        "--milestone", default=None, metavar="NAME", help=ledger.options.MILESTONE
+    )
     pt.add_argument(
         "--type", choices=("event", "decision"), default=None,
         help="make a decision an event or an event a decision (with --owner, --then "
@@ -282,19 +169,21 @@ def _parser() -> argparse.ArgumentParser:
         "--correction", default=None, metavar="TEXT",
         help="on a stage: a line beside its why and result, which are never changed",
     )
-    _decision_args(pt)
+    ledger.options.decision(pt)
     pu: argparse.ArgumentParser = sub.add_parser("supersede", parents=[common])
     pu.add_argument("id")
     pu.add_argument("title")
     pu.add_argument("--owner", default=None)
     pu.add_argument("--note", default="")
-    pu.add_argument("--desc", default="", help=DESC_REQUIRED_HELP)
-    _link_arg(pu)
+    pu.add_argument("--desc", default="", help=ledger.options.DESC_REQUIRED)
+    ledger.options.link(pu)
     pu.add_argument("--ref", action="append", default=[])
     pu.add_argument(
-        "--pin", action="store_true", help=PIN_HELP + " (inherited from the old one)"
+        "--pin",
+        action="store_true",
+        help=ledger.options.PIN + " (inherited from the old one)",
     )
-    _decision_args(pu)
+    ledger.options.decision(pu)
     pl: argparse.ArgumentParser = sub.add_parser("list", parents=[common])
     pl.add_argument("--type", default=None)
     pl.add_argument("--owner", default=None)
@@ -388,11 +277,11 @@ def _parser() -> argparse.ArgumentParser:
         "--why", default=None, metavar="TEXT",
         help="with --afterwards: why the stage was opened, when nothing says so",
     )
-    _from_arg(prs)
+    ledger.options.origin(prs)
     po: argparse.ArgumentParser = sub.add_parser("stage-open", parents=[common])
     po.add_argument("id")
     po.add_argument("--follows", default=None)
-    _opening_args(po)
+    ledger.options.opening(po)
     po.set_defaults(imported=False, legacy_id=None)  # for _check_names
     sub.add_parser(
         "stage-claim",
@@ -465,15 +354,7 @@ def _parser() -> argparse.ArgumentParser:
         "--follow-up", action="store_true",
         help="a message to a worker: a staged or running task is not moved",
     )
-    pi: argparse.ArgumentParser = sub.add_parser(
-        "import",
-        parents=[common],
-        description=ledger.entries.IMPORT_DESCRIPTION,
-        epilog=ledger.entries.IMPORT_EPILOG,
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-    )
-    pi.add_argument("files", nargs="+", metavar="FILE", help="JSON Lines file")
-    pi.add_argument("--dry-run", action="store_true")
+    ledger.importing.options(sub, common)
     pw: argparse.ArgumentParser = sub.add_parser(
         "teardown",
         parents=[common],
@@ -505,7 +386,7 @@ def _parser() -> argparse.ArgumentParser:
 
 
 HANDLERS: dict[str, Callable[[argparse.Namespace], int]] = {
-    "add": ledger.entries._cmd_add,
+    "add": ledger.add.run,
     "start": ledger.changes._cmd_start,
     "close": ledger.changes._close_drop_reopen,
     "drop": ledger.changes._close_drop_reopen,
@@ -523,7 +404,7 @@ HANDLERS: dict[str, Callable[[argparse.Namespace], int]] = {
     "stage-close": ledger.stage_close._cmd_stage_close,
     "stage-result": ledger.stage_close._cmd_stage_result,
     "brief-check": ledger.checks._cmd_brief_check,
-    "import": ledger.entries._cmd_import,
+    "import": ledger.importing.run,
     "doctor": ledger.checks._cmd_doctor,
     "reref": ledger.refs._cmd_reref,
     "stage-open": ledger.stages._cmd_stage_open,

@@ -245,7 +245,7 @@ def _close_drop_reopen(a: argparse.Namespace) -> int:
     }[cmd]
     for i in ids:
         print(
-            f"{verb} {i}: {ledger.model._cut(note)}{ledger.entries._in_stage(state[i])}"
+            f"{verb} {i}: {ledger.model._cut(note)}{ledger.add.in_stage(state[i])}"
             f"{ledger.status._unproved(state[i])}"
         )
     ledger.inputs._say(said)
@@ -390,7 +390,7 @@ def _cmd_staged_land(a: argparse.Namespace) -> int:
     verb: str = "staged" if staging else "landed"
     for i in ids:
         print(
-            f"{verb} {i}: {ledger.model._cut(note)}{ledger.entries._in_stage(state[i])}"
+            f"{verb} {i}: {ledger.model._cut(note)}{ledger.add.in_stage(state[i])}"
             f"{ledger.status._unproved(state[i])}"
         )
     if not ids:
@@ -713,7 +713,7 @@ def _cmd_set(a: argparse.Namespace) -> int:
             )
             tasks = ledger.decisions._then_fields(state, who, a, e.id, f)
         if made and not (e.desc or f.get("desc")):
-            raise ledger.model.LedgerError(ledger.entries.NO_DESC)
+            raise ledger.model.LedgerError(ledger.add.NO_DESC)
         if made and owner is None:  # an event has the default owner, or its logger
             raise ledger.model.LedgerError(
                 "set --type decision needs --owner: whose decision it is, the user's "
@@ -750,7 +750,7 @@ def _cmd_set(a: argparse.Namespace) -> int:
 
     state: dict[str, ledger.model.Entry] = ledger.store.append(repo, build)
     for i in ids:
-        tail: str = ledger.entries._in_stage(state[i])
+        tail: str = ledger.add.in_stage(state[i])
         if "type" in keys[i]:  # named, so that the user can object at once
             by: str = f" of {state[i].owner}" if state[i].type == "decision" else ""
             tail = f" ({state[i].type}{by}, {ledger.model._stage_word(state[i])})"
@@ -775,7 +775,7 @@ def _cmd_supersede(a: argparse.Namespace) -> int:
         )
     owner: str = ledger.model._name(a.owner, "--owner")
     if not ledger.inputs._desc_of(a):  # DB-106, D-162
-        raise ledger.model.LedgerError(ledger.entries.NO_DESC)
+        raise ledger.model.LedgerError(ledger.add.NO_DESC)
     why_f: dict[str, object] = ledger.decisions._why_fields(a, "supersede")  # D-636
     a.ref = ledger.refs._check_refs(repo, a.ref)
     made: list[str] = []

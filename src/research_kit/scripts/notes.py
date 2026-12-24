@@ -429,23 +429,23 @@ def _take(repo: Path, a: argparse.Namespace) -> str:
         x: Obj = _pending(repo, state, a.id)
         if _doubt(x):
             print(f"note: {a.id} is linked to both{_doubt(x)}", file=sys.stderr)
-        add: argparse.Namespace = ledger.cli._parser().parse_args(
-            ["add", x["type"], "t", "--desc=t"]  # placeholders, set below
-        )
-        add.title = x["title"]
         desc: str = (
             ledger.inputs.no_placeholder(a.desc.strip())
             if a.desc and a.desc.strip() else x["text"]
         )
-        # blind7 F2: the item reference is the desc's tail (`rk search "inbox
-        # I-k"` finds it, arch1 D1); --note is the lead's alone, so `add task
-        # needs --note` applies as to any add
-        add.desc = f"{desc} (inbox {a.id})"
-        add.note = a.note or ""
-        add.link = [*x["links"], *a.link]
-        add.ref, add.owner, add.stage, add.label = a.ref, a.owner, a.stage, a.label
-        add.who, add.repo = who, repo
-        made.append(ledger.entries.add_entry(add))  # prints the receipt
+        # the item stands at the end of the desc, so that rk search finds it
+        new: ledger.add.NewEntry = ledger.add.NewEntry(
+            type=x["type"],
+            title=x["title"],
+            owner=a.owner,
+            stage=a.stage,
+            note=a.note or "",
+            desc=f"{desc} (inbox {a.id})",
+            link=[*x["links"], *a.link],
+            ref=a.ref,
+            label=a.label,
+        )
+        made.append(ledger.add.log(repo, who, new))  # prints the receipt
         return _event(who, "take", a.id, {"entry": made[0]}, _on(repo, made))
 
     _append(repo, INBOX_REL, build, missing=f"no inbox item {a.id}")
