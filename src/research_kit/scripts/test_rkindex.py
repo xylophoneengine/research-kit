@@ -1740,12 +1740,17 @@ def test_concurrent_sync() -> None:
                      "--worker", str(repo), str(k)],
                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                 ))
-            for p in procs:  # no lock: it runs to its end, and this reads ""
+            for p in procs:
                 assert p.stderr is not None
-                said: str = p.stderr.readline()
-                assert said.startswith("rk waits for another rk"), (
-                    f"a writer did not wait for the ledger's lock: {said!r}"
-                )
+                said: str = ""
+                for line in iter(p.stderr.readline, ""):  # up to the sign, or its end
+                    said += line
+                    if line.startswith("rk waits for another rk"):
+                        break
+                else:  # no lock, or it died: what it said says why
+                    raise AssertionError(
+                        f"a writer did not wait for the ledger's lock: {said}"
+                    )
             assert (repo / "pm" / "ledger.jsonl").read_bytes() == before
             return []
 
