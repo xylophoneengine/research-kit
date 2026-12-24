@@ -11,7 +11,7 @@ HOOKS="$(cd "$(dirname "$0")" && pwd)"
 SH="$(python3 -I "$HOOKS/../../../src/research_kit/scripts/test_stand_in.py" sh)" && eval "$SH" || exit 1
 HOOKS="$(native "$HOOKS")"
 TOP="$(mktemp -d)" && TOP="$(native "$TOP")" || exit 1
-readonly TOP; green=""
+readonly TOP; green=""; export HUNG="$TOP/hung"  # PATIENT waits long until something hangs
 # Windows, GitHub: programs start slowly: a time limit gets LATE more seconds, a hung rk SW seconds
 LATE=0; SW=0.5; [ -z "$X${RK_NO_TIME_LIMITS:-}" ] || { LATE=15; SW=3; }
 trap 'if [ -n "$green" ]; then rm -rf -- "$TOP"; else echo "test folder kept: $TOP"; fi' EXIT
@@ -85,6 +85,8 @@ def _ret(text: str) -> object:
         return ""
     if M == "slow":
         time.sleep(30)
+    if M == "late":
+        time.sleep(1)
     if M == "exit":
         sys.exit(3)
     if M == "long":
@@ -177,6 +179,8 @@ for m in raise garbage print exit importfail empty; do
   out="$(RECALL_STUB=$m start "$SID")"; rc0 "start-$m" $?
   same "start-$m" "$out" "$today"; lacks "start-$m" "Traceback" "$out"
 done
+# a recall that needs a second is waited for
+out="$(RECALL_STUB=late start "$SID")"; last start-late "[rk focus] STUB start s1aaaaaa-recall-test" "$out"
 for m in slow slowimport; do
   t0=$SECONDS; out="$(REAL_LIMITS=1 RECALL_STUB=$m start "$SID")"; rc0 "start-$m" $?
   same "start-$m" "$out" "$today"; [ $((SECONDS - t0)) -le $((10 + LATE)) ] || { echo "FAIL start-$m took $((SECONDS - t0)) s"; fail=1; }
@@ -484,10 +488,10 @@ for h in pin edit ask; do
 done
 # crit1 m2 / blind9 F2: the hook waits one second longer than rk's own recall wait, so
 # rk's cut decides: an rk that answers after RK_RECALL_WAIT is still read. With PATIENT
-# the wait is 0.3 s and the second more 30 s: 1.1 s is surely too late for the one and in
+# the wait is 0.1 s and the second more 10 s: 1.1 s is surely too late for the one and in
 # time for both
 LT="$(mktemp -d)"; printf '#!/bin/sh\nsleep 1.1\necho "[rk recall] late but in time"\n' > "$LT/rk$X"; runnable "$LT/rk$X"
-out="$(RK_BIN="$LT/rk$X" RK_RECALL_WAIT=0.01 pin "$Q")"; rc0 late-rk $?
+out="$(HUNG= RK_BIN="$LT/rk$X" RK_RECALL_WAIT=0.01 pin "$Q")"; rc0 late-rk $?
 has late-rk "[rk recall] late but in time" "$out"
 # R5 / R6: rk missing: no pointers; AskUserQuestion stays silent (no decision, nothing
 # added), an Edit or Write is refused (D-537); the prompt hook says only the install line

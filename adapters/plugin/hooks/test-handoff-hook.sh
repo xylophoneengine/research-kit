@@ -9,9 +9,10 @@ HOOKS="$(cd "$(dirname "$0")" && pwd)"
 SH="$(python3 -I "$HOOKS/../../../src/research_kit/scripts/test_stand_in.py" sh)" && eval "$SH" || exit 1
 HOOKS="$(native "$HOOKS")"
 TOP="$(mktemp -d)" && TOP="$(native "$TOP")" || exit 1
-readonly TOP; green=""
-# Windows, GitHub: programs start slowly: a time limit gets LATE more seconds, a hung rk HT seconds
-LATE=0; HT=1; [ -z "$X${RK_NO_TIME_LIMITS:-}" ] || { LATE=15; HT=4; }
+readonly TOP; green=""; export HUNG="$TOP/hung"  # PATIENT waits long until something hangs
+# Windows, GitHub: programs start slowly: a time limit gets LATE more seconds. A hung rk gets HT
+# seconds, which PATIENT makes ten times as long
+LATE=0; HT=0.3; [ -z "$X${RK_NO_TIME_LIMITS:-}" ] || { LATE=15; HT=1.2; }
 trap 'if [ -n "$green" ]; then rm -rf -- "$TOP"; else echo "test folder kept: $TOP"; fi' EXIT
 mktemp() { command mktemp "$@" "$TOP/tmp.XXXXXXXXXX"; }
 export CLAUDE_PLUGIN_ROOT="$(native "$(cd "$HOOKS/.." && pwd)")"
@@ -19,7 +20,8 @@ RK="$(native "$(cd "$HOOKS/../../.." && pwd)")/src/research_kit/scripts/rk.py"
 # 0.3.2 (D-421): $SHIM/<0.3.1 wrapper name> runs the launcher with that wrapper's event
 # (handoff-hook.sh pre|post|start: pre-compact|post-compact|start), so the rows keep their
 # 0.3.1 calls; the rk under test runs the hook (RK_HOOK_BIN, N1), RK_BIN stays the inner rk.
-# Both wait long for a slow git, ps or rk (PATIENT); a row about such a limit sets REAL_LIMITS=1
+# Both wait long for a slow git, ps or rk (PATIENT) until something hangs (HUNG); a row that lets
+# a limit run out on purpose sets HUNG= (test-patient.py)
 SHIM="$(mktemp -d)"
 printf '#!/bin/bash\ncase "$1" in pre|post) set -- "$1-compact";; esac\nexec "$BASH" "%s" "$@"\n' "$HOOKS/rk-hook.sh" > "$SHIM/handoff-hook.sh"
 for w in prompt-hook.sh:prompt guard-delete.sh:pre-tool ledger-guard.sh:pre-tool; do
@@ -371,11 +373,10 @@ HB="$(mktemp -d)"; printf '#!/bin/sh\necho $$ >> "%s/pids"\nexec sleep 30\n' "$H
 HL="[research-kit] rk did not answer in $HT s: the start block is cut short. Check that \"$HB/rk$X\" --version answers in a terminal; if rk is only slow, set RK_HOOK_TIMEOUT (seconds, at most 12) in the environment Claude Code starts from."
 for m in start post pre; do
   : > "$HB/pids"; t0=$SECONDS
-  out="$(printf '{"session_id": "hhhhhhhh-hung"}' | REAL_LIMITS=1 RK_BIN="$HB/rk$X" RK_HOOK_TIMEOUT=$HT bash "$H" $m)"; rc=$?
+  out="$(printf '{"session_id": "hhhhhhhh-hung"}' | HUNG= RK_BIN="$HB/rk$X" RK_HOOK_TIMEOUT=$HT bash "$H" $m)"; rc=$?
   [ "$rc" = 0 ] || { echo "FAIL hung-$m exit $rc"; fail=1; }
-  [ $((SECONDS - t0)) -le $((4 + LATE)) ] || { echo "FAIL hung-$m took $((SECONDS - t0)) s"; fail=1; }
-  # (none: it was ended before it could write; that rk was asked, the texts below say)
-  [ "$(wc -l < "$HB/pids" | tr -d ' ')" -le 1 ] || { echo "FAIL hung-$m: rk ran $(wc -l < "$HB/pids") times"; fail=1; }
+  [ $((SECONDS - t0)) -le $((10 + LATE)) ] || { echo "FAIL hung-$m took $((SECONDS - t0)) s"; fail=1; }
+  [ "$(wc -l < "$HB/pids" | tr -d ' ')" = 1 ] || { echo "FAIL hung-$m: rk ran $(wc -l < "$HB/pids") times"; fail=1; }
   for p in $(cat "$HB/pids"); do kill -0 "$p" 2>/dev/null && { echo "FAIL hung-$m: rk still runs"; fail=1; kill "$p"; }; done
   lacks "hung-$m" "T-1" "$out"; lacks "hung-$m" "is not research-kit's rk" "$out"
   lacks "hung-$m" "not installed" "$out"
@@ -389,21 +390,22 @@ for m in start post pre; do
 done
 # DB-199: at pre a hung rk leaves the auto state file's rk sections empty: each says why
 HR="$(mktemp -d)"; mkdir -p "$HR/pm"; : > "$HR/pm/ledger.jsonl"
-REAL_LIMITS=1 CLAUDE_PROJECT_DIR="$HR" RK_BIN="$HB/rk$X" RK_HOOK_TIMEOUT=$HT bash "$H" pre </dev/null >/dev/null
+HUNG= CLAUDE_PROJECT_DIR="$HR" RK_BIN="$HB/rk$X" RK_HOOK_TIMEOUT=$HT bash "$H" pre </dev/null >/dev/null
 body="$(cat "$HR"/pm/handoffs/compact/auto-*.md 2>/dev/null)"; HN="(rk did not answer in $HT s: nothing from rk here)"
 has hung-auto "## rk list"$'\n'"$HN"$'\n'"## rk recent -n 30"$'\n'"$HN"$'\n'"## git status" "$body"
 # DB-214: its git status section has the same bound: a hung git status leaves a line saying so,
 # the hook ends in time and the git child is gone
 HG="$(mktemp -d)"; GR="$(mktemp -d)"; mkdir -p "$GR/pm"; : > "$GR/pm/ledger.jsonl"
 printf '#!/bin/sh\ncase "$*" in *status*) echo $$ >> "%s/pids"; exec sleep 30;; esac\nexec "%s" "$@"\n' "$HG" "$(command -v git)" > "$HG/git$X"; runnable "$HG/git$X"
-t0=$SECONDS; REAL_LIMITS=1 CLAUDE_PROJECT_DIR="$GR" PATH="$(unixy "$HG"):$PATH" RK_HOOK_TIMEOUT=$HT bash "$H" pre </dev/null >/dev/null
-[ $((SECONDS - t0)) -le $((6 + LATE)) ] || { echo "FAIL hung-git took $((SECONDS - t0)) s"; fail=1; }
+t0=$SECONDS; HUNG= CLAUDE_PROJECT_DIR="$GR" PATH="$(unixy "$HG"):$PATH" RK_HOOK_TIMEOUT=$HT bash "$H" pre </dev/null >/dev/null
+[ $((SECONDS - t0)) -le $((10 + LATE)) ] || { echo "FAIL hung-git took $((SECONDS - t0)) s"; fail=1; }
 body="$(cat "$GR"/pm/handoffs/compact/auto-*.md 2>/dev/null)"
 last hung-git "(git did not answer in $HT s: nothing from git here)" "$body"
 [ -s "$HG/pids" ] || { echo "FAIL hung-git: git status never ran"; fail=1; }
 for p in $(cat "$HG/pids" 2>/dev/null); do kill -0 "$p" 2>/dev/null && { echo "FAIL hung-git: git still runs"; fail=1; kill "$p"; }; done
-# a normal start says nothing of it
-out="$(bash "$H" start)"; lacks hung-none "did not answer" "$out"; lacks hung-none "systemMessage" "$out"
+# a normal start says nothing of it, also with an rk that needs a second
+LB="$(mktemp -d)/rk$X"; printf '#!/bin/sh\nsleep 1\nexec "%s" "$@"\n' "$RK_BIN" > "$LB"; runnable "$LB"
+out="$(RK_BIN="$LB" bash "$H" start)"; lacks hung-none "did not answer" "$out"; lacks hung-none "systemMessage" "$out"
 # crit1 m3: an RK_BIN that is a file but cannot run counts as missing (the install line)
 if [ -n "$X" ]; then
   echo "left out: an rk without the right to run (Windows has no such right)"

@@ -10,7 +10,7 @@ HOOKS="$(cd "$(dirname "$0")" && pwd)"
 SH="$(python3 -I "$HOOKS/../../../src/research_kit/scripts/test_stand_in.py" sh)" && eval "$SH" || exit 1
 HOOKS="$(native "$HOOKS")"
 TOP="$(mktemp -d)" && TOP="$(native "$TOP")" || exit 1
-readonly TOP; green=""
+readonly TOP; green=""; export HUNG="$TOP/hung"  # PATIENT waits long until something hangs
 trap 'if [ -n "$green" ]; then rm -rf -- "$TOP"; else echo "test folder kept: $TOP"; fi' EXIT
 mktemp() { command mktemp "$@" "$TOP/tmp.XXXXXXXXXX"; }
 export CLAUDE_PLUGIN_ROOT="$(cd "$HOOKS/.." && pwd)"

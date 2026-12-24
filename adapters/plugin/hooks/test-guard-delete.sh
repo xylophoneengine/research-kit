@@ -13,7 +13,7 @@ HOOKS="$(cd "$(dirname "$0")" && pwd)"
 SH="$(python3 -I "$HOOKS/../../../src/research_kit/scripts/test_stand_in.py" sh)" && eval "$SH" || exit 1
 HOOKS="$(native "$HOOKS")"
 TOP="$(mktemp -d)" && TOP="$(native "$TOP")" || exit 1
-readonly TOP; green=""
+readonly TOP; green=""; export HUNG="$TOP/hung"  # PATIENT waits long until something hangs
 trap 'if [ -n "$green" ]; then rm -rf -- "$TOP"; else echo "test folder kept: $TOP"; fi' EXIT
 mktemp() { command mktemp "$@" "$TOP/tmp.XXXXXXXXXX"; }
 HOOKPY="$(native "$(cd "$HOOKS/../../.." && pwd)")/src/research_kit/scripts/hook.py"
@@ -928,6 +928,9 @@ T_CWD="$GT" t ask 'git checkout -- docs/d.txt'
 FG="$(mktemp -d)"; printf '#!/bin/sh\nexec sleep 20\n' > "$FG/git$X"; runnable "$FG/git$X"
 s0=$SECONDS; REAL_LIMITS=1 PATH="$(unixy "$FG"):$PATH" T_CWD="$GR" t ask 'git checkout -- b.txt'
 [ $((SECONDS - s0)) -le $((8 + LATE)) ] || { echo "FAIL slow git: $((SECONDS - s0)) s"; fail=1; }
+# one that needs a second is waited for
+FG="$(mktemp -d)"; printf '#!/bin/sh\nsleep 1\nexec "%s" "$@"\n' "$(command -v git)" > "$FG/git$X"; runnable "$FG/git$X"
+PATH="$(unixy "$FG"):$PATH" T_CWD="$GR" t none 'git checkout -- b.txt'
 # over MAX_CMD a command is judged by its delete words: the new ones too
 big="$(printf '%0100001d' 0)"
 for c in 'rimraf x' 'srm x' 'rsync -a --delete a/ b/' 'rsync --del a/ b/' "node -e 'fs.rmSync(1)'" 'rsync --remove-sent-files a/ b/'; do t deny "$c; echo $big"; done
@@ -1380,6 +1383,9 @@ for c in "bash $W sr1 t f" "echo 'unclosed" 'sudo --weird v git branch -d b' 'to
 done
 case "$(pane "$TP" s-pane "bash $W sr1 t f" reason)" in
   *"Lead:"*|"") echo "FAIL pane teammate waste reason text"; fail=1;; esac
+# a ps that needs a second is waited for
+PL="$(mktemp -d)"; printf '#!/bin/sh\nsleep 1\nexec "%s" "$@"\n' "$(command -v ps)" > "$PL/ps"; chmod +x "$PL/ps"
+[ "$(PATH="$PL:$PATH" pane "$TP" s-pane 'touch notes.md')" = deny ] || { echo "FAIL a ps of 1 s: pane teammate not denied"; fail=1; }
 kill "$TP" "$LP" 2>/dev/null
 fi
 # DB-197: a hook started with an open stdin that sends nothing returns in time (no decision)

@@ -4,7 +4,12 @@ rk gives up on a git, ps, recall or input that takes longer than a few seconds. 
 suites test what rk does with the answer, so on a slow machine they must wait for it:
 they start rk through this file, and each limit of rk lasts SLOWER times as long. It
 names no limit of rk, only the clock and the waits of Python they are made of. A row that
-tests a limit itself sets REAL_LIMITS=1.
+tests a limit itself sets REAL_LIMITS=1, or a limit so small that it is short here too.
+
+HUNG names a file of the suite. Once a program was ended because even the long limit ran
+out, it is there, and from then on the limits are the real ones: the machine is not slow,
+something hangs, and the suite is to say so in minutes. A row that lets a limit run out
+on purpose sets HUNG= (empty): it leaves no such file and heeds none.
 """
 
 from __future__ import annotations
@@ -18,7 +23,8 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-SLOWER: int = 30  # 2 s become a minute
+SLOWER: int = 10  # 2 s become 20
+HUNG: str = os.environ.get("HUNG", "")
 
 
 def slow_down() -> None:
@@ -27,20 +33,39 @@ def slow_down() -> None:
     clock: Callable[[], float] = time.monotonic
     join: Callable[..., None] = threading.Thread.join
     wait: Callable[..., Any] = select.select
+    kill: Callable[[int, int], None] = os.kill
+    # the real time and the slow one when the speed last changed, and the speed
+    since: list[float] = [clock(), clock(), SLOWER]
+
+    def now() -> float:
+        return since[1] + (clock() - since[0]) / since[2]
+
+    def ran_out() -> None:
+        if HUNG:
+            open(HUNG, "a", encoding="utf-8").close()
+            since[:] = [clock(), now(), 1]
 
     def slow_join(self: threading.Thread, timeout: float | None = None) -> None:
-        join(self, None if timeout is None else timeout * SLOWER)
+        join(self, None if timeout is None else timeout * since[2])
+        if self.is_alive():
+            ran_out()
 
     def slow_select(r: Any, w: Any, x: Any, timeout: float | None = None) -> Any:
-        return wait(r, w, x, None if timeout is None else timeout * SLOWER)
+        return wait(r, w, x, None if timeout is None else timeout * since[2])
 
-    setattr(time, "monotonic", lambda: clock() / SLOWER)
+    def late_kill(pid: int, sig: int) -> None:  # so subprocess ends what is too late
+        kill(pid, sig)
+        if sig == 9:
+            ran_out()
+
+    setattr(time, "monotonic", now)
     setattr(threading.Thread, "join", slow_join)
     setattr(select, "select", slow_select)
+    setattr(os, "kill", late_kill)
 
 
 if __name__ == "__main__":
-    if not os.environ.get("REAL_LIMITS"):
+    if not os.environ.get("REAL_LIMITS") and not (HUNG and os.path.exists(HUNG)):
         slow_down()
     sys.argv = sys.argv[1:]
     runpy.run_path(sys.argv[0], run_name="__main__")
