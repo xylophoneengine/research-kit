@@ -411,7 +411,8 @@ function Chart({ t, selected, start, origin }: {
   const replaces = t.kind === "entry" && t.head.chain.indexOf(t.root) > 0;
   const replaced = t.kind === "entry" && t.head.superseded_by !== "";
   return (
-    <div className="flex w-max px-4 pb-4">
+    // room at both ends to scroll the outermost cards to the middle: half the width less half a card
+    <div className="flex w-max px-[max(1rem,calc(50%-7rem))] pb-4">
       <Part
         title="Why it exists"
         pad="pr-12"
@@ -544,12 +545,12 @@ export function Trace({
     }
   }, [added.join(), ledger]);
 
-  // the selected card comes into view once, unless it was clicked in the chart
+  // the selected card comes to the middle once, unless it was clicked in the chart
   const area = useRef<HTMLDivElement>(null);
   const viewed = useRef<string | null>(null);
   useEffect(() => {
     if (has && viewed.current !== selected) {
-      area.current?.querySelector(`[data-card="${selected}"]`)?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+      area.current?.querySelector(`[data-card="${selected}"]`)?.scrollIntoView?.({ block: "center", inline: "center" });
     }
     viewed.current = has || viewed.current === selected ? selected : null;
   }, [selected, has]);
