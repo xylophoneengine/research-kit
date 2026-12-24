@@ -1164,7 +1164,7 @@ def test_a_file_typed_in_a_subfolder_is_found() -> None:
         old: str = os.getcwd()
         try:
             os.chdir(repo / "src")
-            assert ok(repo, "inforce", "--file", "a.py") == want
+            assert ok(repo, "inforce", "--file", "a.py") == "file: src/a.py\n" + want
             assert ok(repo, "inforce", "--file", "src/a.py") == want  # from the root
             code, out = _run(story._trace_main, ["a.py", "--repo", str(repo)])
             assert code == 0 and out.startswith("src/a.py  named by"), out
@@ -1207,6 +1207,9 @@ def test_a_busy_index_is_one_line() -> None:
             other.close()
         assert code == 1 and out.startswith("error: ") and out.count("\n") == 1, out
         assert "rk index drop" in out, out
+        with mock.patch.object(Path, "unlink", side_effect=PermissionError(13, "no")):
+            code, out = rc(repo, "index", "drop")
+        assert code == 1 and str(folder) in out and out.count("\n") == 1, out
 
 
 # ---- brief, focus -----------------------------------------------------------------

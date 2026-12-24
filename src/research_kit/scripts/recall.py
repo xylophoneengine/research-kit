@@ -480,7 +480,7 @@ def from_here(repo: Path, path: str) -> str:
     here: Path = Path.cwd().resolve()
     top: Path = repo.resolve()
     if (not path.strip() or Path(path).is_absolute() or top not in here.parents
-            or not (here / path).exists()):
+            or not os.path.exists(here / path)):  # no error for a long name
         return path
     base: Path = next(
         d for d in (here, *here.parents) if d == top or led._main_checkout(d) == top)
@@ -1358,6 +1358,8 @@ def _cmd_inforce(a: argparse.Namespace) -> int:
             rel: str | None = _rel_path(repo, from_here(repo, a.file))
             if rel is None:
                 raise RecallError(f"--file {a.file}: not a path inside the repo")
+            if rel != _rel_path(repo, a.file) and not a.json:
+                print(f"file: {rel}")  # one of that name may lie at the root too
             found = _about(con, repo, rel)[1]
             what = f"--file {rel}"
         elif a.text:
@@ -1524,7 +1526,10 @@ def _cmd_index(a: argparse.Namespace) -> int:
     if a.action == "drop":  # the index is derived: the next read rebuilds it
         gone: int = 0
         for f in sorted(folder.glob("index.sqlite*")) if folder.is_dir() else []:
-            f.unlink()
+            try:
+                f.unlink()
+            except OSError as e:
+                raise RecallError(f"{f.name} in {folder} stays: {e.strerror}") from None
             gone += 1
         if gone:
             try:
