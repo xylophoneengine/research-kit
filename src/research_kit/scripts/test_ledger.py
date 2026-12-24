@@ -1896,8 +1896,8 @@ def test_why_is_frozen() -> None:
         for opt in (("--why", "new"), ("--from", "D-1")):
             out: str = raw_refused(repo, "stage-result", "S-1", *opt)
             assert "--afterwards" in out, out
-            assert "is open" in raw_refused(
-                repo, "stage-result", "S-1", "--afterwards", *opt)
+            out = raw_refused(repo, "stage-result", "S-1", "--afterwards", *opt)
+            assert "has this already" in out and "--correction" in out, out
         lrun(repo, "stage-rename", "S-1", "software-z")
         # a correction stands beside it, one line each, never replaced
         assert lrun_raw(repo, "set", "S-1", "--correction", "it was\n memory") == (
@@ -2169,15 +2169,48 @@ def test_old_stage() -> None:
             assert f"{opt[0]}: S-1 has" in out and "--correction" in out, (opt, out)
 
 
-def test_a_missing_why_waits_for_the_close() -> None:
-    """While a stage of an older kit is open, the refusal says when its why comes."""
+def test_a_missing_why_goes_in_while_the_stage_is_open() -> None:
+    """A stage of an older kit takes its why and origin with --afterwards while it is
+    open: nothing else that way, a decision as origin, and what is there stays."""
     with tempfile.TemporaryDirectory() as d:
         repo: Path = new_repo(Path(d))
-        lrun(repo, "add", "stage", "software-x", "--open")  # as an older kit
-        for more in ((), ("--afterwards",)):
-            out: str = raw_refused(
-                repo, "stage-result", "S-1", "--why", "It was slow.", *more)
-            assert "after the close" in out and "--afterwards --why" in out, out
+        dec(repo, "start it", "--then", "nothing:n")
+        lrun_raw(repo, "add", "event", "start with x")
+        for slug in ("software-x", "software-y", "software-z"):
+            lrun(repo, "add", "stage", slug, "--open")  # as an older kit
+        lrun(repo, "add", "stage", "software-p")  # planned
+        why: tuple[str, ...] = ("--why", "It was slow.")
+        origin: tuple[str, ...] = ("--from", "D-1")
+        out: str = raw_refused(repo, "stage-result", "S-1", *why)
+        assert "after the close" not in out and "--afterwards --why" in out, out
+        for more in (("--file", "a (D-1)"), ("--verdicts", "supported"),
+                     ("--turns", "D-1")):
+            flag, value = more
+            if flag != "--turns":
+                value = text_file(repo, value)
+            out = raw_refused(
+                repo, "stage-result", "S-1", "--afterwards", *why, flag, value)
+            assert "takes --file, --verdicts and --turns without" in out, out
+        out = raw_refused(
+            repo, "stage-result", "S-1", "--afterwards", "--from", "E-1")
+        assert "E-1 is an event" in out, out
+        out = raw_refused(repo, "stage-result", "S-4", "--afterwards", *why)
+        assert "S-4 is planned" in out, out
+        for sid, calls in (
+            ("S-1", ((*why, *origin),)), ("S-2", (why, origin)),
+            ("S-3", (origin, why)),
+        ):
+            for call in calls:
+                code, out = lrun_raw(
+                    repo, "stage-result", sid, "--afterwards", *call)
+                assert code == 0, (sid, call, out)
+            e: Entry = L.load(repo)[sid]
+            assert [e.status, *(e.extra[f] for f in ("why", "why_by", "why_from"))] == [
+                "open", "It was slow.", "afterwards", "D-1"
+            ] and "D-1" in e.links, e
+        for again in (why, origin):
+            out = raw_refused(repo, "stage-result", "S-1", "--afterwards", *again)
+            assert "has this already" in out and "--correction" in out, out
 
 
 def test_afterwards_in_any_order() -> None:

@@ -234,9 +234,9 @@ def _say_verdicts(repo: Path, e: model.Entry) -> None:
 
 
 def _check_afterwards(repo: Path, e: model.Entry, a: argparse.Namespace) -> None:
-    """What a closed stage still takes (T-508, D-644): what it lacks, in any order. A
-    checked result, one from before the close, and a why, origin or turns that are
-    there stay."""
+    """What --afterwards still writes (T-508, D-644): what the stage lacks, in any
+    order. A checked result, one from before the close, and a why, origin or turns
+    that are there stay."""
     beside: str = f"rk set {e.id} --correction TEXT puts a line beside it"
     for flag, given, key in (
         ("--why", a.why is not None, "why"), ("--from", a.from_, "why_from"),
@@ -258,13 +258,14 @@ def _check_afterwards(repo: Path, e: model.Entry, a: argparse.Namespace) -> None
 
 def _cmd_stage_result(a: argparse.Namespace) -> int:
     """The result of a stage (T-508, D-637): the draft, the verdicts on it, the turning
-    points; a closed stage takes them, and its why, with --afterwards."""
+    points; a closed stage takes them with --afterwards, which also gives a stage,
+    open or closed, the why it lacks."""
     repo: Path = inputs._repo(a)
     who: str = model._name(a.who, "--who")
     inputs._check_stages_allowed(repo)
     late: str = (  # opened by an older kit
-        "a stage that opened without a why takes it after the close (rk stage-result "
-        f"{a.id} --afterwards --why TEXT --from D-n)"
+        "a stage that opened without a why takes it with --afterwards (rk "
+        f"stage-result {a.id} --afterwards --why TEXT --from D-n)"
     )
     if (a.why is not None or a.from_) and not a.afterwards:
         raise model.LedgerError(
@@ -301,9 +302,12 @@ def _cmd_stage_result(a: argparse.Namespace) -> int:
             raise model.LedgerError(
                 f"{e.id} is closed: --afterwards writes what it lacks"
             )
-        if e.status == "open" and a.afterwards:
+        if e.status == "open" and a.afterwards and (
+            a.file is not None or a.verdicts is not None or a.turns
+        ):
             raise model.LedgerError(
-                f"{e.id} is open: --afterwards is for a closed stage; {late}"
+                f"{e.id} is open: it takes --file, --verdicts and --turns without "
+                "--afterwards, which here takes --why and --from only"
             )
         if a.afterwards:
             _check_afterwards(repo, e, a)  # under append's lock
@@ -311,7 +315,9 @@ def _cmd_stage_result(a: argparse.Namespace) -> int:
         if a.why is not None:
             f.update(why=inputs._one_line(a.why, "--why"), why_by="afterwards")
         if a.from_:
-            ids: list[str] = record._from_ids(state, a.from_, closed=e)
+            ids: list[str] = record._from_ids(
+                state, a.from_, closed=e if e.status == "done" else None
+            )
             f.update(why_from=", ".join(ids), links=model._union(e.links, ids))
         if draft:
             f.update(result="\n".join(draft), result_by=who, result_check="",

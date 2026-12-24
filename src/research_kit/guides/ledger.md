@@ -80,8 +80,8 @@ enforces.
 - `stage-result` stores the result, at most five sentences, and the check of it;
   `stage-close` needs both: `rk guide close`, "The result and its check".
 - `set S-<n> --correction "<text>"` puts a line beside why and result, which stay.
-- A stage that an older rk opened or closed gets what it lacks after its close:
-  `stage-result S-<n> --afterwards` with `--why`, `--from`, `--file` or `--verdicts`.
+- A stage of an older rk gets what it lacks with `stage-result S-<n> --afterwards`:
+  `--why` and `--from` also while it is open, `--file` and `--verdicts` once closed.
 
 ## Two computers
 

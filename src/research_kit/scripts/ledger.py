@@ -594,8 +594,8 @@ def _parser() -> argparse.ArgumentParser:
         description="The result of stage ID. --file stores the draft and prints what "
         "the ledger says of the records each sentence names; an agent that did not do "
         "the work reads this and writes the verdicts; stage-close needs every one "
-        "`supported`. A closed stage takes what it lacks, its why too, with "
-        "--afterwards.",
+        "`supported`. A closed stage takes what it lacks with --afterwards; an open "
+        "one takes only a missing why and origin that way.",
     )
     prs.add_argument("id")
     drafts = prs.add_mutually_exclusive_group()
@@ -616,8 +616,9 @@ def _parser() -> argparse.ArgumentParser:
     )
     prs.add_argument(
         "--afterwards", action="store_true",
-        help="on a closed stage: stores what it lacks, in any order; a checked result, "
-        "a why, an origin and turns that are there stay; --from also takes events",
+        help="stores what the stage lacks, in any order; a checked result, a why, an "
+        "origin and turns that are there stay; an open stage takes only --why and "
+        "--from this way; on a closed one --from also takes events",
     )
     prs.add_argument(
         "--why", default=None, metavar="TEXT",

@@ -104,7 +104,10 @@ A wrong one goes back at any time, one per call. It then carries these new texts
 
 ## Part 4: why and result of closed stages
 
-Closed stages only; an open one gets both at its close. The user may pick some of them. For each stage:
+An open stage gets its result at its close and its why now: ask the user why it was opened, then
+`rk stage-result S-<n> --afterwards --why "<their words>" --from D-<a>`.
+
+The rest is for closed stages. The user may pick some of them. For each stage:
 `rk list --stage S-<n> --all --limit 0 | grep -oE '^[A-Z]+-[0-9]+' > <dir>/ids-S-<n>.txt`, then
 `WHOLE <dir>/ids-S-<n>.txt <dir>/read-S-<n>.txt`.
 
