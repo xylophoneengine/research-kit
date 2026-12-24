@@ -1,6 +1,6 @@
 // The trace's data (GET /api/trace; story.py `trace`) and the step from its list of nodes to
 // the trees that the chart draws (T-546).
-import { cutTitles, fetchJson, formatRoute, ID_ONLY, parseRoute } from "@/lib/ledger";
+import { cutTitles, fetchJson, formatRoute, ID_ONLY, parseRoute, type Entry } from "@/lib/ledger";
 
 // a review of a task; `by` the critic, "" for another owner
 export type Check = { id: string; owner: string; status: string; by: string };
@@ -45,6 +45,10 @@ export const traceHref = (id: string): string => {
   return formatRoute({ ...r, trace: id, te: r.trace ? (entry ? id : r.te) : null });
 };
 
+// `id` selected in the open trace, whose origin stays; `over`: in the layer over the page
+export const selectHref = (id: string, over: boolean): string =>
+  formatRoute({ ...parseRoute(location.hash), ...(over ? { te: id } : { e: id }) });
+
 // a card, the cards under it (away from the root) and, in words, what is not drawn there
 export type Twig = { n: TraceNode; kids: Twig[]; rest: string };
 
@@ -60,7 +64,7 @@ export function trees(t: EntryTrace | PathTrace): { up: Twig[]; down: Twig[] } {
   const nodes = [...t.nodes].sort((a, b) => rank(a) - rank(b));
   const rest = (n: TraceNode): string => {
     const hub = t.cut.find((c) => c.id === n.id && c.why.startsWith("hub: "));
-    return hub ? `${hub.why.slice(5)}: open its trace` : n.more > 0 ? `+ ${n.more} more` : "";
+    return hub ? `${hub.why.slice(5)}: select it, then trace` : n.more > 0 ? `+ ${n.more} more` : "";
   };
   const grow = (of: TraceNode[]): Twig[] =>
     of.map((n) => ({ n, kids: grow(nodes.filter((k) => k.parent === n.id)), rest: rest(n) }));
@@ -73,4 +77,102 @@ export function trees(t: EntryTrace | PathTrace): { up: Twig[]; down: Twig[] } {
 export function notDrawn(t: TraceData): string[] {
   const all = t.kind === "commit" ? t.entries.flatMap((x) => x.cut) : t.cut;
   return [...new Set(all.filter((c) => c.why === "node cap").map((c) => c.id))];
+}
+
+// ---- paths to entries outside the chart (D-712), by the rules of story.py ----
+const HUB = 12; // an entry with more links is not walked through
+const CHECKER = /^(crit|blind)\d*$/; // a critic's name
+const UP_LABELS: Record<string, string> = {
+  deferred: "BECAUSE OF", debt: "BECAUSE OF", decision: "RULED BY", task: "FOLLOWS",
+};
+const DOWN_LABELS: Record<string, string> = {
+  task: "BUILT BY", debt: "RAISED", deferred: "RAISED", decision: "DECIDED AFTER",
+};
+
+// story.py `_label`; it knows a review by the title as written
+function labelFor(up: boolean, parent: Entry, e: Entry): string {
+  if (up) return UP_LABELS[e.type] ?? "EARLIER";
+  const review = (e.written ?? e.title).toLowerCase().startsWith("review") || CHECKER.test(e.owner);
+  if (e.type === "task" && review) return "CHECKED BY";
+  if (e.type === "task" && parent.type === "task") return "THEN";
+  return DOWN_LABELS[e.type] ?? "LATER";
+}
+
+// story.py `_graph`: the links both ways, without those that only record a supersede, and the
+// place of each entry in the ledger (the server sends them in the order of `first_line`)
+function graph(entries: Entry[]): { place: (id: string) => number; links: (id: string) => Set<string> } {
+  const at = new Map(entries.map((e, i) => [e.id, i]));
+  const nbr = new Map(entries.map((e) => [e.id, new Set<string>()]));
+  for (const e of entries) {
+    for (const to of e.links) {
+      if (to === e.id || to === e.extra.supersedes || !nbr.has(to)) continue;
+      nbr.get(e.id)?.add(to);
+      nbr.get(to)?.add(e.id);
+    }
+  }
+  return { place: (id) => at.get(id) ?? -1, links: (id) => nbr.get(id) ?? new Set() };
+}
+
+// The shortest way from `root` to `to` on which every step is older, or every step newer: its
+// entries without the root, null if there is none. Of several the one partly `drawn` already
+export function pathTo(entries: Entry[], root: string, to: string, drawn: Set<string> = new Set()): string[] | null {
+  const { place, links } = graph(entries);
+  if (root === to || place(root) < 0 || place(to) < 0) return null;
+  const up = place(to) < place(root);
+  const before = new Map<string, string>(); // an entry -> the step that led to it
+  let front = [root];
+  while (front.length > 0 && !before.has(to)) {
+    const next: string[] = [];
+    for (const p of front) {
+      if (p !== root && links(p).size > HUB) continue;
+      for (const n of links(p)) {
+        const onward = up ? place(n) < place(p) && place(n) >= place(to) : place(n) > place(p) && place(n) <= place(to);
+        if (!onward || before.has(n)) continue;
+        before.set(n, p);
+        next.push(n);
+      }
+    }
+    front = next.sort((a, b) => Number(drawn.has(b)) - Number(drawn.has(a)) || place(a) - place(b));
+  }
+  if (!before.has(to)) return null;
+  const path: string[] = [];
+  for (let id = to; id !== root; id = before.get(id) ?? root) path.unshift(id);
+  return path;
+}
+
+// `t` with the `paths` (from pathTo) drawn: each goes on from its last card that is there
+export function extend(t: EntryTrace, entries: Entry[], paths: string[][]): EntryTrace {
+  if (paths.length === 0) return t;
+  const { place, links } = graph(entries);
+  const nodes = new Map(t.nodes.map((n) => [n.id, n]));
+  const added = new Set<string>();
+  for (const path of paths) {
+    const last = path.reduce((l, id, i) => (nodes.has(id) ? i : l), -1);
+    for (let i = last + 1; i < path.length; i++) {
+      const id = path[i];
+      const parent = path[i - 1] ?? t.root;
+      const e = entries[place(id)];
+      const p = entries[place(parent)];
+      if (!e || !p) break; // no longer in the ledger
+      const up = place(id) < place(t.root);
+      const side = up ? "up" : "down";
+      // every card that counted it among its "+ n more"
+      for (const n of nodes.values()) {
+        if (n.more > 0 && n.side === side && links(n.id).has(id) && place(id) < place(n.id) === up) {
+          nodes.set(n.id, { ...n, more: n.more - 1 });
+        }
+      }
+      added.add(id);
+      nodes.set(id, {
+        id, type: e.type, status: e.status, owner: e.owner, title: e.title, side, parent, more: 0,
+        depth: (nodes.get(parent)?.depth ?? 0) + 1, label: labelFor(up, p, e), date: e.created.slice(0, 10),
+      });
+    }
+  }
+  if (added.size === 0) return t;
+  return {
+    ...t,
+    nodes: [...nodes.values()].sort((a, b) => place(a.id) - place(b.id)),
+    cut: t.cut.filter((c) => !added.has(c.id)),
+  };
 }

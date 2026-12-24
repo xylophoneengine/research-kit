@@ -234,7 +234,7 @@ the ledger live.
   that proposes entries while you type.
 - **Open an entry.** Its description, full history, linked entries and, for
   code work, the git diff of its commits.
-- **Follow a decision.** An entry's "trace" link shows why it exists on the left
+- **Follow a decision.** An entry's "trace" button shows why it exists on the left
   and what came of it on the right, with who built and who checked each task.
 - **Leave notes for the agents** on an entry. They see them when they open it or
   list notes, and may add their own.

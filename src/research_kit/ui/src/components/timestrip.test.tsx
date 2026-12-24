@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // The time line under an entry's trace (D-682): the entries of its stage in the order they
-// were logged, 15 to each side, and a click that moves the trace there.
+// were logged, 15 to each side, and a click that selects one (D-712).
 import { act, cleanup, render, type RenderResult } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import App from "@/App";
@@ -53,6 +53,9 @@ const ids = (): string[] => cards().map((c) => c.getAttribute("data-at") ?? "");
 const step = (word: string): HTMLElement =>
   [...strip().querySelectorAll<HTMLElement>("a,button")].find((x) => x.textContent === word) ??
   expect.fail(`no button ${word}`);
+const off = (word: string): boolean => step(word).getAttribute("aria-disabled") === "true" && !step(word).hasAttribute("href");
+const selected = (): (string | null)[] =>
+  cards().filter((c) => c.getAttribute("aria-current") === "true").map((c) => c.getAttribute("data-at"));
 const range = (from: number, to: number): string[] => Array.from({ length: to - from + 1 }, (_, i) => `T-${from + i}`);
 
 describe("the time line under an entry's trace (D-682)", () => {
@@ -61,21 +64,30 @@ describe("the time line under an entry's trace (D-682)", () => {
     await open("#/trace?root=T-120");
     expect(head()).toBe("In time, stage 9: entry 21 of 41"); // the stage's own entry is the oldest
     expect(ids()).toEqual(range(105, 135));
-    expect(cards().filter((c) => c.getAttribute("aria-current") === "true").map((c) => c.getAttribute("data-at"))).toEqual(
-      ["T-120"],
-    );
-    expect(cards()[15].className).toContain("border-primary");
+    expect(selected()).toEqual([]); // the origin alone
+    expect(cards()[15].querySelector("[data-origin]")).toBeTruthy();
     expect([step("earlier").getAttribute("href"), step("later").getAttribute("href")]).toEqual([
-      "#/trace?root=T-119&e=T-119",
-      "#/trace?root=T-121&e=T-121",
+      "#/trace?root=T-120&e=T-119",
+      "#/trace?root=T-120&e=T-121",
     ]);
-    await go("#/trace?root=T-140");
+    await go("#/trace?root=T-120&e=T-140"); // the row goes by the selected one
     expect(ids()).toEqual(range(125, 140));
-    expect(step("later").hasAttribute("disabled")).toBe(true);
+    expect(selected()).toEqual(["T-140"]);
+    expect(cards()[15].className).toContain("border-primary");
+    expect([off("earlier"), off("later")]).toEqual([false, true]);
     await go("#/trace?root=S-9");
     expect(head()).toBe("In time, stage 9: entry 1 of 41");
     expect(ids()).toEqual(["S-9", ...range(101, 115)]);
-    expect(step("earlier").hasAttribute("disabled")).toBe(true);
+    expect(off("earlier")).toBe(true);
+  });
+
+  test("a selected entry of another stage: the row is that stage's (D-712)", async () => {
+    serve([task(101), task(102), task(500, { stage: "S-8" }), entry("S-8", { type: "stage", created: at(1, 0) })]);
+    await open("#/trace?root=T-102&e=T-500");
+    expect(head()).toBe("In time, stage 8: entry 2 of 2");
+    expect(ids()).toEqual(["S-8", "T-500"]);
+    await go("#/trace?root=T-102&e=T-99"); // not in the ledger: the origin's
+    expect(head()).toBe("In time, stage 9: entry 3 of 3");
   });
 
   test("alone in its row; without a stage a row of its own", async () => {
@@ -83,7 +95,7 @@ describe("the time line under an entry's trace (D-682)", () => {
     await open("#/trace?root=T-500");
     expect(head()).toBe("In time, without a stage: entry 1 of 1");
     expect(ids()).toEqual(["T-500"]);
-    expect(["earlier", "later"].map((w) => step(w).hasAttribute("disabled"))).toEqual([true, true]);
+    expect(["earlier", "later"].map(off)).toEqual([true, true]);
   });
 
   test("the order is created, then the ledger's own; a card: time, badge, title", async () => {
@@ -105,12 +117,13 @@ describe("the time line under an entry's trace (D-682)", () => {
     expect([said?.getAttribute("title"), said?.className.includes("line-clamp-2")]).toEqual([title, true]);
   });
 
-  test("a click moves the trace: in the tab the page, over the page in place", async () => {
+  test("a click selects, the origin stays (D-712): in the tab, and over the page in place", async () => {
     serve([task(101), task(102), task(103)]);
     await open("#/trace?root=T-102");
     await go(cards()[3].getAttribute("href") ?? "");
-    expect(location.hash).toBe("#/trace?root=T-103&e=T-103");
+    expect(location.hash).toBe("#/trace?root=T-102&e=T-103");
     expect(head()).toBe("In time, stage 9: entry 4 of 4");
+    expect(server.calls["/api/trace?root=T-103"]).toBeUndefined();
 
     await go("#/list?e=T-101&trace=T-102");
     const before = history.length;
@@ -118,7 +131,7 @@ describe("the time line under an entry's trace (D-682)", () => {
       step("later").click();
       await vi.advanceTimersByTimeAsync(0);
     });
-    expect(location.hash).toBe("#/list?e=T-101&trace=T-103&te=T-103");
+    expect(location.hash).toBe("#/list?e=T-101&trace=T-102&te=T-103");
     expect(head()).toBe("In time, stage 9: entry 4 of 4");
     expect(history.length).toBe(before);
   });
@@ -138,15 +151,14 @@ describe("the time line under an entry's trace (D-682)", () => {
     return el.getAttribute("data-step") ?? `card ${el.getAttribute("data-at")}`;
   };
 
-  test("the keyboard stays in the time line: same button, else the present card (A11)", async () => {
+  test("the keyboard stays on the button or card that was pressed (A11)", async () => {
     serve([task(101), task(102), task(103)]);
     await open("#/trace?root=T-101");
     await press(step("later"));
-    expect([location.hash, focused()]).toEqual(["#/trace?root=T-102&e=T-102", "later"]);
-    delete server.traces["T-103"]; // the next trace does not come: the row is there all the same
+    expect([location.hash, focused()]).toEqual(["#/trace?root=T-101&e=T-102", "later"]);
     await press(step("later"));
     expect(head()).toBe("In time, stage 9: entry 4 of 4");
-    expect(focused()).toBe("card T-103"); // "later" is off at the end
+    expect([focused(), off("later"), step("later").tabIndex]).toEqual(["later", true, 0]); // off, but it holds the focus
     await press(cards()[1]);
     expect(focused()).toBe("card T-101");
   });
@@ -155,9 +167,9 @@ describe("the time line under an entry's trace (D-682)", () => {
     serve([task(101), task(102), task(103)]);
     await open("#/list?e=T-101&trace=T-102");
     await press(step("earlier"));
-    expect([location.hash, focused()]).toEqual(["#/list?e=T-101&trace=T-101&te=T-101", "earlier"]);
+    expect([location.hash, focused()]).toEqual(["#/list?e=T-101&trace=T-102&te=T-101", "earlier"]);
     await press(step("earlier"));
-    expect(focused()).toBe("card S-9"); // off now: the stage's own entry is the first
+    expect([focused(), off("earlier")]).toEqual(["earlier", true]); // the stage's own entry is the first
   });
 
   test("the focus is not taken on the first load, nor after a click elsewhere (A11)", async () => {
@@ -167,7 +179,7 @@ describe("the time line under an entry's trace (D-682)", () => {
     step("later").focus();
     await act(async () => cards()[2].click()); // the present card: nothing moves
     (document.activeElement as HTMLElement).blur();
-    await go("#/trace?root=T-103");
+    await go("#/trace?root=T-102&e=T-103");
     expect(document.activeElement).toBe(document.body);
   });
 

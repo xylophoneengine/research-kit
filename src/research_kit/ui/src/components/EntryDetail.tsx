@@ -1,10 +1,12 @@
 import { useContext, useEffect, useMemo, useState } from "react";
+import { SearchIcon } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { StageChapter } from "@/components/Chapter";
 import { DiffView } from "@/components/DiffView";
 import { StatusBadge } from "@/components/StatusBadge";
-import { EntryIndex, IdLink, Linked } from "@/components/IdLink";
+import { EntryIndex, IdLink, InOverlay, Linked } from "@/components/IdLink";
 import { EntryNotes } from "@/components/Notes";
 import { MORE, Rows, useCut } from "@/components/Rows";
 import { TypeBadge } from "@/components/TypeBadge";
@@ -25,6 +27,7 @@ import {
   ID_ONLY,
   loadDiff,
   nat,
+  parseRoute,
   pausedReason,
   shortSid,
   shownLabel,
@@ -392,6 +395,8 @@ export function EntryDetail({
   // which linked rows show their text ("links:D-1", "linked from:D-1"); per detail view
   const [open, setOpen] = useState<Set<string>>(new Set());
   const { codes } = useContext(EntryIndex);
+  const over = useContext(InOverlay);
+  const route = parseRoute(location.hash); // the open trace: its own entry needs no button
   const e: Entry | undefined = idx.get(id);
   if (!e) return <p className="p-4 text-sm">no such entry: {id}</p>;
 
@@ -545,13 +550,19 @@ export function EntryDetail({
         <StatusBadge status={shownStatus(e)}>{shownLabel(e)}</StatusBadge>
         {e.extra.imported === true && <Badge variant="outline">imported</Badge>}
         {/* this browser tab, so Back works: the pane stays as it is, with a typed draft (T-546) */}
-        <a
-          href={traceHref(e.id)}
-          title="what this came from and what followed from it, as a chart"
-          className="text-xs text-muted-foreground hover:text-foreground"
-        >
-          trace
-        </a>
+        {(over ? route.trace : route.root) === e.id ? (
+          <Button variant="outline" size="sm" disabled>
+            <SearchIcon />
+            trace
+          </Button>
+        ) : (
+          <Button asChild variant="outline" size="sm">
+            <a href={traceHref(e.id)} title="what this came from and what followed from it, as a chart">
+              <SearchIcon />
+              trace
+            </a>
+          </Button>
+        )}
       </div>
       {stored && <p className="mt-1 text-xs text-muted-foreground">{stored}</p>}
       {e.about && (

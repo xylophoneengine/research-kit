@@ -1,8 +1,8 @@
 // The step from the trace's nodes to the trees that are drawn (T-546), and its address.
 import { expect, test, vi } from "vitest";
-import { tnode, traced } from "@/lib/fakeServer";
-import { formatRoute, parseRoute } from "@/lib/ledger";
-import { notDrawn, traceHref, trees, type Twig } from "@/lib/trace";
+import { entry, tnode, traced } from "@/lib/fakeServer";
+import { formatRoute, parseRoute, type Entry } from "@/lib/ledger";
+import { extend, notDrawn, pathTo, traceHref, trees, type Twig } from "@/lib/trace";
 
 // "T-481(T-478 T-480)": a card and the ones under it
 const show = (of: Twig[]): string =>
@@ -49,7 +49,7 @@ test("what is left out below an entry is said there, what the cap cut once for t
     ],
   });
   const { up, down } = trees(t);
-  expect(show(up)).toBe("D-1 [28 links: open its trace]");
+  expect(show(up)).toBe("D-1 [28 links: select it, then trace]");
   expect(show(down)).toBe("T-2(T-3) [+ 3 more]");
   expect(notDrawn(t)).toEqual(["T-8", "T-9"]);
 });
@@ -76,6 +76,90 @@ test("the address: `root` belongs to the trace, any text in it comes back as it 
   // another tab has no root: the trace is closed
   expect(formatRoute({ ...parseRoute("#/trace?root=T-1&e=T-2"), tab: "list" })).toBe("#/list?e=T-2");
   expect(parseRoute("#/list?root=T-1").root).toBe("");
+});
+
+// a ledger in its order: "T-2 T-1" is the entry T-2 that links to T-1
+const book = (...of: string[]): Entry[] =>
+  of.map((x) => {
+    const [id, ...links] = x.split(" ");
+    return entry(id, { links, type: id.startsWith("D-") ? "decision" : id.startsWith("DB-") ? "debt" : "task" });
+  });
+
+test("the path to an entry: the shortest, every step older or every step newer (D-712)", () => {
+  const es = book("T-1", "T-2 T-1", "T-3 T-2 T-5", "T-4 T-3 T-1", "T-5 T-4", "T-6");
+  expect(pathTo(es, "T-5", "T-1")).toEqual(["T-4", "T-1"]);
+  expect(pathTo(es, "T-1", "T-5")).toEqual(["T-4", "T-5"]);
+  expect(pathTo(es, "T-5", "T-2")).toEqual(["T-3", "T-2"]); // here the older one holds the link
+  for (const to of ["T-6", "T-5", "T-99"]) expect(pathTo(es, "T-5", to)).toBeNull();
+  // the place in the ledger decides, not the number
+  expect(pathTo(book("T-9", "T-1 T-9"), "T-1", "T-9")).toEqual(["T-9"]);
+});
+
+test("no path: a zigzag, a hub on the way, a link that only records a supersede", () => {
+  // T-1 and T-2 are tied by a later entry only
+  expect(pathTo(book("T-1", "T-2", "T-3 T-1 T-2"), "T-2", "T-1")).toBeNull();
+  const many = Array.from({ length: 11 }, (_, i) => `T-${20 + i} D-1`);
+  const es = book("T-1", "D-1 T-1", "T-2 D-1", ...many); // D-1 has 13 links
+  expect(pathTo(es, "T-2", "T-1")).toBeNull();
+  expect(pathTo(es, "T-2", "D-1")).toEqual(["D-1"]); // to a hub, and from one
+  expect(pathTo(es, "D-1", "T-1")).toEqual(["T-1"]);
+  expect(pathTo(book("T-1", "D-1 T-1", "T-2 D-1", ...many.slice(1)), "T-2", "T-1")).toEqual(["D-1", "T-1"]); // 12
+  const old = book("D-1", "D-2 D-1");
+  expect(pathTo(old, "D-2", "D-1")).toEqual(["D-1"]);
+  old[1].extra = { supersedes: "D-1" };
+  expect(pathTo(old, "D-2", "D-1")).toBeNull();
+});
+
+test("of two paths of one length the one that is partly drawn", () => {
+  const es = book("T-1", "T-2 T-1", "T-3 T-1", "T-4 T-2 T-3");
+  expect(pathTo(es, "T-4", "T-1", new Set(["T-3"]))).toEqual(["T-3", "T-1"]);
+  expect(pathTo(es, "T-4", "T-1", new Set(["T-2"]))).toEqual(["T-2", "T-1"]);
+});
+
+test("a chart grows by what is missing of a path, from its last card that is drawn", () => {
+  const es = book("D-1", "DB-1 D-1", "T-1 DB-1", "T-2 T-1", "T-3 T-2");
+  const t = traced("T-3", {
+    nodes: [tnode("T-2", "up", "T-3", "FOLLOWS"), tnode("T-1", "up", "T-2", "FOLLOWS", { depth: 2 })],
+  });
+  const path = ["T-2", "T-1", "DB-1", "D-1"];
+  expect(extend(t, es, [])).toBe(t);
+  const more = extend(t, es, [path]);
+  expect(show(trees(more).up)).toBe("T-2(T-1(DB-1(D-1)))");
+  expect(more.nodes.find((n) => n.id === "DB-1")).toMatchObject(
+    { parent: "T-1", side: "up", depth: 3, label: "BECAUSE OF", date: "2026-11-13" },
+  );
+  expect(more.nodes.find((n) => n.id === "D-1")).toMatchObject({ parent: "DB-1", side: "up", depth: 4, label: "RULED BY" });
+  expect(extend(more, es, [path])).toBe(more); // each once
+  expect(t.nodes).toHaveLength(2); // the kit's own list stays as it came
+});
+
+test("the labels of what came of it are the kit's (story.py `_label`)", () => {
+  const es = book("D-1", "T-1 D-1", "T-2 T-1", "T-3 T-1", "T-4 T-1", "DB-1 T-1", "D-2 T-1", "F-1 T-1", "T-5 D-1");
+  es[3].title = "Review of T-1";
+  es[4].owner = "crit12";
+  es[7].type = "event";
+  es[8] = { ...es[8], title: "the guard", written: "Review T-1: the guard" }; // the title as it was written counts
+  const kids = ["T-2", "T-3", "T-4", "DB-1", "D-2", "F-1"].map((id) => ["T-1", id]);
+  const t = extend(traced("D-1"), es, [["T-1"], ["T-5"], ...kids]);
+  expect(Object.fromEntries(t.nodes.map((n) => [n.id, n.label]))).toEqual({
+    "T-1": "BUILT BY", "T-2": "THEN", "T-3": "CHECKED BY", "T-4": "CHECKED BY", "DB-1": "RAISED",
+    "D-2": "DECIDED AFTER", "F-1": "LATER", "T-5": "CHECKED BY",
+  });
+  expect(t.nodes.every((n) => n.side === "down")).toBe(true);
+});
+
+test("an added entry no longer counts as left out, and stands in the order of time", () => {
+  const es = book("T-1", "T-2 T-1", "T-3 T-1", "T-4 T-2 T-3", "T-5 T-2", "T-6 T-1");
+  const t = traced("T-1", {
+    nodes: [
+      tnode("T-2", "down", "T-1", "THEN", { more: 2 }), tnode("T-3", "down", "T-1", "THEN", { more: 1 }),
+      tnode("T-5", "down", "T-2", "THEN", { depth: 2 }),
+    ],
+    cut: [{ id: "T-6", why: "node cap", side: "down" }, { id: "T-4", why: "node cap", side: "down" }],
+  });
+  const more = extend(t, es, [["T-2", "T-4"]]);
+  expect(show(trees(more).down)).toBe("T-2(T-4 T-5) [+ 1 more] T-3");
+  expect(notDrawn(more)).toEqual(["T-6"]);
 });
 
 test("a commit's trace keeps the entry in the pane: a hash is no entry (T-563)", () => {

@@ -111,6 +111,7 @@ describe("the chart of an entry", () => {
     expect(c.querySelector("a, button")).toBeNull();
     expect(c.getAttribute("href")).toBe("#/trace?root=DB-293&e=T-481");
     expect(c.getAttribute("aria-current")).toBeNull();
+    fireEvent.click(c);
     await follow(c);
     expect(v.container.querySelector("[data-desc]")).toBeTruthy(); // the pane
     expect(card(v, "T-481").getAttribute("aria-current")).toBe("true");
@@ -128,16 +129,16 @@ describe("the chart of an entry", () => {
     expect(card(v, "T-481").querySelector(`[title]:not([title="T-481"])`)?.getAttribute("title")).toBe(title);
   });
 
-  test("what is left out is said, and leads to the trace that has it", async () => {
+  test("what is left out is said, and selects the entry whose trace has it: the origin stays (D-712)", async () => {
     server.traces["DB-293"] = {
       ...DB293,
       nodes: DB293.nodes.map((n) => (n.id === "T-481" ? { ...n, more: 3 } : n)),
       cut: [{ id: "DB-291", why: "hub: 28 links" }, { id: "T-478", why: "node cap" }],
     };
     const v = await open("#/trace?root=DB-293&e=D-622");
-    expect(v.getByRole("link", { name: "+ 3 more" }).getAttribute("href")).toBe("#/trace?root=T-481&e=T-481");
-    expect(v.getByRole("link", { name: "28 links: open its trace" }).getAttribute("href")).toBe(
-      "#/trace?root=DB-291&e=DB-291",
+    expect(v.getByRole("link", { name: "+ 3 more" }).getAttribute("href")).toBe("#/trace?root=DB-293&e=T-481");
+    expect(v.getByRole("link", { name: "28 links: select it, then trace" }).getAttribute("href")).toBe(
+      "#/trace?root=DB-293&e=DB-291",
     );
     expect(view(v)).toContain("1 more entry is not drawn, the chart is full: T-478");
   });
@@ -317,13 +318,13 @@ describe("relations told apart by looks, builder and check (T-561)", () => {
     expect(box(v, "D-622").querySelector("[data-label]")?.textContent).toBe("checked in D-622");
   });
 
-  test("more than three reviews: the rest is counted and leads to the task's trace", async () => {
+  test("more than three reviews: the rest is counted and selects the task", async () => {
     const checks = ["T-478", "T-480", "D-614"].map((id) => ({ id, owner: "crit1", status: "done", by: "crit1" }));
     const of = { built: "exp1", checks, checks_more: 2, checked: "" };
     server.traces["T-481"] = traced("T-481", { head: of, nodes: [tnode("T-4", "up", "T-481", "FOLLOWS", of)] });
     const v = await open("#/trace?root=T-481");
     expect(within(box(v, "T-4")).getByRole("link", { name: "+ 2 more" }).getAttribute("href")).toBe(
-      "#/trace?root=T-4&e=T-4",
+      "#/trace?root=T-481&e=T-4",
     );
     // the middle box's trace is this one: a number, no link
     expect(box(v, "T-481").textContent).toContain("+ 2 more");
@@ -671,6 +672,124 @@ describe("a label says built or checked only of what is finished (A8)", () => {
     const v = await open("#/trace?root=T-481");
     expect(legend(v)).toEqual(["built by / work", "checked by / review"]);
     expect(box(v, "T-481").querySelector("[data-foot]")?.textContent).toBe("owner: crit1");
+  });
+});
+
+describe("one selection for chart and time line, one origin (D-712)", () => {
+  // in the ledger's order; DB-293 is the origin, the kit draws T-4 and T-6 only
+  const row = (id: string, links: string[] = []): ReturnType<typeof entry> =>
+    entry(id, { links, status: "done", type: id.startsWith("D-") ? "decision" : id.startsWith("DB-") ? "debt" : "task" });
+  const kitCards = [tnode("T-4", "up", "DB-293", "FOLLOWS", { more: 1 }), tnode("T-6", "down", "DB-293", "BUILT BY")];
+  beforeEach(() => {
+    server.ledger.entries = [
+      row("D-1"), row("T-3", ["D-1"]), row("T-4", ["T-3"]), row("DB-293", ["T-4"]), row("T-6", ["DB-293"]), row("T-9"),
+    ];
+    server.traces["DB-293"] = traced("DB-293", {
+      head: { type: "debt" }, nodes: kitCards, cut: [{ id: "D-1", why: "node cap", side: "up" }],
+    });
+    for (const id of ["T-3", "D-1"]) server.traces[id] = traced(id, { head: { built: `builder of ${id}`, checks: [], checked: "" } });
+  });
+  const inStrip = (v: RenderResult, id: string): HTMLElement =>
+    v.container.querySelector<HTMLElement>(`[data-strip] [data-at="${id}"]`) ?? expect.fail(`no ${id} in the time line`);
+  const drawn = (v: RenderResult): (string | null)[] => cards(v).map((c) => c.getAttribute("data-card"));
+  const current = (v: RenderResult): (string | null)[] =>
+    [...v.container.querySelectorAll("[aria-current]")].map((c) => c.getAttribute("data-card") ?? c.getAttribute("data-at"));
+
+  test("a click in the time line selects the card in the chart and shows it there, and back", async () => {
+    const v = await open("#/trace?root=DB-293");
+    expect(current(v)).toEqual([]);
+    await follow(inStrip(v, "T-6"));
+    expect(location.hash).toBe("#/trace?root=DB-293&e=T-6");
+    expect(current(v)).toEqual(["T-6", "T-6"]);
+    expect(seen).toEqual(["DB-293", "T-6"]);
+    fireEvent.click(card(v, "T-4"));
+    await follow(card(v, "T-4"));
+    expect(current(v)).toEqual(["T-4", "T-4"]);
+    expect(seen).toEqual(["DB-293", "T-6"]); // clicked in the chart: it does not jump
+    await follow(inStrip(v, "T-6"));
+    expect(seen).toEqual(["DB-293", "T-6", "T-6"]);
+    expect(server.calls["/api/trace?root=DB-293"]).toBe(1);
+  });
+
+  test("an entry outside the chart: the chart grows by the path to it, which stays", async () => {
+    const v = await open("#/trace?root=DB-293");
+    expect(view(v)).toContain("+ 1 more");
+    expect(view(v)).toContain("1 more entry is not drawn, the chart is full: D-1");
+    delete server.traces["T-3"]; // its data does not come: the card stands all the same
+    await follow(inStrip(v, "D-1"));
+    expect(drawn(v)).toEqual(["D-1", "T-3", "T-4", "DB-293", "T-6"]);
+    expect(current(v)).toEqual(["D-1", "D-1"]);
+    expect(seen).toEqual(["DB-293", "D-1"]);
+    expect(view(v)).not.toMatch(/\+ 1 more|not drawn/);
+    expect(box(v, "D-1").getAttribute("data-rel")).toBe("RULED BY");
+    expect(v.container.querySelector("[role=alert]")).toBeNull();
+    await follow(inStrip(v, "T-6"));
+    expect(drawn(v)).toHaveLength(5);
+    // a reload of the ledger: still there, nothing moves
+    server.traces["T-3"] = traced("T-3", { head: { built: "exp7", checks: [], checked: "" } });
+    server.head = { ledger: "2", notes: "1" };
+    const before = [...seen];
+    await advance(POLL_MS);
+    expect(drawn(v)).toHaveLength(5);
+    expect(box(v, "T-3").textContent).toContain("built by exp7");
+    expect(seen).toEqual(before);
+    // another origin starts anew
+    await go("#/trace?root=T-6");
+    await go("#/trace?root=DB-293");
+    expect(drawn(v)).toEqual(["T-4", "DB-293", "T-6"]);
+  });
+
+  test("a way that a reload closes stays drawn", async () => {
+    const v = await open("#/trace?root=DB-293&e=D-1");
+    expect(drawn(v)).toContain("D-1"); // loaded with it
+    const more = Array.from({ length: 13 }, (_, i) => row(`T-${20 + i}`, ["T-3"])); // T-3 is a hub now
+    server.ledger = { ...server.ledger, entries: [...server.ledger.entries, ...more] };
+    server.head = { ledger: "2", notes: "1" };
+    await advance(POLL_MS);
+    expect(drawn(v)).toEqual(["D-1", "T-3", "T-4", "DB-293", "T-6"]);
+  });
+
+  test("an entry without a path: the time line and the pane show it, the chart stays", async () => {
+    const v = await open("#/trace?root=DB-293");
+    await follow(inStrip(v, "T-9"));
+    expect(drawn(v)).toEqual(["T-4", "DB-293", "T-6"]);
+    expect(current(v)).toEqual(["T-9"]);
+    expect(v.container.querySelector("[data-desc]")).toBeTruthy();
+  });
+
+  test("a file's chart never grows; the time line shows the selected entry", async () => {
+    server.traces["src/a.py"] = {
+      root: "src/a.py", kind: "path", head: { named_by: 1, traced: 1 }, cut: [], nodes: [tnode("T-4", "down", "", "CHANGED BY")],
+    };
+    const v = await open("#/trace?root=src%2Fa.py&e=T-3");
+    expect(drawn(v)).toEqual(["T-4", "src/a.py"]);
+    expect(current(v)).toEqual(["T-3"]);
+    expect(card(v, "src/a.py").querySelector("[data-origin]")).toBeTruthy();
+  });
+
+  test("the origin says so in chart and time line, also while it is the selected one", async () => {
+    const v = await open("#/trace?root=DB-293&e=T-4");
+    const marks = (): (string | null | undefined)[] =>
+      [...v.container.querySelectorAll("[data-origin]")].map((m) => m.closest("a")?.textContent?.match(/DB-293|T-\d/)?.[0]);
+    expect(marks()).toEqual(["DB-293", "DB-293"]);
+    expect(v.container.querySelector("[data-origin]")?.textContent).toBe("origin of this trace");
+    expect(box(v, "T-4").className).toContain("border-primary");
+    expect(box(v, "DB-293").className).not.toContain("border-primary");
+    await follow(card(v, "DB-293"));
+    expect(marks()).toEqual(["DB-293", "DB-293"]);
+    expect(current(v)).toEqual(["DB-293", "DB-293"]);
+    expect(box(v, "DB-293").className).toContain("border-primary");
+  });
+
+  test("the trace button: a link with a looking glass, off for the origin itself", async () => {
+    const v = await open("#/trace?root=DB-293&e=T-4");
+    const link = v.getByRole("link", { name: "trace" });
+    expect(link.getAttribute("href")).toBe("#/trace?root=T-4&e=T-4");
+    expect(link.getAttribute("data-variant")).toBe("outline");
+    expect(link.querySelector("svg.lucide-search")).toBeTruthy();
+    await follow(card(v, "DB-293"));
+    expect(v.queryByRole("link", { name: "trace" })).toBeNull();
+    expect((v.getByRole("button", { name: "trace" }) as HTMLButtonElement).disabled).toBe(true);
   });
 });
 

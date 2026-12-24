@@ -1,12 +1,12 @@
 // The trace as a flowchart (T-546, D-660), read from left to right in the order of time: why
 // an entry exists, the entry, what came of it. Nested flex rows and CSS borders, nothing is
 // measured: it looks the same at every zoom. A click on a card shows its entry in the pane.
-import { Fragment, useCallback, useContext, useEffect, useRef, type ReactNode } from "react";
+import { Fragment, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { EntryIndex, IdLink, InOverlay } from "@/components/IdLink";
 import { MORE } from "@/components/Rows";
 import { Split } from "@/components/Split";
 import { StatusBadge } from "@/components/StatusBadge";
-import { TimeStrip } from "@/components/TimeStrip";
+import { Origin, SELECTED, TimeStrip } from "@/components/TimeStrip";
 import { TypeBadge } from "@/components/TypeBadge";
 import { buttonVariants } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
@@ -14,7 +14,7 @@ import { cardStage, chainEnd, formatRoute, parseRoute, shownStatus, type Ledger,
 import { StageChip } from "@/components/Board";
 import { Maximize2Icon } from "lucide-react";
 import {
-  fetchTrace, notDrawn, traceHref, trees, type Brief, type Check, type CommitTrace, type EntryTrace,
+  extend, fetchTrace, notDrawn, pathTo, selectHref, trees, type Brief, type Check, type CommitTrace, type EntryTrace,
   type PathTrace, type TraceNode, type Twig,
 } from "@/lib/trace";
 import { cn } from "@/lib/utils";
@@ -88,6 +88,7 @@ const FOOT = "px-2 pb-1.5 pl-3 text-xs break-words"; // below a box's link
 // nothing of a task. `main`: the box of the chart's own entry
 function Foot({ n, main }: { n: Brief; main: boolean }) {
   const { entries } = useContext(EntryIndex);
+  const over = useContext(InOverlay);
   const said = (text: string): ReactNode => (
     <div data-foot className={FOOT}>
       {text}
@@ -122,7 +123,7 @@ function Foot({ n, main }: { n: Brief; main: boolean }) {
           ))}
           {more && (
             <>
-              , {main ? more : <a href={traceHref(n.id)} className={MORE}>{more}</a>}
+              , {main ? more : <a href={selectHref(n.id, over)} className={MORE}>{more}</a>}
             </>
           )}
         </div>
@@ -152,6 +153,7 @@ function Card({
   selected,
   children,
   main,
+  origin,
   up,
   home,
 }: {
@@ -163,6 +165,7 @@ function Card({
   selected: string | null;
   children?: ReactNode;
   main?: React.Ref<HTMLAnchorElement>; // the entry in the middle
+  origin?: boolean; // the trace is of this entry (not of a commit that it belongs to)
 }) {
   const { entries } = useContext(EntryIndex);
   const e = entries.get(n.id);
@@ -182,7 +185,7 @@ function Card({
     <div
       data-box
       data-rel={rel}
-      className={cn(BOX, "relative overflow-hidden p-0", main && "border-primary", here && "bg-muted")}
+      className={cn(BOX, "relative overflow-hidden p-0", here && SELECTED)}
     >
       {look && (
         <span aria-hidden="true" data-edge className={cn("absolute inset-y-0 left-0", look.color)}>
@@ -192,13 +195,13 @@ function Card({
       <a
         ref={main}
         data-card={n.id}
-        href={formatRoute({ ...parseRoute(location.hash), ...(over ? { te: n.id } : { e: n.id }) })}
+        href={selectHref(n.id, over)}
         aria-current={here ? "true" : undefined}
         className={cn("block px-2 py-1.5 pl-3", LINK, "focus-visible:ring-inset")}
       >
         <span className="flex justify-between gap-2 text-xs text-muted-foreground">
           <span data-label className={cn("font-medium", look?.color)}>
-            {word}
+            {origin ? <Origin /> : word}
           </span>
           <span>{date}</span>
         </span>
@@ -301,9 +304,10 @@ function Kids({
   selected: string | null;
   home?: string;
 }) {
+  const over = useContext(InOverlay);
   const rows: { key: string; rel?: string; el: ReactNode }[] = of.map(({ n, kids, rest: left }) => {
     const more = left && (
-      <a href={traceHref(n.id)} className={cn(BOX, LINK, "w-auto text-xs text-muted-foreground")}>
+      <a href={selectHref(n.id, over)} className={cn(BOX, LINK, "w-auto text-xs text-muted-foreground")}>
         {left}
       </a>
     );
@@ -386,7 +390,12 @@ function Part({
   );
 }
 
-function Chart({ t, selected, start }: { t: EntryTrace | PathTrace; selected: string | null; start: boolean }) {
+function Chart({ t, selected, start, origin }: {
+  t: EntryTrace | PathTrace;
+  selected: string | null;
+  start: boolean;
+  origin?: boolean; // its middle is what the trace is of
+}) {
   const { up, down } = trees(t);
   const { entries } = useContext(EntryIndex);
   const root = entries.get(t.root); // none for a file: then every box says its stage
@@ -415,15 +424,21 @@ function Chart({ t, selected, start }: { t: EntryTrace | PathTrace; selected: st
       </Part>
       <Part>
         {t.kind === "path" ? (
-          <div ref={mid as React.Ref<HTMLDivElement>} data-card={t.root} className={cn(BOX, "border-primary")}>
-            <div className="text-xs text-muted-foreground">file</div>
+          <div ref={mid as React.Ref<HTMLDivElement>} data-card={t.root} className={BOX}>
+            <div className="text-xs text-muted-foreground"><Origin /> file</div>
             <div className="font-mono text-xs break-all">{t.root}</div>
             <div className="mt-0.5 text-xs text-muted-foreground">
               named by {t.head.named_by} {t.head.named_by === 1 ? "entry" : "entries"}, changed by {t.head.traced}
             </div>
           </div>
         ) : (
-          <Card n={t.head} date={t.head.created} selected={selected} main={mid as React.Ref<HTMLAnchorElement>}>
+          <Card
+            n={t.head}
+            date={t.head.created}
+            selected={selected}
+            main={mid as React.Ref<HTMLAnchorElement>}
+            origin={origin}
+          >
             {t.head.desc && <span className="mt-0.5 block text-xs break-words text-muted-foreground">{t.head.desc}</span>}
           </Card>
         )}
@@ -490,12 +505,59 @@ export function Trace({
   corner?: ReactNode; // lies over the chart, bottom right
 }) {
   const read = useCallback(() => fetchTrace(root), [root]);
-  const { data: t, error, reload } = useFetched(read);
+  const { data: sent, error, reload } = useFetched(read);
   useEffect(() => void reload(), [ledger, reload]); // at once, then whenever the ledger changed
+
+  // the ways to selected entries that the kit did not draw (D-712): kept while the root stays
+  const [paths, setPaths] = useState<string[][]>([]);
+  // what the kit knows of the entries on them (built, checks, ...), by id
+  const [heads, setHeads] = useState<Record<string, Brief>>({});
+  const t = useMemo(() => {
+    if (sent?.kind !== "entry") return sent;
+    const grown = extend(sent, ledger.entries, paths);
+    return { ...grown, nodes: grown.nodes.map((n) => ({ ...heads[n.id], ...n })) };
+  }, [sent, ledger, paths, heads]);
+  const charts = !t ? [] : t.kind === "commit" ? t.entries : [t];
+  const drawn = new Set(charts.flatMap((x) => [...(x.kind === "entry" ? [x.root] : []), ...x.nodes.map((n) => n.id)]));
+  const has = selected !== null && drawn.has(selected);
+  useEffect(() => {
+    if (t?.kind !== "entry" || !selected || has) return;
+    const path = pathTo(ledger.entries, t.root, selected, drawn);
+    if (path) setPaths((p) => [...p, path]);
+  }, [t, selected, ledger]);
+
+  // ponytail: one request for each added card after each change of the ledger; a route that
+  // answers for several entries if charts with many of them get slow
+  const known = new Set(sent?.nodes.map((n) => n.id));
+  const added = t?.kind === "entry" ? t.nodes.filter((n) => !known.has(n.id)).map((n) => n.id) : [];
+  const asked = useRef(new Map<string, Ledger>());
+  useEffect(() => {
+    for (const id of added) {
+      if (asked.current.get(id) === ledger) continue;
+      asked.current.set(id, ledger);
+      fetchTrace(id).then(
+        (d) => {
+          if (d.kind === "entry" && asked.current.get(id) === ledger) setHeads((h) => ({ ...h, [id]: d.head }));
+        },
+        () => {}, // the card stands without it
+      );
+    }
+  }, [added.join(), ledger]);
+
+  // the selected card comes into view once, unless it was clicked in the chart
+  const area = useRef<HTMLDivElement>(null);
+  const viewed = useRef<string | null>(null);
+  useEffect(() => {
+    if (has && viewed.current !== selected) {
+      area.current?.querySelector(`[data-card="${selected}"]`)?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    }
+    viewed.current = has || viewed.current === selected ? selected : null;
+  }, [selected, has]);
+
   const left = t ? notDrawn(t) : [];
   // the kit walks two steps, from a commit's entries one
   const steps = t?.kind === "commit" ? 1 : 2;
-  const ends = (t?.kind === "commit" ? t.entries.flatMap((x) => x.nodes) : (t?.nodes ?? [])).some((n) => n.depth >= steps);
+  const ends = charts.some((x) => x.nodes.some((n) => n.depth >= steps));
   return (
     <div data-trace className="flex h-full flex-col">
       {error && (
@@ -524,7 +586,15 @@ export function Trace({
       {/* a smallest height for the chart: in a lower window the pane scrolls (A12) */}
       <div className="relative flex min-h-48 flex-1 flex-col">
         {t && (
-          <div data-scroll className="min-h-0 flex-1 scroll-pt-10 overflow-auto">
+          <div
+            ref={area}
+            data-scroll
+            className="min-h-0 flex-1 scroll-pt-10 overflow-auto"
+            onClick={(ev) => {
+              const id = (ev.target as Element).closest<HTMLElement>("[data-card]")?.dataset.card;
+              if (id) viewed.current = id;
+            }}
+          >
             {t.kind === "commit" ? (
               t.entries.map((x, i) => (
                 <div key={x.root} className="mb-4">
@@ -533,7 +603,7 @@ export function Trace({
                 </div>
               ))
             ) : (
-              <Chart t={t} selected={selected} start />
+              <Chart t={t} selected={selected} start origin />
             )}
           </div>
         )}
@@ -553,12 +623,14 @@ export function Trace({
       )}
       {ends && (
         <p className="border-t px-4 py-1 text-xs text-muted-foreground">
-          The chart ends {steps === 1 ? "one step" : "two steps"} from the {t?.kind === "path" ? "file" : "entry"}: click a card,
-          then its trace link, to go on from there.
+          The chart ends {steps === 1 ? "one step" : "two steps"} from the {t?.kind === "path" ? "file" : "entry"}
+          {added.length > 0 && ", except on the way to an entry you selected"}: click a card, then its trace button, to go on
+          from there.
         </p>
       )}
-      {/* from the ledger alone: it stands while the trace loads; a file or commit has none */}
-      <TimeStrip id={root} entries={ledger.entries} />
+      {/* from the ledger alone: it stands while the trace loads; a file or commit has none until
+          an entry is selected */}
+      <TimeStrip root={root} selected={selected} entries={ledger.entries} />
     </div>
   );
 }

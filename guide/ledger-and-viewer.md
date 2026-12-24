@@ -193,15 +193,17 @@ viewer reads the ledger fresh on every request.
   as a chip; the last line of the search list, "Advanced search", opens the panel, or
   fills the field of a hash or a path.
 - **Detail pane.** Click an entry: description, history, links, notes, a
-  **Diff** tab with the git patches of its commits or branch, and a **trace** link that
+  **Diff** tab with the git patches of its commits or branch, and a **trace** button that
   lays a chart over the page: on the left what led to it, on the right what came of it.
   Click a card to read that entry beside the chart; the x, Esc or Back closes it, the
   icon at the bottom right opens it in a tab of its own. The chart's boxes say who
   built a task and who checked it. Each relation has a line and colour of its own,
   named in the legend above. In the details a click on a file's path copies the path;
-  in the Diff tab it folds that file. Under an entry's chart a time line holds the
-  entries of its stage in the order they were logged: click one, or "earlier" and
-  "later", to trace it.
+  in the Diff tab it folds that file. Under the chart a time line holds the
+  entries of a stage in the order they were logged. Chart and time line select together:
+  click a card in one, or "earlier" and "later", and it is framed in both. If the entry is
+  not in the chart but links lead to it, the chart grows by the way there. The entry that
+  the trace is of is marked "origin"; only the trace button makes another one the origin.
 - **Notes.** Add a note on any entry. Agents read them with `rk note list`
   and answer with `rk note add "<text>" --link T-4 --who exp1`. You can edit
   and remove your notes; nothing is ever deleted from the file.
