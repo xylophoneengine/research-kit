@@ -23,7 +23,7 @@ chmod +x "$T/bin/claude"
 # stand-ins for the linters, so this suite needs neither: each has a finding where
 # the checked tip holds a file finding-<name>
 for t in ruff pyrefly; do
-  printf '#!/bin/sh\n[ ! -f finding-%s ] || { echo "%s: a finding"; exit 1; }\n' "$t" "$t" >"$T/bin/$t"
+  printf '#!/bin/sh\n[ "$1" != --version ] || { echo "%s 1.0"; exit 0; }\n[ ! -f finding-%s ] || { echo "%s: a finding"; exit 1; }\n' "$t" "$t" "$t" >"$T/bin/$t"
   chmod +x "$T/bin/$t"
 done
 export PATH="$T/bin:$PATH"
@@ -718,6 +718,10 @@ for t in RUFF:ruff PYREFLY:pyrefly; do
     env "RK_${t%:*}=$T/none" bash scripts/release_check.sh
   expect 0 "PASS \\(no stamp: ${t#*:} skipped\\)" "lint: a missing ${t#*:} passes without a stamp" \
     env "RK_${t%:*}=$T/none" bash scripts/release_check.sh
+done
+for t in RUFF:ruff PYREFLY:pyrefly; do
+  expect 1 "FAIL ${t#*:} check: .* does not answer as ${t#*:}" "lint: another program under the name of ${t#*:} is refused" \
+    env "RK_${t%:*}=$(command -v true)" bash scripts/release_check.sh
 done
 expect 0 "^$n0\$" 'lint: a skipped tool writes no stamp' nstamps
 expect 0 'PASS, stamp [0-9a-f]{12} written' 'lint: with both tools the run stamps' gate

@@ -313,9 +313,14 @@ lint() { # lint <name> <program> <args...>
     nostamp="${nostamp:+$nostamp, }$name skipped"
     return 0
   fi
+  # another program under that name would find nothing, and the stamp would vouch for it
+  case "$("$1" --version 2>/dev/null)" in
+    "$name "*) ;;
+    *) fail "$name check: $1 --version does not answer as $name" ;;
+  esac
   "$@" >"$work/log" 2>&1 || {
     cat "$work/log" >&2
-    fail "$name check (findings above)"
+    fail "$name check (its output above)"
   }
   echo "release_check: $name ok"
 }
