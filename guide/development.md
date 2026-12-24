@@ -74,6 +74,13 @@ appears in the template, the kind files or `rk guide <topic> --for none`; and th
 size check above. The template itself may be over 24 KiB: it holds the rules of
 every setup, a repo gets only its own.
 
+The gate also runs `ruff check` (style and simple mistakes) and `pyrefly check`
+(wrong types, names that do not exist) over the program code, test files left
+out, with the settings in `pyproject.toml`; both commands run by hand from the
+repo root. A tool that is not on the `PATH` (a git client with a window has
+a shorter one than a terminal) is skipped with a warning: the gate passes, and
+writes no pass stamp.
+
 Test suites run side by side, as many at a time as the machine has CPUs (at
 most 6). `RK_GATE_JOBS=1` runs them one after another; a larger whole number
 sets the count (not capped). `0` and a number with a leading zero are refused.

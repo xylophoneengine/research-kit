@@ -15,11 +15,17 @@ export GIT_AUTHOR_NAME=pat GIT_AUTHOR_EMAIL=pat@example.invalid
 export GIT_COMMITTER_NAME=pat GIT_COMMITTER_EMAIL=pat@example.invalid
 unset ANON_DENYLIST || true
 # the gate's own knobs, inherited when the gate runs this suite: the cases set them
-unset RK_GATE_FULL RK_GATE_JOBS RK_SYSTEM_BASH RK_SYSTEM_PYTHON || true
+unset RK_GATE_FULL RK_GATE_JOBS RK_SYSTEM_BASH RK_SYSTEM_PYTHON RK_RUFF RK_PYREFLY || true
 unset $(git rev-parse --local-env-vars) # never act on a caller's repo
 mkdir "$T/bin" # stub, so plugin validate runs without a real claude
 printf '#!/bin/sh\nexit 0\n' >"$T/bin/claude"
 chmod +x "$T/bin/claude"
+# stand-ins for the linters, so this suite needs neither: each has a finding where
+# the checked tip holds a file finding-<name>
+for t in ruff pyrefly; do
+  printf '#!/bin/sh\n[ ! -f finding-%s ] || { echo "%s: a finding"; exit 1; }\n' "$t" "$t" >"$T/bin/$t"
+  chmod +x "$T/bin/$t"
+done
 export PATH="$T/bin:$PATH"
 
 passed=0
@@ -699,6 +705,28 @@ n0="$(nstamps)"
 expect 1 'FAIL adapters/plugin changed' 'a FAIL' gate
 expect 0 "^$n0\$" 'a FAIL writes no stamp' nstamps
 expect 1 'FAIL adapters/plugin changed' '--reuse after a FAIL runs again' gate --reuse
+
+# T-622: ruff and pyrefly (5a), the stand-ins of the top of this file
+branch lint
+bump 0.1.1
+git commit -qm 'plugin: 0.1.1, lint'
+expect 0 'release_check: ruff ok' 'lint: a clean tip passes ruff' gate --rules
+expect 0 'release_check: pyrefly ok' 'lint: a clean tip passes pyrefly' gate --rules
+n0="$(nstamps)"
+for t in RUFF:ruff PYREFLY:pyrefly; do
+  expect 0 "WARNING ${t#*:} not found, ${t#*:} check SKIPPED" "lint: a missing ${t#*:} is said" \
+    env "RK_${t%:*}=$T/none" bash scripts/release_check.sh
+  expect 0 "PASS \\(no stamp: ${t#*:} skipped\\)" "lint: a missing ${t#*:} passes without a stamp" \
+    env "RK_${t%:*}=$T/none" bash scripts/release_check.sh
+done
+expect 0 "^$n0\$" 'lint: a skipped tool writes no stamp' nstamps
+expect 0 'PASS, stamp [0-9a-f]{12} written' 'lint: with both tools the run stamps' gate
+for t in ruff pyrefly; do
+  branch "lint-$t"
+  commit "finding-$t" 'x' "lint: a $t finding"
+  expect 1 "FAIL $t check" "lint: a $t finding is refused by --rules" gate --rules
+  expect 1 "^$t: a finding\$" "lint: the full gate shows what $t found" gate
+done
 
 # the system tools are in the key (crit12 F2, F3): a run with RK_SYSTEM_PYTHON or
 # RK_SYSTEM_BASH set (a pass on other tools) writes a stamp the hook's run, which

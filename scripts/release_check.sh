@@ -33,6 +33,10 @@
 #      check of the same push, and only for a ref the remote already has (the
 #      range holds every commit the push sends, plus the ref names), so one
 #      push scans once; a new remote ref (tag, first main) scans twice
+#  5a. ruff check and pyrefly check (settings: the tip's pyproject.toml), on the
+#      export of 6, in every mode. A tool that is not installed (a GUI client's
+#      PATH) is skipped with a warning, never refused. RK_RUFF and RK_PYREFLY
+#      name other programs than ruff and pyrefly
 #   6. every test-*.sh / test_*.py under adapters/, plugins/, scripts/ and src/
 #      (one anywhere else fails the gate: it would never run), run on an
 #      export of the range's tip commit (not the working tree); run a second
@@ -59,12 +63,12 @@
 # (/bin/bash, /usr/bin/python3, or RK_SYSTEM_BASH, RK_SYSTEM_PYTHON). No stamp from a FAIL,
 # from a --landing run, from a working tree with changes
 # to tracked files or whose tree is not the tip's, or from a run that skipped
-# the system pass or plugin validate. --reuse (the pre-push hook passes it): when
+# the system pass, ruff, pyrefly or plugin validate. --reuse (the pre-push hook passes it): when
 # the stamp exists, say so in one line and exit 0 without checking. Force the
 # full run: RK_GATE_FULL=1 (e.g. RK_GATE_FULL=1 git push). Not in the key: the
-# versions of the tools on PATH (bash, python3, claude; the PATH of a GUI
-# client differs from the terminal's); a stamp vouches for the tools on PATH of
-# the run that wrote it.
+# versions of the tools on PATH (bash, python3, ruff, pyrefly, claude; the PATH
+# of a GUI client differs from the terminal's); a stamp vouches for the tools on
+# PATH of the run that wrote it.
 # Suite markers (DB-279): a run whose 6a and suite runs all passed, the system
 # pass included, writes <git common dir>/rk-gate/suites-<key>, from a dirty
 # working tree or --landing too (the suites run on the export). The key hashes
@@ -300,6 +304,23 @@ reused="" # when this tree passed 6a and 6: what the marker says
 # would then write into the pushing repo. From here on, no inherited repo.
 unset $(git rev-parse --local-env-vars)
 cd "$work/tree"
+# 5a. the linters (header)
+lint() { # lint <name> <program> <args...>
+  local name="$1"
+  shift
+  if ! command -v "$1" >/dev/null 2>&1; then
+    echo "release_check: WARNING $name not found, $name check SKIPPED" >&2
+    nostamp="${nostamp:+$nostamp, }$name skipped"
+    return 0
+  fi
+  "$@" >"$work/log" 2>&1 || {
+    cat "$work/log" >&2
+    fail "$name check (findings above)"
+  }
+  echo "release_check: $name ok"
+}
+lint ruff "${RK_RUFF:-ruff}" check --no-cache
+lint pyrefly "${RK_PYREFLY:-pyrefly}" check
 # 6a. plain-shell proof (W9, header): each part prints its hits or failed steps
 if [ -n "$reused" ]; then
   echo "release_check: suites skipped: tree ${tree:0:12} passed them $reused; RK_GATE_FULL=1 runs them"
