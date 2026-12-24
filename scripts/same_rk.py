@@ -27,9 +27,9 @@ help    `--help` of rk and of each command
 replay  the commands of same_rk_commands.txt: output, error text and exit code of each,
         at the end every file they left
 hooks   every input of the four fixture files (and a few made here), per harness:
-        the answer, the rk modules loaded (by file name; files that hold only
-        values are not counted), sys.path, and at the end the files left, those in
-        its TMPDIR too
+        the answer, the rk modules loaded (by file name; not counted: files that hold
+        only values, and harness.py, once caps.py, which every call loads since T-689),
+        sys.path, and at the end the files left, those in its TMPDIR too
 moved   the text of every function, class head, module value and other module-level
         statement, found by name wherever it lives now (a name that several modules
         have: within its module), every changed line; a module loaded by one of rk's
@@ -106,9 +106,8 @@ def report() -> None:
     paths = [os.path.relpath(f, top)[:-3].split(os.sep)
              for f in files if f and f.startswith(root)]
     with open(out, "w", encoding="utf-8") as fh:
-        found = sorted(
-            {"/".join(p) for p in paths if p[-1] not in ("__init__", "constants")}
-        )
+        silent = ("__init__", "constants", "caps", "harness")
+        found = sorted({"/".join(p) for p in paths if p[-1] not in silent})
         json.dump({"rk modules": found, "sys.path": sys.path}, fh)
 
 

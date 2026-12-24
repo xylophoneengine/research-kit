@@ -19,7 +19,7 @@ import threading
 from collections.abc import Callable
 from pathlib import Path
 
-from research_kit.scripts import constants
+from research_kit.scripts import constants, harness
 from research_kit.scripts.ledger import core
 
 COMMANDS: tuple[str, ...] = ("session-start", "pointers")  # rk.py dispatches them
@@ -311,8 +311,6 @@ def _verb_line() -> str:
     """The verb line of the detected harness (harness.py, I3), the first line of the
     start block; '' when harness.py cannot say (a start block never fails for it)."""
     try:
-        from research_kit.scripts import harness
-
         return str(harness.verb_line(harness.detect()))
     except Exception:  # noqa: BLE001 - no line rather than no start block
         return ""

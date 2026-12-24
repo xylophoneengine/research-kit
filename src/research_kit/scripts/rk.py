@@ -352,7 +352,8 @@ if not __package__:
     _kit.__path__ = [str(Path(__file__).resolve().parents[1])]
     sys.modules.setdefault("research_kit", _kit)
 
-from research_kit.scripts import hook, ledger
+from research_kit.scripts import agents, harness, hook, kit, ledger
+from research_kit.scripts.ledger import core, git, search, story, viewer
 
 
 def _utf8_stdio() -> None:
@@ -401,16 +402,10 @@ def _lookup(argv: list[str]) -> int:
     if not (Path(__file__).parent / file).is_file():
         print(f"error: rk {argv[0]} needs {file}, which this kit does not have yet")
         return 1
-    from research_kit.scripts.ledger import viewer
-
     mod: ModuleType
     if argv[0] in STORY_COMMANDS:
-        from research_kit.scripts.ledger import story
-
         mod = story.story
     else:
-        from research_kit.scripts.ledger import search
-
         mod = search.lookup
     if argv[0] not in mod.COMMANDS:
         print(f"error: rk {argv[0]}: {file} of this kit does not have it yet")
@@ -426,8 +421,6 @@ def _ledger_repo(argv: list[str]) -> Path | None:
         add_help=False, allow_abbrev=False
     )
     p.add_argument("--repo", type=Path, default=None)
-    from research_kit.scripts.ledger import core
-
     try:
         repo_arg: Path | None = p.parse_known_args(argv)[0].repo
         return (
@@ -485,8 +478,6 @@ def _vibe_session_env() -> None:
         return
     if os.environ.get("RK_SESSION_ID", "").strip():
         return
-    from research_kit.scripts.ledger import core
-
     sid: str = core.model.vibe_session()
     if sid:
         os.environ["RK_SESSION_ID"] = sid
@@ -530,8 +521,6 @@ UNTOLD_BY: tuple[str, ...] = ("run", "brief-check", "--version")
 def _tell(repo: Path | None, argv: list[str]) -> None:
     """On stderr what changed the numbers of entries, on whichever computer: once on
     each (core.merge.untold). Not by an rk that a hook started (RK_HOOK_CALL)."""
-    from research_kit.scripts.ledger import core
-
     if repo is None or os.environ.get("RK_HOOK_CALL") or argv[0] in SESSION_COMMANDS:
         core.store.MENDED.clear()
         return
@@ -543,12 +532,10 @@ def _tell(repo: Path | None, argv: list[str]) -> None:
 
 
 # The commands rk hands to another module, one function each: `argv` starts with the
-# command's name, and each imports what it needs (a hook loads no ledger).
+# command's name. A folder loads a file when it is first used (a hook loads no ledger).
 
 
 def _ledger_or_notes(argv: list[str]) -> int:
-    from research_kit.scripts.ledger import viewer
-
     rc: int = (
         viewer.notes.main(argv) if argv[0] in NOTES_COMMANDS else ledger.cli.main(argv)
     )
@@ -558,17 +545,12 @@ def _ledger_or_notes(argv: list[str]) -> int:
 
 
 def _trail(argv: list[str]) -> int:
-    from research_kit.scripts.ledger import git, viewer
-
     rc: int = git.commits.main(argv[1:])
     _inbox_notice(viewer.notes, argv[1:])
     return rc
 
 
 def _caps(argv: list[str]) -> int:  # W6: the capability files
-    from research_kit.scripts import harness
-    from research_kit.scripts.ledger import core
-
     return harness.main(argv[1:], core.config.sandbox_off(Path.cwd()))
 
 
@@ -580,39 +562,26 @@ def _handoff(argv: list[str]) -> int:  # W3: the PreCompact body
 
 
 def _task_brief(argv: list[str]) -> int:  # W8 (D-417)
-    from research_kit.scripts import agents, kit
-
     return agents.brief.main(argv[1:], kit.sync.repo_tier)
 
 
 def _guide(argv: list[str]) -> int:  # W5: the guide topics
-    from research_kit.scripts import agents
-
     return agents.guide.main(argv[1:])
 
 
 def _ui(argv: list[str]) -> int:
-    from research_kit.scripts.ledger import viewer
-
     return viewer.server.main(argv[1:])
 
 
 def _sandbox(argv: list[str]) -> int:  # DB-254: one sandboxed command
-    from research_kit.scripts import agents
-    from research_kit.scripts.ledger import core
-
     return agents.sandbox.main(argv[1:], core.config.sandbox_off)
 
 
 def _browser(argv: list[str]) -> int:  # D-711: Orca's browser
-    from research_kit.scripts import agents
-
     return agents.browser.main(argv[1:])
 
 
 def _semantic(argv: list[str]) -> int:  # no hook loads it (D-303)
-    from research_kit.scripts.ledger import search
-
     return search.semantic.main(argv[1:])
 
 
@@ -659,8 +628,6 @@ def main() -> int:
     argv: list[str] = sys.argv[1:]
     if argv[:1] == ["hook"]:
         return RUN["hook"](_drop_who(argv))
-    from research_kit.scripts.ledger import core
-
     outer: bool = not core.store.REPAIR  # not a command that runs within another
     repo: Path | None = None
     if outer and argv and argv[0] not in UNTOLD_BY:
@@ -678,9 +645,6 @@ def _main(joins: Path | None) -> int:
     """The command in sys.argv; first the second ledger files of `joins` are joined."""
     _utf8_stdio()
     sys.argv = [*sys.argv[:1], *_drop_who(sys.argv[1:])]
-    from research_kit.scripts import kit
-    from research_kit.scripts.ledger import core
-
     if sys.argv[1:] == ["--version"]:  # I1, R7: the hook compares it with plugin.json
         print(f"rk {core.model.kit_version()}")
         return 0

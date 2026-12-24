@@ -14,7 +14,7 @@ from datetime import datetime
 from pathlib import Path
 
 from research_kit.scripts import ledger
-from research_kit.scripts.ledger import core, git
+from research_kit.scripts.ledger import core, git, search, viewer
 
 DRAFT_KEYS: tuple[str, ...] = ("result_key", "check_key")  # `_checks_another`
 LIST_LIMIT: int = 30
@@ -293,8 +293,6 @@ def _cmd_show(a: argparse.Namespace) -> int:
             for line in lines:
                 print(line)
         return 0
-    from research_kit.scripts.ledger import viewer  # here: it imports this module
-
     own: str = core.model.own_event(repo)
     for i, e in enumerate(entries):
         if i:
@@ -516,8 +514,6 @@ def _cmd_search(a: argparse.Namespace) -> int:
         print(f"{e.id} {word}: {e.title}{src}")
     if len(cap) < len(hits):
         print(_more(len(hits) - len(cap)))
-    from research_kit.scripts.ledger import search
-
     # a search of this session: its next question may be asked (D-640)
     search.lookup.note_search(repo, core.model.session_id())
     return 0

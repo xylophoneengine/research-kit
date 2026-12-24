@@ -21,7 +21,7 @@ from fractions import Fraction
 from pathlib import Path, PurePath
 from typing import Any
 
-from research_kit.scripts import constants, ledger
+from research_kit.scripts import constants, harness, ledger
 
 WIN_REPLACE_TRIES: int = 40  # about 2 s for an editor or scanner to let go
 # the `ev` values fold knows
@@ -622,8 +622,6 @@ def make_event(
 def event_harness() -> str:
     """The harness a new event is written under (D-535): harness.detect; '' when it
     detects none."""
-    from research_kit.scripts import harness
-
     tool: str = harness.detect()
     return "" if tool == constants.FALLBACK else tool
 
@@ -886,8 +884,6 @@ def _detected() -> str:
     capability file (ValueError). Callers read '' as unknown: the advisory teardown
     tail, the plain `rk sync` hint, no CLAUDE.md made by rk init or rk sync. A
     harness.py that fails to import is an install fault and raises."""
-    from research_kit.scripts import harness
-
     tool: str = harness.detect()
     try:
         harness.load(tool)

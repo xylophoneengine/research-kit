@@ -3109,11 +3109,14 @@ def test_a_file_started_as_a_file_finds_its_own_package() -> None:
             own.parent.mkdir(parents=True, exist_ok=True)
             own.write_text("raise SystemExit('the wrong package')\n")
         for rel, loads in (
-            ("scripts/rk.py", "hook ledger"),
+            ("scripts/rk.py",
+             "agents constants harness hook kit ledger ledger.core ledger.git "
+             "ledger.search ledger.story ledger.viewer"),
             ("scripts/hook/main.py", "constants hook hook.guard"),
             ("../../scripts/plainshell.py", ""), ("tools/preflight.py", ""),
             ("scripts/ledger/viewer/server.py",
-             "constants ledger ledger.core ledger.git ledger.show ledger.viewer"),
+             "constants ledger ledger.core ledger.git ledger.search ledger.show "
+             "ledger.story ledger.viewer"),
         ):
             p: subprocess.CompletedProcess[str] = subprocess.run(
                 [sys.executable, "-c", START_PROBE, str(stand.PKG / rel)],

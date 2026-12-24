@@ -12,7 +12,7 @@ import re
 import sys
 from pathlib import Path
 
-from research_kit.scripts import ledger
+from research_kit.scripts import agents, constants, ledger
 from research_kit.scripts.ledger import core, git
 
 TEMPLATE_DIR: Path = Path(__file__).resolve().parents[2] / "template"
@@ -179,8 +179,6 @@ def render_core(template: str, values: dict[str, str]) -> str:
     """The core template for a repo with these `core.config.core_values`: its parts
     (`agents.guide.select_setup`) and the common text; line 2 says which values the text
     was written for."""
-    from research_kit.scripts import agents
-
     text: str = agents.guide.select_setup(template, values)
     line1, sep, rest = text.partition("\n")
     return f"{line1}{sep}{core.config.written_for(values)}\n{rest}"
@@ -280,8 +278,6 @@ def tier_of(
     is the name of an agent file (`config_name`). One warning line at most: a
     malformed line's, else (DB-243) the first skipped well-formed line whose cli no
     harness uses; a known cli of another harness is silent."""
-    from research_kit.scripts import constants
-
     cli_of: str | None = TIER_CLI_OF.get(harness)
     known: list[str] = sorted(set(TIER_CLI_OF.values()))
     bad: str | None = None

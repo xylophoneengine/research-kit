@@ -13,6 +13,7 @@ from pathlib import Path
 
 from research_kit.scripts import constants, hook
 from research_kit.scripts.hook import guard
+from research_kit.scripts.ledger import core
 
 
 def _repo_rel(root: str, base: str, path: str) -> str:
@@ -148,8 +149,6 @@ def guard_delete(data: dict[str, object] | None) -> int:
 def _sandbox_off(repo: str) -> bool:
     """D-692: the user switched rk's sandbox off (core.config.sandbox_off): a teammate's
     line goes to the agent tool's own permission check."""
-    from research_kit.scripts.ledger import core
-
     return core.config.sandbox_off(Path(repo))
 
 

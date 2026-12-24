@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import cast
 
-from research_kit.scripts import ledger
+from research_kit.scripts import harness, ledger
 from research_kit.scripts.ledger import core, git
 
 # ---- teardown (T-303, arch2-r1 I1, R1 to R7; D-335 to D-338) ----------------
@@ -40,8 +40,6 @@ def _run_suffix() -> str:
         return RUN_USER[tool]
     if not tool:
         return RUN_ADVISORY
-    from research_kit.scripts import harness
-
     guards: dict[str, dict[str, str | None]] = cast(
         "dict[str, dict[str, str | None]]", harness.load(tool)["guards"]
     )

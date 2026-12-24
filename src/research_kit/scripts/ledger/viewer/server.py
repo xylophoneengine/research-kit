@@ -64,7 +64,7 @@ if not __package__:
     sys.modules.setdefault("research_kit", _kit)
 
 from research_kit.scripts import constants, ledger
-from research_kit.scripts.ledger import core, git, show, viewer
+from research_kit.scripts.ledger import core, git, search, show, story, viewer
 
 DIST: Path = Path(__file__).resolve().parents[3] / "ui" / "dist"
 # One <port>.json per running viewer, for --status and --statusline.
@@ -241,8 +241,6 @@ def _story_data(repo: Path, query: str) -> tuple[int, dict[str, Any]]:
         return 400, {"error": "expected visit=<ISO time with its zone>"}
     since: str = sinces[0] if sinces else ""
     stage: str = stages[0] if stages else ""
-    from research_kit.scripts.ledger import search, story
-
     visit: str = visits[0] if visits else story.story.last_visit(repo, STATE_DIR)
     had: frozenset[str] | None = story.story.lines_then(repo, STATE_DIR, visit)
     data: dict[str, Any] = {}
@@ -269,8 +267,6 @@ def _thread_data(repo: Path, query: str) -> tuple[int, dict[str, Any]]:
     if len(stages) != 1 or not re.fullmatch(r"([A-Z]+-[0-9]+)?", stages[0]):
         return 400, {"error": "expected one stage id, or stage= for outside a stage"}
     sid: str = stages[0]
-    from research_kit.scripts.ledger import search, story
-
     con: Any = search.index.open_index(repo)
     try:
         if sid and not con.execute(
@@ -310,8 +306,6 @@ def _visit(repo: Path) -> bool:
     they are dated: `lines` all of them in the order in which they came, `had` how many
     there were at each visit (story.story.lines_then). A broken file counts as no
     earlier visit. Whether it could be stored."""
-    from research_kit.scripts.ledger import story
-
     name: str = story.story.visit_name(repo)
     with VISIT_LOCK:
         try:
@@ -375,8 +369,6 @@ def _trace_data(repo: Path, query: str) -> tuple[int, dict[str, Any]]:
         root, depth, side = _trace_query(query)
     except ValueError as e:
         return 400, {"error": str(e)}
-    from research_kit.scripts.ledger import search, story
-
     con: Any = search.index.open_index(repo)
     try:
         return 200, story.trace.trace(con, root, depth, side, repo=repo)
@@ -397,8 +389,6 @@ def _find_data(repo: Path, query: str) -> tuple[int, dict[str, Any]]:
     if len(limits) > 1 or (limits and not (
             re.fullmatch(r"[0-9]{1,3}", limits[0]) and 1 <= int(limits[0]) <= 100)):
         return 400, {"error": "expected limit 1 to 100"}
-    from research_kit.scripts.ledger import search
-
     try:  # DB-132: returned, not printed: stdout is process-wide, a lock is not
         with FIND_LOCK:
             data: dict[str, Any] = search.lookup.find_data(

@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from research_kit.scripts import ledger
-from research_kit.scripts.ledger import core
+from research_kit.scripts.ledger import core, git
 
 GIT_READ: frozenset[str] = frozenset(  # the only git subcommands the tool runs
     {"status", "diff", "ls-files", "check-ignore", "show", "rev-parse", "log",
@@ -342,8 +342,6 @@ def _task_branch(
     do."""
     if e.branch:
         return e.branch
-    from research_kit.scripts.ledger import git
-
     for n in (e.id, *core.model.numbers_before(e)):
         br: str = f"t/{n}"
         if not _short(repo, f"refs/heads/{br}"):
@@ -498,8 +496,6 @@ def trace_fields(
         )
         if "commits" in f:
             files, commits = f["files"], f["commits"]
-            from research_kit.scripts.ledger import git
-
             # what was settled by hand is not on the branch, and stays
             kept: list[str] = git.commits.given(
                 repo, e, commits, getattr(a, "base", None)
@@ -515,8 +511,6 @@ def trace_fields(
             commits = core.model._union(commits, gone)
             f.update(files=files, commits=commits)
     if not hashes:  # close: _warn_unmerged after the write
-        from research_kit.scripts.ledger import git
-
         known: list[str] = [*commits, *again]
         left: list[str] = []
         hashes = [*again, *(
@@ -545,8 +539,6 @@ def trace_fields(
                 }
             )
             if given:
-                from research_kit.scripts.ledger import git
-
                 f.update(git.commits.changes(
                     repo, new[1], str(e.extra.get("changes", ""))
                 ))

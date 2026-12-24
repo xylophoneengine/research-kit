@@ -34,7 +34,7 @@ from pathlib import Path
 from typing import Any
 
 from research_kit.scripts import ledger
-from research_kit.scripts.ledger import core, search
+from research_kit.scripts.ledger import core, search, story
 
 COMMANDS: tuple[str, ...] = (
     "find", "inforce", "brief", "focus", "index", "pin", "unpin"
@@ -379,8 +379,6 @@ def _successors(
     olds: list[str] = [x.id for x in lines if not x.inforce]
     if not olds:
         return {}
-    from research_kit.scripts.ledger import story  # here: it imports this module
-
     ents: dict[str, dict[str, Any]] = {
         r["id"]: json.loads(r["json"])
         for r in con.execute(

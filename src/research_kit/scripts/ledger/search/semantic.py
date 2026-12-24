@@ -31,7 +31,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any, NamedTuple
 
-from research_kit.scripts.ledger import core
+from research_kit.scripts.ledger import core, search
 
 COMMANDS: tuple[str, ...] = ("on", "off", "status")
 KEY: str = "semantic"  # the key in pm/config.json
@@ -383,8 +383,6 @@ def _write_key(repo: Path, setup: str | None) -> bool:
 def _vectors_modules() -> tuple[ModuleType, ModuleType]:
     """(vectors, rkindex); SemanticError when one will not load."""
     try:
-        from research_kit.scripts.ledger import search
-
         return search.vectors, search.index
     except (ImportError, OSError) as e:
         raise SemanticError(str(e)) from None

@@ -17,6 +17,7 @@ from pathlib import Path
 
 from research_kit.scripts import hook
 from research_kit.scripts.hook import guard
+from research_kit.scripts.ledger import git
 
 # ponytail: the PS_* rules (PowerShell, cmd) read the text of the command, so
 # obfuscation passes: Re`move-Item, & (Get-Command Remove-Item), a base64 string through
@@ -1128,8 +1129,6 @@ class _Judge:
         if not first or re.search(rf"(?<![A-Za-z0-9-]){TASK_ID}", first):
             return
         # for TASK_LINE, which has no copy here
-        from research_kit.scripts.ledger import git
-
         if re.search(git.commits.TASK_LINE, text, re.M):
             return
         place: tuple[str, str] | None = None if self.switched else self._place(cwd)
