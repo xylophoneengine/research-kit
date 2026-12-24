@@ -55,7 +55,7 @@ PY_CALLS: frozenset[str] = frozenset({
 })
 
 
-def _py_code(args: list[str]) -> list[str] | None:
+def code_of(args: list[str]) -> list[str] | None:
     """The code that a Python given these arguments runs from its command line: the
     -c argument (also -Ic, -c'...'); [] for a script, -m, - (stdin, judged as a body)
     or none. The words after it are sys.argv, data (hunt finding 2: rk add "...
@@ -93,7 +93,7 @@ def _py_option(a: str) -> tuple[str, str]:
     return letter, rest
 
 
-def _py_tree(text: str) -> ast.AST | None:
+def tree_of(text: str) -> ast.AST | None:
     """`text` as Python code; None when it does not parse."""
     try:
         with warnings.catch_warnings():
@@ -103,12 +103,12 @@ def _py_tree(text: str) -> ast.AST | None:
         return None
 
 
-def _py_harmless(text: str) -> bool:
+def is_harmless(text: str) -> bool:
     """Python code that can read and write files and print, but start no program,
     delete nothing and reach no other name (_py_allowed). Not with an encoding line
     (PEP 263: a comment alone on line 1 or 2): Python then reads other text than ast
     does here."""
-    tree: ast.AST | None = _py_tree(text)
+    tree: ast.AST | None = tree_of(text)
     if tree is None or any(
         re.match(r"\s*#.*coding[:=]", ln) for ln in text.split("\n")[:2]
     ):
@@ -133,12 +133,12 @@ def _py_allowed(n: ast.AST) -> bool:
     return type(n).__name__ != "MatchClass"
 
 
-def _py_starts(text: str) -> list[str]:
+def command_lines(text: str) -> list[str]:
     """The command lines that Python code hands to os.system, subprocess.run and the
     like (PY_CALLS, by the last name of the call): a literal string, or a list, where
     a part that is no literal string becomes x. `run` and `call` are everyday names
     (agent.run("...")): their string counts only where the code names subprocess."""
-    tree: ast.AST | None = _py_tree(text)
+    tree: ast.AST | None = tree_of(text)
     out: list[str] = []
     for n in ast.walk(tree) if tree is not None else ():
         if not isinstance(n, ast.Call) or not n.args:

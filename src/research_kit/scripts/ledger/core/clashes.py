@@ -17,9 +17,9 @@ from research_kit.scripts import ledger
 from research_kit.scripts.ledger import core
 
 # the fields, beside `links`, whose ids move with an entry that gets another number, as
-# do the records at the end of each sentence of `result` (`_records`)
+# do the records at the end of each sentence of `result` (`records_match`)
 ID_FIELDS: tuple[str, ...] = ("stage", "supersedes", "superseded_by", "follows")
-ID_LISTS: tuple[str, ...] = (  # several ids as text, "T-5, DB-3" (`_ids_of`)
+ID_LISTS: tuple[str, ...] = (  # several ids as text, "T-5, DB-3" (`ids_of`)
     "then", "why_from", "turns", "signed_off"
 )
 # the command that gives an entry a status, where rk set does not
@@ -31,7 +31,7 @@ Guess = tuple[int, dict[str, object], str, str, list[str]]
 # ---- the ids in one line ------------------------------------------------------------
 
 
-def _named(ev: core.model.Event) -> list[str]:
+def named_ids(ev: core.model.Event) -> list[str]:
     """The ids a line names as entries: its own, `links`, ID_FIELDS, ID_LISTS and the
     records of a `result` (a note or another text that holds an id does not count)."""
     f: object = ev.get("f")
@@ -41,12 +41,12 @@ def _named(ev: core.model.Event) -> list[str]:
     found: list[object] = [
         ev.get("id"),
         *(links if isinstance(links, list) else []),
-        *(i for k in ID_LISTS for i in core.model._ids_of(f.get(k))),
+        *(i for k in ID_LISTS for i in core.model.ids_of(f.get(k))),
         *(f.get(k) for k in ID_FIELDS),
         *(
             i
             for x in str(f.get("result", "")).splitlines()
-            if (m := core.model._records(x))
+            if (m := core.model.records_match(x))
             for i in ledger.constants.ANY_ID_RE.findall(m[2])
         ),
     ]
@@ -55,14 +55,14 @@ def _named(ev: core.model.Event) -> list[str]:
     ))
 
 
-def _on(ev: core.model.Event) -> dict[str, str]:
+def on_field(ev: core.model.Event) -> dict[str, str]:
     """`on` of a line; {} for one of an older kit."""
     on: object = ev.get("on")
     return {k: str(v) for k, v in on.items()} if isinstance(on, dict) else {}
 
 
 def _reread(ev: core.model.Event, now: dict[str, str]) -> core.model.Event:
-    """`ev` with other numbers (old -> new) wherever it names entries (`_named`)."""
+    """`ev` with other numbers (old -> new) wherever it names entries (`named_ids`)."""
 
     def new(x: object) -> object:
         """The number of now for an id; any other value as it is."""
@@ -74,7 +74,7 @@ def _reread(ev: core.model.Event, now: dict[str, str]) -> core.model.Event:
     if isinstance(f.get("links"), list):
         out["links"] = [new(x) for x in f["links"]]
     for k in ID_LISTS:
-        if ids := core.model._ids_of(f.get(k)):
+        if ids := core.model.ids_of(f.get(k)):
             out[k] = ", ".join(now.get(i, i) for i in ids)
     if f.get("result"):
         said: list[str] = str(f["result"]).splitlines()
@@ -85,14 +85,14 @@ def _reread(ev: core.model.Event, now: dict[str, str]) -> core.model.Event:
 def _reread_records(sentence: str, now: dict[str, str]) -> str:
     """One line of a `result` with other numbers in its records; the words before them
     are text and stay."""
-    m: re.Match[str] | None = core.model._records(sentence)
+    m: re.Match[str] | None = core.model.records_match(sentence)
     if m is None:
         return sentence
     ids: str = ledger.constants.ANY_ID_RE.sub(lambda i: now.get(i[0], i[0]), m[2])
     return sentence[:m.start(2)] + ids + sentence[m.end(2):]
 
 
-def _move(n: int, ev: core.model.Event) -> tuple[str, str, list[str]]:
+def move_of(n: int, ev: core.model.Event) -> tuple[str, str, list[str]]:
     """(old number, new number, line keys) of a renumber line. The first key is that
     of the moved entry's add, the others those of lines without `on` that mean it."""
     old: object = ev.get("id")
@@ -103,14 +103,14 @@ def _move(n: int, ev: core.model.Event) -> tuple[str, str, list[str]]:
         and ledger.constants.ID_RE.match(old)
         and isinstance(to, str)
         and ledger.constants.ID_RE.match(to)
-        and core.model._num(to) > core.model._num(old)
+        and core.model.num(to) > core.model.num(old)
         and isinstance(lines, list)
         and lines
         and all(isinstance(x, str) for x in lines)
     ):
-        raise core.model._bad(
+        raise core.model.bad_line(
             n, 'a renumber line needs an id, a higher id in "to" and line keys in '
-            '"lines"', core.model._hint_for(ev.get("kit"))
+            '"lines"', core.model.hint_for(ev.get("kit"))
         )
     return old, to, lines
 
@@ -119,7 +119,7 @@ def _move(n: int, ev: core.model.Event) -> tuple[str, str, list[str]]:
 
 
 class _Moves:
-    """What the renumber lines of a ledger say. An entry is named by its `_entry_key`.
+    """What the renumber lines of a ledger say. An entry is named by its `entry_key`.
     Of two lines that move one entry from the same number (both computers repaired),
     the earlier one counts."""
 
@@ -132,8 +132,8 @@ class _Moves:
         self.means: dict[tuple[str, str], str] = {}
         # entry -> every number it had on some computer
         self.had: dict[str, set[str]] = {}
-        for n, ev in sorted(renumber, key=lambda x: core.model._when(x[1])):
-            old, to, lines = _move(n, ev)
+        for n, ev in sorted(renumber, key=lambda x: core.model.sort_key(x[1])):
+            old, to, lines = move_of(n, ev)
             entry: str = lines[0][:ledger.constants.ON_HEX]
             self.step.setdefault((entry, old), to)
             for key in lines:
@@ -144,7 +144,7 @@ class _Moves:
         self.left: set[str] = {old for _, old in self.step}
         # entries added under one of them, moved or not -> (that number, session)
         self.stay: dict[str, tuple[str, object]] = {
-            core.model._entry_key(ev): (str(ev["id"]), ev.get("sid"))
+            core.model.entry_key(ev): (str(ev["id"]), ev.get("sid"))
             for _, ev in rows
             if ev.get("ev") == "add" and str(ev.get("id")) in self.left
         }
@@ -152,7 +152,7 @@ class _Moves:
     def _last(self, entry: str) -> str:
         """The number `entry` has now: from the one of its add, the lowest since a
         number only goes up, step by step."""
-        number: str = min(self.had[entry], key=core.model._num)
+        number: str = min(self.had[entry], key=core.model.num)
         while (entry, number) in self.step:
             number = self.step[entry, number]
         return number
@@ -160,9 +160,9 @@ class _Moves:
     def as_change(self, n: int, ev: core.model.Event) -> core.model.Event:
         """A renumber line as a change of the moved entry, f {"was": "T-12 until
         <time>"} (`numbers_before` reads it)."""
-        entry: str = _move(n, ev)[2][0][:ledger.constants.ON_HEX]
+        entry: str = move_of(n, ev)[2][0][:ledger.constants.ON_HEX]
         now: str = self.now[entry]
-        was: str = ", ".join(sorted(self.had[entry] - {now}, key=core.model._num))
+        was: str = ", ".join(sorted(self.had[entry] - {now}, key=core.model.num))
         return {
             **ev, "id": now, "on": {now: entry},
             "f": {"was": f"{was} until {ev.get('ts')}"},
@@ -172,10 +172,10 @@ class _Moves:
         self, n: int, ev: core.model.Event, guessed: list[Guess] | None
     ) -> core.model.Event:
         """Any other line, under the numbers its entries have now. `guessed` as in
-        `_renumbered`."""
-        on: dict[str, str] = _on(ev)
+        `renumbered`."""
+        on: dict[str, str] = on_field(ev)
         new: dict[str, str] = {}
-        for x in _named(ev):
+        for x in named_ids(ev):
             entry: str = on.get(x, "")
             if x in self.left and entry not in self.now and entry not in self.stay:
                 entry = self.means.get((core.model.line_key(ev), x), "")
@@ -199,7 +199,7 @@ class _Moves:
         return [] if sure and sid not in map(may.get, others) else others
 
 
-def _renumbered(
+def renumbered(
     rows: list[core.model.Line], guessed: list[Guess] | None = None
 ) -> list[core.model.Line]:
     """`rows` as the renumber lines among them say, wherever they stand: each line
@@ -243,14 +243,16 @@ def numbers_in(
     )
     text: bytes = b"\n".join(x for x in raw.split(b"\n") if some.search(x))
     rows: list[core.model.Line] = [
-        x for x in core.model._rows(text) if x[1].get("ev") in ("add", "renumber")
+        x
+        for x in core.model.numbered_lines(text) if x[1].get("ev")
+        in ("add", "renumber")
     ]
     at: dict[str, str] = {
-        core.model._entry_key(old): str(new["id"])
-        for (_, old), (_, new) in zip(rows, _renumbered(rows)) if old["ev"] == "add"
+        core.model.entry_key(old): str(new["id"])
+        for (_, old), (_, new) in zip(rows, renumbered(rows)) if old["ev"] == "add"
     }
     moves: list[tuple[str, str, list[str]]] = [
-        _move(n, ev) for n, ev in rows if ev["ev"] == "renumber"
+        move_of(n, ev) for n, ev in rows if ev["ev"] == "renumber"
     ]
     return at, {(lines[0][:ledger.constants.ON_HEX], old) for old, _, lines in moves}
 
@@ -258,12 +260,12 @@ def numbers_in(
 # ---- repairing: the lines that give each entry a number of its own ------------------
 
 
-def _repair_lines(
+def repair_lines(
     rows: list[core.model.Line], who: str
 ) -> tuple[list[core.model.Event], list[str]]:
     """The renumber lines that leave each entry of the ledger `rows` a number of its
     own, with a receipt for each. The earlier entry keeps the number."""
-    now: list[core.model.Line] = _renumbered(rows)
+    now: list[core.model.Line] = renumbered(rows)
     adds, used = _numbers(rows, now)
     out: list[core.model.Event] = []
     said: list[str] = []
@@ -271,7 +273,7 @@ def _repair_lines(
         if len(at) < 2:
             continue
         lines: dict[int, list[str]] = _lines_of(rows, now, old, at)
-        first, *later = sorted(at, key=lambda i: core.model._when(rows[i][1]))
+        first, *later = sorted(at, key=lambda i: core.model.sort_key(rows[i][1]))
         seen: set[str] = {lines[first][0]}
         for i in later:
             if lines[i][0] in seen:
@@ -283,7 +285,7 @@ def _repair_lines(
             title: object = f.get("title") if isinstance(f, dict) else ""
             move: dict[str, object] = {"to": to, "lines": lines[i]}
             out.append(core.model.make_event(who, "renumber", old, move))
-            said.append(_moved_line([old], title, to))
+            said.append(moved_line([old], title, to))
     return out, said
 
 
@@ -291,13 +293,13 @@ def _numbers(
     rows: list[core.model.Line], now: list[core.model.Line]
 ) -> tuple[dict[str, list[int]], set[str]]:
     """(number of now -> the places of its adds in `rows`, every number that some line
-    has or had). `now`: the `rows` as `_renumbered` reads them."""
+    has or had). `now`: the `rows` as `renumbered` reads them."""
     adds: dict[str, list[int]] = {}
     used: set[str] = set()
     for i, ((n, raw), (_, ev)) in enumerate(zip(rows, now)):
         used.add(str(raw.get("id")))
         if raw.get("ev") == "renumber":
-            used.add(_move(n, raw)[1])
+            used.add(move_of(n, raw)[1])
         elif raw.get("ev") == "add":
             adds.setdefault(str(ev.get("id")), []).append(i)
     return adds, used
@@ -311,12 +313,12 @@ def _lines_of(
     name the key of no add."""
     lines: dict[int, list[str]] = {i: [core.model.line_key(rows[i][1])] for i in at}
     here: list[int] = [i for i in at if rows[i][1].get("id") == old]
-    entries: set[str] = {core.model._entry_key(rows[i][1]) for i in at}
+    entries: set[str] = {core.model.entry_key(rows[i][1]) for i in at}
     for j, (_, raw) in enumerate(rows):
         if (
             not here or j in at or raw.get("ev") == "renumber"
-            or old not in _named(raw) or old not in _named(now[j][1])
-            or _on(raw).get(old) in entries  # it says so itself
+            or old not in named_ids(raw) or old not in named_ids(now[j][1])
+            or on_field(raw).get(old) in entries  # it says so itself
         ):
             continue
         lines[_meant(rows, here, j)].append(core.model.line_key(raw))
@@ -325,7 +327,7 @@ def _lines_of(
 
 def _meant(rows: list[core.model.Line], here: list[int], j: int) -> int:
     """Which of the adds at the places `here` the line at `j` goes with: the one entry
-    its session logged, else the last one before it (`_guess_lines` tells those)."""
+    its session logged, else the last one before it (`guess_lines` tells those)."""
     sid: object = rows[j][1].get("sid")
     mine: list[int] = [i for i in here if sid and rows[i][1].get("sid") == sid]
     if len(mine) == 1:
@@ -336,17 +338,17 @@ def _meant(rows: list[core.model.Line], here: list[int], j: int) -> int:
 # ---- what the user reads of it ------------------------------------------------------
 
 
-def _moved_line(numbers: list[str], title: object, now: str) -> str:
+def moved_line(numbers: list[str], title: object, now: str) -> str:
     """What the user reads of an entry that had `numbers` and has the number `now`."""
     more: str = f" (for a time {', '.join(numbers[1:])})" if numbers[1:] else ""
     name: str = " ".join(str(title).split())
     return f'two entries were {numbers[0]}: "{name}" (added later) is now {now}{more}'
 
 
-def _guess_lines(
+def guess_lines(
     state: core.model.State, guessed: list[Guess]
 ) -> dict[str, list[str]]:
-    """What the user reads of `guessed` lines (`_renumbered`) -> the keys of the lines:
+    """What the user reads of `guessed` lines (`renumbered`) -> the keys of the lines:
     which entry they count for, which they may mean, and what puts it right. Lines that
     need the same words share them."""
 

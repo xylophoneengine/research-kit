@@ -30,13 +30,13 @@ VIBE_BYTES: str = (
 # ---- the input ----------------------------------------------------------------------
 
 
-def _vibe_in(data: dict[str, object]) -> dict[str, object]:
+def as_claude(data: dict[str, object]) -> dict[str, object]:
     """Vibe's hook input in Claude Code's shape: tool_name by VIBE_TOOLS (another tool
     keeps its name), tool_input by `_vibe_tool_input`; agent_id = session_id for a
     worker, which is a `child-` session and nothing else (V24: a forked or rewound lead
     has a parent_session_id too). The keys Vibe sends stay."""
-    tool: str = hook.base._field(data, "tool_name")
-    sid: str = hook.base._field(data, "session_id")
+    tool: str = hook.base.field(data, "tool_name")
+    sid: str = hook.base.field(data, "session_id")
     return {
         **data,
         "tool_name": hook.constants.VIBE_TOOLS.get(tool, tool),
@@ -54,15 +54,15 @@ def _vibe_tool_input(data: dict[str, object], tool: str) -> dict[str, object]:
     inp: dict[str, object] = dict(given) if isinstance(given, dict) else {}
     if tool == "process.start":
         inp["workdir"] = os.path.expanduser(
-            hook.base._field(data, "tool_input", "cwd").strip()
+            hook.base.field(data, "tool_input", "cwd").strip()
         )
     elif tool in ("file_system.write_file", "file_system.edit"):
-        path: str = hook.base._field(data, "tool_input", "file_path").strip()
-        cwd: str = hook.base._field(data, "cwd") or os.getcwd()
+        path: str = hook.base.field(data, "tool_input", "file_path").strip()
+        cwd: str = hook.base.field(data, "cwd") or os.getcwd()
         inp["file_path"] = os.path.join(cwd, os.path.expanduser(path)) if path else ""
     elif tool == "agents.spawn":
         texts: list[str] = [
-            hook.base._field(data, "tool_input", k) for k in ("instructions", "message")
+            hook.base.field(data, "tool_input", k) for k in ("instructions", "message")
         ]
         inp["prompt"] = "\n".join(x for x in texts if x)
     return inp
@@ -71,8 +71,8 @@ def _vibe_tool_input(data: dict[str, object], tool: str) -> dict[str, object]:
 def lead_of(data: dict[str, object]) -> str:
     """The id of the lead's session, for a worker its parent's; '' for a worker's
     worker, whose lead is not named here."""
-    worker: str = hook.base._field(data, "agent_id")
-    sid: str = hook.base._field(data, "parent_session_id" if worker else "session_id")
+    worker: str = hook.base.field(data, "agent_id")
+    sid: str = hook.base.field(data, "parent_session_id" if worker else "session_id")
     return "" if sid.startswith("child-") else sid
 
 
@@ -89,7 +89,7 @@ def events(event: str, data: dict[str, object]) -> list[str]:
 def judged(raw: dict[str, object], counted: bool) -> bool:
     """Whether the guards have a rule for the tool call `raw`. A question is stopped
     only when a search in Vibe's shell counts for this session (`counted`)."""
-    tool: str = hook.constants.VIBE_TOOLS.get(hook.base._field(raw, "tool_name"), "")
+    tool: str = hook.constants.VIBE_TOOLS.get(hook.base.field(raw, "tool_name"), "")
     return counted if tool == "AskUserQuestion" else bool(tool)
 
 
@@ -102,13 +102,13 @@ def _vibe_texts(raw: str) -> tuple[str, str, str]:
     under Vibe; one would count as a deny."""
     data: dict[str, object] | None = None
     if raw.startswith("{"):
-        data = hook.base._json_obj(raw.encode("utf-8", "replace"))
+        data = hook.base.json_obj(raw.encode("utf-8", "replace"))
     if data is None:
         return "", raw.strip("\n"), ""
     return (
-        hook.base._field(data, "hookSpecificOutput", "permissionDecisionReason"),
-        hook.base._field(data, "hookSpecificOutput", "additionalContext"),
-        hook.base._field(data, "systemMessage"),
+        hook.base.field(data, "hookSpecificOutput", "permissionDecisionReason"),
+        hook.base.field(data, "hookSpecificOutput", "additionalContext"),
+        hook.base.field(data, "systemMessage"),
     )
 
 
@@ -123,7 +123,7 @@ def answer(event: str, printed: list[str]) -> dict[str, object]:
     if event == "pre-tool":
         return {"decision": "deny", "reason": reason} if reason else {}
     if event == "start" and context and not message:  # the visible sign (W2)
-        name: str = f"research-kit {hook.base._plugin_version()}".rstrip()
+        name: str = f"research-kit {hook.base.plugin_version()}".rstrip()
         message = f"{name}: session start block loaded"
     out: dict[str, object] = {}
     if context:
@@ -136,7 +136,7 @@ def answer(event: str, printed: list[str]) -> dict[str, object]:
 # ---- text typed into a process ------------------------------------------------------
 
 
-def _vibe_write_guard(call: hook.base.Call, data: dict[str, object]) -> int:
+def write_guard(call: hook.base.Call, data: dict[str, object]) -> int:
     """process.write: text typed into a running background process, a way around every
     shell rule (C6). A worker in a ledger repo types none (VIBE_TYPED). Else the text,
     or the decoded bytesBase64, is judged as a shell line in an unknown folder: a
@@ -147,11 +147,11 @@ def _vibe_write_guard(call: hook.base.Call, data: dict[str, object]) -> int:
     two calls; editing keys are not played; an unreadable ledger write or ask; a
     worker's waste.sh line outside a ledger repo; code typed into a running Python
     (`os.remove('x')`, `open('pm/ledger.jsonl', 'w')`), as for code on stdin."""
-    raw: str = hook.base._field(data, "tool_input", "bytesBase64")
-    text: str = hook.base._field(data, "tool_input", "text")
+    raw: str = hook.base.field(data, "tool_input", "bytesBase64")
+    text: str = hook.base.field(data, "tool_input", "text")
     if not raw and not text:
         return 0
-    ledger: bool = hook.base._ledger_root(hook.base._project(data)) is not None
+    ledger: bool = hook.base.ledger_root(hook.base.project(data)) is not None
     if ledger and call.teammate(data):
         return call.deny(VIBE_TYPED)
     if raw:
@@ -162,13 +162,13 @@ def _vibe_write_guard(call: hook.base.Call, data: dict[str, object]) -> int:
         except ValueError:  # no base64 (binascii.Error), or no UTF-8
             return call.deny(VIBE_BYTES)
     line: str = _typed_line(text)
-    kind, why, _, loses = guard.delete._verdict(call, line, False, ledger)
+    kind, why, _, loses = guard.delete.verdict(call, line, False, ledger)
     if kind == "ledger":
-        return call.deny(hook.base._guarded_reason(why))
+        return call.deny(hook.base.guarded_reason(why))
     if kind == "deny" or (
         kind == "unread" and re.search(hook.constants.BIG_DEL, line, re.A)
     ):
-        return guard.delete._delete_deny(call)
+        return guard.delete.deny(call)
     return call.deny(why, "ask", loses) if kind == "ask" else 0
 
 
@@ -189,17 +189,17 @@ def _vibe_count(data: dict[str, object]) -> int | None:
     """How often Vibe compacted this session (V17): `compaction_count` in <transcript_
     path>/generations/<generation of CURRENT>/checkpoint.json. An internal format of
     Vibe 3.2.3 (V20): None when anything there is missing or looks different."""
-    store: str = hook.base._field(data, "transcript_path")
+    store: str = hook.base.field(data, "transcript_path")
     if not store:
         return None
     try:
-        now: dict[str, object] | None = hook.base._json_obj(
+        now: dict[str, object] | None = hook.base.json_obj(
             Path(store, "CURRENT").read_bytes()
         )
-        name: str = hook.base._field(now or {}, "generation")
+        name: str = hook.base.field(now or {}, "generation")
         if not re.fullmatch(r"[0-9]+", name):
             return None
-        state: dict[str, object] | None = hook.base._json_obj(
+        state: dict[str, object] | None = hook.base.json_obj(
             Path(store, "generations", name, "checkpoint.json").read_bytes()
         )
     except OSError:
@@ -218,39 +218,39 @@ def _vibe_compacted(data: dict[str, object], start: bool = False) -> bool:
     that cannot be stored is no news: better silent than the same text with every
     prompt."""
     n: int | None = _vibe_count(data)
-    path: Path | None = hook.base._cache_file(
-        "vibe", "count-", hook.base._field(data, "session_id")
+    path: Path | None = hook.base.cache_file(
+        "vibe", "count-", hook.base.field(data, "session_id")
     )
     if n is None or path is None:
         return False
-    kept: object = hook.base._cached(path).get("count")
+    kept: object = hook.base.cached(path).get("count")
     news: bool = isinstance(kept, int) and n > kept
-    if (start and news) or not hook.base._write_json(path, {"count": n}):
+    if (start and news) or not hook.base.write_json(path, {"count": n}):
         return False
     return news
 
 
-def _vibe_record(data: dict[str, object], lead: str) -> bool:
+def record(data: dict[str, object], lead: str) -> bool:
     """K1: <cache>/research-kit/vibe/<RK_VIBE_PID>.json = {"session": `lead`}, written
     when it differs: core.model.vibe_session finds it from Vibe's shell, whose parent
     the same process is (V15). True when the file names `lead` now."""
     pid: str = os.environ.get("RK_VIBE_PID", "")
-    path: Path | None = hook.base._cache_file("vibe", "", pid)
+    path: Path | None = hook.base.cache_file("vibe", "", pid)
     if not (lead and path and re.fullmatch(r"[1-9][0-9]*", pid)):
         return False
-    return hook.base._cached(path).get("session") == lead or hook.base._write_json(
+    return hook.base.cached(path).get("session") == lead or hook.base.write_json(
         path, {"session": lead}
     )
 
 
-def _vibe_prune() -> None:
+def prune() -> None:
     """At session start: the records of processes that no longer run go, and what is
-    older than 30 days (`_prune_kit_states`, which the other start path never reaches
+    older than 30 days (`prune_kit_states`, which the other start path never reaches
     for this folder)."""
-    path: Path | None = hook.base._cache_file("vibe", "", "0")
+    path: Path | None = hook.base.cache_file("vibe", "", "0")
     if path is None:
         return
-    hook.base._prune_kit_states(path.parent)
+    hook.base.prune_kit_states(path.parent)
     if hook.constants.WINDOWS:  # os.kill(pid, 0) is no test there: it signals
         return
     for f in path.parent.glob("*.json"):

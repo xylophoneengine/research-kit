@@ -568,12 +568,12 @@ def test_version_line_and_kit_notice_under_opencode() -> None:
     assert "9.9.9" in cc, cc  # control: the same state under Claude Code
 
 
-def test_opencode_texts_name_no_other_tool() -> None:  # DB-251, _slow_rk; in-process
+def test_opencode_texts_name_no_other_tool() -> None:  # DB-251, slow_rk; in-process
     with env(RK_HARNESS="opencode"):
         t: str = base._guarded_text("ledger", "rk")
         assert t.endswith("the fix is by hand, outside the agent, so ask the user."
                           + base.SCRATCH_COPY) and "Claude" not in t, t
-        slow: str = base._slow_rk()
+        slow: str = base.slow_rk()
         assert "opencode service restart" in slow and "Claude" not in slow, slow
     with env(RK_HARNESS="codex"):
         t = base._guarded_text("ledger", "rk")
@@ -602,7 +602,7 @@ def test_slow_rk_text_names_the_tool() -> None:  # DB-255; in-process
                      "opencode service restart."),
     ):
         with env(RK_HARNESS=h):
-            slow: str = base._slow_rk()
+            slow: str = base.slow_rk()
         assert slow.endswith(f"(seconds, at most 12) in the {where}"), (h, slow)
 
 
@@ -612,26 +612,29 @@ def test_harness_reader_mirrors_caps_detect() -> None:  # R9, I3
     assert hook_const.STDIN_CWD == frozenset({"codex", "opencode", "vibe"})
     with env(RK_HARNESS=None, OPENCODE_SESSION_ID="ses_x", CODEX_THREAD_ID="t",
              VIBE_SESSION=None):
-        assert base._harness() == "" and base._harness(cli=True) == "opencode"
+        assert base.harness_name() == "" and base.harness_name(cli=True) == "opencode"
     with env(RK_HARNESS=None, OPENCODE_SESSION_ID="ses_x", CODEX_THREAD_ID="t",
              VIBE_SESSION="1"):  # a Vibe shell carries the others: vibe first
-        assert base._harness(cli=True) == "vibe"
+        assert base.harness_name(cli=True) == "vibe"
     with env(RK_HARNESS="", OPENCODE_SESSION_ID=None, CODEX_THREAD_ID="t",
              VIBE_SESSION=None):
-        assert base._harness(cli=True) == "codex"
+        assert base.harness_name(cli=True) == "codex"
     with env(RK_HARNESS=None, OPENCODE_SESSION_ID=None, CODEX_THREAD_ID=None,
              CLAUDE_CODE_SESSION_ID=None, VIBE_SESSION=None):
-        assert base._harness(cli=True) == ""
+        assert base.harness_name(cli=True) == ""
     with env(RK_HARNESS="claude-code", OPENCODE_SESSION_ID="ses_x"):
-        assert base._harness(cli=True) == "claude-code"
-        assert not base._codex() and not base._opencode()
+        assert base.harness_name(cli=True) == "claude-code"
+        assert not base.is_codex() and not base.is_opencode()
     with env(RK_HARNESS="opencode", CLAUDE_PROJECT_DIR="/other"):  # I3's example
-        assert base._harness() == "opencode" and base._opencode() and not base._codex()
-        assert base._project({"cwd": "/r"}) == "/r"
+        assert (
+            base.harness_name() == "opencode" and base.is_opencode()
+            and not base.is_codex()
+        )
+        assert base.project({"cwd": "/r"}) == "/r"
     with env(RK_HARNESS="codex", CLAUDE_PROJECT_DIR="/other"):
-        assert base._codex() and base._project({"cwd": "/r"}) == "/r"
+        assert base.is_codex() and base.project({"cwd": "/r"}) == "/r"
     with env(RK_HARNESS="claude-code", CLAUDE_PROJECT_DIR="/other"):
-        assert base._project({"cwd": "/r"}) == "/other"  # G3
+        assert base.project({"cwd": "/r"}) == "/other"  # G3
 
 
 def test_two_opencode_sessions_have_their_own_token() -> None:  # R15, I9, DB-256
@@ -878,7 +881,7 @@ def test_child_and_followup_under_opencode() -> None:  # RF 4, R7, DB-242, C12, 
     assert cx.decision(out) == "deny" and "stage S-2 is planned" in cx.reason(out), out
     out = oc("pre-tool", oc_tool(r, "shell", {"command": "touch notes.txt"},
                                  child=True))
-    assert cx.reason(out) == team._team_text(
+    assert cx.reason(out) == team.refusal(
         "`touch notes.txt` (a write outside the temp folder)"
     ), out
     # workdir is the line's folder: git reads there only inside the repo (F2)
@@ -887,7 +890,7 @@ def test_child_and_followup_under_opencode() -> None:  # RF 4, R7, DB-242, C12, 
     tmp: str = tempfile.mkdtemp(dir=cx.TMP)
     out = oc("pre-tool", oc_tool(r, "shell", {"command": "git status",
                                               "workdir": tmp}, child=True))
-    assert cx.reason(out) == team._team_text("`git status`"), out
+    assert cx.reason(out) == team.refusal("`git status`"), out
     # DB-244: a relative write target is read in workdir (blind10 F8's form)
     out = oc("pre-tool", oc_tool(r, "shell", {"command": "echo x > ledger.jsonl",
                                               "workdir": "pm"}))

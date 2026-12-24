@@ -4,11 +4,11 @@ Each line is one event on one entry: {"ts", "who", "ev": "add"|"set", "id", "f"}
 "ev": "claim" with f {"session": <id>} gives an open stage to a session (D-153),
 with f {"session": ""} ends its claim (rk stage-unclaim, D-217); "ev": "renumber"
 with f {"to": <id>, "lines": [<line_key>, ...]} gives an entry another number, when
-two computers used one twice (D-642): `_renumbered` reads the lines that mean the
+two computers used one twice (D-642): `renumbered` reads the lines that mean the
 entry so, `repair_double` writes it. "on" says which entries a line means: for each
 id in it the start of the `line_key` of that entry's add.
 Current state of an entry = its events folded in the order of their times, equal
-times in file order (`_by_time`, D-655). Nothing is ever rewritten.
+times in file order (`by_time`, D-655). Nothing is ever rewritten.
 Reached through rk.py (store subcommands). Every event also carries
 "kit" (plugin version), "harness" (the tool it was written under, harness.detect; ""
 for none; older events have no such key) and, when the session id is known, "sid";
@@ -21,10 +21,10 @@ tracing of staged, land and close --commit (`diff`, `show`, `rev-parse`)
 only; every other command never runs git, except teardown (T-303, arch2-r1 I1):
 its plan reads git and `worktree list --porcelain -z` (git < 2.36: without -z,
 DB-203), and with --run it alone
-runs `worktree remove <path>` and `branch -D <name>` (_git_teardown, after its
+runs `worktree remove <path>` and `branch -D <name>` (git_teardown, after its
 checks R1 to R5). Outside rk's commands, the viewer's
 GET /api/diff (viewer/diff.py) runs read-only `show`, `diff`, `rev-parse` and
-`ls-files` through `_git` and `_git_skip`.
+`ls-files` through `run_git` and `skip_reason`.
 
 This file has the commands, their options and `main`; the package's __init__.py
 lists the parts the code stands in.
@@ -66,24 +66,24 @@ def _parser() -> argparse.ArgumentParser:
 HANDLERS: dict[str, Callable[[argparse.Namespace], int]] = {
     "add": entry_ops.add.run,
     **dict.fromkeys(entry_ops.changes.CHANGES, entry_ops.changes.run),
-    "list": show.views._cmd_list,
-    "show": show.views._cmd_show,
-    "search": show.views._cmd_search,
-    "recent": show.views._cmd_recent,
-    "render": show.views._cmd_render,
-    "stage-close": stage_ops.closing._cmd_stage_close,
-    "stage-result": stage_ops.closing._cmd_stage_result,
-    "brief-check": agents.brief._cmd_brief_check,
+    "list": show.views.cmd_list,
+    "show": show.views.cmd_show,
+    "search": show.views.cmd_search,
+    "recent": show.views.cmd_recent,
+    "render": show.views.cmd_render,
+    "stage-close": stage_ops.closing.cmd_stage_close,
+    "stage-result": stage_ops.closing.cmd_stage_result,
+    "brief-check": agents.brief.cmd_brief_check,
     "import": entry_ops.importing.run,
-    "doctor": show.doctor._cmd_doctor,
-    "reref": git.files._cmd_reref,
-    "stage-open": stage_ops.opening._cmd_stage_open,
-    "stage-claim": stage_ops.opening._cmd_stage_claim,
-    "stage-unclaim": stage_ops.opening._cmd_stage_unclaim,
-    "stage-sessions": stage_ops.sessions._cmd_stage_sessions,
-    "token": stage_ops.sessions._cmd_token,
-    "stage-rename": stage_ops.opening._cmd_stage_rename,
-    "teardown": git.teardown._cmd_teardown,
+    "doctor": show.doctor.cmd_doctor,
+    "reref": git.files.cmd_reref,
+    "stage-open": stage_ops.opening.cmd_stage_open,
+    "stage-claim": stage_ops.opening.cmd_stage_claim,
+    "stage-unclaim": stage_ops.opening.cmd_stage_unclaim,
+    "stage-sessions": stage_ops.sessions.cmd_stage_sessions,
+    "token": stage_ops.sessions.cmd_token,
+    "stage-rename": stage_ops.opening.cmd_stage_rename,
+    "teardown": git.teardown.cmd_teardown,
 }
 
 
@@ -100,7 +100,7 @@ def main(argv: list[str]) -> int:
         raise
     except OSError as e:
         print(
-            f"error: {core.store._file_error(e)}; before you run the command again, "
+            f"error: {core.store.file_error(e)}; before you run the command again, "
             "look with rk recent whether it logged something"
         )
         return 1

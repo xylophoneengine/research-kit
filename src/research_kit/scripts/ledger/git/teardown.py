@@ -77,7 +77,7 @@ def _worktrees(repo: Path) -> list[_Tree]:
     """The worktrees git knows, the main checkout first. -z keeps a path with a
     newline whole. A git older than 2.36 refuses -z with its usage error (exit
     129, crit8 m1): only then `_plain_worktrees` reads the plain list (DB-203)."""
-    res: subprocess.CompletedProcess[bytes] | None = git.reading._git_teardown(
+    res: subprocess.CompletedProcess[bytes] | None = git.reading.git_teardown(
         repo, ["worktree", "list", "--porcelain", "-z"]
     )
     if res is not None and res.returncode == 129:
@@ -122,7 +122,7 @@ def _plain_worktrees(repo: Path) -> list[_Tree]:
     comes twice, and its paths are exactly the main checkout and those git keeps whole
     (`_recorded`), none with a newline. Any doubt refuses the whole run: no row is
     judged on it."""
-    res: subprocess.CompletedProcess[bytes] | None = git.reading._git_teardown(
+    res: subprocess.CompletedProcess[bytes] | None = git.reading.git_teardown(
         repo, ["worktree", "list", "--porcelain"]
     )
     if res is None or res.returncode != 0:
@@ -181,7 +181,7 @@ def _flag(lines: list[str], word: str) -> tuple[bool, list[str]]:
 
 def _git_dir(repo: Path) -> Path:
     """The .git folder of the main checkout; refuses when git does not name one."""
-    res: subprocess.CompletedProcess[bytes] | None = git.reading._git(
+    res: subprocess.CompletedProcess[bytes] | None = git.reading.run_git(
         repo, ["rev-parse", "--git-common-dir"]
     )
     said: str = (
@@ -217,7 +217,7 @@ def _recorded(git_dir: Path) -> list[str]:
 def _off_base(repo: Path, base: str, branch: str) -> str:
     """R2: '' when `git show -s --format=%h <base>..<branch>` prints nothing (the
     tip is on the base), else why not."""
-    res: subprocess.CompletedProcess[bytes] | None = git.reading._git(
+    res: subprocess.CompletedProcess[bytes] | None = git.reading.run_git(
         repo, ["show", "-s", "--format=%h", f"{base}..refs/heads/{branch}", "--"]
     )
     if res is None or res.returncode != 0:
@@ -244,7 +244,7 @@ class _Judge:
         if not ledger.constants.GITNAME_RE.match(row.branch):
             row.why = f"{row.branch}: not a branch name"
             return
-        row.tip = git.reading._short(self.repo, f"refs/heads/{row.branch}")
+        row.tip = git.reading.short_hash(self.repo, f"refs/heads/{row.branch}")
         row.tree = next((t for t in self.trees if t.branch == row.branch), None)
         checks: list[Callable[[_Row], str]] = [
             self._unfinished, self._other_entry, self._protected, self._in_use,
@@ -325,7 +325,7 @@ class _Judge:
         """R3: files that are not committed. Fills the ignored files, which go with the
         worktree (D-335)."""
         # the options, not the user's git settings, say what counts as a change
-        res: subprocess.CompletedProcess[bytes] | None = git.reading._git(
+        res: subprocess.CompletedProcess[bytes] | None = git.reading.run_git(
             tree.path,
             ["status", "--porcelain", "--ignored", "--untracked-files=normal",
              "--ignore-submodules=none", "--no-renames", "-z"],
@@ -342,7 +342,7 @@ class _Judge:
     def _hidden(self, tree: _Tree) -> str:
         """R3: files there that git was told not to look at (assume-unchanged,
         skip-worktree): its status says nothing about a change in them."""
-        res: subprocess.CompletedProcess[bytes] | None = git.reading._git(
+        res: subprocess.CompletedProcess[bytes] | None = git.reading.run_git(
             tree.path, ["ls-files", "-v", "-z"]
         )
         if res is None or res.returncode != 0:
@@ -382,7 +382,7 @@ def _teardown_rows(
             raise core.model.LedgerError(f"--branch {b}: not a branch name")
     cfg_base: str = str(core.config.read_config(repo).get("base", "main"))
     base: str = a.base or cfg_base
-    skip: str = git.reading._git_skip(repo)
+    skip: str = git.reading.skip_reason(repo)
     if skip:
         raise core.model.LedgerError(f"teardown needs git: {skip.split(';')[0]}")
     named, tasks = _picks(state, a)
@@ -407,13 +407,13 @@ def _picks(
     """(the ids that were named, all tasks asked for): the named ones and the finished
     ones of --stage; without any selector every finished task (R1). Refuses an id that
     is no task."""
-    named, bad = ledger.inputs._ids(state, a.ids)
+    named, bad = ledger.inputs.real_ids(state, a.ids)
     bad += [
         f"{i} is of type {state[i].type}: teardown takes task ids"
         for i in named if state[i].type != "task"
     ]
     if bad:
-        raise ledger.inputs._refuse(bad)
+        raise ledger.inputs.refuse(bad)
     finished: list[core.model.Entry] = sorted(
         (e for e in state.values() if e.type == "task" and e.status in FINISHED),
         key=lambda x: x.lines[0],
@@ -464,11 +464,11 @@ def options(
     )
 
 
-def _cmd_teardown(a: argparse.Namespace) -> int:
+def cmd_teardown(a: argparse.Namespace) -> int:
     """rk teardown (arch2-r1 I1): the plan, one row per task or branch; with
     --run every row is judged again and the REMOVE rows are removed. Writes no
     ledger event; exit 1 when a step of a run failed."""
-    repo: Path = ledger.inputs._repo(a)
+    repo: Path = ledger.inputs.repo_of(a)
     base, rows, main = _teardown_rows(repo, core.store.load(repo), a)
     if a.run:
         return _remove(repo, rows, base, main)
@@ -498,7 +498,7 @@ def _run_suffix() -> str:
     (the guard on removing things) stands for it. A capability file that
     `harness.load` refuses (ValueError) gets the advisory text: no ask is proven; a
     harness.py that fails to import is an install fault and raises."""
-    tool: str = core.model._detected()
+    tool: str = core.model.detected_harness()
     if tool in RUN_USER:
         return RUN_USER[tool]
     if not tool:
@@ -544,17 +544,17 @@ def _teardown_one(repo: Path, r: _Row, base: str, main: Path) -> str:
     read again (D-337), its branch; prints the receipt. '' or why it failed."""
     gone: str = ""
     if r.tree is not None:
-        res: subprocess.CompletedProcess[bytes] | None = git.reading._git_teardown(
+        res: subprocess.CompletedProcess[bytes] | None = git.reading.git_teardown(
             repo, ["worktree", "remove", str(r.tree.path)]
         )
         if res is None or res.returncode != 0:
             return f"git worktree remove failed: {_git_says(res)}; branch kept"
         gone = f"worktree {_rel(r.tree.path, main)}, "
-    tip: str = git.reading._short(repo, f"refs/heads/{r.branch}")
+    tip: str = git.reading.short_hash(repo, f"refs/heads/{r.branch}")
     off: str = _off_base(repo, base, r.branch) if tip else f"no branch {r.branch}"
     if off:
         return f"{gone and 'worktree removed; '}branch kept: {off}"
-    res = git.reading._git_teardown(repo, ["branch", "-D", r.branch])
+    res = git.reading.git_teardown(repo, ["branch", "-D", r.branch])
     if res is None or res.returncode != 0:
         return f"{gone and 'worktree removed; '}git branch -D failed: {_git_says(res)}"
     print(f"removed {r.label}: {gone}branch {r.branch} (was {tip})")

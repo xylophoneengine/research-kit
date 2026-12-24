@@ -134,7 +134,7 @@ def _check_afterwards(repo: Path, e: core.model.Entry, a: argparse.Namespace) ->
 def _draft_closed(repo: Path, e: core.model.Entry) -> bool:
     """Whether the draft of stage `e` is older than its close: it stays as it is."""
     events: stage_ops.record.Events = core.store.read_events(repo)
-    upto: stage_ops.record.Events = stage_ops.record._until_close(events, e.id)
+    upto: stage_ops.record.Events = stage_ops.record.until_close(events, e.id)
     return bool(upto and e.extra.get("result")) and not any(
         ev.get("id") == e.id and stage_ops.record.fields_of(ev).get("result")
         for _, ev in events[len(upto):]
@@ -150,10 +150,10 @@ def _origin_fields(
     """--why and --from, for a stage that opened without them."""
     f: dict[str, object] = {}
     if a.why is not None:
-        f.update(why=ledger.inputs._one_line(a.why, "--why"), why_by="afterwards")
+        f.update(why=ledger.inputs.one_line(a.why, "--why"), why_by="afterwards")
     if a.from_:
-        ids: list[str] = stage_ops.record._from_ids(state, a.from_, e)
-        f.update(why_from=", ".join(ids), links=core.model._union(e.links, ids))
+        ids: list[str] = stage_ops.record.from_ids(state, a.from_, e)
+        f.update(why_from=", ".join(ids), links=core.model.union(e.links, ids))
     return f
 
 
@@ -216,7 +216,7 @@ def _verdict_fields(
 
 def _turns_field(state: core.model.State, given: list[str]) -> str:
     """--turns as the ledger holds it; refuses none and too many."""
-    turns: list[str] = ledger.inputs._links(state, given, "--turns")
+    turns: list[str] = ledger.inputs.real_links(state, given, "--turns")
     if not 0 < len(turns) <= ledger.constants.TURNS_MAX:
         raise core.model.LedgerError(
             f"--turns names {len(turns)} entries: want at least one and at "
@@ -298,12 +298,12 @@ def _say_verdicts(repo: Path, e: core.model.Entry) -> None:
 # ---- rk stage-result ----------------------------------------------------------------
 
 
-def _cmd_stage_result(a: argparse.Namespace) -> int:
+def cmd_stage_result(a: argparse.Namespace) -> int:
     """rk stage-result (T-508, D-637): stores the draft, the verdicts on it, the turning
     points; with --afterwards what a closed stage lacks, or the why of an open one."""
-    repo: Path = ledger.inputs._repo(a)
-    who: str = core.model._name(a.who, "--who")
-    ledger.inputs._check_stages_allowed(repo)
+    repo: Path = ledger.inputs.repo_of(a)
+    who: str = core.model.valid_name(a.who, "--who")
+    ledger.inputs.check_stages_allowed(repo)
     _check_request(a)
     draft: list[str] = _read_draft(a.file)
     checks: list[str] = _read_verdicts(a.verdicts)
@@ -341,23 +341,23 @@ def _cmd_stage_result(a: argparse.Namespace) -> int:
 def _stage_checks(repo: Path, ref: str, local: bool, hard_only: bool = False) -> None:
     """The doctor checks of one open stage, before it is closed: prints what
     they find; refuses (LedgerError) on a missing ref or stage folder.
-    `local`: pm/ is local only (`_findings`). `hard_only`: the rerun under the
+    `local`: pm/ is local only (`findings`). `hard_only`: the rerun under the
     lock (DB-21), silent unless it refuses."""
     raw: bytes = (repo / ledger.constants.LEDGER_REL).read_bytes()
-    events: stage_ops.record.Events = core.store._parse(raw)
+    events: stage_ops.record.Events = core.store.parse(raw)
     state: core.model.State = core.model.fold(events)
     sid: str = core.model.resolve(state, ref, stage=True)
     if state[sid].status != "open":
         return  # refused later, with the reason
-    found, notes = show.doctor._findings(repo, raw, events, state, sid, False, local)
+    found, notes = show.doctor.findings(repo, raw, events, state, sid, False, local)
     if not found or (hard_only and not any(h for h, _, _ in found)):
         return  # the git and pm notes alone are not worth a line (D-73)
-    n_hard: int = show.doctor._print_findings(found, notes, f"checks {sid}")
+    n_hard: int = show.doctor.print_findings(found, notes, f"checks {sid}")
     if n_hard:
         raise core.model.LedgerError(
             f"stage-close {sid} refused: {n_hard} HARD finding(s) above; a missing "
             "ref: restore the file or set <id> --ref-drop <path>; a missing stage "
-            f"folder: restore {core.model._stage_dir(state[sid])}"
+            f"folder: restore {core.model.stage_dir(state[sid])}"
         )
 
 
@@ -366,9 +366,9 @@ def _task_problems(state: core.model.State, sid: str) -> list[str]:
     busy: list[core.model.Entry] = sorted(
         (
             e for e in state.values()
-            if e.type == "task" and e.stage == sid and core.model._is_open(e)
+            if e.type == "task" and e.stage == sid and core.model.is_open(e)
         ),
-        key=lambda e: core.model._num(e.id),
+        key=lambda e: core.model.num(e.id),
     )
     if not busy:
         return []
@@ -505,13 +505,13 @@ def _say_candidates(repo: Path, state: core.model.State, sid: str) -> None:
 
 def _lacks_record(repo: Path, st: core.model.Entry) -> bool:
     """Whether `st` is a closed stage without the record of its last close."""
-    folder: Path | None = stage_ops.record._record_folder(repo, st)
+    folder: Path | None = stage_ops.record.folder_of(repo, st)
     if st.status != "done" or folder is None:
         return False
-    text: str | None = stage_ops.record._file_text(
+    text: str | None = stage_ops.record.file_text(
         folder / ledger.constants.STAGE_RECORD
     )
-    return not stage_ops.record._record_current(
+    return not stage_ops.record.is_current(
         text, core.store.read_events(repo), st.id
     )
 
@@ -520,7 +520,7 @@ def _sign_off_id(state: core.model.State, given: str | None) -> str:
     """The id of the decision that --sign-off names, also by its label; a name that no
     entry has stays as given."""
     sign: str = given or ""
-    if sign and sign not in state and core.model._matches(state, sign):
+    if sign and sign not in state and core.model.matches(state, sign):
         return core.model.resolve(state, sign)
     return sign
 
@@ -529,13 +529,13 @@ def _close_fields(
     stage: core.model.Entry, sign: str, refs: list[str], unchecked: str, stale: bool
 ) -> dict[str, object]:
     """The fields that close `stage`; `stale`: its check no longer holds."""
-    signed: list[str] = core.model._ids_of(stage.extra.get("signed_off"))
+    signed: list[str] = core.model.ids_of(stage.extra.get("signed_off"))
     f: dict[str, object] = {
         "status": "done",
         # no number in the note: it could move
-        "note": ledger.inputs._note_plus(stage.note, "closed"),
-        "signed_off": ", ".join(core.model._union(signed, [sign])),
-        "links": core.model._union(stage.links, [sign]),
+        "note": ledger.inputs.note_plus(stage.note, "closed"),
+        "signed_off": ", ".join(core.model.union(signed, [sign])),
+        "links": core.model.union(stage.links, [sign]),
     }
     if "reason" in stage.extra:  # a reopen's why must not stand beside done
         f["reason"] = "closed"
@@ -544,26 +544,26 @@ def _close_fields(
     if stale:  # --afterwards takes a new check
         f.update(result_check="", check_by="")
     if refs:
-        f["refs"] = core.model._union(stage.refs, refs)
+        f["refs"] = core.model.union(stage.refs, refs)
     return f
 
 
-def _cmd_stage_close(a: argparse.Namespace) -> int:
+def cmd_stage_close(a: argparse.Namespace) -> int:
     """rk stage-close: closes a stage that the user signed off and writes its record; a
     closed stage without the record of its last close only gets that."""
-    repo: Path = ledger.inputs._repo(a)
+    repo: Path = ledger.inputs.repo_of(a)
     # a broken config: refused here, before anything is written
     local: bool = core.config.read_config(repo)["pm"] == "local"
-    who: str = core.model._name(a.who, "--who")
+    who: str = core.model.valid_name(a.who, "--who")
     unchecked: str = ""
     if a.unchecked is not None:
-        unchecked = ledger.inputs._one_line(a.unchecked, "--unchecked")
-    refs: list[str] = git.files._check_refs(repo, a.ref)
+        unchecked = ledger.inputs.one_line(a.unchecked, "--unchecked")
+    refs: list[str] = git.files.check_refs(repo, a.ref)
     state: core.model.State = core.store.load(repo)
     st: core.model.Entry = state[core.model.resolve(state, a.id, stage=True)]
     if _lacks_record(repo, st):
         print(f"{st.id} is already closed; no ledger line written")
-        print(stage_ops.record._write_stage_record(repo, st))
+        print(stage_ops.record.write_stage_record(repo, st))
         return 0
     _stage_checks(repo, a.id, local)
     closed: list[tuple[str, str]] = []  # (the stage, its sign-off)
@@ -602,7 +602,7 @@ def _cmd_stage_close(a: argparse.Namespace) -> int:
     state = core.store.append(repo, build)
     sid, sign = closed[0]
     print(f"closed {sid}: sign-off {sign}")
-    print(stage_ops.record._write_stage_record(repo, state[sid]))
+    print(stage_ops.record.write_stage_record(repo, state[sid]))
     _say_candidates(repo, state, sid)
     return 0
 

@@ -2,8 +2,8 @@
 
 A part of the ledger store: __init__.py lists all of them.
 
-Every git command of rk runs through `_git`, which takes only commands that read, or
-through `_git_teardown`, which takes the few of rk teardown. What an entry stores of its
+Every git command of rk runs through `run_git`, which takes only commands that read, or
+through `git_teardown`, which takes the few of rk teardown. What an entry stores of its
 work comes from `trace_fields`.
 """
 
@@ -42,16 +42,16 @@ NON_PATH_RE: re.Pattern[str] = re.compile(r"^(doi|arxiv):", re.I)
 # ---- what a ref is ------------------------------------------------------------------
 
 
-def _is_path(ref: str) -> bool:
+def is_path(ref: str) -> bool:
     """A ref that names a file or folder (not a URL, not doi:...)."""
     return "://" not in ref and not NON_PATH_RE.match(ref)
 
 
-def _outside(ref: str) -> bool:
+def is_outside(ref: str) -> bool:
     """A stored path ref that breaks in a clone: absolute, or above the root.
     On Windows also /x (rooted, no drive) and C:x (a drive prefix): `repo / ref`
     leaves the repo for both, though Path.is_absolute() is False for them."""
-    return _is_path(ref) and (
+    return is_path(ref) and (
         Path(ref).is_absolute()
         or ref.startswith("/")
         or (ledger.constants.WINDOWS and re.match(r"[A-Za-z]:", ref) is not None)
@@ -59,7 +59,7 @@ def _outside(ref: str) -> bool:
     )
 
 
-def _under_pm(ref: str) -> bool:
+def under_pm(ref: str) -> bool:
     """`ref` lies under pm/ (design I7)."""
     p: str = posixpath.normpath(ref)
     return p == "pm" or p.startswith("pm/")
@@ -68,7 +68,7 @@ def _under_pm(ref: str) -> bool:
 # ---- running git --------------------------------------------------------------------
 
 
-def _git(
+def run_git(
     repo: Path, args: list[str], stdin: bytes = b""
 ) -> subprocess.CompletedProcess[bytes] | None:
     """A read-only git command run in `repo`; None when git cannot run."""
@@ -77,7 +77,7 @@ def _git(
     return _git_run(repo, args, stdin)
 
 
-def _git_teardown(
+def git_teardown(
     repo: Path, args: list[str]
 ) -> subprocess.CompletedProcess[bytes] | None:
     """One of the git forms rk teardown runs beyond GIT_READ (arch2-r1 I1):
@@ -110,7 +110,7 @@ def _git_exe() -> str | None:
 def _git_run(
     repo: Path, args: list[str], stdin: bytes = b""
 ) -> subprocess.CompletedProcess[bytes] | None:
-    """git `args` in `repo` (callers check them: _git, _git_teardown); None when
+    """git `args` in `repo` (callers check them: run_git, git_teardown); None when
     git cannot run."""
     exe: str | None = _git_exe()
     if exe is None:
@@ -133,11 +133,11 @@ def _git_run(
         return None
 
 
-def _git_skip(repo: Path) -> str:
+def skip_reason(repo: Path) -> str:
     """Why the git checks are skipped; '' when git works in `repo`."""
     if _git_exe() is None:
         return "git: no git binary; git checks skipped"
-    r: subprocess.CompletedProcess[bytes] | None = _git(
+    r: subprocess.CompletedProcess[bytes] | None = run_git(
         repo, ["ls-files", "--", ledger.constants.LEDGER_REL]
     )
     if r is None or r.returncode != 0:
@@ -151,7 +151,7 @@ def _git_skip(repo: Path) -> str:
 def git_exclude_file(repo: Path) -> Path | None:
     """Absolute path of git's exclude file for `repo` (a linked worktree: the
     main checkout's); None when git cannot run or `repo` is in no git repo."""
-    r: subprocess.CompletedProcess[bytes] | None = _git(
+    r: subprocess.CompletedProcess[bytes] | None = run_git(
         repo, ["rev-parse", "--git-path", "info/exclude"]
     )
     out: bytes = r.stdout.rstrip(b"\n") if r is not None and r.returncode == 0 else b""
@@ -161,7 +161,7 @@ def git_exclude_file(repo: Path) -> Path | None:
 def git_prefix(repo: Path) -> str | None:
     """`repo` below the git top level with a trailing slash ("" at the top
     level); None when git cannot run or `repo` is in no git repo."""
-    r: subprocess.CompletedProcess[bytes] | None = _git(
+    r: subprocess.CompletedProcess[bytes] | None = run_git(
         repo, ["rev-parse", "--show-prefix"]
     )
     if r is None or r.returncode != 0:
@@ -171,11 +171,13 @@ def git_prefix(repo: Path) -> str | None:
 
 def git_tracked(repo: Path, rel: str) -> bool:
     """git has a file at or under `rel` in `repo`; False when git cannot run."""
-    r: subprocess.CompletedProcess[bytes] | None = _git(repo, ["ls-files", "--", rel])
+    r: subprocess.CompletedProcess[bytes] | None = run_git(
+        repo, ["ls-files", "--", rel]
+    )
     return r is not None and r.returncode == 0 and bool(r.stdout)
 
 
-def _warn_uncommitted(repo: Path, e: core.model.Entry) -> None:
+def warn_uncommitted(repo: Path, e: core.model.Entry) -> None:
     """Close with uncommitted `--ref` files (DB-78): a stderr warning that names
     them and `rk staged`. Reads git only (`status`); silent outside a git repo
     or when git cannot run. Local-only: refs under pm/ are in no git, skipped."""
@@ -185,11 +187,11 @@ def _warn_uncommitted(repo: Path, e: core.model.Entry) -> None:
         local = False
     refs: list[str] = [
         r for r in e.refs
-        if _is_path(r) and not _outside(r) and not (local and _under_pm(r))
+        if is_path(r) and not is_outside(r) and not (local and under_pm(r))
     ]
     res: subprocess.CompletedProcess[bytes] | None = None
     if refs:
-        res = _git(
+        res = run_git(
             repo,
             ["status", "--porcelain", "--untracked-files=normal", "-z", "--no-renames",
              "--", *(f":(literal){r}" for r in refs)],  # a[1].md is no pattern
@@ -261,40 +263,40 @@ def _line_counts(numstat: bytes) -> dict[str, tuple[int, int]]:
 # ---- commits and branches -----------------------------------------------------------
 
 
-def _git_ok(
+def git_ok(
     repo: Path, args: list[str]
 ) -> subprocess.CompletedProcess[bytes] | None:
-    """`_git` result when git ran and exited 0 with output, else None."""
-    res: subprocess.CompletedProcess[bytes] | None = _git(repo, args)
+    """`run_git` result when git ran and exited 0 with output, else None."""
+    res: subprocess.CompletedProcess[bytes] | None = run_git(repo, args)
     return res if res is not None and res.returncode == 0 and res.stdout else None
 
 
 def _has_branch(repo: Path, branch: str) -> bool:
     """Whether git has a branch of that name here."""
     ref: str = f"refs/heads/{branch}"
-    return _git_ok(repo, ["rev-parse", "--verify", "--quiet", ref]) is not None
+    return git_ok(repo, ["rev-parse", "--verify", "--quiet", ref]) is not None
 
 
-def _short(repo: Path, rev: str) -> str:
+def short_hash(repo: Path, rev: str) -> str:
     """The short hash of commit `rev`, '' when git cannot say or `rev` names a
     blob, tree or tag, not a commit (`^{commit}`: a tag hash is not a commit)."""
-    res: subprocess.CompletedProcess[bytes] | None = _git_ok(
+    res: subprocess.CompletedProcess[bytes] | None = git_ok(
         repo, ["rev-parse", "--verify", "--quiet", "--short", f"{rev}^{{commit}}"]
     )
     return res.stdout.decode(errors="replace").split()[0] if res else ""
 
 
-def _no_commit(repo: Path, h: str) -> str:
+def no_commit(repo: Path, h: str) -> str:
     """Why `h` (hex digits) names no commit."""
-    r: subprocess.CompletedProcess[bytes] | None = _git_ok(
+    r: subprocess.CompletedProcess[bytes] | None = git_ok(
         repo, ["rev-parse", f"--disambiguate={h}"]
     )
-    if r and sum(bool(_short(repo, x)) for x in r.stdout.decode().split()) > 1:
+    if r and sum(bool(short_hash(repo, x)) for x in r.stdout.decode().split()) > 1:
         return "names several commits, give more digits"
     return "no such commit in this repo (a blob or tree hash is no commit)"
 
 
-def _trace_commits(
+def trace_commits(
     repo: Path, hashes: list[str], known: Iterable[str] = ()
 ) -> tuple[list[dict[str, object]], list[str]]:
     """(files, short hashes) of `--commit HASH`...: each commit's files, each commit
@@ -308,11 +310,11 @@ def _trace_commits(
             raise core.model.LedgerError(
                 f"--commit {h}: want a commit hash (4 to 40 hex digits)"
             )
-        if _git_skip(repo):
+        if skip_reason(repo):
             return [], []
-        sh: str = _short(repo, h)
+        sh: str = short_hash(repo, h)
         if not sh:
-            raise core.model.LedgerError(f"--commit {h}: {_no_commit(repo, h)}")
+            raise core.model.LedgerError(f"--commit {h}: {no_commit(repo, h)}")
         name: str = next(
             (c for c in known if c.startswith(sh) or sh.startswith(c)), sh
         )
@@ -330,12 +332,12 @@ def _commit_files(repo: Path, sh: str, name: str) -> list[dict[str, object]]:
     for merges in (["--diff-merges=first-parent"], ["-m", "--first-parent"]):
         # --relative: paths as refs are, below the git top
         opts: list[str] = ["--format=", *merges, "--relative", "-M", "-z", sh, "--"]
-        names: subprocess.CompletedProcess[bytes] | None = _git(
+        names: subprocess.CompletedProcess[bytes] | None = run_git(
             repo, ["show", "--name-status", *opts]
         )
         if names is not None and names.returncode == 0:
             break
-    counts: subprocess.CompletedProcess[bytes] | None = _git(
+    counts: subprocess.CompletedProcess[bytes] | None = run_git(
         repo, ["show", "--numstat", *opts]
     )
     for r in (names, counts):
@@ -371,7 +373,7 @@ def _task_branch(
         return e.branch
     for n in (e.id, *core.model.numbers_before(e)):
         br: str = f"t/{n}"
-        if not _short(repo, f"refs/heads/{br}"):
+        if not short_hash(repo, f"refs/heads/{br}"):
             continue
         may: list[str] = git.commits.branch_of(repo, state, br)
         if may == [e.id]:
@@ -387,7 +389,7 @@ def _task_branch(
     return ""
 
 
-def _warn_unmerged(
+def warn_unmerged(
     repo: Path, state: dict[str, core.model.Entry], e: core.model.Entry
 ) -> None:
     """close without --commit, after the write: a stderr warning when the
@@ -399,10 +401,10 @@ def _warn_unmerged(
         bs: str = str(core.config.read_config(repo).get("base", "main"))
     except core.model.LedgerError:
         return
-    br: str = "" if _git_skip(repo) else _task_branch(repo, state, e)
+    br: str = "" if skip_reason(repo) else _task_branch(repo, state, e)
     if not br or not _has_branch(repo, br):
         return
-    res: subprocess.CompletedProcess[bytes] | None = _git(
+    res: subprocess.CompletedProcess[bytes] | None = run_git(
         repo, ["show", "-s", "--format=%h", f"{bs}..{br}", "--"]
     )
     if res is None or res.returncode != 0:
@@ -441,21 +443,21 @@ def _trace_branch(
     branch = the argument, else that of `_task_branch`; base = the argument, else
     pm/config.json `base`, else main. {} when there is no git or no such branch; a
     stderr note when the branch is there but the diff fails."""
-    br: str = branch or ("" if _git_skip(repo) else _task_branch(repo, state, e))
+    br: str = branch or ("" if skip_reason(repo) else _task_branch(repo, state, e))
     if not br:
         return {}
     if not ledger.constants.GITNAME_RE.match(br):
         raise core.model.LedgerError(f"--branch {br}: not a branch name")
     if base is not None and not ledger.constants.GITNAME_RE.match(base):
         raise core.model.LedgerError(f"--base {base}: not a branch name")
-    if _git_skip(repo) or not _has_branch(repo, br):
+    if skip_reason(repo) or not _has_branch(repo, br):
         return {}
     bs: str = base or str(core.config.read_config(repo).get("base", "main"))
     rng: str = f"{bs}...{br}"
     res: list[subprocess.CompletedProcess[bytes] | None] = [
-        _git(repo, ["diff", "--name-status", "--relative", "-M", "-z", rng, "--"]),
-        _git(repo, ["diff", "--numstat", "--relative", "-M", "-z", rng, "--"]),
-        _git(repo, ["show", "-s", "--format=%h", f"{bs}..{br}", "--"]),
+        run_git(repo, ["diff", "--name-status", "--relative", "-M", "-z", rng, "--"]),
+        run_git(repo, ["diff", "--numstat", "--relative", "-M", "-z", rng, "--"]),
+        run_git(repo, ["show", "-s", "--format=%h", f"{bs}..{br}", "--"]),
     ]
     if any(r is None or r.returncode != 0 for r in res):
         print(
@@ -526,7 +528,7 @@ def trace_fields(
             again = trace.branch(
                 getattr(a, "branch", None), getattr(a, "base", None), a.cmd == "staged"
             )
-        # close: _warn_unmerged after the write
+        # close: warn_unmerged after the write
         trace.add([*again, *trace.named(again, a.cmd == "staged")])
     if trace.f:
         _warn_reused(state, e, trace.f)
@@ -559,13 +561,13 @@ class _Trace:
             return []
         self.files, self.commits = self.f["files"], self.f["commits"]
         kept: list[str] = git.commits.given(self.repo, self.e, self.commits, base)
-        again: list[str] = [h for h in kept if _short(self.repo, h)]
+        again: list[str] = [h for h in kept if short_hash(self.repo, h)]
         gone: list[str] = [h for h in kept if h not in again]
         here: set[object] = {x["path"] for x in self.files}
         self.files = [*self.files, *(
             x for x in self.e.files if x["commit"] in gone and x["path"] not in here
         )]
-        self.commits = core.model._union(self.commits, gone)
+        self.commits = core.model.union(self.commits, gone)
         self.f.update(files=self.files, commits=self.commits)
         return again
 
@@ -587,7 +589,7 @@ class _Trace:
     def add(self, hashes: list[str]) -> bool:
         """Joins these commits to those there; False when there is nothing to join. A
         file that the trace of the branch has is not stored twice."""
-        files, self.last = _trace_commits(self.repo, hashes, self.commits)
+        files, self.last = trace_commits(self.repo, hashes, self.commits)
         if not self.last:
             return False
         keep: list[dict[str, object]] = [
@@ -596,6 +598,6 @@ class _Trace:
         traced: set[object] = {x["path"] for x in keep if not x["commit"]}
         self.f.update(
             files=[*keep, *(x for x in files if x["path"] not in traced)],
-            commits=core.model._union(self.commits, self.last),
+            commits=core.model.union(self.commits, self.last),
         )
         return True

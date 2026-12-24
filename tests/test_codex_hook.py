@@ -276,7 +276,7 @@ def test_codex_variants() -> None:  # shapes of the recorded inputs, other value
     assert decision(out) == "deny" and reason(out).endswith(hook_base.CODEX_ASK), out
     assert decision(hook("pre-tool", bash(r, ASK_CMD), harness="claude-code")) == "ask"
     out = hook("pre-tool", bash(r, "touch notes.txt", agent_id="a1"))
-    assert reason(out) == team._team_text(
+    assert reason(out) == team.refusal(
         "`touch notes.txt` (a write outside the temp folder)"
     ), out
     # scope: each is denied without its skip (T-999: not the form; t_999: no task)
@@ -419,7 +419,9 @@ def test_guard_looks_each_program_up_once() -> None:
     shutil.which = which
     try:
         line: str = "cat > n.md <<'EOF'\nrm f\nEOF\n" + "date; rk list; " * 50
-        assert delete.verdict(line, cwd=str(TMP)) == ("", "")
+        assert delete.verdict(
+            delete.hook.base.Call(), line, False, True, str(TMP)
+        )[:2] == ("", "")
     finally:
         shutil.which = real
     assert sorted(asked) == ["cat", "date", "rk"], asked

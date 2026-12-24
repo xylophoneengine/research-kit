@@ -74,10 +74,10 @@ def main(argv: list[str]) -> int:
     if argv and argv[0] in COMMANDS:
         name, *argv = argv
         if name == "trace":
-            return story.trace._trace_main(argv)
+            return story.trace.trace_main(argv)
     a: argparse.Namespace = _options().parse_args(argv)
     try:
-        repo: Path = ledger.inputs._repo(a)
+        repo: Path = ledger.inputs.repo_of(a)
         with contextlib.closing(search.index.open_index(repo)) as con:
             visit: str = story.overview.last_visit(repo, STATE_DIR)
             data: dict[str, Any] = story.data.build(

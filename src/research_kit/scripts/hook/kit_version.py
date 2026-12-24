@@ -18,18 +18,18 @@ from research_kit.scripts import hook
 
 
 def _kit_state(sid: str) -> Path | None:
-    """<cache>/research-kit/sessions/<sid>.json (`_cache_file`): {"version": the
+    """<cache>/research-kit/sessions/<sid>.json (`cache_file`): {"version": the
     plugin's version at session start, "told": the version the notice named, '' for
     none}; None for no
     usable id or no home. Outside every repo, JSON (no pickle); one small file per
-    session, pruned after 30 days at session start (DB-180, `_prune_kit_states`)."""
-    return hook.base._cache_file("sessions", "", sid)
+    session, pruned after 30 days at session start (DB-180, `prune_kit_states`)."""
+    return hook.base.cache_file("sessions", "", sid)
 
 
 def _write_kit_state(path: Path, version: str, told: str) -> bool:
-    """Write the state file (`_write_json`). `told`: the version the notice named, ''
+    """Write the state file (`write_json`). `told`: the version the notice named, ''
     for none (DB-194)."""
-    return hook.base._write_json(path, {"version": version, "told": told})
+    return hook.base.write_json(path, {"version": version, "told": told})
 
 
 def _plugin_json(folder: str) -> Path:
@@ -46,7 +46,7 @@ def _kit_now() -> tuple[str, Path]:
         found: tuple[str, Path] | None = _installed_kit()
     except (OSError, ValueError, RuntimeError):
         found = None
-    return found or (hook.base._plugin_version(), _plugin_json(hook.base._plugin()))
+    return found or (hook.base.plugin_version(), _plugin_json(hook.base.plugin_root()))
 
 
 def _installed_kit() -> tuple[str, Path] | None:
@@ -86,7 +86,7 @@ def _kit_entries() -> Iterator[dict[str, object]]:
     data: object = json.loads(
         (Path(conf) / "plugins" / "installed_plugins.json").read_text(encoding="utf-8")
     )
-    parent: Path = Path(hook.base._plugin()).resolve().parent
+    parent: Path = Path(hook.base.plugin_root()).resolve().parent
     plugins: object = data.get("plugins") if isinstance(data, dict) else None
     for key, entries in (plugins.items() if isinstance(plugins, dict) else ()):
         if not str(key).startswith("research-kit@") or not isinstance(entries, list):
@@ -109,8 +109,8 @@ def _nearness(at: Path, project: Path) -> tuple[int, int] | None:
     with the same git common folder (none for both counts as the same for a subfolder;
     crit5 B1: a nested repo or a plain folder above the repo is another project); the
     nearest parent folder (m1) beats the common folder."""
-    common: Path | None = hook.base._git_common(project)
-    if hook.base._git_common(at) != common:
+    common: Path | None = hook.base.git_common(project)
+    if hook.base.git_common(at) != common:
         return None
     if at in project.parents:
         return 1, -len(at.parts)
@@ -133,7 +133,7 @@ def _changed_after_start(plugin_json: Path, transcript: str) -> bool:
         return False
 
 
-def _note_kit_start(sid: str) -> None:
+def note_kit_start(sid: str) -> None:
     """SessionStart (start, resume, clear, fork, after a compact): this session now
     runs the kit of plugin.json on disk; a later prompt compares against it. The
     same version as recorded keeps what it was told (DB-183: a compact in a
@@ -141,16 +141,16 @@ def _note_kit_start(sid: str) -> None:
     A /clear starts a new session id (DB-194): the new conversation has no record
     and is told once, as it never saw the notice. Not under Codex, opencode or Vibe:
     this reads Claude Code's plugin state."""
-    if hook.base._harness() in hook.constants.STDIN_CWD:
+    if hook.base.harness_name() in hook.constants.STDIN_CWD:
         return
     path: Path | None = _kit_state(sid)
-    version: str = hook.base._plugin_version()
+    version: str = hook.base.plugin_version()
     if path is None or not version:
         return
-    state: dict[str, object] = hook.base._cached(path)
+    state: dict[str, object] = hook.base.cached(path)
     told: object = state.get("told") if state.get("version") == version else ""
     if _write_kit_state(path, version, told if isinstance(told, str) else ""):
-        hook.base._prune_kit_states(path.parent)
+        hook.base.prune_kit_states(path.parent)
 
 
 def _older(a: str, b: str) -> bool:
@@ -165,7 +165,7 @@ def _older(a: str, b: str) -> bool:
         return False
 
 
-def _kit_notice(sid: str, transcript: str) -> str:
+def kit_notice(sid: str, transcript: str) -> str:
     """R18: once per session and installed version (DB-194: told about 0.5.1, a later
     0.5.2 is named too), a line when the kit installed now (`_kit_now`, D-313)
     names another version than the session saw at its start; '' otherwise. A session
@@ -176,17 +176,20 @@ def _kit_notice(sid: str, transcript: str) -> str:
     one per prompt), and when the installed kit is older than the start (DB-182).
     Not under Codex, opencode or Vibe: this reads Claude Code's plugin state."""
     # m15: no plugin root, no kit
-    if hook.base._harness() in hook.constants.STDIN_CWD or not hook.base._plugin():
+    if (
+        hook.base.harness_name() in hook.constants.STDIN_CWD
+        or not hook.base.plugin_root()
+    ):
         return ""
     path: Path | None = _kit_state(sid)
     now, src = _kit_now()
     if path is None or not now:
         return ""
-    state: dict[str, object] = hook.base._cached(path)
+    state: dict[str, object] = hook.base.cached(path)
     old: object = state.get("version")
     told: object = state.get("told")
     if not isinstance(old, str) or not old:
-        old = hook.base._plugin_version() or now
+        old = hook.base.plugin_version() or now
         if old == now:
             changed: bool = _changed_after_start(src, transcript)
             if not _write_kit_state(path, now, now if changed else "") or not changed:
@@ -208,7 +211,7 @@ def _new_kit_line(what: str, src: Path) -> str:
     """The notice for `what`. A kit read from another folder than this root (`src`, a
     versioned cache) loads only on a restart: the line says restart, not compact
     (DB-183)."""
-    here: Path = _plugin_json(hook.base._plugin())
+    here: Path = _plugin_json(hook.base.plugin_root())
     how: str = (
         "compact or restart the session"
         if os.path.realpath(src) == os.path.realpath(here)

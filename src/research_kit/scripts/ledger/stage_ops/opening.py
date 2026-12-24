@@ -26,7 +26,7 @@ def _folder_move_refs(
     repo: Path, state: core.model.State, what: str, old: str, new: str
 ) -> tuple[dict[str, list[str]], int]:
     """The refs that change when stage folder `old` becomes `new`, by entry, and how
-    many (`_refs_moved`). Refuses a missing `old` or a `new` that is there (folders are
+    many (`refs_moved`). Refuses a missing `old` or a `new` that is there (folders are
     never merged); `what`: the command and id, for the refusals."""
     if not (repo / old).is_dir():
         raise core.model.LedgerError(
@@ -43,7 +43,7 @@ def _folder_move_refs(
             f"cannot {what}: {new} is there already; folders are not merged: move "
             "it away first"
         )
-    return git.files._refs_moved(repo, state, old.rstrip("/"), new.rstrip("/"))
+    return git.files.refs_moved(repo, state, old.rstrip("/"), new.rstrip("/"))
 
 
 def _ref_events(who: str, refs: dict[str, list[str]]) -> list[dict[str, object]]:
@@ -54,7 +54,7 @@ def _ref_events(who: str, refs: dict[str, list[str]]) -> list[dict[str, object]]
 def _rename_folder(
     repo: Path, what: str, old: str, new: str, moves: list[tuple[Path, Path]]
 ) -> None:
-    """The last step of a `build` under `_append_renaming`: rename `old` to `new`
+    """The last step of a `build` under `append_renaming`: rename `old` to `new`
     and list it in `moves`; nothing may fail in `build` after it."""
     try:
         os.rename(repo / old, repo / new)
@@ -73,7 +73,7 @@ def _check_planned(st: core.model.Entry) -> None:
     if st.status == "planned":
         return
     how: str = ""
-    if st.status == "shelved" and not core.model._imported(st):
+    if st.status == "shelved" and not core.model.is_imported(st):
         how = f": rk set {st.id} --status planned first"
     raise core.model.LedgerError(
         f"{st.id} is {st.status}: only a planned stage opens{how}"
@@ -88,15 +88,15 @@ def _numbered_title(
     kept: object = st.extra.get("follows")
     if follows is None and isinstance(kept, str):
         follows = kept
-    return core.model._title(core.stage._open_title(state, st.title, follows))
+    return core.model.valid_title(core.stage.open_title(state, st.title, follows))
 
 
-def _cmd_stage_open(a: argparse.Namespace) -> int:
+def cmd_stage_open(a: argparse.Namespace) -> int:
     """rk stage-open: planned stage S-n gets its number and is claimed; its P- folder
     gets the name with the number."""
-    repo: Path = ledger.inputs._repo(a)
-    who: str = core.model._name(a.who, "--who")
-    ledger.inputs._check_stages_allowed(repo)
+    repo: Path = ledger.inputs.repo_of(a)
+    who: str = core.model.valid_name(a.who, "--who")
+    ledger.inputs.check_stages_allowed(repo)
     moves: list[tuple[Path, Path]] = []
     said: list[str] = []
 
@@ -107,15 +107,15 @@ def _cmd_stage_open(a: argparse.Namespace) -> int:
         what: str = f"stage-open {sid}"
         _check_planned(st)
         title: str = _numbered_title(state, st, a.follows)
-        ledger.inputs._check_names(state, "stage", title, a)
-        old: str = core.model._stage_dir(st)
+        ledger.inputs.check_names(state, "stage", title, a)
+        old: str = core.model.stage_dir(st)
         new: str = f"pm/stages/{title}/"
         refs, k = _folder_move_refs(repo, state, what, old, new)
         event: dict[str, object] = core.model.make_event(who, "set", sid, {
             "status": "open",
             "title": title,
             "refs": refs.pop(sid, st.refs),
-            **stage_ops.record._opening(state, a, what, st.links),
+            **stage_ops.record.opening_fields(state, a, what, st.links),
         })
         event["rules"] = core.config.rule_stamps(repo)
         said.extend([
@@ -124,28 +124,28 @@ def _cmd_stage_open(a: argparse.Namespace) -> int:
         events: list[dict[str, object]] = [
             event,
             *_ref_events(who, refs),
-            *core.model._claim_event(who, state, sid, said),
+            *core.model.claim_event(who, state, sid, said),
         ]
         _rename_folder(repo, what, old, new, moves)
         return events
 
-    git.files._append_renaming(repo, build, moves)
-    ledger.inputs._say(said)
+    git.files.append_renaming(repo, build, moves)
+    ledger.inputs.say(said)
     return 0
 
 
 # ---- rk stage-claim, stage-unclaim --------------------------------------------------
 
 
-def _cmd_stage_claim(a: argparse.Namespace) -> int:
+def cmd_stage_claim(a: argparse.Namespace) -> int:
     """rk stage-claim: the calling session claims open stage S-n (R3), also from
     another session; its own claim elsewhere ends. Refuses without a session id."""
-    repo: Path = ledger.inputs._repo(a)
-    who: str = core.model._name(a.who, "--who")
+    repo: Path = ledger.inputs.repo_of(a)
+    who: str = core.model.valid_name(a.who, "--who")
     if not core.model.session_id():
         raise core.model.LedgerError(
             f"stage-claim {a.id}: "
-            + core.model._no_sid("; run it from the session that takes the stage")
+            + core.model.no_sid("; run it from the session that takes the stage")
         )
     said: list[str] = []
 
@@ -161,10 +161,10 @@ def _cmd_stage_claim(a: argparse.Namespace) -> int:
         if st.claim == core.model.session_id():
             said.append(f"{sid} is claimed by this session already")
             return []
-        return core.model._claim_event(who, state, sid, said)
+        return core.model.claim_event(who, state, sid, said)
 
     core.store.append(repo, build)
-    ledger.inputs._say(said)
+    ledger.inputs.say(said)
     return 0
 
 
@@ -177,12 +177,12 @@ def _running_tasks(state: core.model.State, sid: str) -> list[str]:
     ]
 
 
-def _cmd_stage_unclaim(a: argparse.Namespace) -> int:
+def cmd_stage_unclaim(a: argparse.Namespace) -> int:
     """rk stage-unclaim: any session frees open stage S-n (D-214..D-216), which is then
     plain open. A running task of it gets a warning, never a refusal."""
-    repo: Path = ledger.inputs._repo(a)
-    who: str = core.model._name(a.who, "--who")
-    note: str = ledger.inputs._need_note(a)
+    repo: Path = ledger.inputs.repo_of(a)
+    who: str = core.model.valid_name(a.who, "--who")
+    note: str = ledger.inputs.need_note(a)
     said: list[str] = []
     warnings: list[str] = []
 
@@ -199,11 +199,11 @@ def _cmd_stage_unclaim(a: argparse.Namespace) -> int:
             return []
         said.append(
             f"unclaimed {sid} from session {core.model.sid_token(st.claim)}: "
-            f"{core.model._cut(note)}"
+            f"{core.model.cut_note(note)}"
         )
         warnings.extend(_running_tasks(state, sid))
         why: dict[str, object] = {
-            "note": ledger.inputs._note_plus(st.note, note), "reason": note
+            "note": ledger.inputs.note_plus(st.note, note), "reason": note
         }
         return [
             core.model.make_event(who, "set", sid, why),
@@ -211,7 +211,7 @@ def _cmd_stage_unclaim(a: argparse.Namespace) -> int:
         ]
 
     core.store.append(repo, build)
-    ledger.inputs._say(said)
+    ledger.inputs.say(said)
     for line in warnings:
         print(line, file=sys.stderr)
     return 0
@@ -231,7 +231,7 @@ def _renamed_title(e: core.model.Entry, topic: str) -> str:
 
 def _check_renamable(st: core.model.Entry, note: str | None) -> None:
     """Refuses a stage that keeps its name, and a closed one without a note."""
-    if core.model._imported(st):
+    if core.model.is_imported(st):
         raise core.model.LedgerError(
             f"{st.id} is imported: its folder is a legacy path and keeps its name"
         )
@@ -251,22 +251,22 @@ def _new_title(
 ) -> str:
     """The title that rk stage-rename gives stage `st`; refuses the one it has and one
     that names another entry."""
-    title: str = core.model._title(_renamed_title(st, a.topic))
+    title: str = core.model.valid_title(_renamed_title(st, a.topic))
     if title == st.title:
         raise core.model.LedgerError(
             f"{st.id} is named {title} already: nothing to rename"
         )
     # without the stage itself: its own code stays its own
     others: core.model.State = {k: v for k, v in state.items() if k != st.id}
-    ledger.inputs._check_names(others, "stage", title, a)
+    ledger.inputs.check_names(others, "stage", title, a)
     return title
 
 
-def _cmd_stage_rename(a: argparse.Namespace) -> int:
+def cmd_stage_rename(a: argparse.Namespace) -> int:
     """rk stage-rename: another kind-topic for a stage, whose NN or P-<n> stays; a done
     stage needs --note and gets its record written again."""
-    repo: Path = ledger.inputs._repo(a)
-    who: str = core.model._name(a.who, "--who")
+    repo: Path = ledger.inputs.repo_of(a)
+    who: str = core.model.valid_name(a.who, "--who")
     if not ledger.constants.PLAN_RE.match(a.topic):
         raise core.model.LedgerError(
             f"stage-rename {a.id} '{a.topic}': want {ledger.constants.PLAN_FORM} "
@@ -285,12 +285,12 @@ def _cmd_stage_rename(a: argparse.Namespace) -> int:
         what: str = f"stage-rename {sid}"
         _check_renamable(st, a.note)
         title: str = _new_title(state, st, a)
-        old: str = core.model._stage_dir(st)
-        new: str = core.model._stage_dir(replace(st, title=title))
+        old: str = core.model.stage_dir(st)
+        new: str = core.model.stage_dir(replace(st, title=title))
         refs, k = _folder_move_refs(repo, state, what, old, new)
         f: dict[str, object] = {"title": title, "refs": refs.pop(sid, st.refs)}
         if a.note is not None:
-            f["note"] = ledger.inputs._note_plus(st.note, a.note)
+            f["note"] = ledger.inputs.note_plus(st.note, a.note)
         events: list[dict[str, object]] = [
             core.model.make_event(who, "set", sid, f), *_ref_events(who, refs)
         ]
@@ -302,11 +302,11 @@ def _cmd_stage_rename(a: argparse.Namespace) -> int:
         ])
         return events
 
-    state: core.model.State = git.files._append_renaming(repo, build, moves)
+    state: core.model.State = git.files.append_renaming(repo, build, moves)
     print("\n".join(said))
     st: core.model.Entry = state[renamed[0]]
     if st.status == "done":
-        print(stage_ops.record._write_stage_record(repo, st))
+        print(stage_ops.record.write_stage_record(repo, st))
     return 0
 
 
@@ -322,7 +322,7 @@ def options(
     p.add_argument("id")
     p.add_argument("--follows", default=None)
     ledger.options.opening(p)
-    p.set_defaults(imported=False, legacy_id=None)  # for _check_names
+    p.set_defaults(imported=False, legacy_id=None)  # for check_names
     commands.add_parser(
         "stage-claim",
         parents=[common],
@@ -351,4 +351,4 @@ def rename_options(
     p.add_argument("id")
     p.add_argument("topic")
     p.add_argument("--note", default=None)
-    p.set_defaults(imported=False, legacy_id=None)  # for _check_names
+    p.set_defaults(imported=False, legacy_id=None)  # for check_names

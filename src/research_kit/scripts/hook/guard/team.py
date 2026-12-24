@@ -2,8 +2,8 @@
 
 A part of the hooks: __init__.py lists all of them.
 
-`_reads` says of one command that it only reads, for the waste rule and for this one.
-`_team_why` judges a whole line of a teammate: `_TeamLine` goes through it part by part,
+`only_reads` says of one command that it only reads, for the waste rule and for this
+one. `why` judges a whole line of a teammate: `_TeamLine` goes through it part by part,
 and its commands are proven by class: only reading with any option (`_team_a`), reading
 with known options (`_team_b`), writing under a temp folder (`_team_c`).
 """
@@ -90,7 +90,7 @@ TEAM_FIND: frozenset[str] = frozenset({
 })
 
 
-def _reads(w: list[str], team: bool = False) -> bool:
+def only_reads(w: list[str], team: bool = False) -> bool:
     """The words `w` of a simple command (quotes removed) only read: a READERS
     command, git diff / log / show without --output or a prefix git takes for it
     (D-265), sed -n with a print-only script, bash -n / sh -n with no other option,
@@ -141,7 +141,7 @@ def _git_shows(a: list[str]) -> bool:
     """git diff / log / show that writes no file."""
     i, _ = _git_start(a)
     return a[i:i + 1] in (["diff"], ["log"], ["show"]) and not any(
-        guard.shell._long(x, ("--output",)) for x in a[i + 1:]
+        guard.shell.is_long(x, ("--output",)) for x in a[i + 1:]
     )
 
 
@@ -207,13 +207,13 @@ def _wild(word: str) -> bool:
     )
 
 
-def _plain_vars(cmd: str) -> bool:
+def plain_vars(cmd: str) -> bool:
     """F1, B2: every $ bash or zsh (the Bash tool may run zsh) expands in `cmd` is
     $name, ${name}, $<digit> or a special parameter ($? $# $$ $! $@ $* $-), or a $
     both read as a plain character. Not proven: $[ ], $( ), ${...} with a flag,
     operator, subscript or @P, zsh's $name[..] / $name:mod / $~ $= $^ $+, which
     evaluate a value as arithmetic, a name, a pattern or a prompt. An unquoted # that
-    starts a word starts a comment to the line's end, as in _Lexer (crit2 R2-B1: a
+    starts a word starts a comment to the line's end, as in Lexer (crit2 R2-B1: a
     #' there opened a quote that hid the next line's ${a[v]})."""
     quoted: bool = False  # inside "..."
     word: bool = True  # a word starts here
@@ -249,15 +249,15 @@ def _temp(word: str, repo: str) -> bool:
     a temp folder (/tmp, /private/tmp, /var/folders, $TMPDIR, %TEMP%) after resolving
     links, and not inside the repo."""
     p: str = word.translate(UNLIT)
-    if _wild(word) or ".." in p or not guard.shell._absolute(p):
+    if _wild(word) or ".." in p or not guard.shell.is_absolute(p):
         return False
-    return not _inside(p, repo) and _in_temp(p)
+    return not in_repo(p, repo) and in_temp(p)
 
 
-def _in_temp(path: str) -> bool:
+def in_temp(path: str) -> bool:
     """`path` resolves to a temp folder or below it (/tmp, /private/tmp,
     /var/folders, $TMPDIR, %TEMP%, %TMP%)."""
-    real: str = os.path.realpath(hook.base._drive(path)) + os.sep
+    real: str = os.path.realpath(hook.base.drive(path)) + os.sep
     return any(
         real.startswith(os.path.realpath(r).rstrip(os.sep) + os.sep)
         for r in ("/tmp", "/private/tmp", "/var/folders", os.environ.get("TMPDIR"),
@@ -266,10 +266,10 @@ def _in_temp(path: str) -> bool:
     )
 
 
-def _inside(path: str, repo: str) -> bool:
+def in_repo(path: str, repo: str) -> bool:
     """`path` resolves to the repo folder or below it."""
     root: str = os.path.realpath(repo).rstrip(os.sep) + os.sep
-    return (os.path.realpath(hook.base._drive(path)) + os.sep).startswith(root)
+    return (os.path.realpath(hook.base.drive(path)) + os.sep).startswith(root)
 
 
 def _links(paths: list[str]) -> bool:
@@ -293,7 +293,7 @@ def _links(paths: list[str]) -> bool:
 # temp folder (class C), and one test run, rk command or temp-folder script (D-292),
 # alone or piped into read-only filters (TEAM_FILTERS, D-546), get no decision: the
 # normal permission check (D-309, the hooks never allow); every other line is denied
-# with the part that broke the rule and the way out (_team_text: rk run, the lead).
+# with the part that broke the rule and the way out (refusal: rk run, the lead).
 # "sandbox": "off" in the main checkout's pm/config.json ends this rule and no other
 # (D-692, _sandbox_off).
 # The PowerShell tool stays outside (D-293). The proof holds for bash and zsh (the
@@ -303,7 +303,7 @@ def _links(paths: list[str]) -> bool:
 # shell options the user set (zsh GLOB_SUBST makes a plain $v a pattern); a link or
 # hard link into the repo made outside this rule (cp copies no link, ln is not here).
 
-# the refusal's fixed tail; _team_text puts the failing part before it (D-546)
+# the refusal's fixed tail; refusal puts the failing part before it (D-546)
 TEAM_DENY: str = (  # D-573: rk run for any line, with or without a task worktree
     "Any line, reads included, also runs sandboxed (macOS, Linux): "
     "rk run -- sh -c '<line>' outside a task worktree writes only to temp folders, "
@@ -434,7 +434,7 @@ def _team_b(w: list[str], repo: str, cwd: str) -> bool:
     n: str = w[0]
     a: list[str] = w[1:]
     if n in ("rg", "find", "diff", "shellcheck", "sed", "bash", "sh"):
-        return _reads(w, True)
+        return only_reads(w, True)
     if n == "git":
         return _team_git(a, repo, cwd)
     if n == "rk":  # 5c: list / show / recent / note list wait for a no-write test
@@ -446,7 +446,7 @@ def _sort_reads(a: list[str]) -> bool:
     """sort without an option that names a file, a folder or a program to use."""
     options: list[str] = a[:a.index("--")] if "--" in a else a
     return not any(
-        guard.shell._long(x, SORT_WRITES) or SORT_CLUSTER.match(x) for x in options
+        guard.shell.is_long(x, SORT_WRITES) or SORT_CLUSTER.match(x) for x in options
     )
 
 
@@ -467,7 +467,7 @@ def _uniq_reads(a: list[str]) -> bool:
 def _file_reads(a: list[str]) -> bool:
     """file without -C (writes a .mgc) and -z / -Z (may run a decompressor)."""
     return not any(
-        guard.shell._long(x, ("--compile", "--uncompress", "--uncompress-noreport"))
+        guard.shell.is_long(x, ("--compile", "--uncompress", "--uncompress-noreport"))
         or re.match(r"-(?!-).*[CzZ]", x, re.S)
         for x in a
     )
@@ -488,15 +488,15 @@ def _team_git(a: list[str], repo: str, cwd: str) -> bool:
     i, folders = _git_start(a)
     dirs: list[str] = [cwd]
     for d in folders:
-        dirs.append(os.path.join(dirs[-1], hook.base._drive(d)))
-    if i >= len(a) or not all(_inside(d, repo) or not _in_temp(d) for d in dirs):
+        dirs.append(os.path.join(dirs[-1], hook.base.drive(d)))
+    if i >= len(a) or not all(in_repo(d, repo) or not in_temp(d) for d in dirs):
         return False
     return _git_form(a[i], a[i + 1:])
 
 
 def _git_form(sub: str, more: list[str]) -> bool:
     """git `sub` with the words `more` only reads."""
-    if any(x.startswith("-O") or guard.shell._long(x, GIT_NEVER) for x in more):
+    if any(x.startswith("-O") or guard.shell.is_long(x, GIT_NEVER) for x in more):
         return False
     if sub in GIT_FIRST:
         return more[:1] in GIT_FIRST[sub]
@@ -584,7 +584,7 @@ def _operands(words: list[str], masked: list[str]) -> tuple[list[str], list[str]
     end: bool = False
     for x, mx in zip(words, masked):
         if end or x[:1] != "-" or x == "-":
-            ops.append(hook.base._drive(mx))
+            ops.append(hook.base.drive(mx))
         elif x == "--":
             end = True
         else:
@@ -621,7 +621,7 @@ def _copies_no_link(
     if "R" not in letters and "r" not in letters:
         return True
     paths: list[str] = [s.translate(UNLIT) for s in srcs]
-    if cd and not all(guard.shell._absolute(p) for p in paths):
+    if cd and not all(guard.shell.is_absolute(p) for p in paths):
         return False
     follow: bool = letters.rfind("L") > letters.rfind("H")
     if not follow and _links([os.path.join(cwd, p) for p in paths]):
@@ -632,7 +632,7 @@ def _copies_no_link(
 def _team_xargs(w: list[str], m: list[str]) -> bool:
     """xargs with known flags and a class A command (narrower than I8's A or B: the
     items xargs appends may be options, and only class A has no harmful one)."""
-    i, sure = guard.shell._past_options("xargs", w, 1)
+    i, sure = guard.shell.past_options("xargs", w, 1)
     if not sure:
         return False
     return i >= len(w) or (
@@ -648,7 +648,7 @@ def _team_xargs(w: list[str], m: list[str]) -> bool:
 SCRIPTS: dict[str, str] = {"bash": "test-*.sh", "sh": "test-*.sh", "node": ""}
 
 
-def _split_who(words: list[str]) -> tuple[list[str], list[str]]:
+def split_who(words: list[str]) -> tuple[list[str], list[str]]:
     """(the names after --who, the other words) of an `rk browser` line; '' for a --who
     without a name. browser.py reads its line with this too, so that the guard and the
     command never see two different callers."""
@@ -677,7 +677,7 @@ def _team_pass(m: list[str], repo: str) -> bool:
         k += 1
     if k == len(m) or _wild(m[k]):
         return False
-    n: str = guard.shell._name(m[k].translate(UNLIT), False)
+    n: str = guard.shell.command_name(m[k].translate(UNLIT), False)
     a: list[str] = m[k + 1:]
     if n == "rk":
         return _rk_pass(a, k > 0)
@@ -702,7 +702,7 @@ def _rk_pass(a: list[str], assigned: bool) -> bool:
         end: int = a.index("--") if "--" in a else len(a)
         return not assigned and not any(_wild(x) for x in a[1:end])
     if a and (a[0] == "browser" or _wild(a[0])):
-        who: list[str] = _split_who(a)[0]
+        who: list[str] = split_who(a)[0]
         return not any(_wild(x) for x in a) and len(who) == 1 and (
             who[0] not in ("", "lead")
         )
@@ -723,7 +723,7 @@ def _script(a: list[str], tests: str, repo: str) -> bool:
 # ---- the parts a refusal names ------------------------------------------------------
 
 
-def _team_text(part: str) -> str:
+def refusal(part: str) -> str:
     """The teammate refusal: where the line left the rule (D-546), then the way out."""
     return (
         f"Hand it to the lead: this line leaves the teammates' read-only list at "
@@ -740,7 +740,7 @@ def _team_mark(cmd: str, marks: tuple[str, ...]) -> str:
     return {"`": "a backtick", "<<": "`<<` (a heredoc)"}.get(mark, f"`{mark}`")
 
 
-def _team_cut(words: list[str]) -> str:
+def quoted(words: list[str]) -> str:
     """Words as one quoted part of a refusal, one line, at most 60 characters."""
     text: str = " ".join(" ".join(words).split())
     return f"`{text if len(text) <= 60 else text[:57] + '...'}`"
@@ -769,19 +769,19 @@ TEAM_FLOW: frozenset[str] = frozenset(
 
 def _team_deny(cmd: str, repo: str, cwd: str) -> bool:
     """M's verdict on a teammate's Bash line in `repo`, run in `cwd`: True = deny
-    (_team_why names the part); False = no hook decision (D-309)."""
-    return bool(_team_why(cmd, repo, cwd))
+    (why names the part); False = no hook decision (D-309)."""
+    return bool(why(cmd, repo, cwd))
 
 
-def _team_why(cmd: str, repo: str, cwd: str) -> str:
+def why(cmd: str, repo: str, cwd: str) -> str:
     """'' = no hook decision (D-309): a proven line (I8), or one test run, rk command
     or temp-folder script (D-292) alone or piped into read-only filters (D-546);
-    else the part of the line where it left the rule, for _team_text."""
+    else the part of the line where it left the rule, for refusal."""
     try:
-        lx: guard.lexer._Lexer = guard.lexer._Lexer(cmd, False, [0])
+        lx: guard.lexer.Lexer = guard.lexer.Lexer(cmd, False, [0])
         top, subs = lx.run()
-        toks: list[tuple[bool, str]] = guard.shell._words(_mask(top))
-    except guard.lexer._Unreadable:
+        toks: list[tuple[bool, str]] = guard.shell.tokens(_mask(top))
+    except guard.lexer.Unreadable:
         return "a part the guard cannot read"
     if subs:
         return _team_mark(cmd, ("$(", "`", "<(", ">("))
@@ -798,14 +798,14 @@ class _Row(NamedTuple):
     """A simple command of the line, without the flow words before it (if, do, ...)."""
 
     pipe: int  # the number of its pipeline
-    cmd: guard.shell._Cmd
+    cmd: guard.shell.Cmd
     m: list[str]  # its words, masked
     w: list[str]  # its words
 
 
 class _TeamLine:
     """A teammate's line. Its methods give back the first part that breaks the rule,
-    named for _team_text, '' when none does."""
+    named for refusal, '' when none does."""
 
     def __init__(
         self, cmd: str, toks: list[tuple[bool, str]], docs: list[str], repo: str,
@@ -816,7 +816,7 @@ class _TeamLine:
         self.repo: str = repo
         self.cwd: str = cwd
         self.docs: list[str] = docs
-        self.pipes: list[list[guard.shell._Cmd]] = guard.shell._pipelines(toks, docs)
+        self.pipes: list[list[guard.shell.Cmd]] = guard.shell.pipelines(toks, docs)
         # each operator with the word after it, "" when none follows
         self.ops: list[tuple[str, str]] = [
             (t, "" if last else nxt)
@@ -832,7 +832,7 @@ class _TeamLine:
         # the pipelines with a cp or mv
         self.copies: list[int] = [r.pipe for r in self.rows if r.w[0] in ("cp", "mv")]
 
-    def _add(self, pipe: int, c: guard.shell._Cmd) -> None:
+    def _add(self, pipe: int, c: guard.shell.Cmd) -> None:
         """Adds a command as a row, unless it is flow words alone; notes a loop."""
         m: list[str] = c.words
         while m and m[0] in TEAM_FLOW:
@@ -853,7 +853,7 @@ class _TeamLine:
             return ""
         words: list[str] = self.pipes[0][0].words
         name: str = next(x for x in words if not constants.ASSIGN.match(x))
-        after: str = f"after `{guard.shell._name(name.translate(UNLIT), False)}`"
+        after: str = f"after `{guard.shell.command_name(name.translate(UNLIT), False)}`"
         only: str = f"(only a pipe into {', '.join(sorted(TEAM_FILTERS))} may follow)"
         if self.docs:
             return f"`<<` (a heredoc) {after} {only}"
@@ -867,7 +867,7 @@ class _TeamLine:
                 return part
         return ""
 
-    def _filter(self, c: guard.shell._Cmd, after: str, only: str) -> str:
+    def _filter(self, c: guard.shell.Cmd, after: str, only: str) -> str:
         """A command that a D-292 form is piped into; `after` and `only` say in the
         refusal what it follows and what may."""
         if c.bodies or not c.words:
@@ -876,14 +876,14 @@ class _TeamLine:
             return part
         w: list[str] = [x.translate(UNLIT) for x in c.words]
         if w[0] not in TEAM_FILTERS:
-            return f"{_team_cut(w)} {after} {only}"
+            return f"{quoted(w)} {after} {only}"
         if w[0] in ("sort", "uniq"):
             reads: bool = _team_b(w, self.repo, self.cwd)
         else:
             reads = _team_a(w, c.words)
         if reads:
             return ""
-        return f"{_team_cut(w)} (an option that writes or runs a program)"
+        return f"{quoted(w)} (an option that writes or runs a program)"
 
     # a line of proven commands
 
@@ -909,7 +909,7 @@ class _TeamLine:
             return f"its length (over {TEAM_MAX} characters)"
         if mark := _team_mark(self.cmd, ("$(", "`", "<(", ">(", "<<")):
             return mark
-        if not _plain_vars(self.cmd):
+        if not plain_vars(self.cmd):
             return "an expansion other than a plain $name"
         return ""
 
@@ -938,7 +938,7 @@ class _TeamLine:
         """for <name> [in ...]: the name it sets."""
         if SAFE_NAME.fullmatch("".join(row.w[1:2])) and row.w[2:3] in ([], ["in"]):
             return ""
-        return f"{_team_cut(row.w[:2])} (a loop name it may not set)"
+        return f"{quoted(row.w[:2])} (a loop name it may not set)"
 
     def _form(self, row: _Row) -> str:
         """How the command is written: its name plain, no VAR= word, no body."""
@@ -946,9 +946,9 @@ class _TeamLine:
         if row.m[0] != "[" and _wild(row.m[0]):
             return f"`{n}` (a command name the shell expands)"
         if constants.ASSIGN.match(row.m[0]):
-            return f"{_team_cut([n])} (a VAR= word)"
+            return f"{quoted([n])} (a VAR= word)"
         if "/" in n:
-            return f"{_team_cut([n])} (a command named by its path)"
+            return f"{quoted([n])} (a command named by its path)"
         if row.cmd.bodies:
             return f"`{n}` with a heredoc or here-string"
         if n == "git" and "cd" in self.names:  # F2: git where cd went
@@ -965,9 +965,9 @@ class _TeamLine:
         if w[0] in ("mkdir", "touch", *WRITE_OPTS):
             if _team_c(w, row.m, self.repo, self.cwd, "cd" in self.names):
                 return ""
-            return f"{_team_cut(w)} (a write outside the temp folder)"
+            return f"{quoted(w)} (a write outside the temp folder)"
         if w[0] == "xargs":
-            return "" if _team_xargs(w, row.m) else _team_cut(w)
+            return "" if _team_xargs(w, row.m) else quoted(w)
         if _team_b(w, self.repo, self.cwd):
             return ""
         hint: str = ""
@@ -975,7 +975,7 @@ class _TeamLine:
             hint = " (a test run or rk command passes only as the line's first command)"
         elif w[:2] == ["rk", "browser"]:
             hint = " (rk browser needs --who <your own name>)"
-        return _team_cut(w) + hint
+        return quoted(w) + hint
 
     def _race(self, row: _Row) -> str:
         """F4: one cp / mv a line; any other write runs in a pipeline before it and

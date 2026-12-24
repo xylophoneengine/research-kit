@@ -3,7 +3,7 @@
 test_sessions.py (PASS/FAIL per test).
 
 The hooks append one line per session and teammate to pm/sessions/records.jsonl (a
-folder that ignores itself, D-539) at its start (hook/records.py `_note_session`),
+folder that ignores itself, D-539) at its start (hook/records.py `note_session`),
 named by (harness, sid); every new ledger event carries `harness`; `rk stage-sessions
 S-n` joins the two. Hook inputs come from the recorded
 fixtures of test_codex_hook.py, test_opencode_hook.py and test_vibe_hook.py (loaded
@@ -177,8 +177,8 @@ def test_claude_code_child_start_names_its_file() -> None:  # DB-274, DB-275
         assert hook_records._session_record(bare, teammate=True)["transcript"] is None
         both: dict[str, Any] = {**start, "agent_name": "pat"}
         assert hook_records._session_record(both, teammate=True)["name"] == "pat"
-        hook_records._note_session(start, teammate=True)
-        hook_records._note_session(stop, teammate=True)
+        hook_records.note_session(start, teammate=True)
+        hook_records.note_session(stop, teammate=True)
     got: list[dict[str, Any]] = records(r)
     assert [(x["sid"], x["name"], x["transcript"]) for x in got] == [
         ("at1-ab12", "t1", own)], got
@@ -204,18 +204,18 @@ def test_claude_code_helper_stop_writes_nothing() -> None:  # DB-273
     err: io.StringIO = io.StringIO()
     with oc.env(RK_HARNESS="claude-code", XDG_CACHE_HOME=cache()), \
             contextlib.redirect_stderr(err):
-        hook_records._note_session(helper, teammate=True)
-        hook_records._note_session(helper, teammate=True)
+        hook_records.note_session(helper, teammate=True)
+        hook_records.note_session(helper, teammate=True)
         assert records(r) == [] and err.getvalue() == "", err.getvalue()
         start: dict[str, Any] = {**helper, "hook_event_name": "SubagentStart"}
-        hook_records._note_session(start, teammate=True)  # a typeless child's start
-        hook_records._note_session({**helper, "agent_transcript_path": str(
+        hook_records.note_session(start, teammate=True)  # a typeless child's start
+        hook_records.note_session({**helper, "agent_transcript_path": str(
             cx.TMP / "x" / "subagents" / "agent-a51619641526fb3bd.jsonl")},
             teammate=True)
     assert [x["sid"] for x in records(r)] == ["a51619641526fb3bd"] * 2, records(r)
     c: Path = cx.ledger_repo()
     with oc.env(RK_HARNESS="codex", XDG_CACHE_HOME=cache()):
-        hook_records._note_session({**helper, "cwd": str(c)}, teammate=True)
+        hook_records.note_session({**helper, "cwd": str(c)}, teammate=True)
     assert len(records(c)) == 1, records(c)
 
 
@@ -346,14 +346,14 @@ def test_unrecordable_child_looks_and_prints_once() -> None:  # DB-267
     plain: Path = Path(tempfile.mkdtemp(prefix="plain-", dir=cx.TMP))
     bad: Path = cx.ledger_repo()
     store(bad).mkdir(parents=True)  # no file can be appended there
-    walk: Callable[[str], str] = hook_mod.hook.base._kit_root
+    walk: Callable[[str], str] = hook_mod.hook.base.kit_root
     walks: list[str] = []
 
     def count(root: str) -> str:
         walks.append(root)
         return walk(root)
 
-    hook_mod.hook.base._kit_root = count
+    hook_mod.hook.base.kit_root = count
     try:
         for where, lines in ((plain, 0), (bad, 1)):
             kid: dict[str, Any] = oc.rec("child-shell", where)
@@ -363,18 +363,18 @@ def test_unrecordable_child_looks_and_prints_once() -> None:  # DB-267
             with oc.env(RK_HARNESS="opencode", XDG_CACHE_HOME=cache()), \
                     contextlib.redirect_stderr(err):
                 for _ in range(3):
-                    hook_records._note_session(kid, teammate=True, once=True)
-                hook_records._note_session(stop, teammate=True)
+                    hook_records.note_session(kid, teammate=True, once=True)
+                hook_records.note_session(stop, teammate=True)
             assert len(walks) == 1, (where, walks)
             assert err.getvalue().count(NOT_WRITTEN) == lines, err.getvalue()
             assert err.getvalue().count("\n") == lines, err.getvalue()
         walks.clear()
         with oc.env(RK_HARNESS="opencode", XDG_CACHE_HOME=cache()):
             for _ in range(2):
-                hook_records._note_session(oc.rec("start", plain), teammate=False)
+                hook_records.note_session(oc.rec("start", plain), teammate=False)
         assert len(walks) == 2, walks
     finally:
-        hook_mod.hook.base._kit_root = walk
+        hook_mod.hook.base.kit_root = walk
     assert records(bad) == [] and not (plain / "pm").exists()
 
 
@@ -431,18 +431,18 @@ def test_known_teammate_costs_one_stat() -> None:
     err: io.StringIO = io.StringIO()
     with oc.env(RK_HARNESS="opencode", XDG_CACHE_HOME=cache()), \
             contextlib.redirect_stderr(err):
-        hook_records._note_session(kid, teammate=True, once=True)
+        hook_records.note_session(kid, teammate=True, once=True)
         assert len(records(r)) == 1
-        walk: Callable[[str], str] = hook_mod.hook.base._kit_root
+        walk: Callable[[str], str] = hook_mod.hook.base.kit_root
 
         def boom(root: str) -> str:
             raise AssertionError("the repo was looked for")
 
-        hook_mod.hook.base._kit_root = boom
+        hook_mod.hook.base.kit_root = boom
         try:
-            hook_records._note_session(kid, teammate=True, once=True)
+            hook_records.note_session(kid, teammate=True, once=True)
         finally:
-            hook_mod.hook.base._kit_root = walk
+            hook_mod.hook.base.kit_root = walk
     assert err.getvalue() == "", err.getvalue()
     assert len(records(r)) == 1
 

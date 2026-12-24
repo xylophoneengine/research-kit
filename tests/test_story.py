@@ -2001,8 +2001,8 @@ def test_a_new_line_is_found_under_its_new_number() -> None:
         had: frozenset[str] = frozenset(story_overview.line_keys(repo))
         with (repo / "pm" / "ledger.jsonl").open("a") as fh:
             fh.write("\n".join([*lines[1:], '{"ts": "2026-01-06T09:']))
-        assert story_overview._new_lines(rows, repo, had) == {2, 3}
-        assert story_overview._new_lines(rows, repo, frozenset()) == {1, 2, 3}
+        assert story_overview.new_lines(rows, repo, had) == {2, 3}
+        assert story_overview.new_lines(rows, repo, frozenset()) == {1, 2, 3}
 
 
 def test_release_stands_where_it_was_marked() -> None:
@@ -2950,7 +2950,7 @@ def test_build_while_another_session_logs() -> None:
     its first read, and the next one has the entry."""
     with fixture() as (repo, con):
         rkindex: ModuleType = load("ledger.search.index", "ledger/search/index.py")
-        real: Callable[..., Any] = story_data._all
+        real: Callable[..., Any] = story_data.all_rows
         logged: list[str] = []
 
         def slow(c: sqlite3.Connection, sql: str) -> list[dict[str, Any]]:
@@ -2963,7 +2963,7 @@ def test_build_while_another_session_logs() -> None:
                 rkindex.open_index(repo).close()
             return out
 
-        with mock.patch.object(story_data, "_all", slow):
+        with mock.patch.object(story_data, "all_rows", slow):
             first: dict[str, Any] = story_data.build(con, repo=repo)
         assert logged and "from elsewhere" not in json.dumps(first)
         assert not con.in_transaction

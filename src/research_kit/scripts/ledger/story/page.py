@@ -82,7 +82,7 @@ def _items(
         tags: str = "".join(
             ' <span class="pin">pin</span>' if t == "pin"
             else f' <span class="tag">{_e(t)}</span>'
-            for t in story.text._tags(x)
+            for t in story.text.tags_of(x)
         )
         needs: str = " <b>needs you</b>" if waits and x["owner"] == "user" else ""
         out.append(
@@ -126,7 +126,7 @@ def _head(b: dict[str, Any]) -> str:
     rels: str = "".join(" " + _rel(r, "release ") for r in b["releases"])
     counts: str = (
         f" <span class=\"tag\">{b['entries']} entries: "
-        f"{_e(story.text._by_type(b))}</span>"
+        f"{_e(story.text.by_type(b))}</span>"
         if b["entries"] else "")
     return (
         f"{_id(b['id'])} <b>{_e(b['title'])}</b> "
@@ -153,7 +153,7 @@ def _body(b: dict[str, Any]) -> str:
     listed: str = f"rk list --stage {sid}"
     rows: list[tuple[str, str]] = []
     if b["entries"]:
-        rows.append(("made", story.text._facts(
+        rows.append(("made", story.text.facts_line(
             b, [f"<code>{_e(s)}</code>" for s in b["sessions"]])))
     if b["releases"]:
         rows.append(("released", " ".join(map(_rel, b["releases"]))))
@@ -184,7 +184,7 @@ def _files_html(b: dict[str, Any]) -> str:
         f"-{f['del']}</span></li>" for f in b["files"])
     more: str = (
         f'<p class="tag">+{b["files_more"]} more files</p>' if b["files_more"] else "")
-    return f"<ul>{files}</ul>{more}{_e(story.text._trail(b))}"
+    return f"<ul>{files}</ul>{more}{_e(story.text.trail_note(b))}"
 
 
 # ---- html: the sections of the page -------------------------------------------------
@@ -202,14 +202,14 @@ def _rows_html(rows: story.text.Rows) -> str:
 
 def _overview_html(told: dict[str, Any]) -> str:
     """The strip and the chapters, newest first: what `rk story` prints."""
-    head, rows = story.text._strip_rows(told)
+    head, rows = story.text.strip_rows(told)
     year: str = told["project"]["last"][:4]
     chapters: str = "".join(
         _fold(
             f"chapter-{b['id']}", b["open"] or k < HTML_OPEN_CLOSED,
             f"{_id(b['id'])} <b>{_e(b['title'])}</b> "
-            f'<span class="mute">{_e(story.text._chapter_head(b, year))}</span>',
-            _rows_html(story.text._chapter_rows(b)),
+            f'<span class="mute">{_e(story.text.chapter_head(b, year))}</span>',
+            _rows_html(story.text.chapter_rows(b)),
         )
         for k, b in enumerate(reversed(told["stages"]))
     )
@@ -243,8 +243,8 @@ def _releases_html(told: dict[str, Any]) -> str:
     return (
         f'<section id="releases"><h2>Releases</h2><div class="rels">{cards}</div>'
         f'{more}<p class="mute">Since {_e(sr["name"])}: '
-        f'{story.data._count(sr["done"], "task")} '
-        f'done, {story.data._count(sr["decisions"], "decision")}.</p></section>'
+        f'{story.data.count(sr["done"], "task")} '
+        f'done, {story.data.count(sr["decisions"], "decision")}.</p></section>'
     )
 
 
@@ -361,8 +361,8 @@ def _unstaged_html(u: dict[str, Any]) -> str:
     if not u["entries"]:
         return ""
     return (f'<p class="mute">Outside a stage: '
-            f"{story.data._count(u['entries'], 'entry', 'entries')} "
-            f"({_e(story.text._by_type(u))}). <code>rk list --all</code></p>"
+            f"{story.data.count(u['entries'], 'entry', 'entries')} "
+            f"({_e(story.text.by_type(u))}). <code>rk list --all</code></p>"
             f"{_items(u['items'])}")
 
 

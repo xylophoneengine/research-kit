@@ -66,15 +66,15 @@ class Sync:
 
     def __init__(self, repo_dir: Path, pm: str | None, git_policy: str | None) -> None:
         """Reads the repo; refuses (`Stop`) all that sync refuses before it reports."""
-        if pm is not None and pm not in kit.setup._PM_MODES:
-            raise kit.setup.Stop(f"pm must be one of {kit.setup._PM_MODES}")
+        if pm is not None and pm not in kit.setup.PM_MODES:
+            raise kit.setup.Stop(f"pm must be one of {kit.setup.PM_MODES}")
         if git_policy is not None and git_policy not in kit.files.GIT_POLICIES:
             raise kit.setup.Stop(f"git must be one of {tuple(kit.files.GIT_POLICIES)}")
         self.repo_dir: Path = repo_dir
         self.pm: str | None = pm
         self.git_policy: str | None = git_policy
-        self.cfg: dict[str, object] = kit.setup._config(repo_dir)
-        self.agents: str = kit.setup._read_agents(repo_dir)  # as it is now
+        self.cfg: dict[str, object] = kit.setup.read_config(repo_dir)
+        self.agents: str = kit.setup.read_agents(repo_dir)  # as it is now
         self.legacy: bool = kit.files.is_legacy(self.agents)
         self.local: bool = (pm or self.cfg["pm"]) == "local"
         self._check()
@@ -91,14 +91,14 @@ class Sync:
         """Refuses a setup that does not go together, a file that cannot be read, and an
         AGENTS.md in which rk's part has no end."""
         if not self.local and self.git_policy == "integrator":
-            raise kit.setup.Stop(kit.setup._INTEGRATOR_REFUSAL)
+            raise kit.setup.Stop(kit.setup.INTEGRATOR_REFUSAL)
         # DB-113 F2: the appendix's own policy counts too
         own: str = core.config.appendix_values(self.agents)["git"]
         if not self.local and self.git_policy is None and own == "integrator":
-            raise kit.setup.Stop(kit.setup._INTEGRATOR_APPENDIX_REFUSAL)
-        kit.setup._check_untracked(self.repo_dir, self.pm)
-        kit.setup._check_files(self.repo_dir, self.local)
-        if not self.legacy and not kit.files._appendix_at(self.agents):
+            raise kit.setup.Stop(kit.setup.INTEGRATOR_APPENDIX_REFUSAL)
+        kit.setup.check_untracked(self.repo_dir, self.pm)
+        kit.setup.check_files(self.repo_dir, self.local)
+        if not self.legacy and not kit.files.appendix_at(self.agents):
             raise kit.setup.Stop(  # DB-98 (D-202): no adoption of an unstamped file
                 f"error: {self.repo_dir / 'AGENTS.md'} has no '{kit.files.APPENDIX}' "
                 "heading (and no paper-playbook stamp), so rk cannot tell the rules it "
@@ -114,7 +114,7 @@ class Sync:
         )
         if self.pm is not None and self.pm != self.cfg["pm"]:
             path: Path = self.repo_dir / "pm" / "config.json"
-            self.writes[path] = kit.setup._config_text(self.cfg, self.pm)
+            self.writes[path] = kit.setup.config_text(self.cfg, self.pm)
             print(f'\n== pm/config.json == "pm": {self.cfg["pm"]} -> {self.pm}')
         if self.local:
             self._exclude_file()
@@ -129,7 +129,7 @@ class Sync:
 
     def _agents_md(self) -> str:
         """The new AGENTS.md: the template for the repo's setup, the repo's appendix."""
-        template: str = kit.files._read(kit.files.TEMPLATE_DIR / "AGENTS.md")
+        template: str = kit.files.read(kit.files.TEMPLATE_DIR / "AGENTS.md")
         print(
             f"template stamp: {kit.files.stamp(template)}  repo stamp: "
             f"{kit.files.stamp(self.agents)}"
@@ -138,14 +138,14 @@ class Sync:
         if self.legacy:
             new: str = self._migrated(template)
             # its rules stood in the old core
-            paper: Path = kit.setup._kind_template("paper")
-            extra = kit.files._read(paper) if paper.exists() else ""
+            paper: Path = kit.setup.kind_template("paper")
+            extra = kit.files.read(paper) if paper.exists() else ""
         else:
             new = kit.files.merge(template, self.agents)
         # against every part of the template, not only those of this setup
         self.drops += [
             ("AGENTS.md", ln)
-            for ln in kit.files._own_lines(template, self.agents, extra=extra)
+            for ln in kit.files.own_lines(template, self.agents, extra=extra)
         ]
         if self.git_policy is not None:
             head, app = kit.files.split(new, "repo AGENTS.md")
@@ -155,11 +155,11 @@ class Sync:
             "pm": "local" if self.local else "tracked",
         }
         new = kit.files.merge(kit.files.render_core(template, values), new)
-        kit.files._unknown_notes(kit.files.split(new, "repo AGENTS.md")[1], values)
+        kit.files.unknown_notes(kit.files.split(new, "repo AGENTS.md")[1], values)
         if new != self.agents:
             self.writes[self.repo_dir / "AGENTS.md"] = new
             print(
-                f"\n== AGENTS.md ==\n{kit.files._diff(self.agents, new, 'AGENTS.md')}"
+                f"\n== AGENTS.md ==\n{kit.files.diff(self.agents, new, 'AGENTS.md')}"
             )
         return new
 
@@ -183,18 +183,18 @@ class Sync:
         for k in kinds:
             rel: str = f"pm/kinds/{k}.md"
             path: Path = self.repo_dir / rel
-            if not kit.setup._kind_template(k).exists():
+            if not kit.setup.kind_template(k).exists():
                 print(f"\n== {rel} == no template for kind '{k}'; skipped")
                 continue
-            template: str = kit.files._read(kit.setup._kind_template(k))
+            template: str = kit.files.read(kit.setup.kind_template(k))
             if not path.exists():
                 self.writes[path] = template
                 print(f"\n== {rel} == new file ({len(template.splitlines())} lines)")
                 continue
-            old: str = kit.files._read(path)
+            old: str = kit.files.read(path)
             new: str = kit.files.merge(template, old, f"kind:{k}")
             self.drops += [
-                (rel, ln) for ln in kit.files._own_lines(template, old, f"kind:{k}")
+                (rel, ln) for ln in kit.files.own_lines(template, old, f"kind:{k}")
             ]
             if new != old:
                 self.writes[path] = new
@@ -202,19 +202,19 @@ class Sync:
                     f"\n== {rel} == stamps {kit.files.stamp(old)} -> "
                     f"{kit.files.stamp(template)}"
                 )
-                print(kit.files._diff(old, new, rel))
+                print(kit.files.diff(old, new, rel))
 
     def _exclude_file(self) -> None:
         """Local-only pm/: the block in git's exclude file."""
-        state: kit.files._Exclude | None = kit.files._exclude_state(self.repo_dir)
+        state: kit.files.Exclude | None = kit.files.exclude_state(self.repo_dir)
         if state is None:
-            print(f"\n{kit.files._NO_GIT}")
+            print(f"\n{kit.files.NO_GIT}")
         elif state.new != state.old:
             self.exclude = state.path
             self.writes[state.path] = state.new
-            print(f"\n== {kit.files._EXCL_LABEL} == research-kit block added/refreshed")
+            print(f"\n== {kit.files.EXCL_LABEL} == research-kit block added/refreshed")
         for name in (".gitignore", ".gitattributes"):  # only to find a 0.2.5 block
-            if (kit.files.GI_START in kit.files._read_own(
+            if (kit.files.GI_START in kit.files.read_own(
                 self.repo_dir / name
             ).splitlines()
                     and git.reading.git_tracked(self.repo_dir, name)):
@@ -223,43 +223,43 @@ class Sync:
     def _git_files(self) -> None:
         """Tracked pm/: the blocks in .gitignore and .gitattributes."""
         path: Path = self.repo_dir / ".gitignore"
-        old: str = kit.files._read_own(path)
+        old: str = kit.files.read_own(path)
         new: str = kit.files.GITIGNORE.text(old)
         if new != old:
             self.writes[path] = new
             print("\n== .gitignore == research-kit block added/refreshed")
         path = self.repo_dir / ".gitattributes"
-        old = kit.files._read_own(path)
+        old = kit.files.read_own(path)
         new = kit.files.GITATTRIBUTES.text(old)
         if new != old:
             self.writes[path] = new
             print(f"\n== .gitattributes == research-kit block (ledger merge=union)\n"
-                  f"{kit.files._diff(old, new, '.gitattributes')}")
+                  f"{kit.files.diff(old, new, '.gitattributes')}")
         if self.pm == "tracked" and self.cfg["pm"] == "local":  # the switch back
-            state: kit.files._Exclude | None = kit.files._exclude_state(self.repo_dir)
+            state: kit.files.Exclude | None = kit.files.exclude_state(self.repo_dir)
             if state is not None and state.has_block:
-                print(f"\nnote: {kit.files._EXCL_LABEL} holds a research-kit block; "
+                print(f"\nnote: {kit.files.EXCL_LABEL} holds a research-kit block; "
                       "remove it by hand")
 
     def _claude_md(self) -> None:
         """CLAUDE.md: the README's new path, then the Compact Instructions block. An
         existing file is repointed under any harness, since the migration is written
         once (T6 m1)."""
-        old: str = kit.files._read_own(self.claude)
+        old: str = kit.files.read_own(self.claude)
         new: str = repoint_paper_readme(old) if self.legacy else old
         if new != old:
             self.pointer = new
             print(f"\n== CLAUDE.md == pointer {LEGACY_README} -> {NEW_README}\n"
-                  f"{kit.files._diff(old, new, 'CLAUDE.md')}")
-        new = kit.files.COMPACT.text(old) if kit.setup._claude_code() else old
+                  f"{kit.files.diff(old, new, 'CLAUDE.md')}")
+        new = kit.files.COMPACT.text(old) if kit.setup.in_claude_code() else old
         if new != old:
             self.compact = True
             print("\n== CLAUDE.md == Compact Instructions block\n"
-                  f"{kit.files._diff(old, new, 'CLAUDE.md')}")
+                  f"{kit.files.diff(old, new, 'CLAUDE.md')}")
 
     def _skeleton(self, mode: str) -> None:
         """The folders and files below pm/ that are missing."""
-        self.dirs, self.files = kit.setup._missing(self.repo_dir, mode)
+        self.dirs, self.files = kit.setup.find_missing(self.repo_dir, mode)
         for d in self.dirs:
             print(f"create dir {d.relative_to(self.repo_dir).as_posix()}/")
         for _src, dst in self.files:
@@ -276,18 +276,18 @@ class Sync:
 
     def write(self) -> None:
         """Writes all that `report` noted, one line per file."""
-        kit.setup._create(self.dirs, self.files)
+        kit.setup.create_missing(self.dirs, self.files)
         if self.pointer is not None:
             # every other line stays identical
-            kit.files._write(self.claude, self.pointer)
+            kit.files.write(self.claude, self.pointer)
             print("wrote CLAUDE.md (pointer)")
         if self.compact:
             kit.files.COMPACT.refresh(self.claude)
             print("wrote CLAUDE.md")
         for path, content in self.writes.items():
             path.parent.mkdir(parents=True, exist_ok=True)
-            kit.files._write(path, content)
-            print("wrote", kit.files._EXCL_LABEL if path == self.exclude
+            kit.files.write(path, content)
+            print("wrote", kit.files.EXCL_LABEL if path == self.exclude
                   else path.relative_to(self.repo_dir).as_posix())
 
 
@@ -315,7 +315,7 @@ def cmd_sync(
         print(git.commit_hook.foreign_line(hook_path))
     if not changed and hook != "missing":
         if write:
-            kit.setup._install_hook(repo_dir)
+            kit.setup.install_hook(repo_dir)
         print("up to date")
         return 0
     sync.say_drops()
@@ -326,7 +326,7 @@ def cmd_sync(
         print("\nrefused: dropped lines present; resolve them or pass --accept-drop")
         return 2
     sync.write()
-    kit.setup._install_hook(repo_dir)
+    kit.setup.install_hook(repo_dir)
     return 0
 
 
@@ -335,7 +335,7 @@ def cmd_sync(
 
 def cmd_global_rules(claude_md: Path, write: bool) -> int:
     """Team-roles block in the global CLAUDE.md; dry run unless `write`."""
-    old: str = kit.files._read_own(claude_md)
+    old: str = kit.files.read_own(claude_md)
     new: str = kit.files.GLOBAL_RULES.text(old)
     if new == old:
         print("up to date")
@@ -343,6 +343,6 @@ def cmd_global_rules(claude_md: Path, write: bool) -> int:
         kit.files.GLOBAL_RULES.refresh(claude_md)
         print(f"wrote {claude_md}")
     else:
-        diff: str = kit.files._diff(old, new, str(claude_md))
+        diff: str = kit.files.diff(old, new, str(claude_md))
         print(f"{diff}\n\ndry run; rerun with --write to apply")
     return 0

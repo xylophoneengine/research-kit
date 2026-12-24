@@ -109,7 +109,7 @@ _NON_PATH_RE: re.Pattern[str] = re.compile(r"^(doi|arxiv):", re.I)
 # after a shared title start: a number or a commit hash marks one-off records
 _ONE_OFF_RE: re.Pattern[str] = re.compile(r"\d+|(?=[0-9a-f]*\d)[0-9a-f]{7,40}")
 CITING: str = "('link', 'supersedes')"  # link kinds that count for `cited`
-_WORD_RE: re.Pattern[str] = re.compile(r"[^\W_]+")
+WORD_RE: re.Pattern[str] = re.compile(r"[^\W_]+")
 
 # ---- location, schema, open ---------------------------------------------------------
 
@@ -145,7 +145,7 @@ def index_dir(repo: Path) -> Path:
     return Path(base) / key[:16]
 
 
-def _instant(ts: str) -> float:
+def instant(ts: str) -> float:
     """The time `ts` in seconds, so that times from two time zones compare; a day, or a
     time without a zone, is local, and what is no time comes before all others."""
     try:
@@ -156,12 +156,12 @@ def _instant(ts: str) -> float:
 
 def _connect(target: str) -> sqlite3.Connection:
     """A connection that begins no transaction by itself and gives rows by name; its
-    queries sort times with instant(), which is `_instant`."""
+    queries sort times with instant(), the function above."""
     con: sqlite3.Connection = sqlite3.connect(
         target, timeout=LOCK_TIMEOUT_S, isolation_level=None
     )
     con.row_factory = sqlite3.Row
-    con.create_function("instant", 1, _instant)
+    con.create_function("instant", 1, instant)
     return con
 
 
@@ -263,7 +263,7 @@ def _open_sound(path: Path) -> sqlite3.Connection | None:
     return con
 
 
-def _open_file(repo: Path) -> sqlite3.Connection:
+def open_file(repo: Path) -> sqlite3.Connection:
     """The index file's connection, checked, schema in place. sqlite3.Error or OSError
     when it cannot be had. A damaged file is deleted and made anew, once: it holds
     nothing that the ledger does not."""
@@ -287,7 +287,7 @@ def _delete_damaged(repo: Path) -> bool:
     anew since this one looked. False while another one is at it here."""
     path: Path = index_dir(repo) / INDEX_FILE
     with path.with_name(MEND_FILE).open("ab+") as fh:  # closing it frees the lock
-        if not core.store._try_lock(fh):
+        if not core.store.try_lock(fh):
             return False
         if damaged(repo):
             for tail in ("", "-wal", "-shm"):
@@ -314,7 +314,7 @@ def open_index(repo: Path, sync: bool = True) -> sqlite3.Connection:
     back to an in-memory index. Raises core.model.LedgerError only when the ledger
     itself does not fold. Row factory sqlite3.Row."""
     try:
-        con: sqlite3.Connection = _open_file(repo)
+        con: sqlite3.Connection = open_file(repo)
         try:
             if not sync or _sync(con, repo) != "stale" or _meta(con).get("size"):
                 return con
@@ -391,7 +391,7 @@ def sync(con: sqlite3.Connection, repo: Path) -> str:
 # ---- the rows of an entry -----------------------------------------------------------
 
 
-def _norm(path: str, ref: bool = False) -> str:
+def norm_path(path: str, ref: bool = False) -> str:
     """A stored path in the one form the `files` table keeps: posix, normalised;
     a ref's `:line` or `#anchor` suffix cut."""
     p: str = path.replace("\\", "/").strip()
@@ -401,10 +401,10 @@ def _norm(path: str, ref: bool = False) -> str:
     return "" if p == "." else p
 
 
-def _names(path: str) -> tuple[str, str]:
+def path_names(path: str) -> tuple[str, str]:
     """What `path` may mean in `files`: a file of that whole name, else the file
     without the `:line` or `#anchor` suffix."""
-    return _norm(path), _norm(path, ref=True)
+    return norm_path(path), norm_path(path, ref=True)
 
 
 def _is_path(ref: str) -> bool:
@@ -412,7 +412,7 @@ def _is_path(ref: str) -> bool:
     return "://" not in ref and not _NON_PATH_RE.match(ref)
 
 
-def _note_text(d: dict[str, Any]) -> str:
+def note_text(d: dict[str, Any]) -> str:
     """The note of a folded entry as it is searched: with what caused a decision
     and what it turned down (`because`, `rejected`)."""
     more: list[object] = [d["extra"].get(k) for k in ("because", "rejected")]
@@ -458,10 +458,10 @@ def _file_rows(eid: str, d: dict[str, Any]) -> list[tuple[str, str, str]]:
     """The rows of `files` for a folded entry: changed files, old names, refs."""
     files: list[tuple[str, str, str]] = []
     for x in d["files"]:
-        files.append((eid, _norm(str(x["path"])), "file"))
-        files.append((eid, _norm(str(x["old"])), "old"))
+        files.append((eid, norm_path(str(x["path"])), "file"))
+        files.append((eid, norm_path(str(x["old"])), "old"))
     files += [
-        (eid, _norm(str(r), ref=True), "ref") for r in d["refs"] if _is_path(str(r))
+        (eid, norm_path(str(r), ref=True), "ref") for r in d["refs"] if _is_path(str(r))
     ]
     return [f for f in files if f[1]]
 
@@ -506,7 +506,7 @@ def _write(
             "INSERT INTO fts(rowid, title, label, desc, note) VALUES (?, ?, ?, ?, ?)",
             [
                 (rid, d["title"], _text(d["extra"].get("legacy_id")), d["desc"],
-                 _note_text(d))
+                 note_text(d))
                 for rid, d in folded
             ],
         )
@@ -582,7 +582,7 @@ def _rechain(con: sqlite3.Connection) -> None:
     con.execute("DELETE FROM links WHERE kind = 'chain'")
     items: list[tuple[tuple[str, ...], sqlite3.Row]] = sorted(
         (
-            (tuple(_WORD_RE.findall(r["title"].lower())), r)
+            (tuple(WORD_RE.findall(r["title"].lower())), r)
             for r in con.execute(
                 "SELECT rid, id, title, created, milestone FROM entries "
                 "WHERE inforce = 1"
@@ -598,7 +598,7 @@ def _rechain(con: sqlite3.Connection) -> None:
             groups.append([item[1]])
     links: list[tuple[str, str, str]] = []
     for g in groups:
-        newest: sqlite3.Row = max(g, key=lambda r: (_instant(r["created"]), r["rid"]))
+        newest: sqlite3.Row = max(g, key=lambda r: (instant(r["created"]), r["rid"]))
         links += [(newest["id"], r["id"], "chain") for r in g if r is not newest]
     con.executemany("INSERT OR IGNORE INTO links VALUES (?, ?, ?)", links)
 
@@ -646,7 +646,7 @@ def _refill(con: sqlite3.Connection, repo: Path) -> None:
         mtime: int = os.fstat(fh.fileno()).st_mtime_ns
         raw: bytes = fh.read()
     raw = raw[: _whole(raw)]
-    events: list[tuple[int, dict[str, Any]]] = core.store._parse(raw)
+    events: list[tuple[int, dict[str, Any]]] = core.store.parse(raw)
     if core.store.mended(repo, events):  # two entries had one number: read it again
         return _refill(con, repo)
     state: core.model.State = core.model.fold(events)
@@ -731,18 +731,18 @@ def _new_events(
     """The new lines, each with its number in the index. `_Rebuild` when one of them
     changes what is indexed or does not come after all of it. `moved`: as `_refill`
     stored it."""
-    events: list[tuple[int, dict[str, Any]]] = core.store._parse(new.tail)
+    events: list[tuple[int, dict[str, Any]]] = core.store.parse(new.tail)
     line: dict[int, int] = _by_time(events)
     for _, ev in events:
         if ev.get("ev") == "renumber":
             raise _Rebuild  # it changes lines that are indexed
-        if any(moved.get(k, x) != x for x, k in core.clashes._on(ev).items()):
+        if any(moved.get(k, x) != x for x, k in core.clashes.on_field(ev).items()):
             raise _Rebuild  # it means an entry by a number that one no longer has
     last: float = max((  # the latest per zone: there text sorts as time does
-        core.model._time({"ts": r[0]}) or 0.0
+        core.model.time_of({"ts": r[0]}) or 0.0
         for r in con.execute("SELECT max(ts) FROM events GROUP BY substr(ts, 20)")
     ), default=0.0)
-    times: list[float | None] = [core.model._time(ev) for _, ev in events]
+    times: list[float | None] = [core.model.time_of(ev) for _, ev in events]
     if any(at is None or at < last for at in times):
         raise _Rebuild
     if last in times and new.repeats():  # of the same second: maybe one line twice

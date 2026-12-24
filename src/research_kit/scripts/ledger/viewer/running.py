@@ -30,7 +30,7 @@ PROBE_BYTES: int = 1 << 20  # read at most this much of a holder's answer
 PROBE_SECONDS: float = 2.0  # one deadline over connect and all reads
 
 
-def _taken(port: int) -> bool:
+def port_taken(port: int) -> bool:
     """Something answers on 127.0.0.1:port. Catches a 0.0.0.0 listener, which
     SO_REUSEADDR lets a 127.0.0.1 bind shadow on macOS; SO_REUSEADDR itself stays
     on so a restart does not fail on the last run's TIME_WAIT sockets."""
@@ -68,7 +68,7 @@ def _first_bytes(port: int, enough: int) -> bytes:
     return bytes(buf)
 
 
-def _is_viewer_of(port: int, repo: Path) -> bool:
+def is_viewer_of(port: int, repo: Path) -> bool:
     """True if 127.0.0.1:port answers GET /api/ledger like a viewer of `repo`.
 
     The holder is untrusted and nothing it sends is kept: the answer must be a
@@ -85,7 +85,7 @@ def _is_viewer_of(port: int, repo: Path) -> bool:
     )
 
 
-def _port_taken_message(port: int, ours: bool) -> str:
+def port_taken_message(port: int, ours: bool) -> str:
     """One of two texts built only from our own values, never the holder's. The
     second makes no claim about the holder: it also covers a slow or broken
     viewer of this repo and a path spelled differently."""
@@ -134,7 +134,7 @@ def _mkdir_private(d: Path) -> None:
     os.chmod(d, 0o700)
 
 
-def _write_in_state_dir(name: str, text: str) -> Path | None:
+def write_in_state_dir(name: str, text: str) -> Path | None:
     """STATE_DIR/<name> = text (mode 0600): a temp file created exclusively and
     without following a symlink, in the same dir, then os.replace. A leftover at
     the temp name (a crash, a reused pid, a planted link) is unlinked first, not
@@ -167,23 +167,23 @@ def _write_in_state_dir(name: str, text: str) -> Path | None:
     return final
 
 
-def _write_state(port: int, repo: Path) -> Path | None:
+def write_state(port: int, repo: Path) -> Path | None:
     """Write STATE_DIR/<port>.json ({"pid", "port", "repo"}) for --status and
     --statusline; None (the caller says so) if that fails. Also STATE_DIR/rk_path,
     the path of rk.py, one line, so a status line command can
     find rk.py on any install; never removed, the next viewer start rewrites it;
     a failure there is silent."""
-    final: Path | None = _write_in_state_dir(
+    final: Path | None = write_in_state_dir(
         f"{port}.json",
         json.dumps({"pid": os.getpid(), "port": port, "repo": str(repo)}),
     )
     if final is not None:
         rk: Path = Path(__file__).resolve().parents[2] / "rk.py"
-        _write_in_state_dir(RK_PATH_FILE, f"{rk}\n")
+        write_in_state_dir(RK_PATH_FILE, f"{rk}\n")
     return final
 
 
-def _read_small(f: Path, most: int = STATE_BYTES) -> bytes | None:
+def read_small(f: Path, most: int = STATE_BYTES) -> bytes | None:
     """Content of a regular file of at most `most` bytes, else None. A symlink is
     not followed and a FIFO or device is never read, so this cannot block."""
     flags: int = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
@@ -245,7 +245,7 @@ def _read_states(prune: bool) -> list[tuple[int, int, str]]:
         return out
     for f in STATE_DIR.glob("*.json"):
         try:
-            d: object = json.loads(_read_small(f) or b"null")
+            d: object = json.loads(read_small(f) or b"null")
         except (ValueError, RecursionError):
             continue
         valid: tuple[int, int, str] | None = _valid_state(d, f.name)
@@ -262,13 +262,13 @@ def _read_states(prune: bool) -> list[tuple[int, int, str]]:
 # ---- rk ui --status, rk ui --statusline ---------------------------------------------
 
 
-def _say(text: str) -> None:
+def say(text: str) -> None:
     """Print to stdout; what the terminal cannot encode becomes "?" (DB-73)."""
     enc: str = getattr(sys.stdout, "encoding", None) or "utf-8"
     print(text.encode(enc, "replace").decode(enc), flush=True)
 
 
-def _status() -> int:
+def print_status() -> int:
     """One line per live viewer, `<port>  <repo>`, by port; else `no viewer runs`.
     Live: typed state file, live pid, and the port confirmed as a viewer of that
     repo (probed in parallel). The repo shown is the state file's, never the
@@ -277,11 +277,11 @@ def _status() -> int:
     with ThreadPoolExecutor(max_workers=max(1, len(states))) as pool:
         ok: list[bool] = list(
             pool.map(
-                _is_viewer_of, [s[0] for s in states], [Path(s[2]) for s in states]
+                is_viewer_of, [s[0] for s in states], [Path(s[2]) for s in states]
             )
         )
     lines: list[str] = [f"{s[0]}  {s[2]}" for s, good in zip(states, ok) if good]
-    _say("\n".join(lines) if lines else "no viewer runs")
+    say("\n".join(lines) if lines else "no viewer runs")
     return 0
 
 
@@ -330,7 +330,7 @@ def _stdin_dir() -> Path | None:
     return Path(d) if isinstance(d, str) and d else None
 
 
-def _statusline(repo_arg: Path | None) -> int:
+def print_statusline(repo_arg: Path | None) -> int:
     """Print `🔍rk:<port>` (lowest port, wrapped in an OSC 8 hyperlink to
     http://127.0.0.1:<port>/) if a state file of the repo here has a live pid,
     else nothing. For a status line script: no probe, no network, never an error

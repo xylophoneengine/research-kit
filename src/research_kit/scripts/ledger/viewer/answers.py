@@ -35,12 +35,12 @@ class BadQuery(ValueError):
     """A query that its address does not take (400); the text says what it wants."""
 
 
-def _query(query: str) -> dict[str, list[str]]:
+def parse_query(query: str) -> dict[str, list[str]]:
     """The values of each key; a key without a value has an empty one."""
     return parse_qs(query, keep_blank_values=True)
 
 
-def _one(
+def one_value(
     q: dict[str, list[str]],
     key: str,
     fits: Callable[[str], object],
@@ -169,16 +169,16 @@ def _indexed(repo: Path, ask: Callable[[sqlite3.Connection], Answer]) -> Answer:
         return ask(con)
 
 
-def _story_data(repo: Path, query: str) -> Answer:
+def story_data(repo: Path, query: str) -> Answer:
     """/api/story: `?stage=S-n` (one stage), `?since=YYYY-MM-DD` and
     `?visit=<ISO time or nothing>` (the visit an open page was loaded with, in place of
     the stored one), each at most once. Reads the derived index (search.index.index_dir:
     pm/.index, made on first use). story/data.py and search/index.py load on first use,
     so a viewer without them still serves everything else."""
-    q: dict[str, list[str]] = _query(query)
-    stage: str = _one(q, "stage", ENTRY_ID.fullmatch, "expected one stage id")
-    since: str = _one(q, "since", _is_day, "expected since=YYYY-MM-DD")
-    visit: str = _one(
+    q: dict[str, list[str]] = parse_query(query)
+    stage: str = one_value(q, "stage", ENTRY_ID.fullmatch, "expected one stage id")
+    since: str = one_value(q, "since", _is_day, "expected since=YYYY-MM-DD")
+    visit: str = one_value(
         q, "visit", lambda v: not v or _moment(v),
         "expected visit=<ISO time with its zone>",
     )
@@ -195,11 +195,11 @@ def _story_data(repo: Path, query: str) -> Answer:
     return 200, data
 
 
-def _thread_data(repo: Path, query: str) -> Answer:
+def thread_data(repo: Path, query: str) -> Answer:
     """/api/thread: `?stage=S-n`, or `?stage=` for what stands outside a stage: its
     decisions, their work and the proof (story.thread.thread; may run git)."""
-    sid: str = _one(
-        _query(query), "stage", lambda s: not s or ENTRY_ID.fullmatch(s),
+    sid: str = one_value(
+        parse_query(query), "stage", lambda s: not s or ENTRY_ID.fullmatch(s),
         "expected one stage id, or stage= for outside a stage", needed=True,
     )
 
@@ -214,11 +214,11 @@ def _thread_data(repo: Path, query: str) -> Answer:
     return _indexed(repo, ask)
 
 
-def _trace_query(query: str) -> tuple[str, int, str]:
+def trace_query(query: str) -> tuple[str, int, str]:
     """Root, depth and side of a trace: `?root=<what rk trace takes>`, `?id=<ID>` or
     `?path=<PATH>` (exactly one), optional `depth` (1 to 6, default 2) and `side` (up,
     down, both). BadQuery says what else was expected."""
-    q: dict[str, list[str]] = _query(query)
+    q: dict[str, list[str]] = parse_query(query)
     roots: list[str] = [x for key in ("id", "path", "root") for x in q.get(key, [])]
     if len(roots) != 1:
         raise BadQuery("expected one of root, id or path")
@@ -227,18 +227,18 @@ def _trace_query(query: str) -> tuple[str, int, str]:
         raise BadQuery("expected one entry id")
     if not root.strip() or len(root) > 500 or "\x00" in root:
         raise BadQuery("expected one path")
-    depth: str = _one(
+    depth: str = one_value(
         q, "depth", re.compile(r"[1-6]").fullmatch, "expected depth 1 to 6"
     )
-    side: str = _one(
+    side: str = one_value(
         q, "side", ("up", "down", "both").__contains__, "expected side up, down or both"
     )
     return root, int(depth or 2), side or "both"
 
 
-def _trace_data(repo: Path, query: str) -> Answer:
-    """/api/trace (_trace_query): the lineage of story.trace.trace."""
-    root, depth, side = _trace_query(query)
+def trace_data(repo: Path, query: str) -> Answer:
+    """/api/trace (trace_query): the lineage of story.trace.trace."""
+    root, depth, side = trace_query(query)
     try:
         return _indexed(repo, lambda con: (
             200, story.trace.trace(con, root, depth, side, repo=repo)
@@ -247,15 +247,15 @@ def _trace_data(repo: Path, query: str) -> Answer:
         return 404, {"error": f"no such entry {root}"}
 
 
-def _find_data(repo: Path, query: str) -> Answer:
+def find_data(repo: Path, query: str) -> Answer:
     """/api/find: `?q=<words>&limit=<1..100>` answers with what `rk find --json`
     prints (search/find.py is the one implementation of the lookup)."""
-    q: dict[str, list[str]] = _query(query)
-    text: str = _one(
+    q: dict[str, list[str]] = parse_query(query)
+    text: str = one_value(
         q, "q", lambda x: x.strip() and len(x) <= 200 and "\x00" not in x,
         "expected one q (1 to 200 characters)", needed=True,
     )
-    limit: str = _one(
+    limit: str = one_value(
         q, "limit", lambda x: re.fullmatch(r"[0-9]{1,3}", x) and 1 <= int(x) <= 100,
         "expected limit 1 to 100",
     )
@@ -281,7 +281,7 @@ def _visits(name: str) -> Data:
     """The visit file `name` of STATE_DIR. A broken file counts as no earlier visit; in
     an older one, or when they are broken, `lines` and `had` are empty."""
     try:
-        old: object = json.loads(viewer.running._read_small(
+        old: object = json.loads(viewer.running.read_small(
             viewer.running.STATE_DIR / name, VISIT_BYTES
         ) or b"{}")
     except (ValueError, RecursionError):
@@ -309,7 +309,7 @@ def _lines_now(repo: Path, text: str) -> str:
     return "".join(dict.fromkeys([*known, *keys]))
 
 
-def _visit(repo: Path) -> bool:
+def note_visit(repo: Path) -> bool:
     """/api/visit: the user has the status page open now. Per computer and project
     STATE_DIR keeps `last`, the newest such moment, and `before`, where "since your
     last visit" starts: the old `last` once that visit is over
@@ -334,7 +334,7 @@ def _visit(repo: Path) -> bool:
         had = dict([*had.items(), (stamp, count)][-VISITS_KEPT:])
         if len(text) + 100 * VISITS_KEPT > VISIT_BYTES:
             text, had = "", {}
-        return viewer.running._write_in_state_dir(name, json.dumps({
+        return viewer.running.write_in_state_dir(name, json.dumps({
             "before": before if _moment(before) else "", "last": stamp,
             "had": had, "lines": text,
         })) is not None

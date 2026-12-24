@@ -36,13 +36,13 @@ KIND_LINE_RE: re.Pattern[str] = re.compile(r"^- Kind `([^`]+)`", re.M)
 # ---- reading and writing files ------------------------------------------------------
 
 
-def _read(path: Path) -> str:
+def read(path: Path) -> str:
     """UTF-8 on every OS (the Windows default is its code page, e.g. cp1252)."""
     return path.read_text(encoding="utf-8")
 
 
-def _read_own(path: Path) -> str:
-    """A file that is the user's, "" when there is none, so that `_write` gives back
+def read_own(path: Path) -> str:
+    """A file that is the user's, "" when there is none, so that `write` gives back
     every byte: its line ends stay as they are, and a byte that is not UTF-8 becomes a
     stand-in character."""
     if not path.exists():
@@ -55,15 +55,15 @@ def _line_end(text: str) -> str:
     return "\r\n" if text.partition("\n")[0].endswith("\r") else "\n"
 
 
-def _write(path: Path, text: str) -> None:
-    """`text` as UTF-8 on every OS. A file whose lines end in \\r\\n keeps that (`_read`
+def write(path: Path, text: str) -> None:
+    """`text` as UTF-8 on every OS. A file whose lines end in \\r\\n keeps that (`read`
     does not show it); a new file gets \\n."""
-    if "\r\n" not in text and _line_end(_read_own(path)) == "\r\n":
+    if "\r\n" not in text and _line_end(read_own(path)) == "\r\n":
         text = text.replace("\n", "\r\n")
     path.write_bytes(text.encode("utf-8", "surrogateescape"))
 
 
-def _diff(old: str, new: str, name: str) -> str:
+def diff(old: str, new: str, name: str) -> str:
     """The unified diff of two texts; a line that says so when only line ends differ."""
     out: str = "\n".join(
         difflib.unified_diff(
@@ -72,13 +72,13 @@ def _diff(old: str, new: str, name: str) -> str:
     )
     if not out and old != new:  # splitlines drops line ends: DB-96
         return f"{name}: whitespace-only change (line endings or final newline)"
-    return out.encode("utf-8", "replace").decode("utf-8")  # `_read_own`: ? prints
+    return out.encode("utf-8", "replace").decode("utf-8")  # `read_own`: ? prints
 
 
 # ---- the kit's part and the appendix of a file --------------------------------------
 
 
-def _appendix_at(text: str) -> re.Match[str] | None:
+def appendix_at(text: str) -> re.Match[str] | None:
     """Where the appendix heading stands; None without one."""
     return re.search(rf"^{re.escape(APPENDIX)}", text, re.M)
 
@@ -89,7 +89,7 @@ def split(text: str, name: str) -> tuple[str, str]:
     Kind files (name starting with "kind:") may lack the heading: whole text
     is generic then. Any other text without it ends the program.
     """
-    m: re.Match[str] | None = _appendix_at(text)
+    m: re.Match[str] | None = appendix_at(text)
     if m is None:
         if name.startswith("kind:"):
             return text, ""
@@ -131,7 +131,7 @@ def dropped_lines(
     return [ln for ln in r_head.splitlines() if ln.strip() and ln not in keep]
 
 
-def _own_lines(
+def own_lines(
     template: str, repo: str, name: str = "repo AGENTS.md", extra: str = ""
 ) -> list[str]:
     """`dropped_lines` without the lines rk owns, the stamp and the written-for line:
@@ -159,7 +159,7 @@ def render_core(template: str, values: dict[str, str]) -> str:
 def core_variants() -> dict[str, str]:
     """The shipped core template as written for every setup (`git=.. mode=.. pm=..`):
     what the size limit holds for."""
-    raw: str = _read(TEMPLATE_DIR / "AGENTS.md")
+    raw: str = read(TEMPLATE_DIR / "AGENTS.md")
     return {
         " ".join(f"{a}={v}" for a, v in zip(ledger.constants.CORE_AXES, combo)):
             render_core(raw, dict(zip(ledger.constants.CORE_AXES, combo)))
@@ -167,7 +167,7 @@ def core_variants() -> dict[str, str]:
     }
 
 
-def _unknown_notes(app: str, values: dict[str, str]) -> None:
+def unknown_notes(app: str, values: dict[str, str]) -> None:
     """One line per appendix value rk does not know: every rule of it is written."""
     for axis, key, what in (
         ("git", "Git policy", "git policy"), ("mode", "Mode", "mode")
@@ -185,18 +185,18 @@ def _unknown_notes(app: str, values: dict[str, str]) -> None:
 # ---- the fields of the appendix -----------------------------------------------------
 
 
-def _field_re(key: str) -> re.Pattern[str]:
+def field_re(key: str) -> re.Pattern[str]:
     """Matches a line `Key: value`; group 1 is the value."""
     return re.compile(rf"^{re.escape(key)}:[ \t]*(.*?)[ \t]*$", re.M)
 
 
 def get_field(appendix: str, key: str) -> str | None:
     """The value of the first `Key:` line, None without one."""
-    m: re.Match[str] | None = _field_re(key).search(appendix)
+    m: re.Match[str] | None = field_re(key).search(appendix)
     return m.group(1) if m else None
 
 
-def _add_lines(appendix: str, lines: str) -> str:
+def add_lines(appendix: str, lines: str) -> str:
     """`appendix` with `lines` at its end, on a line of their own."""
     sep: str = "" if appendix.endswith("\n") else "\n"
     return f"{appendix}{sep}{lines}\n"
@@ -205,10 +205,10 @@ def _add_lines(appendix: str, lines: str) -> str:
 def set_field(appendix: str, key: str, value: str) -> str:
     """Rewrite the first `Key:` line; append `Key: value` if there is none."""
     line: str = f"{key}: {value}"
-    pat: re.Pattern[str] = _field_re(key)
+    pat: re.Pattern[str] = field_re(key)
     if pat.search(appendix):
         return pat.sub(lambda _m: line, appendix, count=1)
-    return _add_lines(appendix, line)
+    return add_lines(appendix, line)
 
 
 def set_git(appendix: str, policy: str) -> str:
@@ -243,7 +243,7 @@ def set_kinds(appendix: str, kinds: list[str]) -> str:
     block: str = kinds_block(kinds)
     if KINDS_RE.search(appendix):
         return KINDS_RE.sub(lambda _m: block, appendix, count=1)
-    return _add_lines(appendix, block)
+    return add_lines(appendix, block)
 
 
 # ---- the marked blocks in the user's own files --------------------------------------
@@ -280,17 +280,17 @@ class Block(NamedTuple):
 
     def text(self, old: str) -> str:
         """`old` with this block added once or refreshed in place."""
-        body: str = _read(TEMPLATE_DIR / self.template).rstrip("\n")
+        body: str = read(TEMPLATE_DIR / self.template).rstrip("\n")
         return _marked_block(old, self.start, body.split("\n"), self.end)
 
     def refresh(self, path: Path) -> bool:
         """Writes the block into `path`; True when that changed the file."""
-        old: str = _read_own(path)
+        old: str = read_own(path)
         new: str = self.text(old)
         if new == old:
             return False
         path.parent.mkdir(parents=True, exist_ok=True)
-        _write(path, new)
+        write(path, new)
         return True
 
 
@@ -314,11 +314,11 @@ def ensure_gitignore(repo_dir: Path) -> bool:
 
 _EXCL_START: str = "# >>> research-kit (local only)"  # design I4; output lines: I5
 _EXCL_LINES: list[str] = ["pm/", "AGENTS.md", "CLAUDE.md", "**/_dry/"]
-_EXCL_LABEL: str = ".git/info/exclude"
-_NO_GIT: str = "no git repo: exclude block not written"
+EXCL_LABEL: str = ".git/info/exclude"
+NO_GIT: str = "no git repo: exclude block not written"
 
 
-class _Exclude(NamedTuple):
+class Exclude(NamedTuple):
     """git's exclude file for one kit folder."""
 
     path: Path
@@ -327,38 +327,38 @@ class _Exclude(NamedTuple):
     has_block: bool  # of this kit folder
 
 
-def _exclude_state(repo_dir: Path) -> _Exclude | None:
+def exclude_state(repo_dir: Path) -> Exclude | None:
     """The exclude file as it is and as it should be; None: no git."""
     path: Path | None = git.reading.git_exclude_file(repo_dir)
     prefix: str | None = git.reading.git_prefix(repo_dir)  # anchors the lines (D-76)
     if path is None or prefix is None:
         return None
-    old: str = _read_own(path)
+    old: str = read_own(path)
     anchor: str = re.sub(r"([\\*?\[\]])", r"\\\1", prefix)  # glob characters
     lines: list[str] = [f"/{anchor}{ln}" for ln in _EXCL_LINES]
     # the prefix tells the blocks of several kit folders apart (D-78)
     start: str = f"{_EXCL_START} {prefix}" if prefix else _EXCL_START
-    return _Exclude(
+    return Exclude(
         path, old, _marked_block(old, start, lines), start in old.splitlines()
     )
 
 
-def _ensure_exclude(repo_dir: Path) -> bool:
+def ensure_exclude(repo_dir: Path) -> bool:
     """Add or refresh the local block in git's exclude file; False (line printed)
     when there is no git repo."""
-    state: _Exclude | None = _exclude_state(repo_dir)
+    state: Exclude | None = exclude_state(repo_dir)
     if state is None:
-        print(_NO_GIT)
+        print(NO_GIT)
         return False
     if state.new != state.old:
         state.path.parent.mkdir(parents=True, exist_ok=True)
-        _write(state.path, state.new)
+        write(state.path, state.new)
     return True
 
 
-def _ensure_ignore(repo_dir: Path, local: bool) -> None:
+def ensure_ignore(repo_dir: Path, local: bool) -> None:
     """The ignore write of add-kind and upgrade for the repo's mode."""
     if local:
-        _ensure_exclude(repo_dir)
+        ensure_exclude(repo_dir)
     else:
         ensure_gitignore(repo_dir)

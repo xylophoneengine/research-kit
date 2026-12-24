@@ -318,7 +318,7 @@ def _rules_line(repo: Path) -> str:
         top: Path = next(
             d for d in (here, *here.parents) if os.path.lexists(d / ".git")
         )
-        main: Path = core.model._main_checkout(top)
+        main: Path = core.model.main_checkout(top)
         if (main == top or main != repo.resolve()
                 or core.config.read_config(main)["pm"] != "local"):
             return ""
@@ -425,7 +425,7 @@ def _handoffs(a: argparse.Namespace, run: Run) -> str:
     try:
         rc, stages = run(["token", "--stages", *(["--repo", a.repo] * bool(a.repo))],
                          False)
-        lines: list[str] = hook.compact._stage_handoffs(
+        lines: list[str] = hook.compact.stage_handoffs(
             stages if rc == 0 else "", root, _sid()
         )
     except Exception:  # noqa: BLE001 - no line rather than no start block

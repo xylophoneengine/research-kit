@@ -346,7 +346,7 @@ def _own_config(repo: Path, off: bool) -> dict[str, object]:
     try:
         raw: bytes = path.read_bytes()
     except FileNotFoundError:
-        main: Path = core.model._main_checkout(repo)
+        main: Path = core.model.main_checkout(repo)
         theirs: Path = main / "pm" / "config.json"
         if main == repo or not theirs.exists():
             return {}

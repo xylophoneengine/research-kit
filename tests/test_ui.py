@@ -314,19 +314,17 @@ def rk_run(repo: Path, *argv: str) -> None:
 
 
 def test_ui_uses_public_core_names() -> None:
-    """R13a: ledger/core/status.py has plan_queue and plan_forecast (the results of the
-    private _queue and _forecast); the viewer names no underscore name of the
-    core, except the git runners the diff route reuses (D-159; public names: DB-105)."""
+    """R13a: ledger/core/status.py has plan_queue and plan_forecast; the viewer names
+    no underscore name of the core (D-159; public names: DB-105)."""
     parts: tuple[ModuleType, ...] = (ui, viewer_running, viewer_answers, viewer_diff)
     src: str = "".join(Path(m.__file__ or "").read_text("utf-8") for m in parts)
-    allowed: set[str] = {"git.reading._git", "git.reading._git_skip"}
     kit: str = "|".join(sorted({  # the names they have for modules of the core
         n for part in parts for n, m in vars(part).items()
         if isinstance(m, ModuleType) and m.__name__.startswith("research_kit.")
     } - {"viewer"}))
-    used: list[str] = re.findall(rf"\b(?:{kit})\.(?:\w+\.)?_\w+", src)
-    assert used, "control: the pattern finds the two git runners"
-    private: list[str] = [n for n in used if n not in allowed]
+    pattern: str = rf"\b(?:{kit})\.(?:\w+\.)?_\w+"
+    assert re.search(pattern, "git.reading._runner"), "control: the pattern finds one"
+    private: list[str] = re.findall(pattern, src)
     assert private == [], private
     for name in ("plan_queue", "plan_forecast"):
         assert callable(getattr(ledger_status, name, None)), f"{name} is missing"
@@ -339,8 +337,6 @@ def test_ui_uses_public_core_names() -> None:
         _events, state = viewer_answers._read(repo)
     assert [e.id for e in ledger_status.plan_queue(state)] == ["S-3", "S-2"]
     assert ledger_status.plan_forecast(state) == {"S-3": "~02", "S-2": "~03"}
-    assert ledger_status.plan_queue(state) == ledger_status._queue(state)
-    assert ledger_status.plan_forecast(state) == ledger_status._forecast(state)
 
 
 def test_real_ledger_title_events() -> None:
@@ -1252,13 +1248,13 @@ def test_api_diff_ignores_client_git_args() -> None:
 
 
 def test_api_diff_git_unusable_note() -> None:
-    """Not a git work tree: 200, no blocks, note = ledger_git._git_skip's reason."""
+    """Not a git work tree: 200, no blocks, note = ledger_git.skip_reason's reason."""
     line: str = entry_line(
         "T-1", commits=["abc1234"], files=[fchange("a.txt", "abc1234")]
     )
     with running([line]) as (repo, _dist, base):
         status, got = get_diff(base, "/api/diff?id=T-1")
-        reason: str = ledger_git._git_skip(repo)
+        reason: str = ledger_git.skip_reason(repo)
     assert reason != "", "the temp repo is inside a git work tree"
     assert status == 200, (status, got)
     assert diff_ok(got, "T-1", None) == [], got
@@ -1616,7 +1612,7 @@ def shown(repo: Path, *hashes: str, **more: object) -> tuple[list[str], str]:
     (repo / "pm" / "ledger.jsonl").write_text(
         entry_line("T-1", commits=list(hashes), **more) + "\n"
     )
-    code, got = viewer_diff._diff_payload(repo, "id=T-1")
+    code, got = viewer_diff.payload(repo, "id=T-1")
     assert code == 200, (code, got)
     return [
         f"{f['commit']} {f['header'].rpartition(' b/')[2]}"
@@ -1793,7 +1789,7 @@ def test_api_diff_asks_git_once_per_pair() -> None:
             for i in range(14)
         ]
         calls: list[list[str]] = []
-        real: Callable[..., Any] = ledger_git._git
+        real: Callable[..., Any] = ledger_git.run_git
 
         def counted(
             at: Path, args: list[str], stdin: bytes = b""
@@ -1801,11 +1797,11 @@ def test_api_diff_asks_git_once_per_pair() -> None:
             calls.append(args)
             return real(at, args, stdin)
 
-        ledger_git._git = counted
+        ledger_git.run_git = counted
         try:
             blocks, note = shown(repo, *hashes)
         finally:
-            ledger_git._git = real
+            ledger_git.run_git = real
         assert len(blocks) == 28 and note == "", (len(blocks), note)
         assert len(calls) <= 2 * len(hashes) + 1, len(calls)
 
@@ -1846,15 +1842,15 @@ def test_api_diff_exception_is_json_500() -> None:
     def boom(repo: Path, query: str) -> tuple[int, dict[str, object]]:
         raise RuntimeError("bad state")
 
-    real: Callable[..., tuple[int, dict[str, object]]] = viewer_diff._diff_payload
-    setattr(viewer_diff, "_diff_payload", boom)
+    real: Callable[..., tuple[int, dict[str, object]]] = viewer_diff.payload
+    setattr(viewer_diff, "payload", boom)
     try:
         err: io.StringIO = io.StringIO()
         with running(TWO) as (_repo, _dist, base), contextlib.redirect_stderr(err):
             status, got = get_diff(base, "/api/diff?id=T-1")
             assert req(base, "/api/ledger")[0] == 200
     finally:
-        setattr(viewer_diff, "_diff_payload", real)
+        setattr(viewer_diff, "payload", real)
     assert status == 500 and got == {"error": "RuntimeError: bad state"}, got
     assert "Traceback" not in err.getvalue(), err.getvalue()
 
@@ -2263,7 +2259,7 @@ def test_walk_probes_taken_ports_in_parallel() -> None:
             DEFAULT_PORT=ports[0],
             PORT_TRIES=holders + 1,
             PROBE_SECONDS=0.3,
-            _is_viewer_of=side_by_side("_is_viewer_of", holders),
+            is_viewer_of=side_by_side("is_viewer_of", holders),
         ):
             rc, out, err = call_main_io(["--repo", str(repo), "--no-open"])
     assert rc == 0 and err == "", (rc, err)
@@ -2295,7 +2291,7 @@ def test_walk_taken_check_in_parallel() -> None:
         with patched(
             DEFAULT_PORT=ports[0],
             PORT_TRIES=holders + 1,
-            _taken=side_by_side("_taken", holders + 1),
+            port_taken=side_by_side("port_taken", holders + 1),
         ):
             rc, out, err = call_main_io(["--repo", str(repo), "--no-open"])
     assert rc == 0 and err == "", (rc, err)
@@ -2391,7 +2387,7 @@ def state_file_removed_on_signal_while_written(sig: int) -> None:
     main() holds its path waits until it does, so the file is still removed. The
     window is forced: the writer sends `sig` to this thread (main() is the only
     thread of a real viewer) right after <port>.json."""
-    real: Callable[[str, str], Path | None] = viewer_running._write_in_state_dir
+    real: Callable[[str, str], Path | None] = viewer_running.write_in_state_dir
 
     def write_then_term(name: str, text: str) -> Path | None:
         got: Path | None = real(name, text)
@@ -2409,7 +2405,7 @@ def state_file_removed_on_signal_while_written(sig: int) -> None:
             DEFAULT_PORT=ports[0],
             PORT_TRIES=1,
             ThreadingHTTPServer=QuickServer,
-            _write_in_state_dir=write_then_term,
+            write_in_state_dir=write_then_term,
         ):
             rc, _, err = call_main_io(["--repo", str(repo), "--no-open"])
         assert rc == 0, (rc, err)
@@ -2508,13 +2504,13 @@ def test_rk_path_rewritten_and_ignored() -> None:
         target.write_text("untouched")
         (state / "rk_path").symlink_to(target)
         with patched(STATE_DIR=state):
-            f: Path | None = viewer_running._write_state(51400, repo)
+            f: Path | None = viewer_running.write_state(51400, repo)
             assert f == state / "51400.json"
             rk: Path = state / "rk_path"
             assert not rk.is_symlink() and rk.read_text() == f"{RK_PY.resolve()}\n"
             assert target.read_text() == "untouched"
             rk.write_text("/stale/rk.py\n")  # the next start rewrites it
-            viewer_running._write_state(51400, repo)
+            viewer_running.write_state(51400, repo)
             assert rk.read_text() == f"{RK_PY.resolve()}\n"
             f.unlink()
             assert call_main_io(["--status"]) == (0, "no viewer runs\n", "")
@@ -2534,12 +2530,12 @@ def test_state_dirs_and_files_private_under_umask_002() -> None:
         old_mask: int = os.umask(0o002)
         try:
             with patched(STATE_DIR=state):
-                assert viewer_running._write_state(51500, repo) == state / "51500.json"
+                assert viewer_running.write_state(51500, repo) == state / "51500.json"
             keep: Path = tmp / "kept"  # an existing ~/.cache: not changed, not judged
             keep.mkdir()
             keep.chmod(0o755)
             with patched(STATE_DIR=keep / "research-kit" / "ui"):
-                assert viewer_running._write_state(51500, repo) is not None
+                assert viewer_running.write_state(51500, repo) is not None
         finally:
             os.umask(old_mask)
         if WINDOWS:
@@ -2569,7 +2565,7 @@ def test_state_dir_parent_must_be_ours_and_private() -> None:
             parent.chmod(mode)
             try:
                 with patched(STATE_DIR=state):
-                    assert viewer_running._write_state(51502, repo) is None, oct(mode)
+                    assert viewer_running.write_state(51502, repo) is None, oct(mode)
                     assert call_main_io(["--status"]) == (0, "no viewer runs\n", "")
                     argv: list[str] = ["--statusline", "--repo", str(repo)]
                     assert call_main_io(argv) == (0, "", ""), oct(mode)
@@ -2577,7 +2573,7 @@ def test_state_dir_parent_must_be_ours_and_private() -> None:
             finally:
                 parent.chmod(0o700)
             with patched(STATE_DIR=state):  # the same tree, parent private again
-                assert viewer_running._write_state(51502, repo) == state / "51502.json"
+                assert viewer_running.write_state(51502, repo) == state / "51502.json"
 
 
 def test_state_temp_name_is_not_followed() -> None:
@@ -2601,7 +2597,7 @@ def test_state_temp_name_is_not_followed() -> None:
                 else:
                     t.write_text("leftover")
             with patched(STATE_DIR=state):
-                assert viewer_running._write_state(
+                assert viewer_running.write_state(
                     51504, repo
                 ) == state / "51504.json", plant
             assert victim.read_text() == "untouched", plant
@@ -2628,7 +2624,7 @@ def test_state_temp_name_is_not_followed_on_windows() -> None:
         gone: Path = tmp / "not-there"
         (state / f".51504.json.{os.getpid()}.tmp").symlink_to(gone)
         with patched(STATE_DIR=state), mock.patch.object(os, "open", windows_open):
-            assert viewer_running._write_state(51504, repo) == state / "51504.json"
+            assert viewer_running.write_state(51504, repo) == state / "51504.json"
         assert not gone.exists() and not (state / "51504.json").is_symlink()
 
 
@@ -2645,7 +2641,7 @@ def test_state_write_unencodable_path() -> None:
         repo: Path = mk_repo(tmp, TWO)
         state: Path = tmp / "research-kit" / "ui"
         with patched(STATE_DIR=state, __file__=bad):  # rk_path = <bad dir>/rk.py
-            f: Path | None = viewer_running._write_state(51600, repo)
+            f: Path | None = viewer_running.write_state(51600, repo)
         assert f == state / "51600.json", f
         if WINDOWS:
             print("SKIP on Windows: names that are not text, none exist there")
@@ -2661,7 +2657,7 @@ def test_state_write_unencodable_path() -> None:
             print("left out: a surrogate no encoding takes (Windows names take it)")
         else:
             with patched(STATE_DIR=state):
-                assert viewer_running._write_in_state_dir("odd", "\ud800") is None
+                assert viewer_running.write_in_state_dir("odd", "\ud800") is None
         assert sorted(p.name for p in state.iterdir()) == ["51600.json", "rk_path"]
 
         # a failure after the temp file exists (the replace): None, no temp file
@@ -2673,7 +2669,7 @@ def test_state_write_unencodable_path() -> None:
         os.replace = no_replace
         try:
             with patched(STATE_DIR=state):
-                assert viewer_running._write_in_state_dir("odd", "text") is None
+                assert viewer_running.write_in_state_dir("odd", "text") is None
         finally:
             os.replace = real_replace
         assert sorted(p.name for p in state.iterdir()) == ["51600.json", "rk_path"]
@@ -3011,7 +3007,7 @@ def test_probe_status_exact() -> None:
         server, _seen = squatter(code, body)
         try:
             with patched(PROBE_SECONDS=20):
-                assert viewer_running._is_viewer_of(
+                assert viewer_running.is_viewer_of(
                     server.server_port, repo
                 ) is want, code
         finally:
@@ -3445,8 +3441,8 @@ def test_status_line_unencodable_repo() -> None:
         return True
 
     with contextlib.redirect_stdout(out):
-        with patched(_read_states=states, _is_viewer_of=is_viewer):
-            rc: int = viewer_running._status()
+        with patched(_read_states=states, is_viewer_of=is_viewer):
+            rc: int = viewer_running.print_status()
     assert rc == 0, rc
     assert raw.getvalue().decode("ascii") == "8765  /tmp/r?p?\n", raw.getvalue()
 
@@ -3684,7 +3680,7 @@ def visit_file(repo: Path) -> Path:
 
 
 def put_visit(repo: Path, text: str) -> None:
-    assert viewer_running._write_in_state_dir(visit_file(repo).name, text) is not None
+    assert viewer_running.write_in_state_dir(visit_file(repo).name, text) is not None
 
 
 def is_now(ts: object) -> bool:
@@ -4167,7 +4163,7 @@ def test_a_failed_load_is_not_kept() -> None:
     with story_loads_anew(lambda: 1 / 0):
         for _ in range(2):
             try:
-                viewer_answers._story_data(Path("nowhere"), "")
+                viewer_answers.story_data(Path("nowhere"), "")
             except ZeroDivisionError:
                 continue
             raise AssertionError("a half module was handed out")

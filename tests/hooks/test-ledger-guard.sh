@@ -339,7 +339,7 @@ if command -v git >/dev/null 2>&1; then
   [ ! -e "$GW/pm" ] || { echo "FAIL the hook created pm/ in the worktree"; fail=1; }
   # A5: a submodule (.git file naming .git/modules/) inside that checkout is not a worktree:
   # the hook stays silent there even though rk finds $GM's ledger through the parent folders.
-  # Without the skip in _worktree_ledger these two come out as deny, and the test fails.
+  # Without the skip in worktree_ledger these two come out as deny, and the test fails.
   mkdir -p "$GM/sub"; printf 'gitdir: ../.git/modules/sub\n' > "$GM/sub/.git"
   ( cd "$GM/sub" && python3 -I "$RK" list --limit 1 >/dev/null ) ||
     { echo "FAIL submodule setup: rk cannot see the parent ledger (the test would prove nothing)"; fail=1; }

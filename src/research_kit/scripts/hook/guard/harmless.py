@@ -19,7 +19,7 @@ CAP: int = 2000  # above it the waste.sh read-only exception is not tried (deny)
 # ---- constants: a heredoc that is only text -----------------------------------------
 
 # a heredoc body is data when the line has only these (each by its bare name), sed -n
-# that prints, rk ledger commands and Python code that _py_harmless knows: none of them
+# that prints, rk ledger commands and Python code that is_harmless knows: none of them
 # runs a file the line wrote (DB-291). Not sort, diff and rg: an option of theirs starts
 # a program
 SHOWS: frozenset[str] = hook.constants.TEXT_ONLY | {
@@ -28,7 +28,7 @@ SHOWS: frozenset[str] = hook.constants.TEXT_ONLY | {
 GLOB_WORD: re.Pattern[str] = re.compile(r"[*?\[(]|^=")  # ... or matches; zsh: =rk
 # What sets a variable, or gives a word that its text does not show: ${x:=a}, ${x@P},
 # zsh's ${(e)x} (any ${ } but ${x}, ${x:-a}, ${x%a} and ${x#a}), $(( )), $[ ], $_ (the
-# last word of the command before) and a $'\x2d' escape. No line with one is _harmless
+# last word of the command before) and a $'\x2d' escape. No line with one is harmless
 ODD_WORD: re.Pattern[str] = re.compile(
     r"\$(?:\(\(|\[|[~=^]*_(?!\w)|'(?:[^'\\]|\\[nt\\'\"])*\\(?![nt\\'\"])"
     r"|\{(?!(?!_\W)[A-Za-z_]\w*(?:\}|:?-|[%#])))"
@@ -44,7 +44,7 @@ RK_LEDGER: frozenset[str] = frozenset({
     "trail",
 })
 # those of them that start git, and git starts what its config names (core.fsmonitor on
-# ls-files, a filter's clean on status); `rk set --commit` does too (_harmless)
+# ls-files, a filter's clean on status); `rk set --commit` does too (is_harmless)
 RK_GIT: frozenset[str] = frozenset({"close", "doctor", "land", "staged", "trail"})
 # more rk commands that start no program; not handoff (it starts rk and git), run,
 # teardown and ui
@@ -55,18 +55,18 @@ RK_NOTES: frozenset[str] = frozenset({
 # ---- a heredoc that is only text ----------------------------------------------------
 
 
-def _writes(cmds: list[guard.shell._Cmd], win: bool, cwd: str) -> tuple[bool, bool]:
+def writes(cmds: list[guard.shell.Cmd], win: bool, cwd: str) -> tuple[bool, bool]:
     """(whether a file that the line writes may be a program it calls, whether all its
     files are .md files outside .git, which no git config names as a program). Links
     are followed, of a file, its folders and a called program. A Python shows no
     file: a string in its code that names a called program counts, and its line never
     writes notes alone. A word the shell still changes is no note."""
     calls: set[str] = _called(cmds, win)
-    at: list[str] = guard.effects._folders(cmds, cwd)
+    at: list[str] = guard.effects.run_folders(cmds, cwd)
     own: bool = _printf_runs(cmds)
     notes: bool = True
     for c in cmds:
-        for f in guard.effects._files(c, win):
+        for f in guard.effects.written_files(c, win):
             # >&2, >&-, >/dev/null
             if f.isdigit() or f == "-" or hook.constants.DEVICE.fullmatch(f):
                 continue
@@ -77,13 +77,13 @@ def _writes(cmds: list[guard.shell._Cmd], win: bool, cwd: str) -> tuple[bool, bo
             notes = notes and bool(ends) and all(
                 p.endswith(".md") and ".git" not in p.split(os.sep) for p in ends
             )
-        if guard.effects._runs_py(c, win):
+        if guard.effects.runs_py(c, win):
             notes = False
             own = own or any(_py_names(b, calls) for b in c.bodies)
     return own, notes
 
 
-def _called(cmds: list[guard.shell._Cmd], win: bool) -> set[str]:
+def _called(cmds: list[guard.shell.Cmd], win: bool) -> set[str]:
     """The names of the programs that the commands call, and of the files these lead
     to."""
     import shutil
@@ -91,11 +91,13 @@ def _called(cmds: list[guard.shell._Cmd], win: bool) -> set[str]:
     calls: set[str] = set()
     for word in {c.argv[0] for c in cmds if c.argv}:  # each looked up once
         at_path: str = os.path.realpath(shutil.which(word) or word)
-        calls |= {guard.shell._name(word, win), os.path.basename(at_path).lower()}
+        calls |= {
+            guard.shell.command_name(word, win), os.path.basename(at_path).lower()
+        }
     return calls
 
 
-def _printf_runs(cmds: list[guard.shell._Cmd]) -> bool:
+def _printf_runs(cmds: list[guard.shell.Cmd]) -> bool:
     """A printf may run a command of the line: printf *\\ * takes a file named
     -va[$(cmd)] for its -v, and bash runs cmd."""
     return any(
@@ -112,9 +114,9 @@ def _ends(f: str, at: list[str]) -> list[str]:
     known."""
     if hook.constants.SHELL_WORD.search(f) or GLOB_WORD.search(f):
         return []
-    if "" in at and not guard.shell._absolute(f):
+    if "" in at and not guard.shell.is_absolute(f):
         return []
-    return [os.path.realpath(os.path.join(d, hook.base._drive(f))) for d in at]
+    return [os.path.realpath(os.path.join(d, hook.base.drive(f))) for d in at]
 
 
 def _may_call(f: str, calls: set[str]) -> bool:
@@ -133,7 +135,7 @@ def _may_call(f: str, calls: set[str]) -> bool:
 def _py_names(text: str, calls: set[str]) -> bool:
     """A string of the Python code `text` ends in a name of `calls` ("venv/bin/rk").
     Limit: a name put together from pieces ("r" + "k") is not seen."""
-    tree: ast.AST | None = guard.pycode._py_tree(text)
+    tree: ast.AST | None = guard.pycode.tree_of(text)
     return tree is not None and any(
         os.path.basename(os.fsdecode(n.value)).lower() in calls
         for n in ast.walk(tree)
@@ -141,10 +143,10 @@ def _py_names(text: str, calls: set[str]) -> bool:
     )
 
 
-def _harmless(c: guard.shell._Cmd, notes: bool) -> bool:
+def is_harmless(c: guard.shell.Cmd, notes: bool) -> bool:
     """`c` runs nothing that its line wrote or that a heredoc holds: SHOWS, a printing
     sed -n, what HARMLESS allows, or an isolated Python. When the line writes `notes`
-    alone (_writes) also what starts git. No assignment, wrapper or path before the
+    alone (writes) also what starts git. No assignment, wrapper or path before the
     command word. Limit: a file that the line writes into Python's own folders (a .pth
     in site-packages) is loaded by the next Python of the line, -I or not, rk too."""
     w: list[str] = c.words
@@ -153,11 +155,11 @@ def _harmless(c: guard.shell._Cmd, notes: bool) -> bool:
     if w[0] in HARMLESS:
         return HARMLESS[w[0]](w, notes)
     if w[0] == "sed":
-        return guard.team._reads(w)
+        return guard.team.only_reads(w)
     return w[0] in SHOWS or _harmless_python(c)
 
 
-def _harmless_python(c: guard.shell._Cmd) -> bool:
+def _harmless_python(c: guard.shell.Cmd) -> bool:
     """A Python (-I: no module from the folder) whose only input is one heredoc of
     harmless code (not `reads`: zsh feeds a pipe and a heredoc both to it)."""
     return (
@@ -165,8 +167,8 @@ def _harmless_python(c: guard.shell._Cmd) -> bool:
         and c.words[1:] in (["-I"], ["-I", "-"])
         and not c.reads
         and len(c.bodies) == 1
-        and isinstance(c.bodies[0], guard.lexer._Raw)
-        and guard.pycode._py_harmless(c.bodies[0])
+        and isinstance(c.bodies[0], guard.lexer.Raw)
+        and guard.pycode.is_harmless(c.bodies[0])
     )
 
 
@@ -192,8 +194,8 @@ def _harmless_test(w: list[str], notes: bool) -> bool:
 
 def _harmless_git(w: list[str], notes: bool) -> bool:
     """A git of GIT_TEXT on a line that writes notes alone; not git log
-    --output=<file>, which writes one that _writes does not see."""
-    return notes and guard.shell._text_only(w, False) and not any(
+    --output=<file>, which writes one that writes does not see."""
+    return notes and guard.shell.text_only(w, False) and not any(
         "--ou" in a or "{" in a for a in w
     )
 
@@ -248,14 +250,14 @@ def _expands(cmd: str) -> bool:
     return False
 
 
-def _waste_read_only(cmd: str) -> bool:
+def waste_read_only(cmd: str) -> bool:
     """P9, DB-159: `cmd` is one plain line of at most CAP characters (no newline,
     heredoc, $( ), backtick, $'', ${ } but ${name}, process substitution) whose every
-    simple command _reads, with no redirection that writes but >/dev/null (also 2>,
+    simple command only_reads, with no redirection that writes but >/dev/null (also 2>,
     &>) and >&1, >&2 (also 2>&1). No expansion may be left, unless every command
     word is a READERS name as typed (DB-167: none of their options runs or writes,
     so $name, a glob or a brace in their words is harmless; for rg or diff a
-    variable could become --pre=...), and every $ is a plain one (_plain_vars: no
+    variable could become --pre=...), and every $ is a plain one (plain_vars: no
     $[ ] or other form that evaluates a value, whose subscript runs $( ): crit5
     B1); { and } of a group are no command."""
     line: str = re.sub(r"\$\{[A-Za-z_][A-Za-z0-9_]*\}", "$V", cmd)  # ${name}: $name
@@ -268,20 +270,20 @@ def _waste_read_only(cmd: str) -> bool:
     ):
         return False
     try:
-        top, subs = guard.lexer._Lexer(line, False, [0]).run()
-        toks: list[tuple[bool, str]] = guard.shell._words(top)
-    except guard.lexer._Unreadable:
+        top, subs = guard.lexer.Lexer(line, False, [0]).run()
+        toks: list[tuple[bool, str]] = guard.shell.tokens(top)
+    except guard.lexer.Unreadable:
         return False
     if _redirects(toks):
         return False
     cmds: list[list[str]] = [
         c.words[1:] if c.words[:1] == ["{"] else c.words
-        for pipe in guard.shell._pipelines(toks, []) for c in pipe
+        for pipe in guard.shell.pipelines(toks, []) for c in pipe
     ]
     cmds = [w for w in cmds if w not in ([], ["}"])]
     plain: bool = all(
         w[0] in hook.constants.READERS for w in cmds
-    ) and guard.team._plain_vars(cmd)
+    ) and guard.team.plain_vars(cmd)
     if not plain and _expands(line):
         return False
     return not subs and all(_waste_reads(w, cmd) for w in cmds)
@@ -301,13 +303,14 @@ def _redirects(toks: list[tuple[bool, str]]) -> bool:
 
 
 def _waste_reads(w: list[str], cmd: str) -> bool:
-    """DB-316: the words `w` of a simple command of `cmd` only read (guard.team._reads);
-    so does rk run [-C <dir>] -- <words> when those do, and a plain sh -c '<line>' (also
-    bash; no other option or word) when _waste_read_only says so of the line. Not when
-    the inner shell may read the line otherwise than it stands here: with \\$ (in "..."
-    the outer shell drops the \\, shlex keeps it), an unprintable character in `cmd`
-    (_words shows guard.lexer.HIDE's as separators), or &> and $' for sh, which may be
-    dash: there a command follows the &, and \\' ends the quote."""
+    """DB-316: the words `w` of a simple command of `cmd` only read
+    (guard.team.only_reads); so does rk run [-C <dir>] -- <words> when those do, and a
+    plain sh -c '<line>' (also bash; no other option or word) when waste_read_only says
+    so of the line. Not when the inner shell may read the line otherwise than it stands
+    here: with \\$ (in "..." the outer shell drops the \\, shlex keeps it), an
+    unprintable character in `cmd` (tokens shows guard.lexer.HIDE's as separators), or
+    &> and $' for sh, which may be dash: there a command follows the &, and \\' ends the
+    quote."""
     if w[:2] == ["rk", "run"]:
         w = w[4:] if w[2:3] == ["-C"] else w[2:]
         if w[:1] != ["--"] or len(w) < 2:
@@ -318,6 +321,6 @@ def _waste_reads(w: list[str], cmd: str) -> bool:
         return (
             cmd.isprintable()
             and not any(x in w[2] for x in odd)
-            and _waste_read_only(w[2])
+            and waste_read_only(w[2])
         )
-    return guard.team._reads(w)
+    return guard.team.only_reads(w)

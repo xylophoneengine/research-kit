@@ -119,7 +119,7 @@ def thread(con: sqlite3.Connection, repo: Path, sid: str) -> dict[str, Any]:
     """The way from the decisions of stage `sid` to the work, its commits and how we
     know it worked; `sid` "": what stands outside a stage. Asks git. KeyError for an
     id that is no stage."""
-    state: core.model.State = story.data._entries(con)
+    state: core.model.State = story.data.entries(con)
     if sid and (sid not in state or state[sid].type != "stage"):
         raise KeyError(sid)
     lacks: dict[str, Any] = git.trail.gaps(repo, state, True, sid)
@@ -147,16 +147,16 @@ def thread(con: sqlite3.Connection, repo: Path, sid: str) -> dict[str, Any]:
     return {
         "stage": sid, "why": judged["why"],  # why no commits were judged, or ""
         "origin": [
-            {**story.data._ref(state[i]), "by": state[i].owner}
+            {**story.data.ref(state[i]), "by": state[i].owner}
             for i in origin.split(", ") if i in state
         ],
         "rows": [_row(state, i, rows[i], bare) for i in (*state, "") if i in rows],
         "silent": [
-            story.data._ref(e) for e in decided if e.id not in rows
+            story.data.ref(e) for e in decided if e.id not in rows
             and e.status != "dropped"],
         "rest": [  # finished and in no row, as a debt repaired on the way
-            {**story.data._ref(e), "type": e.type} for e in mine
-            if story.overview._finished(e, events) and e.id not in rows
+            {**story.data.ref(e), "type": e.type} for e in mine
+            if story.overview.is_finished(e, events) and e.id not in rows
             and e.id not in work
         ],
         "commits": [] if sid else [
@@ -170,7 +170,7 @@ def _work_row(
 ) -> dict[str, Any]:
     """A piece of work under its reason, which it may have `via` another task."""
     return {
-        **story.data._ref(w), "status": core.status.shown_status(state, w),
+        **story.data.ref(w), "status": core.status.shown_status(state, w),
         "by": w.owner,
         "commits": commits, "files": len({x["path"] for x in w.files}),
         "proof": core.status.proof(w), "via": via,
@@ -186,7 +186,7 @@ def _row(
     if did:
         d: core.model.Entry = state[did]
         said["decision"] = {
-            **story.data._ref(d), "type": d.type, "by": d.owner, "stage": d.stage}
+            **story.data.ref(d), "type": d.type, "by": d.owner, "stage": d.stage}
         if d.type == "decision":
             said.update(_became(state, d))
         elif d.type != "event":
@@ -212,5 +212,5 @@ def _became(state: core.model.State, d: core.model.Entry) -> dict[str, str]:
     return {
         "because": str(d.extra.get("because") or ledger.constants.NOT_RECORDED),
         "then": "" if core.model.then_ids(d) else then.partition(":")[2].strip(),
-        "state": story.data._replaced(d) if now == "superseded" else now,
+        "state": story.data.replacement(d) if now == "superseded" else now,
     }

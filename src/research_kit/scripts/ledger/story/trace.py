@@ -103,7 +103,7 @@ class _Graph:
         self.con: sqlite3.Connection = con
         # the stored json by id, plus `first_line`, `pin`, `holders` and `named_in`
         self.ents: dict[str, dict[str, Any]] = {}
-        for r in story.data._all(con, "SELECT id, first_line, json FROM entries"):
+        for r in story.data.all_rows(con, "SELECT id, first_line, json FROM entries"):
             e: dict[str, Any] = json.loads(r["json"])
             e["first_line"] = r["first_line"]
             e["pin"] = e["extra"].get("pin") is True
@@ -183,11 +183,11 @@ class _Graph:
         over: bool = bool(ends) and st["status"] in story.data.CLOSED
         return {
             "id": st["id"], "status": st["status"],
-            "closed": story.data._day(ends[0][0]) if over else "",
+            "closed": story.data.day_of(ends[0][0]) if over else "",
         }
 
 
-def _chain(ents: dict[str, dict[str, Any]], root: str) -> list[str]:
+def chain_of(ents: dict[str, dict[str, Any]], root: str) -> list[str]:
     """The supersede chain through `root`, oldest first: [D-1, D-3, D-8]."""
     out: list[str] = [root]
     for field, at in (("supersedes", 0), ("superseded_by", -1)):
@@ -217,14 +217,14 @@ def _tnode(
 ) -> dict[str, Any]:
     """Entry `e` as a node; `more`: how many under it no card shows."""
     out: dict[str, Any] = {
-        **story.data._brief(e),
+        **story.data.brief(e),
         "depth": depth,
         "side": side,
         "label": label,
         "parent": parent,
         "pin": e["pin"],
         "more": 0,
-        "date": story.data._day(e["created"]),
+        "date": story.data.day_of(e["created"]),
     }
     if e["type"] == "task":
         out["branch"] = e.get("branch") or ""
@@ -356,13 +356,13 @@ def _sentences(text: str, n: int) -> str:
     """The first `n` sentences of a description, on one line."""
     one: str = " ".join(text.split())
     parts: list[str] = re.findall(r".+?[.!?](?:\s|$)|.+$", one)
-    return story.data._clip(" ".join(p.strip() for p in parts[:n]), 240)
+    return story.data.clip(" ".join(p.strip() for p in parts[:n]), 240)
 
 
 def _trace_entry(graph: _Graph, root: str, depth: int, side: str) -> dict[str, Any]:
     """The lineage of entry `root`, to one side or to both."""
     r: dict[str, Any] = graph.ents[root]
-    chain: list[str] = _chain(graph.ents, root)
+    chain: list[str] = chain_of(graph.ents, root)
     walk: _Walk = _Walk(graph, {root})
     for way in ("up", "down"):
         if side in ("both", way):
@@ -370,8 +370,8 @@ def _trace_entry(graph: _Graph, root: str, depth: int, side: str) -> dict[str, A
     return {
         "root": root, "kind": "entry",
         "head": {
-            **story.data._brief(r), **graph.built(root),
-            "pin": r["pin"], "created": story.data._minute(r["created"]),
+            **story.data.brief(r), **graph.built(root),
+            "pin": r["pin"], "created": story.data.minute(r["created"]),
             "desc": _sentences(r.get("desc") or "", 2),
             "stage": graph.stage_note(r),
             "chain": chain,
@@ -403,7 +403,7 @@ def _trace_path(graph: _Graph, path: str) -> dict[str, Any]:
     """The entries that name `path`, newest first, with what is behind them."""
     if os.path.isabs(path):  # the index knows the project by its real path
         path = os.path.realpath(path)
-    norm: str = search.query._file_key(graph.con, path) or search.index._norm(path)
+    norm: str = search.query.file_key(graph.con, path) or search.index.norm_path(path)
     hits: dict[str, str] = _naming(graph, norm)
     walk: _Walk = _Walk(graph, set(hits))
     for i, kind in hits.items():
@@ -459,13 +459,13 @@ def _tline(n: dict[str, Any]) -> str:
     if n["type"] == "task" and (n.get("commits") or n.get("files")):
         bits: list[str] = [n["branch"]] if n.get("branch") else []
         bits += [
-            story.data._count(n[key], word)
+            story.data.count(n[key], word)
             for key, word in (("commits", "commit"), ("files", "file")) if n.get(key)
         ]
         tail = f" [{', '.join(bits)}]"
     pin: str = " [pin]" if n.get("pin") else ""
     return (f"{n['id']} {n['type']} {n['status']} ({n['owner'] or '-'}) "
-            f"{story.data._clip(n['title'], 70)}{pin}{tail}{_who(n)}")
+            f"{story.data.clip(n['title'], 70)}{pin}{tail}{_who(n)}")
 
 
 def _who(n: dict[str, Any]) -> str:
@@ -492,7 +492,7 @@ def _checks(n: dict[str, Any]) -> str:
     check is recorded."""
     if not n["checks"]:
         own: str = " ".join(n["checked"].split())
-        return (f"checked: {story.data._clip(own, 60)}" if n["checked"]
+        return (f"checked: {story.data.clip(own, 60)}" if n["checked"]
                 else "no check recorded")
     said: list[str] = []
     last: str = ""
@@ -541,7 +541,7 @@ def _path_lines(tr: dict[str, Any]) -> tuple[list[str], list[str]]:
     """The entries that name a file, those that share a commit on one line."""
     named, traced = tr["head"]["named_by"], tr["head"]["traced"]
     out: list[str] = [
-        f"{tr['root']}  named by {story.data._count(named, 'entry', 'entries')} "
+        f"{tr['root']}  named by {story.data.count(named, 'entry', 'entries')} "
         f"(file trail: {traced} traced, {named - traced} by reference only)"
     ]
     tree: _Tree = _Tree(tr["nodes"])
@@ -679,13 +679,13 @@ def _options() -> argparse.ArgumentParser:
     return p
 
 
-def _trace_main(argv: list[str]) -> int:
+def trace_main(argv: list[str]) -> int:
     """rk trace: prints the trace; 1 when there is no such entry, commit or file."""
     a: argparse.Namespace = _options().parse_args(argv)
     is_id: bool = bool(ledger.constants.ID_RE.match(a.root))
     side: str = "up" if a.up else "down" if a.down else "both"
     try:
-        repo: Path = ledger.inputs._repo(a)
+        repo: Path = ledger.inputs.repo_of(a)
         with contextlib.closing(search.index.open_index(repo)) as con:
             root: str = a.root if is_id else search.lookup.from_here(repo, a.root)
             tr: dict[str, Any] = trace(con, root, a.depth, side, repo)

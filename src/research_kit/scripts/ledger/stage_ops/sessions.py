@@ -32,7 +32,7 @@ Record = dict[str, object]  # a session or teammate, as the hooks write it
 
 def session_records(repo: Path) -> list[Record]:
     """The records of pm/sessions/records.jsonl (the hooks append one per session and
-    teammate at its start, hook/records.py `_note_session`), in file order; [] for no
+    teammate at its start, hook/records.py `note_session`), in file order; [] for no
     file. A line that is no JSON object is skipped."""
     try:
         raw: bytes = (repo / constants.SESSIONS_REL).read_bytes()
@@ -454,12 +454,12 @@ class StageChats:
         ], "agent_id")
 
 
-def _cmd_stage_sessions(a: argparse.Namespace) -> int:
+def cmd_stage_sessions(a: argparse.Namespace) -> int:
     """rk stage-sessions S-n (D-532): each session of the stage with its teammates and
     the transcript each recorded at its start, for Claude Code also what no record
     names: a lead's chat by its id, teammates that ran in a pane, the helpers of both
     (DB-298); writes nothing."""
-    for row in StageChats(ledger.inputs._repo(a), a.id).rows():
+    for row in StageChats(ledger.inputs.repo_of(a), a.id).rows():
         print(row)
     return 0
 
@@ -477,15 +477,15 @@ def _code(st: core.model.Entry) -> str:
 def token(state: core.model.State, sess: str) -> str:
     """The file token of session `sess` (D-154, R7): the code of the stage it
     claims, else its short token (`sid_token`); '' without an id."""
-    mine: core.model.Entry | None = core.model._claimed(state, sess)
+    mine: core.model.Entry | None = core.model.claimed_stage(state, sess)
     return _code(mine) if mine is not None else core.model.sid_token(sess)
 
 
-def _cmd_token(a: argparse.Namespace) -> int:
+def cmd_token(a: argparse.Namespace) -> int:
     """rk token, read-only: the calling session's file token (nothing without a session
     id); --stages: `S-n <code> <claiming session's token or ->` per open stage
     (hooks)."""
-    state: core.model.State = core.store.load(ledger.inputs._repo(a))
+    state: core.model.State = core.store.load(ledger.inputs.repo_of(a))
     if not a.stages:
         if tok := token(state, core.model.session_id()):
             print(tok)

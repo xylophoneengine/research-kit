@@ -23,14 +23,14 @@ def _session_record(data: dict[str, object], teammate: bool) -> dict[str, object
     lead's id (parent_session_id, else session_id). Claude Code
     gives a named teammate's name as agent_type, agent_id `a<name>-<hex>`: that is
     its name (DB-275). opencode keeps no file: its export command instead."""
-    harness: str = hook.base._harness()
-    agent: str = hook.base._field(data, "agent_id").strip()
-    sid: str = agent if teammate else hook.base._hook_sid(data)
-    parent: str = hook.base._field(data, "parent_session_id") or hook.base._field(
+    harness: str = hook.base.harness_name()
+    agent: str = hook.base.field(data, "agent_id").strip()
+    sid: str = agent if teammate else hook.base.hook_sid(data)
+    parent: str = hook.base.field(data, "parent_session_id") or hook.base.field(
         data, "session_id"
     )
-    kind: str = hook.base._field(data, "agent_type")
-    name: str = hook.base._field(data, "agent_name")
+    kind: str = hook.base.field(data, "agent_type")
+    name: str = hook.base.field(data, "agent_name")
     named: bool = bool(kind) and agent.startswith(f"a{kind}-")
     if teammate and harness == "claude-code" and named:
         name = name or kind
@@ -42,7 +42,7 @@ def _session_record(data: dict[str, object], teammate: bool) -> dict[str, object
         "agent_type": kind or None,
         "transcript": _transcript(data, teammate) or None,
         "export": f"opencode session export {sid}" if harness == "opencode" else None,
-        "cwd": hook.base._field(data, "cwd") or os.getcwd(),
+        "cwd": hook.base.field(data, "cwd") or os.getcwd(),
     }
 
 
@@ -53,21 +53,21 @@ def _transcript(data: dict[str, object], teammate: bool) -> str:
     child's rollout; at the stop it is the parent's) and under Vibe (a child's folder)
     its transcript_path: Claude Code's is the lead's file there, so its start gets
     <lead file without .jsonl>/subagents/agent-<agent_id>.jsonl (DB-274)."""
-    path: str = hook.base._field(data, "transcript_path")
+    path: str = hook.base.field(data, "transcript_path")
     if not teammate:
         return path
-    own: str = hook.base._field(data, "agent_transcript_path")
-    harness: str = hook.base._harness()
-    starts: bool = hook.base._field(data, "hook_event_name") == "SubagentStart"
+    own: str = hook.base.field(data, "agent_transcript_path")
+    harness: str = hook.base.harness_name()
+    starts: bool = hook.base.field(data, "hook_event_name") == "SubagentStart"
     if own or harness == "vibe" or (harness == "codex" and starts):
         return own or path
-    agent: str = hook.base._field(data, "agent_id").strip()
+    agent: str = hook.base.field(data, "agent_id").strip()
     if harness == "claude-code" and starts and agent and path.endswith(".jsonl"):
         return str(Path(path[:-6]) / "subagents" / f"agent-{agent}.jsonl")
     return ""
 
 
-def _note_session(
+def note_session(
     data: dict[str, object], teammate: bool, once: bool = False
 ) -> None:
     """Append this session's (or teammate's) record to SESSIONS_REL where a ledger is
@@ -82,26 +82,26 @@ def _note_session(
         rec: dict[str, object] = _session_record(data, teammate)
         if not rec["sid"]:  # no id: nothing to name the record by
             return
-        marker = hook.base._cache_file("seen", "", f"{rec['harness']}-{rec['sid']}")
+        marker = hook.base.cache_file("seen", "", f"{rec['harness']}-{rec['sid']}")
         if marker is None:
             raise ValueError(f"no plain file name or no home for id {rec['sid']!r}")
         if once and marker.exists():
             return
         if not teammate:  # a lead's start prunes markers older than 30 days
-            hook.base._prune_kit_states(marker.parent)
-        if _is_noted(data, rec, hook.base._cached(marker)):
+            hook.base.prune_kit_states(marker.parent)
+        if _is_noted(data, rec, hook.base.cached(marker)):
             return
         seen: dict[str, object] = {"transcript": rec["transcript"] or ""}
         store: Path | None = _records_file(data)
         if store is not None:
             _append_record(store, rec)
-            hook.base._write_json(marker, seen)
+            hook.base.write_json(marker, seen)
         elif teammate:
-            hook.base._write_json(marker, {**seen, "off": "no ledger"})
+            hook.base.write_json(marker, {**seen, "off": "no ledger"})
     except Exception as e:  # noqa: BLE001 - a record never fails the hook (spec B)
         print(f"[research-kit] session record not written: {e}", file=sys.stderr)
         if teammate and marker is not None:
-            hook.base._write_json(
+            hook.base.write_json(
                 marker, {"transcript": "", "off": str(e)[:200] or "failed"}
             )
 
@@ -119,19 +119,19 @@ def _is_noted(
     return (
         rec["role"] == "teammate" and rec["harness"] == "claude-code"
         and not rec["agent_type"]
-        and hook.base._field(data, "hook_event_name") == "SubagentStop"
+        and hook.base.field(data, "hook_event_name") == "SubagentStop"
     )
 
 
 def _records_file(data: dict[str, object]) -> Path | None:
     """The file rk stage-sessions reads: the main checkout's when it holds the ledger
-    (core.model.find_repo, also over a worktree's own pm/), else `_pm_root`'s; None
+    (core.model.find_repo, also over a worktree's own pm/), else `pm_root`'s; None
     without a ledger."""
-    root: str = hook.base._kit_root(hook.base._project(data))
-    main: str = hook.base._ledger_main(root)
-    if not (main or hook.base._has_ledger(root)):
+    root: str = hook.base.kit_root(hook.base.project(data))
+    main: str = hook.base.ledger_main(root)
+    if not (main or hook.base.has_ledger(root)):
         return None
-    return Path(main or hook.base._pm_root(root)) / constants.SESSIONS_REL
+    return Path(main or hook.base.pm_root(root)) / constants.SESSIONS_REL
 
 
 def _append_record(store: Path, rec: dict[str, object]) -> None:

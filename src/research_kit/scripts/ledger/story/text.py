@@ -36,22 +36,22 @@ def first_line(b: dict[str, Any]) -> str:
         parts.append("claimed " + b["claim8"])
     line: str = f"{b['id']} {b['title']} ({', '.join(parts)})"
     if b["entries"]:
-        line += f" {b['entries']} entries: {_by_type(b)}"
+        line += f" {b['entries']} entries: {by_type(b)}"
     return line
 
 
-def _by_type(b: dict[str, Any]) -> str:
+def by_type(b: dict[str, Any]) -> str:
     """`38 T, 14 D`: the entries of a block by the prefix of their type."""
     return ", ".join(f"{n} {p}" for p, n in b["by_type"].items())
 
 
-def _tags(d: dict[str, Any]) -> list[str]:
+def tags_of(d: dict[str, Any]) -> list[str]:
     """Why a decision is listed: `pin`, `<n> cites`, `replaced by D-n`."""
     tags: list[str] = []
     if d.get("pin"):
         tags.append("pin")
     if d.get("cites"):
-        tags.append(story.data._count(d["cites"], "cite"))
+        tags.append(story.data.count(d["cites"], "cite"))
     if d.get("replaced_by"):
         tags.append(f"replaced by {d['replaced_by']}")
     return tags
@@ -70,7 +70,7 @@ def _listing(label: str, items: list[str], total: int, more: str) -> list[str]:
     return out
 
 
-def _facts(b: dict[str, Any], sessions: list[str]) -> str:
+def facts_line(b: dict[str, Any], sessions: list[str]) -> str:
     """What was made in a stage; `sessions`: their names as text or page show them."""
     m: dict[str, int] = b["made"]
     facts: list[str] = [
@@ -84,7 +84,7 @@ def _facts(b: dict[str, Any], sessions: list[str]) -> str:
     return "; ".join(facts)
 
 
-def _trail(b: dict[str, Any]) -> str:
+def trail_note(b: dict[str, Any]) -> str:
     """How many of the done tasks the files come from, "" for all of them."""
     have, of = b["files_coverage"]
     return f" (file trail: {have} of {of} done tasks)" if have < of else ""
@@ -98,14 +98,14 @@ def _detail(b: dict[str, Any]) -> list[str]:
     if b["spec"]:
         out.append(f"  spec: {b['spec']['title']} ({b['spec']['id']})")
     if b["entries"]:
-        out.append("  made: " + _facts(b, b["sessions"]))
+        out.append("  made: " + facts_line(b, b["sessions"]))
     if b["releases"]:
         out.append("  released: " + ", ".join(b["releases"]))
     if b["reason"] and not b["open"]:  # on an open stage it is a pause note
         out.append(f"  ended: {b['reason']}")
     out += _listing("decided", [
         f"{d['id']} {d['owner'] or '-'}: {d['title']}"
-        + (f" [{', '.join(_tags(d))}]" if _tags(d) else "") for d in b["decided"]
+        + (f" [{', '.join(tags_of(d))}]" if tags_of(d) else "") for d in b["decided"]
     ], b["decided_total"], f"rk list --stage {b['id']} --type decision --all")
     out += _listing(
         "replaced", [f"{r['old']} -> {r['new']}" for r in b["replaced"]],
@@ -120,7 +120,7 @@ def _detail(b: dict[str, Any]) -> list[str]:
             for f in b["files"][:story.data.TEXT_MAX]]
         more: int = len(b["files"]) - len(shown) + b["files_more"]
         tail: str = f" (+{more} more files)" if more else ""
-        out.append("  files: " + ", ".join(shown) + tail + _trail(b))
+        out.append("  files: " + ", ".join(shown) + tail + trail_note(b))
     return out
 
 
@@ -129,7 +129,7 @@ def _detail(b: dict[str, Any]) -> list[str]:
 
 def _date(ts: str, year: str) -> str:
     """`22 Dec`; with its year when that is not `year`."""
-    if not story.data._day(ts):
+    if not story.data.day_of(ts):
         return "?"
     d: datetime.date = datetime.date.fromisoformat(ts[:10])
     return f"{d.day} {d:%b}" + ("" if ts[:4] == year else f" {d.year}")
@@ -141,9 +141,9 @@ def _first(lines: list[str], most: int, more: str) -> list[str]:
     return lines if rest <= 0 else [*lines[:most], f"(+{rest} more: {more})"]
 
 
-def _strip_rows(told: dict[str, Any], full: bool = False) -> tuple[str, Rows]:
+def strip_rows(told: dict[str, Any], full: bool = False) -> tuple[str, Rows]:
     """(headline, rows) of the strip: the first STRIP_LINES of what it shows by
-    default (`full`: all of it), what matters most first (_KINDS), then the newest."""
+    default (`full`: all of it), what matters most first (KINDS), then the newest."""
     st: dict[str, Any] = told["strip"]
     year: str = told["project"]["last"][:4]
     on: dict[str, Any] = st["on"]
@@ -162,7 +162,7 @@ def _strip_head(st: dict[str, Any], year: str) -> str:
     day: str = _date(st["since"], year)
     if not st["known"]:
         return f"The last seven days (since {day}; no earlier visit is known)"
-    visit: datetime.datetime | None = story.data._when(st["since"])
+    visit: datetime.datetime | None = story.data.when(st["since"])
     if visit is not None and visit > datetime.datetime.now().astimezone():
         return "Since your last visit (dated ahead of this computer's clock)"
     moment: str = ", ".join(filter(None, (day, st["since"][11:16])))
@@ -173,7 +173,7 @@ def _then_lines(st: dict[str, Any], year: str, full: bool) -> list[str]:
     """What happened: the numbers, then one line for each change that is shown."""
     # what a release marked stands there once, as the release
     out: set[str] = {x["id"] for x in st["items"] if x["kind"] == "release"}
-    order: list[str] = [kind for kind, _, _ in story.overview._KINDS]
+    order: list[str] = [kind for kind, _, _ in story.overview.KINDS]
     shown: list[dict[str, Any]] = sorted(
         (x for x in reversed(st["items"])
          if x["shown"] and (x["kind"] == "release" or x["id"] not in out)),
@@ -181,11 +181,11 @@ def _then_lines(st: dict[str, Any], year: str, full: bool) -> list[str]:
     )
     total: int = st["items_total"]
     counts: str = ", ".join(
-        story.data._count(n, one, more) for kind, one, more in story.overview._KINDS
+        story.data.count(n, one, more) for kind, one, more in story.overview.KINDS
         if (n := st["counts"].get(kind, 0))
     ) or "nothing decided, finished or released"
     lines: list[str] = [
-        f"of {story.data._count(total, 'change')}: {counts}" if total else counts
+        f"of {story.data.count(total, 'change')}: {counts}" if total else counts
     ]
     first: list[dict[str, Any]] = shown if full else shown[:STRIP_LINES]
     kept: int = len(st["items"])  # the data hold ITEMS_MAX at most
@@ -204,16 +204,16 @@ def _then_lines(st: dict[str, Any], year: str, full: bool) -> list[str]:
 def _needs_lines(st: dict[str, Any], full: bool) -> list[str]:
     """What waits for the user, and how many questions they put off."""
     needs: list[str] = _first(
-        [f"{x['id']} {story.data._cut(x['title'])}: {x['why']}" for x in st["needs"]],
+        [f"{x['id']} {story.data.cut(x['title'])}: {x['why']}" for x in st["needs"]],
         99 if full else story.data.LIST_MAX, "rk list --owner user")
     if st["put_off"]:
         needs.append(
-            f"{'and ' if needs else ''}{story.data._count(st['put_off'], 'question')} "
+            f"{'and ' if needs else ''}{story.data.count(st['put_off'], 'question')} "
             "put off for later (rk list --type deferred --owner user)")
     return needs or ["nothing"]
 
 
-def _chapter_head(b: dict[str, Any], year: str) -> str:
+def chapter_head(b: dict[str, Any], year: str) -> str:
     """`12 Dec - 22 Dec, released 0.3.2 to 0.3.8`, `open since 22 Dec`, `planned`."""
     start, end = _date(b["from"], year), _date(b["to"], year)
     span: str = {
@@ -226,17 +226,17 @@ def _chapter_head(b: dict[str, Any], year: str) -> str:
     return span
 
 
-def _chapter_rows(b: dict[str, Any]) -> Rows:
+def chapter_rows(b: dict[str, Any]) -> Rows:
     """The chapter of a stage: why, result, turning points, what is open."""
     c: dict[str, Any] = b["chapter"]
     old: str = ledger.constants.NOT_RECORDED
     neither: bool = c["why"] == c["checked"] == old
     work: list[str] = [_work(c)] if _work(c) else []
     if c["to_do"]:
-        work.append(f"{story.data._count(c['to_do'], 'decision')} still to carry out")
+        work.append(f"{story.data.count(c['to_do'], 'decision')} still to carry out")
     turns: set[str] = {t["id"] for t in c["turns"]}
     dropped: list[str] = [
-        f"{x['id']} {story.data._cut(x['title'])}"
+        f"{x['id']} {story.data.cut(x['title'])}"
         for x in c["dropped"] if x["id"] not in turns]
     show: str = f"rk list --stage {b['id']}"
     rows: Rows = [
@@ -248,7 +248,7 @@ def _chapter_rows(b: dict[str, Any]) -> Rows:
         ("So far" if b["open"] else "Work", ["; ".join(work)] if work else []),
         ("Turns", [
             f"{t['id']} {t['how']}{': ' if t['how'] else ''}"
-            f"{story.data._cut(t['title'])}"
+            f"{story.data.cut(t['title'])}"
             for t in c["turns"]]),
         ("Dropped", _first(dropped, story.data.TEXT_MAX, f"{show} --all")),
         ("Open", [f"{c['open']} ({show})"] if c["open"] else []),
@@ -294,11 +294,11 @@ def _work(c: dict[str, Any]) -> str:
             return said
         return f"{said}, " + (
             f"no check recorded for the task{'' if done == 1 else 's'}" if none
-            else f"{checked} of {story.data._count(done, 'task')} checked{old}")
+            else f"{checked} of {story.data.count(done, 'task')} checked{old}")
     if not done:
         return ""
-    return (f"{story.data._count(done, 'task')} finished, no check recorded" if none
-            else f"{checked} of {story.data._count(done, 'finished task')} checked"
+    return (f"{story.data.count(done, 'task')} finished, no check recorded" if none
+            else f"{checked} of {story.data.count(done, 'finished task')} checked"
                  f"{old}")
 
 
@@ -308,8 +308,8 @@ def _kinds(n: dict[str, int]) -> str:
         x for x in n if x not in story.overview.WORK
     )]
     out: list[str] = [
-        story.data._count(n[x], x) if x in ("task", "debt")
-        else story.data._count(n[x], f"{x} entry", f"{x} entries")
+        story.data.count(n[x], x) if x in ("task", "debt")
+        else story.data.count(n[x], f"{x} entry", f"{x} entries")
         for x in types if n[x]
     ]
     return " and ".join(filter(None, (", ".join(out[:-1]), out[-1])))
@@ -323,7 +323,7 @@ def render_thread(t: dict[str, Any]) -> list[str]:
     commits and how we know it worked."""
     out: list[str] = [f"{t['stage'] or 'outside a stage'}, from decision to proof:"]
     out += [
-        f"  comes from {o['id']} {o['by'] or '-'}: {story.data._cut(o['title'])}"
+        f"  comes from {o['id']} {o['by'] or '-'}: {story.data.cut(o['title'])}"
         for o in t["origin"]
     ]
     for r in t["rows"]:
@@ -331,7 +331,7 @@ def render_thread(t: dict[str, Any]) -> list[str]:
     if t["silent"]:
         n: int = len(t["silent"])
         out.append(
-            f"  {story.data._count(n, 'decision')} without work that names "
+            f"  {story.data.count(n, 'decision')} without work that names "
             f"{'it' if n == 1 else 'them'}, and no word on what followed: "
             + _some(t["silent"]))
     if t["rest"]:
@@ -342,7 +342,7 @@ def render_thread(t: dict[str, Any]) -> list[str]:
     if t["commits"]:
         out.append("  commits without a task:")
     out += [
-        f"      {c['short']} {c['date'][:10]} {story.data._cut(c['subject'])}"
+        f"      {c['short']} {c['date'][:10]} {story.data.cut(c['subject'])}"
         for c in t["commits"]
     ]
     return out + _before_lines(t["rows"])
@@ -368,9 +368,9 @@ def _reason_lines(r: dict[str, Any], stage: str) -> list[str]:
     kind: str = "" if d["type"] == "decision" else f"{d['type']} "
     home: str = f" ({d['stage'] or 'outside a stage'})" if d["stage"] != stage else ""
     out: list[str] = [
-        f"  {d['id']} {kind}{d['by'] or '-'}: {story.data._cut(d['title'])}{home}{tag}"]
+        f"  {d['id']} {kind}{d['by'] or '-'}: {story.data.cut(d['title'])}{home}{tag}"]
     if r["because"] not in ("", old):
-        out.append(f"      because: {story.data._clip(r['because'], 240)}")
+        out.append(f"      because: {story.data.clip(r['because'], 240)}")
     return out
 
 
@@ -384,11 +384,11 @@ def _work_line(w: dict[str, Any]) -> str:
             for c in w["commits"][:COMMITS_SHOWN]
         ) + (f" +{more}" if more > 0 else ""))
     if w["files"]:
-        facts.append(story.data._count(w["files"], "file"))
+        facts.append(story.data.count(w["files"], "file"))
     if w["proof"] not in ("", ledger.constants.NOT_RECORDED):
         facts.append(f"check: {w['proof']}")
     return (f"      {w['id']} {w['status']} ({w['by'] or '-'}) "
-            f"{story.data._cut(w['title'])}"
+            f"{story.data.cut(w['title'])}"
             + (f" [{'; '.join(facts)}]" if facts else ""))
 
 
@@ -397,7 +397,7 @@ def _before_lines(rows: list[dict[str, Any]]) -> list[str]:
     viewer says it in the same words (overview.ts)."""
     old: str = ledger.constants.NOT_RECORDED
     before: str = ", ".join(
-        f"{what} {story.data._count(n, word)}" for what, word, n in (
+        f"{what} {story.data.count(n, word)}" for what, word, n in (
             ("the reason of", "decision", sum(r["because"] == old for r in rows)),
             ("what followed from", "decision", sum(r["state"] == old for r in rows)),
             ("the check of", "finished task",
@@ -429,8 +429,8 @@ def _chapters_text(told: dict[str, Any], full: bool) -> list[str]:
     for k, b in enumerate(reversed(told["stages"])):
         whole: bool = full or k < TEXT_CHAPTERS
         out.append(f"{b['id']} {b['title']}   "
-                   + _chapter_head(b, told["project"]["last"][:4]))
-        out += [*_wrapped(_chapter_rows(b)), ""] if whole else []
+                   + chapter_head(b, told["project"]["last"][:4]))
+        out += [*_wrapped(chapter_rows(b)), ""] if whole else []
     return out
 
 
@@ -438,9 +438,9 @@ def _unstaged_text(u: dict[str, Any]) -> list[str]:
     """What stands outside a stage, and an empty line; nothing for nothing."""
     if not u["entries"]:
         return []
-    many: str = story.data._count(u["entries"], "entry", "entries")
+    many: str = story.data.count(u["entries"], "entry", "entries")
     return [
-        f"outside a stage: {many}: {_by_type(u)} (rk list --all)",
+        f"outside a stage: {many}: {by_type(u)} (rk list --all)",
         *(f"  {x['id']} {x['status']} {x['title']}" for x in u["items"]), "",
     ]
 
@@ -457,7 +457,7 @@ def _releases_line(told: dict[str, Any], everything: bool) -> str:
         parts.append(f"+{len(rel) - len(shown)}: rk story --all")
     sr: dict[str, Any] = told["since_release"]
     return (f"releases: {' | '.join(parts)}; since {sr['name']}: {sr['done']} done, "
-            + story.data._count(sr["decisions"], "decision"))
+            + story.data.count(sr["decisions"], "decision"))
 
 
 def _now_text(now: dict[str, Any]) -> list[str]:
@@ -496,7 +496,7 @@ def render_text(
     one: bool = bool(told["query"]["stage"])
     out: list[str] = _chapters_text(told, full)
     if not one:
-        head, rows = _strip_rows(told, full)
+        head, rows = strip_rows(told, full)
         p: dict[str, Any] = told["project"]
         out = [
             head, *_wrapped(rows), "", *out, *_unstaged_text(told["unstaged"]),

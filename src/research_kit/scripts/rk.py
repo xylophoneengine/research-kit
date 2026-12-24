@@ -653,7 +653,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     c.add_argument("--mode", required=True, choices=kit.setup.MODES)
     c.add_argument("--git", default="user", choices=tuple(kit.files.GIT_POLICIES))
-    c.add_argument("--pm", choices=kit.setup._PM_MODES)
+    c.add_argument("--pm", choices=kit.setup.PM_MODES)
     c.set_defaults(start=_init)
     c = sub.add_parser("add-kind")
     c.add_argument("repo_dir", type=Path)
@@ -666,7 +666,7 @@ def _parser() -> argparse.ArgumentParser:
     c.add_argument("repo_dir", nargs="?", type=Path, default=Path.cwd())
     c.add_argument("--write", action="store_true")
     c.add_argument("--accept-drop", action="store_true")
-    c.add_argument("--pm", choices=kit.setup._PM_MODES)
+    c.add_argument("--pm", choices=kit.setup.PM_MODES)
     c.add_argument("--git", default=None, choices=tuple(kit.files.GIT_POLICIES))
     c.set_defaults(start=lambda a: kit.sync.cmd_sync(
         a.repo_dir, a.write, a.accept_drop, a.pm, a.git

@@ -45,7 +45,7 @@ SEPS: str = ";&|()<>"
 SUB: str = "\ue100"  # stands in a word for a $( ) / backtick / ${ } body (judged apart)
 # a word the shell still changes ($v, $( ), {a,b}, ~): its text names no path
 SHELL_WORD: re.Pattern[str] = re.compile(rf"[$`{{{SUB}]|^~")
-OPEN_QUOTE: str = "no closing quotation"  # _Lexer's and shlex's (lower-cased) text
+OPEN_QUOTE: str = "no closing quotation"  # Lexer's and shlex's (lower-cased) text
 # what a line may write to without making or changing a file; /dev/../x is one
 DEVICE: re.Pattern[str] = re.compile(r"/dev/(?:null|stdout|stderr|tty|fd/\d+)")
 PY: re.Pattern[str] = re.compile(r"python[0-9.]*")
@@ -98,7 +98,8 @@ WRAPPERS: dict[str, frozenset[str]] = {
     "parallel": frozenset({"-j", "--jobs", "-S", "--sshlogin", "-a", "--arg-file"}),
 }
 # their flags that take no value, as their manuals list them (T-267 m1); an option in
-# neither table may take the next word as a value, so _net reads further (D-265)
+# neither table may take the next word as a value, so other_readings reads further
+# (D-265)
 FLAGS: dict[str, frozenset[str]] = {
     "env": frozenset({"-i", "-0", "-v", "--ignore-environment", "--null", "--debug"}),
     "sudo": frozenset({

@@ -64,7 +64,7 @@ def tier_of(
     default, used = _default_tier(role, harness)
     bad: str = ""  # the warnings, each for the first line of its kind
     unknown: str = ""
-    for line in kit.files._field_re(f"Tier {role}").finditer(appendix):
+    for line in kit.files.field_re(f"Tier {role}").finditer(appendix):
         m: re.Match[str] | None = TIER_RE.fullmatch(line.group(1))
         if m is None:
             bad = bad or (
@@ -96,7 +96,7 @@ def set_tiers(appendix: str) -> str:
         r"^Git policy:.*\n(?:Integrator:.*\n)?", appendix, re.M
     )
     if at is None:
-        return kit.files._add_lines(appendix, new)
+        return kit.files.add_lines(appendix, new)
     return f"{appendix[: at.end()]}{new}\n{appendix[at.end() :]}"
 
 
@@ -105,7 +105,7 @@ def repo_tier(repo: Path, role: str, harness: str = "none") -> tuple[str, str, s
     a warning goes to stderr."""
     try:
         app: str = kit.files.split(
-            kit.files._read(repo / "AGENTS.md"), "repo AGENTS.md"
+            kit.files.read(repo / "AGENTS.md"), "repo AGENTS.md"
         )[1]
     except (OSError, UnicodeDecodeError, SystemExit):  # no file, or no appendix
         app = ""

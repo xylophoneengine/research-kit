@@ -303,7 +303,7 @@ def test_the_tab_file_is_read_and_replaced_under_the_lock() -> None:
         return mock.patch.object(where, name, call)
 
     b.answer("tab create", {"browserPageId": "p2"})
-    with spy(store, "_lock", "lock"), spy(store, "_unlock", "unlock"), spy(
+    with spy(store, "lock", "lock"), spy(store, "unlock", "unlock"), spy(
         browser, "_read_tabs", "read"
     ), spy(model, "replace_file", "replace"):
         assert b("open", PAGE)[0] == 0
@@ -345,7 +345,7 @@ def test_the_guard_wants_the_helpers_own_name() -> None:
     repo: str = str(bench().repo)
 
     def why(line: str) -> str:
-        return hook_team._team_why(line, repo, repo)
+        return hook_team.why(line, repo, repo)
 
     for line in ("rk browser tabs --who sr1", "rk browser --who=sr1 look p1",
                  "rk browser open 'https://x.org/?a=1' --who sr1 | head -20",

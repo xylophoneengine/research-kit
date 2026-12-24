@@ -28,13 +28,13 @@ SUGGEST_NONE: str = (
 )
 
 
-def _pin_options(
+def pin_options(
     commands: argparse._SubParsersAction[argparse.ArgumentParser],
     common: argparse.ArgumentParser,
 ) -> None:
     """The options of rk pin and rk unpin."""
     for name in ("pin", "unpin"):
-        p: argparse.ArgumentParser = search.lookup._add_command(
+        p: argparse.ArgumentParser = search.lookup.add_command(
             commands, common, name, "A pinned decision in force leads every session "
             "brief; written as a set event with the boolean field pin."
         )
@@ -63,7 +63,7 @@ def _suggest(repo: Path) -> int:
     """`rk pin --suggest`: read-only. The unpinned decisions in force that speak
     for a pin, best first, the newest first among equals; SUGGEST_MAX at most. Each
     in the find line shape (the number: its share of the best score), then why."""
-    with search.lookup._Opened(repo) as con:
+    with search.lookup.Opened(repo) as con:
         rows: list[sqlite3.Row] = con.execute(
             "SELECT * FROM entries WHERE inforce = 1 AND pin = 0 "
             "ORDER BY instant(created) DESC, rid DESC"
@@ -72,13 +72,13 @@ def _suggest(repo: Path) -> int:
     for r in rows:
         score, why = _pin_score(r)
         if score:
-            scored.append((score, replace(search.lookup._from_row(r), why=why)))
+            scored.append((score, replace(search.lookup.from_row(r), why=why)))
     scored.sort(key=lambda p: -p[0])  # stable: the newest stays first among equals
     if not scored:
         print(SUGGEST_NONE)
         return 0
     for score, x in scored[:SUGGEST_MAX]:
-        print(search.lookup._hit_line(x, score / scored[0][0]))
+        print(search.lookup.hit_line(x, score / scored[0][0]))
     print(SUGGEST_HINT)
     return 0
 
@@ -105,7 +105,7 @@ def _checked_who(a: argparse.Namespace) -> str:
             f"rk {a.cmd} needs an ID" + (
                 "; rk pin --suggest lists candidates" if a.cmd == "pin" else "")
         )
-    who: str = core.model._name(a.who, "--who")
+    who: str = core.model.valid_name(a.who, "--who")
     if a.note is not None and not a.note.strip():
         raise search.lookup.RecallError(
             "--note needs text: why it is pinned or unpinned"
@@ -113,11 +113,11 @@ def _checked_who(a: argparse.Namespace) -> str:
     return who
 
 
-def _cmd_pin(a: argparse.Namespace) -> int:
+def cmd_pin(a: argparse.Namespace) -> int:
     """pin / unpin: one `set` event {"pin": true|false} per entry that changes;
     an unknown id refuses the whole call, an entry already in that state writes
     nothing. `pin --suggest` lists candidates instead (`_suggest`)."""
-    repo: Path = search.lookup._repo(a)
+    repo: Path = search.lookup.repo_of(a)
     if getattr(a, "suggest", False):
         if a.ids:
             raise search.lookup.RecallError(
@@ -140,7 +140,7 @@ def _cmd_pin(a: argparse.Namespace) -> int:
                 continue
             f: dict[str, object] = {"pin": want}
             if a.note is not None:
-                f["note"] = ledger.inputs._note_plus(e.note, a.note.strip())
+                f["note"] = ledger.inputs.note_plus(e.note, a.note.strip())
             made.append(core.model.make_event(who, "set", eid, f))
             said.append(f"{'pinned' if want else 'unpinned'} {eid}: {e.title}")
         return made

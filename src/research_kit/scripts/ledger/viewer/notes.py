@@ -118,7 +118,7 @@ def _now(repo: Path, xs: list[Obj]) -> list[Obj]:
             return [at[on[i]]]
         had: set[str] = {at[k] for k, old in moved if old == i and k in at}
         has: list[str] = [i] if i in at.values() else []
-        return [*has, *sorted(had, key=core.model._num)] or [i]
+        return [*has, *sorted(had, key=core.model.num)] or [i]
 
     out: list[Obj] = []
     for x in xs:
@@ -211,7 +211,7 @@ def _fold(raw: bytes, rel: str) -> dict[str, Obj]:
 def _fields(ev: Obj, rel: str) -> Obj:
     """The fields that the line `ev` of the store `rel` gives its note or item."""
     f: Obj = ev["f"]
-    on: dict[str, str] = core.clashes._on(ev)
+    on: dict[str, str] = core.clashes.on_field(ev)
     if ev["ev"] == "add":
         start: Obj = (
             {"author": ev["who"], "removed": False}
@@ -286,7 +286,7 @@ def _append(
     except OSError as e:  # crit2 m2
         raise StoreError(f"{rel}: cannot write: {e.strerror or e}") from None
     with fh:
-        core.store._lock(fh)
+        core.store.lock(fh)
         try:
             fh.seek(0)
             raw: bytes = fh.read()
@@ -299,7 +299,7 @@ def _append(
             fh.flush()
             os.fsync(fh.fileno())
         finally:
-            core.store._unlock(fh)
+            core.store.unlock(fh)
     return new
 
 
@@ -337,7 +337,7 @@ def _links(repo: Path, links: object, labels: bool) -> list[str]:
         except core.model.LedgerError as e:  # crit2 m6: a server fault, not a value
             raise StoreError(str(e)) from None
     if labels:
-        out: list[str] = ledger.inputs._links(state, links)
+        out: list[str] = ledger.inputs.real_links(state, links)
     else:
         bad: list[str] = [x for x in links if x not in state]
         if bad:
@@ -414,7 +414,7 @@ def add_item(
         raise core.model.LedgerError(
             f"type {typ!r}: want one of {', '.join(ITEM_TYPES)}"
         )
-    head: str = core.model._title(title if isinstance(title, str) else "")
+    head: str = core.model.valid_title(title if isinstance(title, str) else "")
     t: str = _text(text)
     ids: list[str] = _links(repo, links, False)
     on: dict[str, str] = _on(repo, ids)
@@ -572,7 +572,7 @@ def _out(obj: object) -> None:
 def _agent(raw: str) -> str:
     """--who of an agent's store write; `user` is the viewer's alone (crit2
     r2-m1: note add, inbox take and dismiss)."""
-    who: str = core.model._name(raw, "--who")
+    who: str = core.model.valid_name(raw, "--who")
     if who == constants.USER:
         raise core.model.LedgerError(
             f"--who {constants.USER} is the viewer's author name (the user's own notes "
@@ -702,7 +702,7 @@ def main(argv: list[str]) -> int:
     """rk note ... / rk inbox ...: exit 0, or `error: ...` on stdout and exit 1."""
     a: argparse.Namespace = _parser().parse_args(argv)
     try:
-        repo: Path = ledger.inputs._repo(a)
+        repo: Path = ledger.inputs.repo_of(a)
         return _cmd_note(repo, a) if a.cmd == "note" else _cmd_inbox(repo, a)
     except core.model.LedgerError as e:
         print(f"error: {e}")

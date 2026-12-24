@@ -24,14 +24,14 @@ def _linked_wt(repo: Path, p: Path) -> Path | None:
     """The linked git worktree of main checkout `repo` that path `p` lies in,
     nested in the repo (pm/worktrees/) or beside it, with or without a pm/ of
     its own: the nearest folder from `p` up with a `.git`, when that `.git`
-    points at `repo` (`_main_checkout`); else None (bughunt H1, M3)."""
+    points at `repo` (`main_checkout`); else None (bughunt H1, M3)."""
     top: Path = repo.resolve()
     p = p.resolve()
     for d in [p, *p.parents]:
         if d == top:
             return None
         if os.path.lexists(d / ".git"):
-            return d if core.model._main_checkout(d).resolve() == top else None
+            return d if core.model.main_checkout(d).resolve() == top else None
     return None
 
 
@@ -70,21 +70,21 @@ def _posix_ref(ref: str) -> str:
     stores. Only on Windows: elsewhere a backslash is a legal file name byte."""
     return (
         ref.replace("\\", "/")
-        if ledger.constants.WINDOWS and git.reading._is_path(ref)
+        if ledger.constants.WINDOWS and git.reading.is_path(ref)
         else ref
     )
 
 
-def _norm_ref(ref: str) -> str:
+def norm_ref(ref: str) -> str:
     """A path ref in one spelling (`./pm//x/../y/` -> `pm/y/`, a trailing /
     kept); a URL, doi:... or an empty ref as given (bughunt L1)."""
-    if not ref or not git.reading._is_path(ref):
+    if not ref or not git.reading.is_path(ref):
         return ref
     n: str = posixpath.normpath(ref)
     return n + "/" if ref.endswith("/") and n not in (".", "/") else n
 
 
-def _rel_refs(
+def rel_refs(
     repo: Path, refs: list[str], flag: str = "--ref", strict: bool = True
 ) -> list[str]:
     """`refs` with absolute paths under the repo root made repo-relative (the
@@ -101,11 +101,11 @@ def _rel_refs(
             )
         r: str = _posix_ref(given)
         rel: str = r
-        if git.reading._is_path(r) and Path(r).is_absolute():
+        if git.reading.is_path(r) and Path(r).is_absolute():
             wt: Path | None = _linked_wt(repo, Path(r))
             rel = _abs_rel(r, [repo] if wt is None else [wt]) or r
-        rel = _norm_ref(rel)
-        if strict and git.reading._outside(rel):
+        rel = norm_ref(rel)
+        if strict and git.reading.is_outside(rel):
             raise core.model.LedgerError(
                 f"{flag} {given}: outside the repo {repo.resolve()}; a ref is a path "
                 "relative to the repo root, a URL (://) or doi:..."
@@ -117,7 +117,7 @@ def _rel_refs(
 # ---- refs that must exist -----------------------------------------------------------
 
 
-def _there(p: Path) -> bool:
+def exists(p: Path) -> bool:
     """True if p exists; an over-long name is absent, not an error.
 
     Path.exists() raises OSError for it before Python 3.12.
@@ -125,17 +125,17 @@ def _there(p: Path) -> bool:
     return os.path.exists(p)
 
 
-def _check_refs(repo: Path, refs: list[str]) -> list[str]:
-    """`refs` made repo-relative (_rel_refs); refused if a path does not exist
+def check_refs(repo: Path, refs: list[str]) -> list[str]:
+    """`refs` made repo-relative (rel_refs); refused if a path does not exist
     in the checkout that holds the ledger. A ref given in or into a linked
     worktree (the cwd's, or an absolute path into one) says so (H1, M3)."""
-    out: list[str] = _rel_refs(repo, refs)
+    out: list[str] = rel_refs(repo, refs)
     here: Path | None = _worktree(repo)
     missing: list[tuple[str, Path | None]] = []  # (ref, the worktree it was given in)
     for r, given in zip(out, map(_posix_ref, refs)):
-        into: bool = git.reading._is_path(given) and Path(given).is_absolute()
+        into: bool = git.reading.is_path(given) and Path(given).is_absolute()
         wt: Path | None = _linked_wt(repo, Path(given)) if into else here
-        if git.reading._is_path(r) and not _there(repo / r):
+        if git.reading.is_path(r) and not exists(repo / r):
             missing.append((r, wt))
     if missing:
         raise core.model.LedgerError(_missing_text(repo, missing, here))
@@ -148,7 +148,7 @@ def _missing_text(
     """The refusal of refs that do not exist; only those that a worktree has when there
     are any. `here`: the worktree the cwd is in."""
     only_wt: list[tuple[str, Path]] = [
-        (r, wt) for r, wt in missing if wt is not None and _there(wt / r)
+        (r, wt) for r, wt in missing if wt is not None and exists(wt / r)
     ]
     if only_wt:
         first: Path = only_wt[0][1]
@@ -172,9 +172,9 @@ def _moved_ref(repo: Path, r: str, old: str, new: str) -> str | None:
     """`r` with the leading path `old` (whole path components, compared after
     normpath, so ./pm/x matches pm/x) replaced by `new`; None if no match. `old`
     and `new`: normpath'd repo paths."""
-    if not git.reading._is_path(r):
+    if not git.reading.is_path(r):
         return None
-    n: str = posixpath.normpath(_rel_refs(repo, [r], strict=False)[0])
+    n: str = posixpath.normpath(rel_refs(repo, [r], strict=False)[0])
     if n != old and not n.startswith(old + "/"):
         return None
     return new + n[len(old):] + ("/" if r.endswith("/") else "")
@@ -194,7 +194,7 @@ def _moves(
             yield e.id, list(dict.fromkeys(m or r for r, m in pairs)), hits
 
 
-def _refs_moved(
+def refs_moved(
     repo: Path, state: core.model.State, old: str, new: str
 ) -> tuple[dict[str, list[str]], int]:
     """The new refs of each entry with a ref under folder `old` (moved to `new`),
@@ -207,7 +207,7 @@ def _refs_moved(
     return out, k
 
 
-def _append_renaming(
+def append_renaming(
     repo: Path,
     build: Callable[[core.model.State], list[dict[str, object]]],
     moves: list[tuple[Path, Path]],
@@ -246,11 +246,11 @@ def options(
     p.add_argument("--dry-run", action="store_true")
 
 
-def _cmd_reref(a: argparse.Namespace) -> int:
+def cmd_reref(a: argparse.Namespace) -> int:
     """rk reref: gives the refs under OLD their new place, prints each; refuses all when
     one new path does not exist."""
-    repo: Path = ledger.inputs._repo(a)
-    who: str = core.model._name(a.who, "--who")
+    repo: Path = ledger.inputs.repo_of(a)
+    who: str = core.model.valid_name(a.who, "--who")
     old, new = _old_new(repo, a)
     changed: list[tuple[str, str, str]] = []  # (id, old ref, new ref)
 
@@ -286,8 +286,8 @@ def _old_new(repo: Path, a: argparse.Namespace) -> tuple[str, str]:
         raise core.model.LedgerError("reref needs a non-empty OLD and NEW")
     # NEW as any --ref (absolute inside the repo made relative; outside refused);
     # OLD made relative the same way, but may name an old ref outside the repo
-    old: str = posixpath.normpath(_rel_refs(repo, [a.old], "OLD", strict=False)[0])
-    new: str = posixpath.normpath(_rel_refs(repo, [a.new], "NEW")[0])
+    old: str = posixpath.normpath(rel_refs(repo, [a.old], "OLD", strict=False)[0])
+    new: str = posixpath.normpath(rel_refs(repo, [a.new], "NEW")[0])
     if new == old or new.startswith(old + "/"):
         raise core.model.LedgerError(
             f"reref: NEW {a.new} lies inside OLD {a.old}; a second run would apply "
@@ -301,7 +301,7 @@ def _refuse_missing(repo: Path, changed: list[tuple[str, str, str]]) -> None:
     missing: list[str] = [
         f"{i} {m}"
         for i, _, m in changed
-        if git.reading._is_path(m) and not _there(repo / m)
+        if git.reading.is_path(m) and not exists(repo / m)
     ]
     if not missing:
         return

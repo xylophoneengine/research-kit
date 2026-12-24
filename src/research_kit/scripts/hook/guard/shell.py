@@ -2,11 +2,11 @@
 
 Nothing is judged here. A part of the hooks: __init__.py lists all of them.
 
-The delete guard (A1, DB-86) reads a command the way bash reads it: `_Lexer` (lexer.py)
-makes one quote-aware pass, shlex splits the rest into words and operators (`_words`),
-`_pipelines` groups them, and only the command word of each simple command decides
-(`_argv`). Linear time: no regex runs over the whole command (Python's re backtracks; a
-hook past its timeout lets the command run).
+The delete guard (A1, DB-86) reads a command the way bash reads it: `Lexer` (lexer.py)
+makes one quote-aware pass, shlex splits the rest into words and operators (`tokens`),
+`pipelines` groups them, and only the command word of each simple command decides
+(`argv_of`). Linear time: no regex runs over the whole command (Python's re backtracks;
+a hook past its timeout lets the command run).
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ from research_kit.scripts.hook import guard
 OPS: re.Pattern[str] = re.compile(r"&>>?|[<>]{1,3}[&|]?|\|\||&&|\|&|;;&?|;&|[;&|()]")
 
 
-def _hit(pattern: str, text: str) -> bool:
+def hit(pattern: str, text: str) -> bool:
     """grep -Eq: a match on some line of `text`. re.ASCII: \\s is grep's C-locale
     [[:space:]]; bash does not split words at U+00A0 etc."""
     return any(re.search(pattern, ln, re.A) for ln in text.split("\n"))
@@ -30,18 +30,18 @@ def _hit(pattern: str, text: str) -> bool:
 # ---- words and commands -------------------------------------------------------------
 
 
-def _words(skel: str) -> list[tuple[bool, str]]:
+def tokens(skel: str) -> list[tuple[bool, str]]:
     """shlex tokens of a skeleton as (operator?, text); quoted separators shown."""
     lx: shlex.shlex = shlex.shlex(
         skel, posix=True, punctuation_chars=hook.constants.SEPS
     )
     lx.whitespace_split = True
     lx.whitespace = " \t\n"  # bash splits words at these only
-    lx.commenters = ""  # _Lexer cut the comments
+    lx.commenters = ""  # Lexer cut the comments
     try:
         toks: list[str] = list(lx)
     except ValueError as e:
-        raise guard.lexer._Unreadable(str(e).lower()) from None
+        raise guard.lexer.Unreadable(str(e).lower()) from None
     out: list[tuple[bool, str]] = []
     for t in toks:
         if t and not t.strip(hook.constants.SEPS):
@@ -51,7 +51,7 @@ def _words(skel: str) -> list[tuple[bool, str]]:
     return out
 
 
-class _Cmd:
+class Cmd:
     """A simple command as the line holds it."""
 
     def __init__(self) -> None:
@@ -74,9 +74,9 @@ class _Grouper:
     def __init__(self, docs: list[str]) -> None:
         """`docs`: the heredoc bodies of the line."""
         self.docs: list[str] = docs
-        self.pipes: list[list[_Cmd]] = []
-        self.pipe: list[_Cmd] = []
-        self.cur: _Cmd = _Cmd()
+        self.pipes: list[list[Cmd]] = []
+        self.pipe: list[Cmd] = []
+        self.cur: Cmd = Cmd()
         self.redir: str = ""  # the redirection that waits for its target
         self.fd: str = ""  # the descriptor before it: 3<<EOF, 2>&1
 
@@ -84,7 +84,7 @@ class _Grouper:
         """The command so far, if there is one, is complete."""
         if self.cur.words or self.cur.bodies:
             self.pipe.append(self.cur)
-            self.cur = _Cmd()
+            self.cur = Cmd()
 
     def end_pipeline(self) -> None:
         """The pipeline so far, if there is one, is complete."""
@@ -143,7 +143,7 @@ class _Grouper:
             cur.writes = cur.writes or not (redir[-1] == "&" or device)
 
 
-def _pipelines(toks: list[tuple[bool, str]], docs: list[str]) -> list[list[_Cmd]]:
+def pipelines(toks: list[tuple[bool, str]], docs: list[str]) -> list[list[Cmd]]:
     """Simple commands grouped into pipelines; redirections are left out of the words,
     a heredoc or here-string becomes a body of its command."""
     group: _Grouper = _Grouper(docs)
@@ -161,7 +161,8 @@ def _pipelines(toks: list[tuple[bool, str]], docs: list[str]) -> list[list[_Cmd]
 
 # ---- the command word, behind its wrappers ------------------------------------------
 
-# the GNU tools that Homebrew installs with a g before the name (grm, gcp): see _name
+# the GNU tools that Homebrew installs with a g before the name (grm, gcp): see
+# command_name
 GNU: frozenset[str] = frozenset({
     "awk", "cp", "dd", "env", "find", "install", "ln", "mv", "nice", "nohup", "rm",
     "rmdir", "sed", "sort", "stdbuf", "tar", "tee", "timeout", "truncate", "unlink",
@@ -176,8 +177,8 @@ LINE_OPTS: dict[str, tuple[str, str]] = {
     "flock": ("c", "--command"),
     "script": ("c", "--command"),
 }
-# see _net: the words _simple judges as a command word (python and shells are judged
-# anywhere in argv already)
+# see other_readings: the words _simple judges as a command word (python and shells are
+# judged anywhere in argv already)
 NET: frozenset[str] = (
     hook.constants.DELETERS
     | hook.constants.PKG_RUN
@@ -190,7 +191,7 @@ NET: frozenset[str] = (
 )
 
 
-def _name(word: str, win: bool) -> str:
+def command_name(word: str, win: bool) -> str:
     """The command name of a word: last path part, lower case (macOS and Windows file
     systems ignore case), no .exe on Windows, rm for Homebrew's grm (GNU)."""
     n: str = word.rsplit("/", 1)[-1].lower()
@@ -200,20 +201,20 @@ def _name(word: str, win: bool) -> str:
     return n[1:] if n[:1] == "g" and n[1:] in GNU else n
 
 
-def _long(word: str, longs: tuple[str, ...]) -> bool:
+def is_long(word: str, longs: tuple[str, ...]) -> bool:
     """`word` is one of `longs` or a prefix git / GNU take for it (--outp)."""
     name: str = word.split("=", 1)[0]
     return len(name) > 2 and any(lg.startswith(name) for lg in longs)
 
 
-def _argv(words: list[str], win: bool) -> list[str]:
+def argv_of(words: list[str], win: bool) -> list[str]:
     """The words from the command word on: assignments, reserved words and wrappers
     (env, sudo, xargs, ... with their options) skipped; [] if there is none."""
     return _unwrap(words, win)[0]
 
 
 def _unwrap(words: list[str], win: bool) -> tuple[list[str], bool, bool]:
-    """(_argv, a wrapper was skipped, an option missing from its WRAPPERS table was
+    """(argv_of, a wrapper was skipped, an option missing from its WRAPPERS table was
     skipped: it may take the next word as its value)."""
     i, name = _command_word(words, 0, win)
     wrapped: bool = bool(name)
@@ -221,7 +222,7 @@ def _unwrap(words: list[str], win: bool) -> tuple[list[str], bool, bool]:
     while name:
         if name == "command" and words[i + 1:i + 2] in (["-v"], ["-V"]):
             return [], wrapped, unsure  # only looks the name up
-        i, sure = _past_options(name, words, i + 1)
+        i, sure = past_options(name, words, i + 1)
         unsure = unsure or not sure
         i, name = _command_word(words, i + (name in WITH_FILE), win)
     return words[i:], wrapped, unsure
@@ -231,14 +232,14 @@ def _command_word(words: list[str], i: int, win: bool) -> tuple[int, str]:
     """(where the next command word stands from `i` on, past assignments and reserved
     words; its name when it is a wrapper, else "")."""
     while i < len(words):
-        name: str = _name(words[i], win)
+        name: str = command_name(words[i], win)
         if not constants.ASSIGN.match(words[i]) and name not in hook.constants.RESERVED:
             return i, name if name in hook.constants.WRAPPERS else ""
         i += 1
     return i, ""
 
 
-def _past_options(name: str, words: list[str], i: int) -> tuple[int, bool]:
+def past_options(name: str, words: list[str], i: int) -> tuple[int, bool]:
     """(the index after the options of wrapper `name` that start at `i`, whether the
     tables know them all)."""
     sure: bool = True
@@ -272,13 +273,13 @@ def _option(name: str, o: str) -> tuple[int, bool]:
     return 0, True
 
 
-def _line_opt(o: str, nxt: list[str], short: str, long: str) -> tuple[str | None, int]:
+def line_opt(o: str, nxt: list[str], short: str, long: str) -> tuple[str | None, int]:
     """(the command line wrapper option `o` gives, words it takes after it) when `o`
     is `long` or a prefix getopt_long takes for it (--split-s, --comm: F6), with =v
     or not, or a short cluster holding `short` (its value: the rest of the word, else
     the next word); else (None, 0)."""
     if o[:2] == "--":
-        if not _long(o, (long,)):
+        if not is_long(o, (long,)):
             return None, 0
         if "=" in o:
             return o.split("=", 1)[1], 0
@@ -305,7 +306,7 @@ class _LineValues:
         if name not in LINE_OPTS:
             return False
         nxt: list[str] = self.words[self.at + 1:self.at + 2]
-        val, used = _line_opt(self.words[self.at], nxt, *LINE_OPTS[name])
+        val, used = line_opt(self.words[self.at], nxt, *LINE_OPTS[name])
         if val is None:
             return False
         self.lines.append(val)
@@ -338,7 +339,7 @@ class _LineValues:
             self.at += 1 + _option(name, o)[0]
 
 
-def _wrapper_lines(words: list[str], win: bool) -> tuple[list[str], bool]:
+def wrapper_lines(words: list[str], win: bool) -> tuple[list[str], bool]:
     """DB-166: (the values wrappers run as a command line, along the chain _unwrap
     walks: env -S / --split-string, flock -c / --command (before or right after its
     file), script -c / --command (util-linux; also among options after its file);
@@ -358,7 +359,7 @@ def _wrapper_lines(words: list[str], win: bool) -> tuple[list[str], bool]:
     return values.lines, values.odd
 
 
-def _net(
+def other_readings(
     words: list[str], argv: list[str], win: bool
 ) -> tuple[list[list[str]], bool]:
     """(other readings, capped) of a command whose command word is a wrapper (sudo,
@@ -368,15 +369,15 @@ def _net(
     as its value may be one word or more (D-265: sudo --x v xargs rm). Else only
     argv[1]: a later bare rm is an argument (crit1 m4). The WRAPPERS and FLAGS tables
     place the command word exactly where they know the options (sudo -u root -g
-    wheel rm f, xargs -0 grep rm); _net covers the options they lack; so both stay
-    (D-267). Over 20 readings only argv[1]'s is given, as at 6db75ea, and capped is
+    wheel rm f, xargs -0 grep rm); other_readings covers the options they lack; so both
+    stay (D-267). Over 20 readings only argv[1]'s is given, as at 6db75ea, and capped is
     true (T-267 B2: the caller marks the line unread and judges the rest)."""
     _, wrapped, unsure = _unwrap(words, win)
     if not wrapped:
         return [], False
     ks: list[int] = [
         k for k in range(1, len(argv) if unsure else min(2, len(argv)))
-        if _name(argv[k], win) in NET
+        if command_name(argv[k], win) in NET
     ]
     if len(ks) > 20:  # ponytail: each reading is judged in full (quadratic)
         return ([argv[1:]] if ks[0] == 1 else []), True
@@ -396,11 +397,11 @@ GIT_ARG: frozenset[str] = frozenset({
     "-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path",
     "--config-env", "--super-prefix",
 })
-# what an absolute path starts with on Windows, see _absolute
+# what an absolute path starts with on Windows, see is_absolute
 WIN_ABSOLUTE: re.Pattern[str] = re.compile(r"[/\\]|[A-Za-z]:[/\\]")
 
 
-def _absolute(path: str) -> bool:
+def is_absolute(path: str) -> bool:
     """A path of a shell command that names the same file from every folder. On Windows
     os.path.isabs is not enough: from Python 3.13 on it says no to /tmp/x, which is
     absolute in Git Bash."""
@@ -409,7 +410,7 @@ def _absolute(path: str) -> bool:
     return os.path.isabs(path)
 
 
-def _git_split(
+def git_split(
     args: list[str], cwd: str = ""
 ) -> tuple[list[tuple[str, str]], list[str], str]:
     """((key, value) of each -c key=value, the words from the subcommand on, the
@@ -433,13 +434,13 @@ def _git_split(
 
 def _git_folder(cwd: str, to: str) -> str:
     """The folder that git -C `to` leads to from `cwd`; "" when it is not known."""
-    to = hook.base._drive(os.path.expanduser(to))
-    if hook.constants.SHELL_WORD.search(to) or not (cwd or _absolute(to)):
+    to = hook.base.drive(os.path.expanduser(to))
+    if hook.constants.SHELL_WORD.search(to) or not (cwd or is_absolute(to)):
         return ""
     return os.path.join(cwd, to)
 
 
-def _pkg_verbs(
+def pkg_verbs(
     args: list[str], sure: frozenset[str], dashdash: bool = False,
     flags: frozenset[str] = frozenset(),
 ) -> list[int]:
@@ -470,30 +471,30 @@ def _pkg_verbs(
     return ks
 
 
-def _text_only(argv: list[str], win: bool) -> bool:
+def text_only(argv: list[str], win: bool) -> bool:
     """The command only shows or writes text, or there is none."""
     if not argv:
         return True
-    if _name(argv[0], win) == "git":
-        vals, rest, _ = _git_split(argv[1:])
+    if command_name(argv[0], win) == "git":
+        vals, rest, _ = git_split(argv[1:])
         return not vals and rest[:1] != [] and rest[0] in GIT_TEXT
-    return _name(argv[0], win) in hook.constants.TEXT_ONLY
+    return command_name(argv[0], win) in hook.constants.TEXT_ONLY
 
 
-def _is_py(name: str, win: bool) -> bool:
+def is_py(name: str, win: bool) -> bool:
     """The command name is Python's; on Windows also its launcher py."""
     return bool(hook.constants.PY.fullmatch(name)) or (win and name == "py")
 
 
-def _runs_code(argv: list[str], win: bool) -> bool:
+def runs_code(argv: list[str], win: bool) -> bool:
     """argv runs code it reads: a shell, Python, eval, ssh, ... as the command, or
     named by a command that does more than show text (docker exec -i c sh)."""
-    names: list[str] = [_name(w, win) for w in argv]
+    names: list[str] = [command_name(w, win) for w in argv]
     if names[:1] and (
-        names[0] in RUNNERS or _is_py(names[0], win)
+        names[0] in RUNNERS or is_py(names[0], win)
         or (win and names[0] in WIN_RUNNERS)  # cmd <<EOF del x (crit1 N2)
     ):
         return True
-    return not _text_only(argv, win) and any(
-        n in hook.constants.SHELLS or _is_py(n, win) for n in names[1:]
+    return not text_only(argv, win) and any(
+        n in hook.constants.SHELLS or is_py(n, win) for n in names[1:]
     )

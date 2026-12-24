@@ -181,7 +181,7 @@ W2="$(mktemp -d)"; cp "$W/.git" "$W2/.git"
 out="$(CLAUDE_PROJECT_DIR="$W2" bash "$H" start)"; has wt-local "fresh in main" "$out"
 # A submodule's .git file does not name .git/worktrees/: no ledger lines, even though rk could
 # answer (A5, DB-80): the submodule sits inside $M, so rk finds $M's ledger through the parent
-# folders; without the skip in _worktree_ledger this prints it, and the test fails.
+# folders; without the skip in worktree_ledger this prints it, and the test fails.
 mkdir -p "$M/sub"; printf 'gitdir: ../.git/modules/sub\n' > "$M/sub/.git"
 grep -q "fresh in main" <<<"$(cd "$M/sub" && python3 -I "$RK" list)" ||
   { echo "FAIL submodule setup: rk cannot see the parent ledger (the test would prove nothing)"; fail=1; }
@@ -939,7 +939,7 @@ class Gone:  # the entries in name order; a-gone.json vanishes right before it i
 
 
 mod.os.scandir = Gone
-mod.hook.base._prune_kit_states(Path(sys.argv[2]))
+mod.hook.base.prune_kit_states(Path(sys.argv[2]))
 EOF
 [ -e "$KV/a-gone.json" ] && { echo "FAIL prune-vanish: setup, a-gone.json still there"; fail=1; }
 [ -e "$KV/b-old.json" ] && { echo "FAIL prune-vanish: the scan stopped at the vanished file"; fail=1; }

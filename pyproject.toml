@@ -68,10 +68,12 @@ extend-exclude = ["test_*.py", "test-*.py"]
 
 # the rules for code (guide/development.md) as far as a tool can check them: C901 and
 # PLR0915 short functions, ANN real types (Any is none), D a docstring for every public
-# name, PLW0603 no name of a module that a function changes
+# name, PLW0603 no name of a module that a function changes,
+# SLF001 no name with an underscore of another file
 [tool.ruff.lint]
 select = [
     "E", "F", "W", "I", "B", "UP", "ANN", "C901", "PLR0915", "PLW0603",
+    "SLF001",
     "D100", "D101", "D102", "D103", "D104", "D105", "D106", "D107", "D419",
 ]
 mccabe.max-complexity = 10

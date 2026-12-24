@@ -103,7 +103,7 @@ def _check_values(row: dict[str, Any]) -> None:
             f"status '{row['status']}': one of {', '.join(ledger.constants.STATUSES)}"
         )
     if "key" in row:
-        core.model._name(row["key"], "key")
+        core.model.valid_name(row["key"], "key")
     if "label" in row and "legacy_id" in row:
         raise core.model.LedgerError("give label or legacy_id, not both")
 
@@ -112,7 +112,7 @@ def _new_entry(row: dict[str, Any]) -> ledger.request.NewEntry:
     """The row as the entry that rk add would be asked for."""
     given: dict[str, Any] = {k: v for k, v in row.items() if k not in ("key", "label")}
     if "label" in row:
-        given["legacy_id"] = ledger.inputs._label(row["label"], "label")
+        given["legacy_id"] = ledger.inputs.valid_label(row["label"], "label")
     return ledger.request.NewEntry(**given, imported=True)
 
 
@@ -195,7 +195,7 @@ class Batch:
         if key is not None:
             self.ids[key] = eid
         event: dict[str, Any] = core.model.make_event(self.who, "add", eid, f)
-        core.model._refuse_half(event)  # here too: the message then names the row
+        core.model.refuse_half(event)  # here too: the message then names the row
         return event
 
     def _link_keys(self) -> None:
@@ -255,8 +255,8 @@ def options(
 
 def run(a: argparse.Namespace) -> int:
     """rk import: writes all rows, or prints every error and writes nothing."""
-    repo: Path = ledger.inputs._repo(a)
-    batch: Batch = Batch(repo, core.model._name(a.who, "--who"), a.files)
+    repo: Path = ledger.inputs.repo_of(a)
+    batch: Batch = Batch(repo, core.model.valid_name(a.who, "--who"), a.files)
     try:
         if a.dry_run:
             batch.events(core.store.load(repo))

@@ -123,7 +123,7 @@ class Decision(Kind):
         self, new: ledger.request.NewEntry, state: core.model.State, links: list[str]
     ) -> dict[str, object]:
         """What follows from it, and what led to it."""
-        return entry_ops.decisions._why_fields(
+        return entry_ops.decisions.why_fields(
             new, "" if new.imported else "add decision"
         )
 
@@ -153,7 +153,7 @@ class Event(Kind):
         """The next step, when one was named."""
         if new.next is None:
             return {}
-        return {"next": ledger.inputs._one_line(new.next, "--next")}
+        return {"next": ledger.inputs.one_line(new.next, "--next")}
 
 
 class OwnEvent(Kind):
@@ -218,15 +218,15 @@ class Stage(Kind):
         """With its number when it opens; a planned stage has none yet."""
         if not new.open:
             return new.title
-        return core.model._title(
-            core.stage._open_title(state, new.title, new.follows)
+        return core.model.valid_title(
+            core.stage.open_title(state, new.title, new.follows)
         )
 
     def folder(self, new: ledger.request.NewEntry, eid: str, title: str) -> list[str]:
         """pm/stages/<title>/, with P-<n>- in front while it is planned."""
         if new.imported:
             return []
-        planned: str = "" if new.open else f"P-{core.model._num(eid)}-"
+        planned: str = "" if new.open else f"P-{core.model.num(eid)}-"
         return [f"pm/stages/{planned}{title}/"]
 
     def why(
@@ -235,7 +235,7 @@ class Stage(Kind):
         """The reasons for opening it; a planned stage has none yet."""
         if not new.open:
             return {}
-        return stage_ops.record._opening(state, new, "add stage --open", links)
+        return stage_ops.record.opening_fields(state, new, "add stage --open", links)
 
     def place(
         self, new: ledger.request.NewEntry, state: core.model.State, title: str
@@ -244,10 +244,10 @@ class Stage(Kind):
         if new.imported or new.open:
             return {}
         f: dict[str, object] = {
-            "queue": core.status._queue_slot(state, new.before, new.after)
+            "queue": core.status.queue_slot(state, new.before, new.after)
         }
         if new.follows is not None:  # stage-open falls back to it
-            core.stage._open_title(state, title, new.follows)  # it needs an NN
+            core.stage.open_title(state, title, new.follows)  # it needs an NN
             f["follows"] = core.model.resolve(state, new.follows, stage=True)
         return f
 
@@ -279,19 +279,20 @@ def check(
         _check_history(new, kind)
     else:
         _check_new(new, kind)
-    entry_ops.decisions._check_decision(new, new.type, f"'{title}'")
+    entry_ops.decisions.check_decision(new, new.type, f"'{title}'")
     kind.check(new)
     _check_options(new, kind)
     return replace(
         new,
         status=new.status or kind.start(new),
-        note=ledger.inputs._full_note(full, new.note) if full else new.note,
-        desc=ledger.inputs._desc_of(new),
-        label=None if new.label is None else ledger.inputs._label(new.label, "--label"),
-        milestone=ledger.inputs._milestone(new.milestone),
+        note=ledger.inputs.full_note(full, new.note) if full else new.note,
+        desc=ledger.inputs.desc_of(new),
+        label=None if new.label is None
+        else ledger.inputs.valid_label(new.label, "--label"),
+        milestone=ledger.inputs.milestone(new.milestone),
         checked=_checked(new, kind),
         # last: no owner is made up for an entry that is refused
-        owner=core.model._name(new.owner or "lead", "--owner"),
+        owner=core.model.valid_name(new.owner or "lead", "--owner"),
     ), kind
 
 
@@ -299,8 +300,8 @@ def _title(new: ledger.request.NewEntry) -> tuple[str, str]:
     """(title, full text when the title was cut). The name of a stage names a folder
     and an imported title is history: too long, both are refused, not cut."""
     if new.imported or new.type == "stage":
-        return core.model._title(new.title), ""
-    return ledger.inputs._cut_title(new.title)
+        return core.model.valid_title(new.title), ""
+    return ledger.inputs.cut_title(new.title)
 
 
 def _check_history(new: ledger.request.NewEntry, kind: Kind) -> None:
@@ -337,7 +338,7 @@ def _check_new(new: ledger.request.NewEntry, kind: Kind) -> None:
         past.append(f"--status {new.status}")
     if past:
         raise core.model.LedgerError(f"{', '.join(past)}: only with --imported")
-    if kind.needs_text and not ledger.inputs._desc_of(new):
+    if kind.needs_text and not ledger.inputs.desc_of(new):
         raise core.model.LedgerError(ledger.constants.NO_DESC)
 
 
@@ -365,7 +366,7 @@ def _check_options(new: ledger.request.NewEntry, kind: Kind) -> None:
 def _checked(new: ledger.request.NewEntry, kind: Kind) -> str | None:
     """The text of --checked, None when it was not given; only finished work takes
     one."""
-    text: str = ledger.inputs._checked_of(new)
+    text: str = ledger.inputs.checked_of(new)
     if new.checked is None:
         return None
     if new.status != "done" or not kind.provable:
@@ -393,8 +394,8 @@ def build(
     links: list[str] = _links(new, state, key_links)
     stage: str = _stage(new, state)
     if new.label is not None:
-        ledger.inputs._check_label(state, new.label, eid)
-    ledger.inputs._check_names(state, new.type, title, new)
+        ledger.inputs.check_label(state, new.label, eid)
+    ledger.inputs.check_names(state, new.type, title, new)
     return eid, {
         "type": new.type,
         "title": title,
@@ -420,7 +421,7 @@ def _links(
         if key_links and x.startswith("@"):
             ids.append(x)
         else:  # one value may list several ids: A,B,C
-            ids += ledger.inputs._links(state, [x])
+            ids += ledger.inputs.real_links(state, [x])
     return list(dict.fromkeys(ids))
 
 
@@ -429,9 +430,9 @@ def _stage(new: ledger.request.NewEntry, state: core.model.State) -> str:
     stage: str = (
         core.model.resolve(state, new.stage, stage=True)
         if new.stage
-        else ledger.inputs._default_stage(state, new.type, new.imported)
+        else ledger.inputs.default_stage(state, new.type, new.imported)
     )
-    core.stage._check_stage_open(
+    core.stage.check_open(
         state,
         stage,
         new.type,
@@ -530,8 +531,10 @@ def options(
 
 def run(a: argparse.Namespace) -> int:
     """rk add: logs the entry that the command line describes."""
-    repo: Path = ledger.inputs._repo(a)
-    log(repo, core.model._name(a.who, "--who"), ledger.request.NewEntry.from_args(a))
+    repo: Path = ledger.inputs.repo_of(a)
+    log(repo, core.model.valid_name(a.who, "--who"), ledger.request.NewEntry.from_args(
+        a
+    ))
     return 0
 
 
@@ -539,8 +542,8 @@ def log(repo: Path, who: str, new: ledger.request.NewEntry) -> str:
     """Logs the entry, prints its receipt; its id."""
     if not new.imported:  # history: its files may be gone, light mode had no stages
         if new.type == "stage":
-            ledger.inputs._check_stages_allowed(repo)
-        new = replace(new, ref=git.files._check_refs(repo, new.ref))
+            ledger.inputs.check_stages_allowed(repo)
+        new = replace(new, ref=git.files.check_refs(repo, new.ref))
     types: dict[str, str] = core.model.known_types(repo)
     clean, kind = check(new, types, core.model.own_event(repo))
     made: list[str] = []
@@ -551,11 +554,11 @@ def log(repo: Path, who: str, new: ledger.request.NewEntry) -> str:
         a decision, the claim of a stage that opens."""
         eid, f = build(clean, kind, state, types[new.type])
         made.append(eid)
-        files, commits = git.reading._trace_commits(repo, new.commit)
+        files, commits = git.reading.trace_commits(repo, new.commit)
         if commits:
             f.update(files=files, commits=commits)
             f.update(git.commits.changes(repo, commits))
-        tasks: list[dict[str, object]] = entry_ops.decisions._then_fields(
+        tasks: list[dict[str, object]] = entry_ops.decisions.then_fields(
             state, who, new, eid, f
         )
         event: dict[str, object] = core.model.make_event(who, "add", eid, f)
@@ -564,7 +567,7 @@ def log(repo: Path, who: str, new: ledger.request.NewEntry) -> str:
         event["rules"] = core.config.rule_stamps(repo)
         if not new.open:
             return [event]
-        return [event, *core.model._claim_event(who, state, eid, said)]
+        return [event, *core.model.claim_event(who, state, eid, said)]
 
     state: core.model.State = core.store.append(repo, events)
     e: core.model.Entry = state[made[0]]
@@ -572,7 +575,7 @@ def log(repo: Path, who: str, new: ledger.request.NewEntry) -> str:
     _hints(e, state, new)
     if e.type == "stage" and not new.imported:
         _make_folders(repo, e, new)
-    ledger.inputs._say(said)
+    ledger.inputs.say(said)
     return e.id
 
 
@@ -589,19 +592,19 @@ def _hints(
             "other entry with --link",
             file=sys.stderr,
         )
-    entry_ops.decisions._say_then(state, e, new)
+    entry_ops.decisions.say_then(state, e, new)
     if new.imported:
         return
     if e.type != "stage" and len(new.title.strip()) > ledger.constants.TITLE_MAX:
         print(ledger.constants.TITLE_CUT)
-    entry_ops.decisions._note_replaces(state, e)
+    entry_ops.decisions.note_replaces(state, e)
 
 
 def _make_folders(
     repo: Path, e: core.model.Entry, new: ledger.request.NewEntry
 ) -> None:
     """The folder of a new stage; only now, so that a refused add makes none."""
-    name: str = core.model._stage_dir(e)
+    name: str = core.model.stage_dir(e)
     folder: Path = repo / name
     there: str = " (uses the existing folder)" if new.open and folder.is_dir() else ""
     try:
@@ -617,7 +620,7 @@ def _make_folders(
 
 def in_stage(e: core.model.Entry) -> str:
     """End of a receipt: the stage an entry went into; none for a stage itself."""
-    return "" if e.type == "stage" else f" ({core.model._stage_word(e)})"
+    return "" if e.type == "stage" else f" ({core.model.stage_word(e)})"
 
 
 def _where(e: core.model.Entry, state: core.model.State) -> str:
@@ -626,7 +629,7 @@ def _where(e: core.model.Entry, state: core.model.State) -> str:
     if e.type == "stage" and e.status == "planned":
         return " (planned)"
     if e.type == "event":  # named, so that the user can object at once
-        return f" (event, {core.model._stage_word(e)})"
+        return f" (event, {core.model.stage_word(e)})"
     if (
         not e.stage
         and e.type != "stage"

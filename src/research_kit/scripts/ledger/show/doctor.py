@@ -140,7 +140,7 @@ def _g_stamps() -> str:
 def _sync_hint() -> str:
     """What the doctor tells the user to run for a rule file behind the kit
     (DB-227): the /rk-sync skill under Claude Code, else the plain command."""
-    return "/rk-sync" if core.model._detected() == "claude-code" else "rk sync"
+    return "/rk-sync" if core.model.detected_harness() == "claude-code" else "rk sync"
 
 
 # ---- asking git ---------------------------------------------------------------------
@@ -151,7 +151,7 @@ def _head_lines(repo: Path, raw: bytes) -> tuple[int, int | None]:
 
     A ledger not in HEAD counts as 0 lines committed. git on Windows may write \\r\\n
     into the checkout: that is no difference."""
-    r: subprocess.CompletedProcess[bytes] | None = git.reading._git(
+    r: subprocess.CompletedProcess[bytes] | None = git.reading.run_git(
         repo, ["show", f"HEAD:./{ledger.constants.LEDGER_REL}"]
     )
     head: bytes = r.stdout if r is not None and r.returncode == 0 else b""
@@ -187,7 +187,7 @@ def _ignored(repo: Path, refs: list[str]) -> set[str]:
     when git cannot tell."""
     if not refs:
         return set()
-    ls: subprocess.CompletedProcess[bytes] | None = git.reading._git(
+    ls: subprocess.CompletedProcess[bytes] | None = git.reading.run_git(
         repo, ["ls-files", "-s", "-z"])
     stops: dict[str, bool] = {
         x.split("\t", 1)[1]: True
@@ -196,7 +196,7 @@ def _ignored(repo: Path, refs: list[str]) -> set[str]:
     }
     asked: dict[str, str] = {r: _asked(repo, r, stops) for r in refs}
     paths: list[str] = list(dict.fromkeys(asked.values()))
-    res: subprocess.CompletedProcess[bytes] | None = git.reading._git(
+    res: subprocess.CompletedProcess[bytes] | None = git.reading.run_git(
         repo, ["check-ignore", "--stdin", "-z"], "\0".join(paths).encode() + b"\0"
     )
     if res is None or res.returncode not in (0, 1):  # 1: none ignored
@@ -223,7 +223,7 @@ class Look:
     @cached_property
     def skip(self) -> str:
         """Why git cannot be asked, '' when it can."""
-        return git.reading._git_skip(self.repo)
+        return git.reading.skip_reason(self.repo)
 
     @cached_property
     def pm_unknown(self) -> bool:
@@ -241,7 +241,7 @@ class Look:
     @cached_property
     def imported(self) -> list[core.model.Entry]:
         """Those of `entries` that are history from elsewhere."""
-        return [e for e in self.entries if core.model._imported(e)]
+        return [e for e in self.entries if core.model.is_imported(e)]
 
     @cached_property
     def at(self) -> dict[int, int]:
@@ -255,12 +255,12 @@ class Look:
     @cached_property
     def spans(self) -> dict[str, list[tuple[int, int | None]]]:
         """When each stage of the ledger was open, as the record has it."""
-        found: dict[str, list[tuple[int, int | None]]] = stage_ops.record._stage_spans(
+        found: dict[str, list[tuple[int, int | None]]] = stage_ops.record.stage_spans(
             [(self.at[n], ev) for n, ev in self.events],
             {x.id for x in self.state.values() if x.type == "stage"},
         )
         return {
-            sid: stage_ops.record._with_add_span(sp, self.made(self.state[sid]))
+            sid: stage_ops.record.with_add_span(sp, self.made(self.state[sid]))
             for sid, sp in found.items()
         }
 
@@ -275,7 +275,7 @@ class Look:
             if e.type == "stage"
             and e.status != "dropped"
             and (
-                not core.model._imported(e)
+                not core.model.is_imported(e)
                 or any(lo != self.made(e) for lo, _ in self.spans[e.id])
             )
         ]
@@ -289,19 +289,19 @@ class Look:
             (self._place(e, r), e.id, r)
             for e in self.entries
             for r in e.refs
-            if git.reading._is_path(r)
-            and r != (core.model._stage_dir(e) if e.type == "stage" else "")
+            if git.reading.is_path(r)
+            and r != (core.model.stage_dir(e) if e.type == "stage" else "")
         ]
 
     def _place(self, e: core.model.Entry, ref: str) -> str:
         """Where `ref` is: "outside" the repo (it breaks in a clone and is never looked
         for) or "here"; else what its absence means: "imported" history, gone from the
         "waste" (an older kit put reports there; the user empties it), or "gone"."""
-        if git.reading._outside(ref):
+        if git.reading.is_outside(ref):
             return "outside"
-        if git.files._there(self.repo / ref):
+        if git.files.exists(self.repo / ref):
             return "here"
-        if core.model._imported(e):
+        if core.model.is_imported(e):
             return "imported"
         return "waste" if _waste(ref) else "gone"
 
@@ -311,7 +311,7 @@ class Look:
 
     def local_pm(self, ref: str) -> bool:
         """Whether `ref` lies in a pm/ that is in no clone."""
-        return self.local and git.reading._under_pm(ref)
+        return self.local and git.reading.under_pm(ref)
 
     @cached_property
     def openings(self) -> list[tuple[int, int | None, core.model.Entry]]:
@@ -336,7 +336,7 @@ class Look:
         return [
             (self.made(e), e, self._open_at(self.made(e)))
             for e in self.state.values()
-            if e.type != "stage" and not e.stage and not core.model._imported(e)
+            if e.type != "stage" and not e.stage and not core.model.is_imported(e)
         ]
 
     def _open_at(self, when: int) -> list[str]:
@@ -350,7 +350,7 @@ class Look:
     @cached_property
     def rows(self) -> Events:
         """The lines as they stand in the file."""
-        return core.model._rows(self.raw)
+        return core.model.numbered_lines(self.raw)
 
     @cached_property
     def head(self) -> tuple[int, int | None]:
@@ -370,7 +370,7 @@ def _kit_ignored(ref: str) -> bool:
 
 def _ref_line(eid: str, ref: str) -> str:
     """The line for a ref, cut to the length of a title."""
-    return core.status._clip(f"{eid} {ref}", ledger.constants.TITLE_MAX)
+    return core.status.clip(f"{eid} {ref}", ledger.constants.TITLE_MAX)
 
 
 # ---- the checks: refs and folders ---------------------------------------------------
@@ -440,9 +440,9 @@ def _gone_sources(look: Look) -> Iterator[Line]:
         src: str = re.sub(r":\d[\d,-]*$", "", str(e.extra.get("source", "")))
         if (
             src
-            and git.reading._is_path(src)
-            and not git.reading._outside(src)
-            and not git.files._there(look.repo / src)
+            and git.reading.is_path(src)
+            and not git.reading.is_outside(src)
+            and not git.files.exists(look.repo / src)
         ):
             lost.append((e.id, src))
     if lost:
@@ -457,13 +457,13 @@ def _gone_folders(look: Look) -> Iterator[Line]:
     with no files yet lacks it; a local pm/ is in no clone, so there it is damage
     (D-67)."""
     for st in look.stages:
-        folder: str = core.model._stage_dir(st)
+        folder: str = core.model.stage_dir(st)
         if (look.repo / folder).is_dir():
             continue
         tracked: subprocess.CompletedProcess[bytes] | None = (
             None
             if look.pm_unknown
-            else git.reading._git(look.repo, ["ls-files", "--", folder])
+            else git.reading.run_git(look.repo, ["ls-files", "--", folder])
         )
         empty: bool = (
             tracked is not None and tracked.returncode == 0 and not tracked.stdout
@@ -490,12 +490,12 @@ def _uncommitted(look: Look) -> Iterator[Line]:
     for st in look.stages:
         if st.status != "done":
             continue
-        close: int = stage_ops.record._close_line(look.events, st.id) or 0
+        close: int = stage_ops.record.close_line(look.events, st.id) or 0
         lines: int = sum(1 for n, _ in look.events if look.head[0] < n <= close)
-        r: subprocess.CompletedProcess[bytes] | None = git.reading._git(
+        r: subprocess.CompletedProcess[bytes] | None = git.reading.run_git(
             look.repo,
             ["status", "--porcelain", "--untracked-files=all", "--",
-             core.model._stage_dir(st)],
+             core.model.stage_dir(st)],
         )
         files: int = len(r.stdout.splitlines()) if r and r.returncode == 0 else 0
         if lines or files:
@@ -512,7 +512,7 @@ def _no_stage(look: Look) -> Iterator[Line]:
     """Entries made outside every stage while some were open; all of these are named."""
     for _, e, stages in look.loose:
         if stages and (look.only is None or look.only in stages):
-            yield G_NOSTAGE, core.status._clip(
+            yield G_NOSTAGE, core.status.clip(
                 f"{e.id} ({', '.join(stages)}) {e.title}"
             )
 
@@ -539,7 +539,7 @@ def _late(look: Look) -> Iterator[Line]:
                 continue
             seen.add(e.id)
             if look.only in (None, st.id):
-                yield G_LATE, core.status._clip(f"{e.id} (after {st.id}) {e.title}")
+                yield G_LATE, core.status.clip(f"{e.id} (after {st.id}) {e.title}")
 
 
 def _long_running(look: Look) -> Iterator[Line]:
@@ -554,7 +554,7 @@ def _long_running(look: Look) -> Iterator[Line]:
             continue
         if (now - then).total_seconds() > RUNNING_MAX_H * 3600:
             age: str = core.status.age(e.started, now)
-            yield G_RUNNING, core.status._clip(f"{e.id} ({e.owner}, {age}) {e.title}")
+            yield G_RUNNING, core.status.clip(f"{e.id} ({e.owner}, {age}) {e.title}")
 
 
 def _status_titles(look: Look) -> Iterator[Line]:
@@ -562,10 +562,10 @@ def _status_titles(look: Look) -> Iterator[Line]:
     for e in look.entries:
         if e.status in ("dropped", "superseded"):
             continue
-        if core.model._imported(e) and STATUS_WORD_RE.match(e.title):
-            yield G_STATUS_WORD, core.status._clip(f"{e.id} ({e.status}) {e.title}")
+        if core.model.is_imported(e) and STATUS_WORD_RE.match(e.title):
+            yield G_STATUS_WORD, core.status.clip(f"{e.id} ({e.status}) {e.title}")
         elif e.status == "done" and DONE_OPEN_RE.match(e.title):
-            yield G_DONE_OPEN, core.status._clip(f"{e.id} {e.title}")
+            yield G_DONE_OPEN, core.status.clip(f"{e.id} {e.title}")
 
 
 def _agent_decisions(look: Look) -> Iterator[Line]:
@@ -586,7 +586,7 @@ def _agent_decisions(look: Look) -> Iterator[Line]:
             and d.owner == "user"
         ]
         by: str = f"{e.owner}; links {', '.join(users)}" if users else e.owner
-        yield G_DECISIONS, core.status._clip(f"{e.id} ({by}) {e.title}")
+        yield G_DECISIONS, core.status.clip(f"{e.id} ({by}) {e.title}")
 
 
 # ---- the checks: lines of the ledger, and the kit -----------------------------------
@@ -597,11 +597,11 @@ def _ignored_claims(events: Events) -> list[tuple[int, str]]:
     not open when the line comes). `events` must fold."""
     state: core.model.State = {}
     out: list[tuple[int, str]] = []
-    for n, ev in core.model._by_time(events):
+    for n, ev in core.model.by_time(events):
         e: core.model.Entry | None = state.get(str(ev.get("id")))
         if ev.get("ev") == "claim" and e is not None and e.status != "open":
             out.append((n, e.id))
-        core.model._fold([(n, ev)], state)
+        core.model.fold_as_given([(n, ev)], state)
     return out
 
 
@@ -632,7 +632,7 @@ def _unknown_keys(look: Look) -> Iterator[Line]:
         if ev.get("ev") == "add"
     }
     for n, ev in look.rows:
-        for x, key in core.clashes._on(ev).items():
+        for x, key in core.clashes.on_field(ev).items():
             if key not in keys:
                 yield G_ON, f"{x} line {n}"
 
@@ -640,8 +640,8 @@ def _unknown_keys(look: Look) -> Iterator[Line]:
 def _guesses(look: Look) -> Iterator[Line]:
     """Lines for which rk had to guess which of two entries they mean."""
     guessed: list[core.clashes.Guess] = []
-    core.clashes._renumbered(look.rows, guessed)
-    for line in core.clashes._guess_lines(look.state, guessed):
+    core.clashes.renumbered(look.rows, guessed)
+    for line in core.clashes.guess_lines(look.state, guessed):
         yield G_GUESS, line
 
 
@@ -650,25 +650,25 @@ def _half_texts(look: Look) -> Iterator[Line]:
     if not ledger.constants.HALF_LINE_RE.search(look.raw):
         return
     # the texts as written
-    for e in core.model.fold(core.clashes._renumbered(look.rows)).values():
+    for e in core.model.fold(core.clashes.renumbered(look.rows)).values():
         texts: dict[str, object] = {**e.extra, **asdict(e)}
         for k, fix in HALF_FIX.items():
-            if core.model._has_half(texts.get(k, "")):
+            if core.model.has_half(texts.get(k, "")):
                 yield G_HALF, f"{e.id} {k}: rk set {e.id} {fix}"
 
 
 def _copies(look: Look) -> Iterator[Line]:
     """Other ledger files in pm/."""
-    for line in core.merge._left_files(look.repo, look.raw):
+    for line in core.merge.left_files(look.repo, look.raw):
         yield G_COPY, line
 
 
 def _vanished(look: Look) -> Iterator[Line]:
     """Lines that this computer wrote and the file has no more."""
-    if gone := core.merge._gone_lines(look.repo, look.raw):
+    if gone := core.merge.gone_lines(look.repo, look.raw):
         yield G_GONE, (
-            f"{len(gone)} line{'s' * (len(gone) != 1)} ({core.store._ids_in(gone)}), "
-            f"text: {core.store._wrote_file(look.repo, look.raw)}"
+            f"{len(gone)} line{'s' * (len(gone) != 1)} ({core.store.ids_in(gone)}), "
+            f"text: {core.store.wrote_file(look.repo, look.raw)}"
         )
 
 
@@ -703,7 +703,7 @@ CHECKS: tuple[tuple[Callable[[Look], Iterator[Line]], bool], ...] = (
 )
 
 
-def _findings(
+def findings(
     repo: Path,
     raw: bytes,
     events: Events,
@@ -728,7 +728,7 @@ def _findings(
     ], notes
 
 
-def _print_findings(
+def print_findings(
     found: list[Finding],
     notes: list[str],
     what: str,
@@ -765,7 +765,7 @@ def _doctor_start(a: argparse.Namespace) -> int:
     (`_spec_lines`). Refuses nothing: what cannot be read is left out."""
     print(f"kit {core.model.kit_version()}")
     try:
-        repo: Path = ledger.inputs._repo(a)
+        repo: Path = ledger.inputs.repo_of(a)
         behind: list[str] = core.config.rules_behind(repo)
     except (core.model.LedgerError, OSError):
         return 0
@@ -811,9 +811,9 @@ def _claim_lines(state: core.model.State, sess: str) -> list[str]:
         x.type == "stage" and x.status == "open" for x in state.values()
     ):
         return []
-    mine: core.model.Entry | None = core.model._claimed(state, sess)
+    mine: core.model.Entry | None = core.model.claimed_stage(state, sess)
     out: list[str] = [
-        f"stage: {mine.id} {core.model._stage_dir(mine)} (claimed by this session)"
+        f"stage: {mine.id} {core.model.stage_dir(mine)} (claimed by this session)"
         if mine is not None else "stage: none claimed by this session"
     ]
     for st in sorted(state.values(), key=lambda x: x.lines[0]):
@@ -823,7 +823,7 @@ def _claim_lines(state: core.model.State, sess: str) -> list[str]:
                 f"stage-claim {st.id}"
             )
         elif st.unclaimed:
-            why: str = core.model._cut(str(st.extra.get("reason") or "-"))
+            why: str = core.model.cut_note(str(st.extra.get("reason") or "-"))
             out.append(
                 f"{st.id} unclaimed by {core.model.sid_token(st.unclaimed)}: {why}; "
                 f"take it: rk stage-claim {st.id}"
@@ -898,11 +898,11 @@ def options(
     )
 
 
-def _cmd_doctor(a: argparse.Namespace) -> int:
+def cmd_doctor(a: argparse.Namespace) -> int:
     """rk doctor: prints what it finds; 1 when some of it is damage."""
     if a.start:
         return _doctor_start(a)
-    repo: Path = ledger.inputs._repo(a)
+    repo: Path = ledger.inputs.repo_of(a)
     broken: list[Finding] = []  # the config: listed first, checked as tracked
     local: bool = False
     try:
@@ -914,7 +914,7 @@ def _cmd_doctor(a: argparse.Namespace) -> int:
         events: Events = core.store.read_events(repo)
         state: core.model.State = core.model.fold(events)
     except core.model.LedgerError as e:
-        _print_findings(
+        print_findings(
             [*broken, (True, G_PARSE, str(e))], [_LOCAL_NOTICE] * local, "doctor"
         )
         return 1
@@ -923,7 +923,7 @@ def _cmd_doctor(a: argparse.Namespace) -> int:
     )
     # after a repair (`mended`)
     raw: bytes = (repo / ledger.constants.LEDGER_REL).read_bytes()
-    found, notes = _findings(repo, raw, events, state, only, True, local)
-    cap: int = ledger.inputs._nonneg(a.limit, "--limit")
+    found, notes = findings(repo, raw, events, state, only, True, local)
+    cap: int = ledger.inputs.nonneg(a.limit, "--limit")
     what: str = f"doctor {only or ''}".strip()
-    return 1 if _print_findings(broken + found, notes, what, cap) else 0
+    return 1 if print_findings(broken + found, notes, what, cap) else 0

@@ -33,12 +33,12 @@ class Set(entry_ops.steps.Change):
         self.full: str = ""  # D-549: the uncut title, put at the top of the note
         self.keys: dict[str, list[str]] = {}  # entry: the fields that were set
         if a.title is not None:
-            a.title, self.full = ledger.inputs._cut_title(a.title)
+            a.title, self.full = ledger.inputs.cut_title(a.title)
         if a.owner is not None:
-            a.owner = core.model._name(a.owner, "--owner")
+            a.owner = core.model.valid_name(a.owner, "--owner")
         if a.label is not None:
-            a.label = ledger.inputs._label(a.label, "--label")
-        a.milestone = ledger.inputs._milestone(a.milestone)
+            a.label = ledger.inputs.valid_label(a.label, "--label")
+        a.milestone = ledger.inputs.milestone(a.milestone)
         if not any(self.given(o) for o in (*self.one_entry, *self.shared)):
             raise core.model.LedgerError(
                 "nothing to set (give --title, --owner, --label, --stage, --status, "
@@ -48,7 +48,7 @@ class Set(entry_ops.steps.Change):
                 "on a stage --correction)"
             )
         if a.correction is not None:
-            a.correction = ledger.inputs._one_line(a.correction, "--correction")
+            a.correction = ledger.inputs.one_line(a.correction, "--correction")
         self._check_type()
         self._check_texts()
 
@@ -64,15 +64,15 @@ class Set(entry_ops.steps.Change):
     def _check_texts(self) -> None:
         """Refuses an empty text, a status without its reason and a ref to no file."""
         a: argparse.Namespace = self.a
-        entry_ops.steps._check_desc(a.desc)
+        entry_ops.steps.check_desc(a.desc)
         if a.desc is not None:
             a.desc = ledger.inputs.no_placeholder(a.desc).strip()
         if a.status in ("shelved", "dropped") and a.note is None:  # Q4
             raise core.model.LedgerError(
                 f"--status {a.status} needs --note: why (it is stored as the reason)"
             )
-        a.ref = git.files._check_refs(self.repo, a.ref)
-        a.ref_drop = git.files._rel_refs(
+        a.ref = git.files.check_refs(self.repo, a.ref)
+        a.ref_drop = git.files.rel_refs(
             self.repo, a.ref_drop, "--ref-drop", strict=False
         )
         if a.note is not None and not a.note.strip():
@@ -93,7 +93,7 @@ class Set(entry_ops.steps.Change):
         """Also a bad --stage: one line, not one per id."""
         bad: list[str] = super().check_several(state)
         if self.a.stage is not None:
-            bad += ledger.inputs._refusal(
+            bad += ledger.inputs.refusal(
                 lambda: core.model.resolve(state, self.a.stage, stage=True)
             )
         return bad
@@ -146,7 +146,9 @@ class Set(entry_ops.steps.Change):
         if ref is None:
             return {}
         if e.type != "stage" or e.status != "planned":
-            what: str = e.status if e.type == "stage" else core.model._a(e.type)
+            what: str = e.status if e.type == "stage" else core.model.with_article(
+                e.type
+            )
             raise core.model.LedgerError(
                 f"{e.id} is {what}: --before/--after move a planned stage"
             )
@@ -155,7 +157,7 @@ class Set(entry_ops.steps.Change):
                 f"{flag} {ref}: a stage cannot move relative to itself"
             )
         others: core.model.State = {k: v for k, v in state.items() if k != e.id}
-        return {"queue": core.status._queue_slot(others, self.a.before, self.a.after)}
+        return {"queue": core.status.queue_slot(others, self.a.before, self.a.after)}
 
     def _names(
         self, state: core.model.State, e: core.model.Entry
@@ -165,10 +167,10 @@ class Set(entry_ops.steps.Change):
         a: argparse.Namespace = self.a
         f: entry_ops.steps.Fields = {}
         if a.title is not None:
-            if e.type == "stage" and not core.model._imported(e):
+            if e.type == "stage" and not core.model.is_imported(e):
                 raise core.model.LedgerError(
                     f"{e.id} is a stage: its title is its folder name "
-                    f"({core.model._stage_dir(e)}) and gives its code; rename it "
+                    f"({core.model.stage_dir(e)}) and gives its code; rename it "
                     f"with rk stage-rename {e.id} <kind>-<topic>"
                 )
             f["title"] = a.title
@@ -176,12 +178,12 @@ class Set(entry_ops.steps.Change):
             f["owner"] = a.owner
         if a.label is not None:
             old: object = e.extra.get("legacy_id")
-            if core.model._imported(e) and old not in (None, a.label):
+            if core.model.is_imported(e) and old not in (None, a.label):
                 raise core.model.LedgerError(
                     f"{e.id} is imported with legacy id '{old}', its label and the "
                     "key that stops a second import of its row; it keeps it"
                 )
-            ledger.inputs._check_label(state, a.label, e.id)
+            ledger.inputs.check_label(state, a.label, e.id)
             f["legacy_id"] = a.label
         return f
 
@@ -198,7 +200,7 @@ class Set(entry_ops.steps.Change):
             )
         if sid == e.stage:
             return {}
-        core.stage._check_stage_open(state, sid, e.type, e.status, "pick an open stage")
+        core.stage.check_open(state, sid, e.type, e.status, "pick an open stage")
         return {"stage": sid}
 
     def _note(
@@ -209,16 +211,16 @@ class Set(entry_ops.steps.Change):
         a: argparse.Namespace = self.a
         f: entry_ops.steps.Fields = {}
         if a.note is not None:
-            f["note"] = ledger.inputs._note_plus(e.note, a.note)
+            f["note"] = ledger.inputs.note_plus(e.note, a.note)
         elif a.note_replace is not None:
             f["note"] = a.note_replace
         if a.title is None or (a.title == e.title and not self.full):
             return f
         body: str = str(f.get("note", e.note))
         if a.note_replace is None:
-            body = ledger.inputs._drop_head(body, e.title)
+            body = ledger.inputs.drop_head(body, e.title)
         if self.full:
-            body = ledger.inputs._full_note(self.full, body)
+            body = ledger.inputs.full_note(self.full, body)
         if body != e.note:  # (the same long title again: unchanged)
             f["note"] = body
         return f
@@ -246,18 +248,18 @@ class Set(entry_ops.steps.Change):
             return {}
         if e.type != "stage":
             raise core.model.LedgerError(
-                f"{e.id} is {core.model._a(e.type)}: --correction stands beside "
-                "the why and the result of a stage"
+                f"{e.id} is {core.model.with_article(e.type)}: --correction stands "
+                "beside the why and the result of a stage"
             )
         old: str = str(e.extra.get("corrections", ""))
-        return {"corrections": ledger.inputs._note_plus(old, self.a.correction)}
+        return {"corrections": ledger.inputs.note_plus(old, self.a.correction)}
 
     def _links(
         self, state: core.model.State, e: core.model.Entry
     ) -> entry_ops.steps.Fields:
         """--link: added to those it has."""
-        links: list[str] = ledger.inputs._links(state, self.a.link)
-        return {"links": core.model._union(e.links, links)} if links else {}
+        links: list[str] = ledger.inputs.real_links(state, self.a.link)
+        return {"links": core.model.union(e.links, links)} if links else {}
 
     def _decision(
         self, state: core.model.State, e: core.model.Entry, f: entry_ops.steps.Fields
@@ -269,10 +271,10 @@ class Set(entry_ops.steps.Change):
         made: bool = f.get("type") == "decision"  # an event so far
         tasks: list[entry_ops.steps.Fields] = []
         typ: str = str(f.get("type", e.type))
-        if entry_ops.decisions._check_decision(a, typ, e.id) or made:
+        if entry_ops.decisions.check_decision(a, typ, e.id) or made:
             need: str = "set --type decision" if made else ""
-            f.update(entry_ops.decisions._why_fields(a, need))
-            tasks = entry_ops.decisions._then_fields(state, self.who, a, e.id, f)
+            f.update(entry_ops.decisions.why_fields(a, need))
+            tasks = entry_ops.decisions.then_fields(state, self.who, a, e.id, f)
         if made and not (e.desc or f.get("desc")):
             raise core.model.LedgerError(ledger.constants.NO_DESC)
         if made and a.owner is None:  # an event has the default owner, or its logger
@@ -291,7 +293,7 @@ class Set(entry_ops.steps.Change):
         if self.a.commit_drop:  # before --commit, so that old goes and new comes
             f = _drop_fields(self.repo, e, self.a.commit_drop)
             e = replace(e, extra=dict(e.extra))
-            core.model._apply(e, f, 0)
+            core.model.apply_fields(e, f, 0)
         if self.a.commit:
             if e.type == "stage":
                 raise core.model.LedgerError(
@@ -306,7 +308,7 @@ class Set(entry_ops.steps.Change):
         if not self.a.ref and not drop:
             return {}
         # compared normalised: an old ref may be stored as typed (L1)
-        mine: dict[str, str] = {r: git.files._norm_ref(r) for r in e.refs}
+        mine: dict[str, str] = {r: git.files.norm_ref(r) for r in e.refs}
         unknown: list[str] = [r for r in drop if r not in mine.values()]
         if unknown:
             raise core.model.LedgerError(
@@ -314,7 +316,7 @@ class Set(entry_ops.steps.Change):
                 f"(refs: {', '.join(e.refs) or 'none'})"
             )
         kept: list[str] = [r for r in e.refs if mine[r] not in drop]
-        return {"refs": core.model._union(kept, self.a.ref)}
+        return {"refs": core.model.union(kept, self.a.ref)}
 
     def receipt(self, state: core.model.State) -> None:
         """One line per entry with the fields that were set."""
@@ -323,16 +325,16 @@ class Set(entry_ops.steps.Change):
             tail: str = entry_ops.add.in_stage(e)
             if "type" in keys:  # named, so that the user can object at once
                 by: str = f" of {e.owner}" if e.type == "decision" else ""
-                tail = f" ({e.type}{by}, {core.model._stage_word(e)})"
+                tail = f" ({e.type}{by}, {core.model.stage_word(e)})"
             print(
                 f"updated {e.id}: {', '.join(keys)}{tail}" if keys
                 else f"unchanged {e.id}{tail}"
             )
-            entry_ops.decisions._say_then(state, e, self.a)
+            entry_ops.decisions.say_then(state, e, self.a)
             if self.full and "title" in keys:
                 print(ledger.constants.TITLE_CUT)
         if self.a.status == "dropped":  # only with one id
-            folder: str = core.model._stage_dir(state[self.ids[0]])
+            folder: str = core.model.stage_dir(state[self.ids[0]])
             if "/P-" in folder and (self.repo / folder).is_dir():
                 print(f"folder {folder} is left: move it to pm/waste")
 
@@ -369,18 +371,18 @@ def _stage_status(
         _check_stage_empty(state, e)
     if status != "planned":
         return {"status": status}
-    if core.model._imported(e):  # Q5: a legacy path, no P- folder
+    if core.model.is_imported(e):  # Q5: a legacy path, no P- folder
         raise core.model.LedgerError(
             f"{e.id} is imported: it has no P- folder and is not planned again; "
             "drop it or plan a new stage"
         )
-    return {"status": status, "queue": core.status._queue_end(state), "reason": ""}
+    return {"status": status, "queue": core.status.queue_end(state), "reason": ""}
 
 
 def _check_stage_empty(state: core.model.State, e: core.model.Entry) -> None:
     """Refuses to drop stage `e` while an entry in it is open."""
     busy: list[core.model.Entry] = sorted(
-        (x for x in state.values() if x.stage == e.id and core.model._is_open(x)),
+        (x for x in state.values() if x.stage == e.id and core.model.is_open(x)),
         key=lambda x: x.lines[0],
     )
     if busy:
@@ -397,8 +399,8 @@ def _check_retype(state: core.model.State, e: core.model.Entry, to: str) -> None
     work to do."""
     if e.type not in ("decision", "event"):
         raise core.model.LedgerError(
-            f"{e.id} is {core.model._a(e.type)}: --type makes a decision an event or "
-            "an event a decision"
+            f"{e.id} is {core.model.with_article(e.type)}: --type makes a decision an "
+            "event or an event a decision"
         )
     if e.type == to or to == "decision":
         return
@@ -427,7 +429,7 @@ def _roles(state: core.model.State, e: core.model.Entry) -> list[str]:
     or the origin of a stage, one end of a replacement."""
     label: str = str(e.extra.get("legacy_id", ""))
     stages: list[core.model.Entry] = [x for x in state.values() if x.type == "stage"]
-    signed: list[str] = [x.id for x in stages if core.stage._signed_off(x, e)]
+    signed: list[str] = [x.id for x in stages if core.stage.signed_off(x, e)]
     opened: list[str] = [
         x.id for x in stages if e.id in str(x.extra.get("why_from", "")).split(", ")
     ]
@@ -445,7 +447,7 @@ def _roles(state: core.model.State, e: core.model.Entry) -> list[str]:
     return [text for text, holds in roles if holds]
 
 
-def _set_options(p: argparse.ArgumentParser) -> None:
+def set_options(p: argparse.ArgumentParser) -> None:
     """The options of rk set."""
     p.add_argument("--title", default=None)
     p.add_argument("--owner", default=None)
@@ -563,7 +565,7 @@ def _files_without(
     if "" not in own or own.issuperset(out):
         return files
     kept: list[str] = [c for c in e.commits if c not in out]
-    here: list[str] = [c for c in kept if git.reading._short(repo, c)]
+    here: list[str] = [c for c in kept if git.reading.short_hash(repo, c)]
     lost: list[str] = [c for c in kept if c not in here and c not in own]
     if lost:
         print(
@@ -572,8 +574,8 @@ def _files_without(
             file=sys.stderr,
         )
         return files
-    rows: list[entry_ops.steps.Fields] = git.reading._trace_commits(repo, here, here)[0]
-    merges: set[str] = {c for c in here if git.reading._short(repo, f"{c}^2")}
+    rows: list[entry_ops.steps.Fields] = git.reading.trace_commits(repo, here, here)[0]
+    merges: set[str] = {c for c in here if git.reading.short_hash(repo, f"{c}^2")}
     # a merge brought in what the other commits did (no file twice), or the base with
     # the files of other tasks (in no row of the entry so far)
     single: set[object] = {x["path"] for x in rows if x["commit"] not in merges}

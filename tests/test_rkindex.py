@@ -1960,7 +1960,7 @@ def test_index_mended_by_another_session() -> None:
         con.close()
         damage(file, "entries")
         with (file.parent / rkindex.MEND_FILE).open("ab+") as fh:
-            assert ledger_store._try_lock(fh)
+            assert ledger_store.try_lock(fh)
             con = rkindex.open_index(repo)
             assert rkindex.is_memory(con) and dump(con) == want
             con.close()

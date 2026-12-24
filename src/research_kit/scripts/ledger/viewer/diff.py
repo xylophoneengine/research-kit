@@ -16,7 +16,7 @@ from research_kit.scripts.ledger import core, git, viewer
 
 DIFF_BLOCK_BYTES: int = 100_000
 # all blocks of one /api/diff answer (DB-108 F5); git's own output is still read
-# whole per commit (git.reading._git captures it)
+# whole per commit (git.reading.run_git captures it)
 DIFF_TOTAL_BYTES: int = 2_000_000
 DIFF_OPTIONS: tuple[str, ...] = (
     "--no-color", "--no-textconv", "--no-ext-diff", "--relative", "-M",
@@ -133,7 +133,7 @@ def _not_on_base(repo: Path, commits: list[str]) -> set[str]:
         base: str = _base(repo)
     except core.model.LedgerError:
         return set()
-    r = git.reading._git(repo, [
+    r = git.reading.run_git(repo, [
         "log", "--no-show-signature", "--format=%H", *commits, f"^{base}", "--",
     ]) if commits else None  # fmt: skip
     if r is None or r.returncode != 0:
@@ -146,7 +146,7 @@ def _not_on_base(repo: Path, commits: list[str]) -> set[str]:
 def _sides(repo: Path, commit: str, later: str) -> set[bytes]:
     """Which of the two has commits that the other lacks: b"<" the first, b">" the
     second. Empty when git cannot tell."""
-    r = git.reading._git(repo, [
+    r = git.reading.run_git(repo, [
         "log", "--no-show-signature", "--left-right", "--format=%m",
         f"{commit}...{later}", "--",
     ])  # fmt: skip
@@ -207,7 +207,7 @@ class _Diff:
         self.missing: list[str] = []  # commits git does not have
         self.skipped: dict[str, None] = {}  # paths git cannot use (DB-108 F4, F7)
         self.notes: list[str] = []
-        if note := git.reading._git_skip(repo):
+        if note := git.reading.skip_reason(repo):
             self.notes.append(note)
         elif entry.commits:
             self._read_commits()
@@ -261,7 +261,7 @@ class _Diff:
         paths: list[str] = _diff_paths(selected, self.skipped)
         if selected and not paths:
             return None  # an unusable recorded path must not select the whole commit
-        result = git.reading._git(self.repo, [
+        result = git.reading.run_git(self.repo, [
             "show", "--format=", "--patch", "--diff-merges=first-parent",
             *DIFF_OPTIONS, commit, "--", *paths,
         ])  # fmt: skip
@@ -274,7 +274,7 @@ class _Diff:
         """The changes of `branch` since it left the base branch."""
         ref: str = f"refs/heads/{branch}"
         exists = (
-            git.reading._git(self.repo, ["rev-parse", "--verify", "--quiet", ref])
+            git.reading.run_git(self.repo, ["rev-parse", "--verify", "--quiet", ref])
             if ledger.constants.GITNAME_RE.fullmatch(branch) else None
         )
         if exists is None or exists.returncode != 0:
@@ -285,7 +285,7 @@ class _Diff:
         paths: list[str] = _diff_paths(self.entry.files, self.skipped)
         if self.entry.files and not paths:
             return  # as in _patch: not the whole branch instead
-        result = git.reading._git(
+        result = git.reading.run_git(
             self.repo, ["diff", *DIFF_OPTIONS, f"{base}...{ref}", "--", *paths]
         )
         if result is None or result.returncode != 0:  # DB-108 F3
@@ -308,10 +308,10 @@ class _Diff:
             self.files.append(b)
 
 
-def _diff_payload(repo: Path, query: str) -> viewer.answers.Answer:
+def payload(repo: Path, query: str) -> viewer.answers.Answer:
     """/api/diff: `?id=<ID>`, what git shows of that entry."""
-    eid: str = viewer.answers._one(
-        viewer.answers._query(query), "id", viewer.answers.ENTRY_ID.fullmatch,
+    eid: str = viewer.answers.one_value(
+        viewer.answers.parse_query(query), "id", viewer.answers.ENTRY_ID.fullmatch,
         "expected one entry id", needed=True
     )
     entry: core.model.Entry | None = core.store.load(repo).get(eid)

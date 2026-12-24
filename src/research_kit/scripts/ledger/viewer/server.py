@@ -75,11 +75,11 @@ GET_ROUTES: dict[str, Callable[[Path, str], viewer.answers.Answer]] = {
     "/api/ledger": lambda repo, query: (200, viewer.answers.payload(repo)),
     "/api/head": lambda repo, query: (200, viewer.answers.head(repo)),
     "/api/notes": lambda repo, query: (200, viewer.notes.payload(repo)),
-    "/api/diff": lambda repo, query: viewer.diff._diff_payload(repo, query),
-    "/api/story": viewer.answers._story_data,
-    "/api/thread": viewer.answers._thread_data,
-    "/api/trace": viewer.answers._trace_data,
-    "/api/find": viewer.answers._find_data,
+    "/api/diff": lambda repo, query: viewer.diff.payload(repo, query),
+    "/api/story": viewer.answers.story_data,
+    "/api/thread": viewer.answers.thread_data,
+    "/api/trace": viewer.answers.trace_data,
+    "/api/find": viewer.answers.find_data,
 }
 
 
@@ -122,7 +122,7 @@ POST_ROUTES: dict[str, tuple[
         {"id": str}, _noted(lambda repo, b: viewer.notes.withdraw_item(repo, b["id"]))
     ),
     # when the status page was last open; touches no file of the project
-    "/api/visit": ({}, lambda repo, b: {"stored": viewer.answers._visit(repo)}),
+    "/api/visit": ({}, lambda repo, b: {"stored": viewer.answers.note_visit(repo)}),
 }
 
 # ---- the server ---------------------------------------------------------------------
@@ -328,7 +328,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/trace":
             try:
                 view = "trace?root=" + quote(
-                    viewer.answers._trace_query(query)[0], safe=""
+                    viewer.answers.trace_query(query)[0], safe=""
                 )
             except viewer.answers.BadQuery as e:
                 self._send(400, PLAIN, f"{e}\n".encode())
@@ -412,16 +412,16 @@ def _listen(repo: Path, wanted: int | None) -> ThreadingHTTPServer:
     # check and probe all ports at once: about one deadline, not one per port
     with ThreadPoolExecutor(max_workers=len(ports)) as pool:
         taken: list[int] = [
-            q for q, t in zip(ports, pool.map(viewer.running._taken, ports)) if t
+            q for q, t in zip(ports, pool.map(viewer.running.port_taken, ports)) if t
         ]
         found: list[bool] = list(
-            pool.map(viewer.running._is_viewer_of, taken, [repo] * len(taken))
+            pool.map(viewer.running.is_viewer_of, taken, [repo] * len(taken))
         )
     viewers: list[int] = [q for q, ok in zip(taken, found) if ok]
     if viewers or (explicit and taken):
         shown: int = viewers[0] if viewers else taken[0]  # ports ascend
         raise core.model.LedgerError(
-            viewer.running._port_taken_message(shown, bool(viewers))
+            viewer.running.port_taken_message(shown, bool(viewers))
         )
     for port in ports:
         if port not in taken and (server := _bind(repo, port, explicit)) is not None:
@@ -444,8 +444,8 @@ def _bind(repo: Path, port: int, explicit: bool) -> ThreadingHTTPServer | None:
             ) from None
     if explicit:  # taken after all (e.g. bound, not listening): say so
         raise core.model.LedgerError(
-            viewer.running._port_taken_message(
-                port, viewer.running._is_viewer_of(port, repo)
+            viewer.running.port_taken_message(
+                port, viewer.running.is_viewer_of(port, repo)
             )
         )
     # ponytail: lost a race for this port; go on to the next free one with
@@ -489,9 +489,9 @@ def _serve(server: ThreadingHTTPServer, repo: Path, open_page: bool) -> None:
         # a stop signal ends the viewer only once `state` is set, so that finally
         # removes the file (DB-224)
         with _held(sigs):
-            state = viewer.running._write_state(server.server_port, repo)
+            state = viewer.running.write_state(server.server_port, repo)
         # what the terminal cannot encode in the repo path becomes "?" (DB-73)
-        viewer.running._say(f"rk ui: {repo} at {url}")
+        viewer.running.say(f"rk ui: {repo} at {url}")
         if state is None:  # after the first line, which is the one that is read
             print(
                 f"warning: cannot write a state file in {viewer.running.STATE_DIR}; "
@@ -517,9 +517,9 @@ def main(argv: list[str]) -> int:
     --statusline asks; exit 1 with one line on stderr when it cannot start."""
     a: argparse.Namespace = _options().parse_args(argv)
     if a.status:
-        return viewer.running._status()
+        return viewer.running.print_status()
     if a.statusline:
-        return viewer.running._statusline(a.repo)
+        return viewer.running.print_statusline(a.repo)
     try:
         repo: Path = (
             core.model.find_repo(a.repo, explicit=True)

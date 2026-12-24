@@ -60,12 +60,12 @@ class _Brief:
     ) -> None:
         """`rows`: all decisions in force, newest first; `budget`: characters, the
         last line of the brief not counted."""
-        self.block: search.lookup._Block = search.lookup._Block(BRIEF_HEAD, budget)
+        self.block: search.lookup.Block = search.lookup.Block(BRIEF_HEAD, budget)
         self.ids: list[str] = []  # the decisions it names
         self.full: bool = False  # something did not fit: no tier comes after it
         self.rows: list[sqlite3.Row] = rows
         self.by_id: dict[str, sqlite3.Row] = {r["id"]: r for r in rows}
-        self.claims: search.lookup._Claims = search.lookup._Claims(con)
+        self.claims: search.lookup.Claims = search.lookup.Claims(con)
 
     def current(self, pinned: bool) -> list[sqlite3.Row]:
         """The pinned decisions, or the others with a replaced one swapped for the
@@ -109,7 +109,7 @@ class _Brief:
         for r, head in zip(pins, heads):
             self.block.lines.append(head)
             self.ids.append(r["id"])
-            desc: str = search.lookup.clip(search.lookup._field(r, "desc"), DESC_CLIP)
+            desc: str = search.lookup.clip(search.lookup.field(r, "desc"), DESC_CLIP)
             if desc:  # ledger text: framed by its id
                 self.block.add(f"    {r['id']}: {desc}")
 
@@ -219,15 +219,15 @@ def _focus_parts(
     running: list[str] = [
         line(
             r,
-            f"{r['owner']} " + search.lookup._age(
-                search.lookup._field(r, "started") or r["updated"], now
+            f"{r['owner']} " + search.lookup.age(
+                search.lookup.field(r, "started") or r["updated"], now
             ),
         )
         for r in _mine(con, "running", stage, sid)
     ]
     staged: list[str] = []
     for r in _mine(con, "staged", stage, sid):
-        branch: str = search.lookup._field(r, "branch")
+        branch: str = search.lookup.field(r, "branch")
         staged.append(line(r, f"on {branch}" if branch else r["owner"]))
     asks: list[str] = [
         line(r, "user")
@@ -277,8 +277,8 @@ def focus(
     head: list[str] = _focus_head(con, stage, sid, compact)
     parts: list[_Part] = _focus_parts(con, stage, sid, now)
     last: list[str] = [
-        f"{search.lookup._when(e['ts'], now)} "
-        f"{search.lookup._verb(e['ev'], e['status'], e['keys'])} {e['id']}"
+        f"{search.lookup.when(e['ts'], now)} "
+        f"{search.lookup.verb(e['ev'], e['status'], e['keys'])} {e['id']}"
         for e in search.query.session_events(con, sid, LAST_EVENTS)
     ]
     end: list[str] = ["last: " + " | ".join(last)] if last else []
@@ -293,14 +293,14 @@ def focus(
         longest.cap -= 1
 
 
-def _anchor(
+def anchor(
     con: sqlite3.Connection, sid: str, budget: int, skip: Collection[str] = ()
 ) -> tuple[str, list[str]]:
     """The decisions this session added that are still in force and that no
     newer one replaces in words (a pinned one stays whatever is said), newest
     first: what a compaction summary must not contradict. `skip`: ids the
     pinned tier of the brief names. ('', []) when there is none or no room."""
-    claims: search.lookup._Claims = search.lookup._Claims(con)
+    claims: search.lookup.Claims = search.lookup.Claims(con)
     rows: list[sqlite3.Row] = [
         r for r in con.execute(
             "SELECT e.id, e.owner, e.title, e.pin FROM events v JOIN entries e ON "
@@ -308,7 +308,7 @@ def _anchor(
             "ORDER BY v.line DESC", (sid,),
         ) if (r["pin"] or r["id"] not in claims.newest) and r["id"] not in skip
     ]
-    block: search.lookup._Block = search.lookup._Block(ANCHOR_HEAD, budget)
+    block: search.lookup.Block = search.lookup.Block(ANCHOR_HEAD, budget)
     ids: list[str] = []
     for r in rows[:ANCHOR_MAX]:
         title: str = search.lookup.clip(r["title"], DECISION_CLIP)
@@ -322,12 +322,12 @@ def _anchor(
 # ---- rk brief, rk focus -------------------------------------------------------------
 
 
-def _brief_options(
+def brief_options(
     commands: argparse._SubParsersAction[argparse.ArgumentParser],
     common: argparse.ArgumentParser,
 ) -> None:
     """The options of rk brief."""
-    p: argparse.ArgumentParser = search.lookup._add_command(
+    p: argparse.ArgumentParser = search.lookup.add_command(
         commands, common, "brief",
         "The decisions in force as the session-start hook prints them.",
     )
@@ -335,21 +335,21 @@ def _brief_options(
     p.add_argument("--budget", type=int, default=BRIEF_BUDGET, help="characters")
 
 
-def _cmd_brief(a: argparse.Namespace) -> int:
+def cmd_brief(a: argparse.Namespace) -> int:
     """rk brief: prints it, or nothing when there is nothing in force."""
-    with search.lookup._Opened(search.lookup._repo(a)) as con:
-        text: str = brief(con, search.lookup._sid(a), a.budget)[0]
+    with search.lookup.Opened(search.lookup.repo_of(a)) as con:
+        text: str = brief(con, search.lookup.sid_of(a), a.budget)[0]
     if text:
         print(text)
     return 0
 
 
-def _focus_options(
+def focus_options(
     commands: argparse._SubParsersAction[argparse.ArgumentParser],
     common: argparse.ArgumentParser,
 ) -> None:
     """The options of rk focus."""
-    p: argparse.ArgumentParser = search.lookup._add_command(
+    p: argparse.ArgumentParser = search.lookup.add_command(
         commands, common, "focus",
         "Where a session stands: stage, running, staged, needs you, last.",
     )
@@ -358,14 +358,14 @@ def _focus_options(
                    help="as printed after a compaction")
 
 
-def _cmd_focus(a: argparse.Namespace) -> int:
+def cmd_focus(a: argparse.Namespace) -> int:
     """rk focus: prints it; without a session id only a line on stderr."""
-    if not search.lookup._sid(a):  # nobody can be said to claim, run or log anything
+    if not search.lookup.sid_of(a):  # nobody can be said to claim, run or log anything
         print(f"rk focus: no session id ({ledger.constants.SID_NAMES} is not set); "
               "give --sid SID", file=sys.stderr)
         return 0
-    with search.lookup._Opened(search.lookup._repo(a)) as con:
-        text: str = focus(con, search.lookup._sid(a), compact=a.compact)
+    with search.lookup.Opened(search.lookup.repo_of(a)) as con:
+        text: str = focus(con, search.lookup.sid_of(a), compact=a.compact)
     if text:
         print(text)
     return 0

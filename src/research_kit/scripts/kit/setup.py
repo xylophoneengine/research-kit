@@ -29,17 +29,17 @@ _REFUSAL: str = (
     "pm/ has files in git; local-only needs them untracked first "
     "(git rm -r --cached pm/ is yours to run)"
 )
-_INTEGRATOR_REFUSAL: str = (  # D-170
+INTEGRATOR_REFUSAL: str = (  # D-170
     "--git integrator needs a local-only pm/ (sessions share one ledger that no "
     "branch carries): add --pm local, or use --git user or orchestrator"
 )
-_INTEGRATOR_APPENDIX_REFUSAL: str = (  # D-170, DB-113 F2: no --git given
+INTEGRATOR_APPENDIX_REFUSAL: str = (  # D-170, DB-113 F2: no --git given
     "this AGENTS.md has Git policy: integrator commits, which needs a local-only "
     "pm/ (sessions share one ledger that no branch carries): add --pm local, or "
     "set the policy with --git user or orchestrator"
 )
 _LEGACY_REFUSAL: str = "legacy paper-playbook AGENTS.md; run sync first to migrate"
-_PM_MODES: tuple[str, ...] = ("local", "tracked")
+PM_MODES: tuple[str, ...] = ("local", "tracked")
 
 
 class Stop(Exception):
@@ -55,7 +55,7 @@ class Stop(Exception):
 # ---- the files below pm/ ------------------------------------------------------------
 
 
-def _kind_template(kind: str) -> Path:
+def kind_template(kind: str) -> Path:
     """The template of a kind file; it may not exist."""
     return kit.files.TEMPLATE_DIR / "kinds" / f"{kind}.md"
 
@@ -76,7 +76,9 @@ def _pm_skeletons(repo_dir: Path) -> list[tuple[Path, Path]]:
     ]
 
 
-def _missing(repo_dir: Path, mode: str) -> tuple[list[Path], list[tuple[Path, Path]]]:
+def find_missing(
+    repo_dir: Path, mode: str
+) -> tuple[list[Path], list[tuple[Path, Path]]]:
     """The folders and the skeleton files that the repo does not have yet."""
     dirs: list[Path] = [d for d in _pm_dirs(repo_dir, mode) if not d.is_dir()]
     files: list[tuple[Path, Path]] = [
@@ -85,13 +87,13 @@ def _missing(repo_dir: Path, mode: str) -> tuple[list[Path], list[tuple[Path, Pa
     return dirs, files
 
 
-def _create(dirs: list[Path], files: list[tuple[Path, Path]]) -> None:
-    """Makes what `_missing` found."""
+def create_missing(dirs: list[Path], files: list[tuple[Path, Path]]) -> None:
+    """Makes what `find_missing` found."""
     for d in dirs:
         d.mkdir(parents=True, exist_ok=True)
     for src, dst in files:
         dst.parent.mkdir(parents=True, exist_ok=True)
-        kit.files._write(dst, kit.files._read(src))
+        kit.files.write(dst, kit.files.read(src))
 
 
 def _create_kind(repo_dir: Path, kind: str) -> tuple[Path, bool]:
@@ -101,11 +103,11 @@ def _create_kind(repo_dir: Path, kind: str) -> tuple[Path, bool]:
     if path.exists():
         return path, False
     path.parent.mkdir(parents=True, exist_ok=True)
-    kit.files._write(path, kit.files._read(_kind_template(kind)))
+    kit.files.write(path, kit.files.read(kind_template(kind)))
     return path, True
 
 
-def _config_text(cfg: dict[str, object], pm: str) -> str:
+def config_text(cfg: dict[str, object], pm: str) -> str:
     """The text of pm/config.json with `pm` set, every other key kept."""
     return json.dumps({**cfg, "pm": pm}, indent=2, ensure_ascii=False) + "\n"
 
@@ -113,7 +115,7 @@ def _config_text(cfg: dict[str, object], pm: str) -> str:
 # ---- what the commands share --------------------------------------------------------
 
 
-def _config(repo_dir: Path) -> dict[str, object]:
+def read_config(repo_dir: Path) -> dict[str, object]:
     """pm/config.json through the ledger's reader; refuses a broken one."""
     try:
         return core.config.read_config(repo_dir)
@@ -121,15 +123,15 @@ def _config(repo_dir: Path) -> dict[str, object]:
         raise Stop(str(e)) from None
 
 
-def _read_agents(repo_dir: Path) -> str:
+def read_agents(repo_dir: Path) -> str:
     """The repo's AGENTS.md; refuses a repo without one."""
     path: Path = repo_dir / "AGENTS.md"
     if not path.exists():
         raise Stop(f"{path} missing; run: init {repo_dir}")
-    return kit.files._read(path)
+    return kit.files.read(path)
 
 
-def _check_files(repo_dir: Path, local: bool) -> None:
+def check_files(repo_dir: Path, local: bool) -> None:
     """Refuses when a file of the user's that rk adds a block to cannot be read."""
     files: list[Path] = [
         repo_dir / name for name in (".gitignore", ".gitattributes", "CLAUDE.md")
@@ -139,7 +141,7 @@ def _check_files(repo_dir: Path, local: bool) -> None:
         files.append(exclude)
     for path in files:
         try:
-            kit.files._read_own(path)
+            kit.files.read_own(path)
         except OSError as e:
             raise Stop(
                 f"error: {path} cannot be read ({e.strerror}); nothing was written; "
@@ -147,19 +149,19 @@ def _check_files(repo_dir: Path, local: bool) -> None:
             ) from None
 
 
-def _check_untracked(repo_dir: Path, pm: str | None) -> None:
+def check_untracked(repo_dir: Path, pm: str | None) -> None:
     """Refuses a switch to local while git still has files of pm/."""
     if pm == "local" and git.reading.git_tracked(repo_dir, "pm/"):
         raise Stop(_REFUSAL)
 
 
-def _claude_code() -> bool:
+def in_claude_code() -> bool:
     """Whether rk runs in Claude Code (the ledger's one detection). CLAUDE.md is its
     file: for no other tool one is made."""
-    return core.model._detected() == "claude-code"
+    return core.model.detected_harness() == "claude-code"
 
 
-def _install_hook(repo_dir: Path) -> None:
+def install_hook(repo_dir: Path) -> None:
     """Installs git's commit hook and prints what it says."""
     for line in git.commit_hook.install_hook(repo_dir):
         print(line)
@@ -181,14 +183,14 @@ def _check_init(
         raise Stop(
             f"mode must be one of {MODES}, git one of {tuple(kit.files.GIT_POLICIES)}"
         )
-    if pm is not None and pm not in _PM_MODES:
-        raise Stop(f"pm must be one of {_PM_MODES}")
+    if pm is not None and pm not in PM_MODES:
+        raise Stop(f"pm must be one of {PM_MODES}")
     if not repo_dir.is_dir():
         raise Stop(f"{repo_dir} is not a directory")
     target: Path = repo_dir / "AGENTS.md"
     if target.exists():
         raise Stop(f"{target} exists; use: sync {repo_dir}")
-    missing: list[str] = [k for k in kinds if not _kind_template(k).exists()]
+    missing: list[str] = [k for k in kinds if not kind_template(k).exists()]
     if missing:
         raise Stop(f"template missing for kind(s): {', '.join(missing)}")
 
@@ -196,7 +198,7 @@ def _check_init(
 def _new_agents(kinds: list[str], values: dict[str, str]) -> str:
     """The AGENTS.md of a new repo with these `core.config.core_values`."""
     head, app = kit.files.split(
-        kit.files._read(kit.files.TEMPLATE_DIR / "AGENTS.md"), "template"
+        kit.files.read(kit.files.TEMPLATE_DIR / "AGENTS.md"), "template"
     )
     app = kit.files.set_field(app, "Mode", values["mode"])
     app = kit.files.set_git(app, values["git"])
@@ -208,8 +210,8 @@ def _init_ignore(repo_dir: Path, local: bool) -> str:
     """Writes the blocks that go with the pm mode; the files, as the receipt names
     them."""
     if local:
-        excluded: bool = kit.files._ensure_exclude(repo_dir)
-        return "pm/config.json" + (f", {kit.files._EXCL_LABEL}" if excluded else "")
+        excluded: bool = kit.files.ensure_exclude(repo_dir)
+        return "pm/config.json" + (f", {kit.files.EXCL_LABEL}" if excluded else "")
     kit.files.ensure_gitignore(repo_dir)
     kit.files.GITATTRIBUTES.refresh(repo_dir / ".gitattributes")
     return ".gitignore, .gitattributes"
@@ -222,12 +224,12 @@ def cmd_init(
     pm/config.json decides (tracked without a file)."""
     try:
         _check_init(repo_dir, kinds, mode, git_policy, pm)
-        cfg: dict[str, object] = _config(repo_dir)
+        cfg: dict[str, object] = read_config(repo_dir)
         local: bool = (pm or cfg["pm"]) == "local"  # the flag wins over the file
         if git_policy == "integrator" and not local:
-            raise Stop(_INTEGRATOR_REFUSAL)
-        _check_untracked(repo_dir, pm)
-        _check_files(repo_dir, local)
+            raise Stop(INTEGRATOR_REFUSAL)
+        check_untracked(repo_dir, pm)
+        check_files(repo_dir, local)
     except Stop as e:
         print(e)
         return e.code
@@ -236,22 +238,22 @@ def cmd_init(
         "git": git_policy, "mode": mode, "pm": "local" if local else "tracked"
     }
     text: str = _new_agents(kinds, values)
-    kit.files._write(target, text)
-    dirs, files = _missing(repo_dir, mode)
-    _create(dirs, files)
+    kit.files.write(target, text)
+    dirs, files = find_missing(repo_dir, mode)
+    create_missing(dirs, files)
     for k in kinds:
         _create_kind(repo_dir, k)
     if pm is not None and pm != cfg["pm"]:
-        kit.files._write(repo_dir / "pm" / "config.json", _config_text(cfg, pm))
+        kit.files.write(repo_dir / "pm" / "config.json", config_text(cfg, pm))
     written: str = _init_ignore(repo_dir, local)
-    if _claude_code():
+    if in_claude_code():
         kit.files.COMPACT.refresh(repo_dir / "CLAUDE.md")
         written += ", CLAUDE.md Compact Instructions block"
     print(f"created {target} (template {kit.files.stamp(text)}), mode {mode}, "
           f"git policy '{kit.files.GIT_POLICIES[git_policy]}', kinds "
           f"{', '.join(kinds)}")
     print(f"created pm/ ({len(dirs)} dirs, {len(files)} skeleton files), {written}")
-    _install_hook(repo_dir)
+    install_hook(repo_dir)
     at: Path = repo_dir.resolve()
     if not any(os.path.lexists(d / ".git") for d in (at, *at.parents)):  # runs no git
         print(
@@ -269,17 +271,17 @@ def _check_add_kind(repo_dir: Path, kind: str) -> tuple[str, bool]:
     unknown kind and one that is active already."""
     if kind not in kit.files.KINDS:
         raise Stop(f"unknown kind '{kind}'; valid: {', '.join(kit.files.KINDS)}")
-    text: str = _read_agents(repo_dir)
+    text: str = read_agents(repo_dir)
     if kit.files.is_legacy(text):
         raise Stop(_LEGACY_REFUSAL)
-    local: bool = _config(repo_dir)["pm"] == "local"
+    local: bool = read_config(repo_dir)["pm"] == "local"
     head, app = kit.files.split(text, "repo AGENTS.md")
     kinds: list[str] = kit.files.active_kinds(app)
     if kind in kinds:
         raise Stop(f"kind '{kind}' already active; nothing to do", 0)
-    if not _kind_template(kind).exists():
+    if not kind_template(kind).exists():
         raise Stop(f"template missing for kind '{kind}'")
-    _check_files(repo_dir, local)
+    check_files(repo_dir, local)
     return head + kit.files.set_kinds(app, [*kinds, kind]), local
 
 
@@ -290,13 +292,13 @@ def cmd_add_kind(repo_dir: Path, kind: str) -> int:
     except Stop as e:
         print(e)
         return e.code
-    kit.files._write(repo_dir / "AGENTS.md", text)
+    kit.files.write(repo_dir / "AGENTS.md", text)
     path, made = _create_kind(repo_dir, kind)
     if made:
         print(f"created {path}")
     else:
         print(f"{path} exists; kept (run sync to compare with the template)")
-    kit.files._ensure_ignore(repo_dir, local)
+    kit.files.ensure_ignore(repo_dir, local)
     print(f"kind '{kind}' added to AGENTS.md appendix")
     return 0
 
@@ -307,10 +309,10 @@ def cmd_add_kind(repo_dir: Path, kind: str) -> int:
 def _check_upgrade(repo_dir: Path) -> tuple[str, str]:
     """(the AGENTS.md, the pm mode) of a repo that can be upgraded; refuses one that is
     in full mode already."""
-    text: str = _read_agents(repo_dir)
+    text: str = read_agents(repo_dir)
     if kit.files.is_legacy(text):
         raise Stop(_LEGACY_REFUSAL)
-    pm: str = str(_config(repo_dir)["pm"])
+    pm: str = str(read_config(repo_dir)["pm"])
     now: dict[str, str] = core.config.appendix_values(
         kit.files.split(text, "repo AGENTS.md")[1]
     )
@@ -318,9 +320,9 @@ def _check_upgrade(repo_dir: Path) -> tuple[str, str]:
         raise Stop("already full; nothing to do", 0)
     if now["git"] == "integrator" and pm != "local":  # as init and sync do
         raise Stop(
-            f"{_INTEGRATOR_APPENDIX_REFUSAL} (both are flags of: sync {repo_dir})"
+            f"{INTEGRATOR_APPENDIX_REFUSAL} (both are flags of: sync {repo_dir})"
         )
-    _check_files(repo_dir, pm == "local")
+    check_files(repo_dir, pm == "local")
     return text, pm
 
 
@@ -334,19 +336,19 @@ def cmd_upgrade(repo_dir: Path) -> int:
         return e.code
     head, app = kit.files.split(text, "repo AGENTS.md")
     app = kit.files.set_field(app, "Mode", "full")
-    template: str = kit.files._read(kit.files.TEMPLATE_DIR / "AGENTS.md")
+    template: str = kit.files.read(kit.files.TEMPLATE_DIR / "AGENTS.md")
     ours: bool = kit.files.stamp(text) == kit.files.stamp(
         template
-    ) and not kit.files._own_lines(template, text)
+    ) and not kit.files.own_lines(template, text)
     if ours:
         values: dict[str, str] = {**core.config.appendix_values(app), "pm": pm}
         head = kit.files.split(kit.files.render_core(template, values), "template")[0]
-        kit.files._unknown_notes(app, values)
-    kit.files._write(repo_dir / "AGENTS.md", head + app)
+        kit.files.unknown_notes(app, values)
+    kit.files.write(repo_dir / "AGENTS.md", head + app)
     (repo_dir / "pm" / "stages").mkdir(parents=True, exist_ok=True)
-    kit.files._ensure_ignore(repo_dir, pm == "local")
+    kit.files.ensure_ignore(repo_dir, pm == "local")
     print("upgraded to full: Mode: full, pm/stages/ created")
-    _install_hook(repo_dir)
+    install_hook(repo_dir)
     if not ours:
         print("the rules above the appendix are edited or of another kit version: run "
               f"sync {repo_dir} to get the full mode rules")

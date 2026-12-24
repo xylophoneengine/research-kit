@@ -100,7 +100,7 @@ def terms(text: str) -> list[str]:
     """The query terms of `text`: lowercase runs of TERM_MIN or more letters
     and digits, minus the stop list, the first TERMS_MAX distinct."""
     out: list[str] = []
-    for w in ledger.search.index._WORD_RE.findall(text.lower()):
+    for w in ledger.search.index.WORD_RE.findall(text.lower()):
         if len(w) >= TERM_MIN and w not in STOP and w not in out:
             out.append(w)
             if len(out) == TERMS_MAX:
@@ -153,12 +153,12 @@ def _sets_scan(
         head: set[str] = {
             _stem(w)
             for w
-            in ledger.search.index._WORD_RE.findall(
+            in ledger.search.index.WORD_RE.findall(
                 f"{r['title']} {r['label']}".lower()
             )
         }
-        text: str = f"{d['desc']} {ledger.search.index._note_text(d)}".lower()
-        body: set[str] = {_stem(w) for w in ledger.search.index._WORD_RE.findall(text)}
+        text: str = f"{d['desc']} {ledger.search.index.note_text(d)}".lower()
+        body: set[str] = {_stem(w) for w in ledger.search.index.WORD_RE.findall(text)}
         for t, s in stems.items():
             if s in head:
                 out[t][1].add(r["rid"])
@@ -196,7 +196,7 @@ def _naming(
 ) -> tuple[str, list[int]]:
     """`path` as `files` has it, and the rids of the entries of `by_id` that name it;
     ("", []) when none does."""
-    for name in ledger.search.index._names(path):
+    for name in ledger.search.index.path_names(path):
         rids: list[int] = [
             by_id[r["id"]]
             for r in con.execute(
@@ -262,7 +262,7 @@ def _ordered(hits: list[Hit], rows: dict[str, sqlite3.Row]) -> list[Hit]:
     """score descending, then updated descending, then id."""
     hits = sorted(hits, key=lambda h: h.id)
     hits.sort(
-        key=lambda h: ledger.search.index._instant(rows[h.id]["updated"]), reverse=True
+        key=lambda h: ledger.search.index.instant(rows[h.id]["updated"]), reverse=True
     )
     hits.sort(key=lambda h: h.score, reverse=True)
     return hits
@@ -410,13 +410,13 @@ def search(
 # ---- file, related and session lookups ----------------------------------------------
 
 
-def _file_key(con: sqlite3.Connection, path: str) -> str:
+def file_key(con: sqlite3.Connection, path: str) -> str:
     """The path in `files` that `path` means: itself (normalised); for an
     absolute path the one relative to the ledger's repo, else its longest
     suffix of two or more parts that `files` knows (the same file in a
     worktree or another checkout). '' when the index knows none."""
     tries: list[str] = []
-    for p in ledger.search.index._names(path):
+    for p in ledger.search.index.path_names(path):
         if not (p.startswith("/") or re.match(r"[A-Za-z]:/", p)):
             tries.append(p)
             continue
@@ -443,7 +443,7 @@ def about_file(
     """Entries naming `path` (a changed file, its old name, a ref: rel 1,
     Hit.why "ref") plus the decisions linked to or from them, one hop (rel
     BODY, Hit.why "via <ID>"). `inforce`: only decisions in force."""
-    key: str = _file_key(con, path)
+    key: str = file_key(con, path)
     if not key:
         return []
     rows: dict[str, sqlite3.Row] = {

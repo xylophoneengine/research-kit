@@ -31,7 +31,7 @@ NOTE_FOR: dict[str, str] = {  # T-422: the needs-note error says what it is for
 # ---- the repo, and entries by name --------------------------------------------------
 
 
-def _repo(a: argparse.Namespace) -> Path:
+def repo_of(a: argparse.Namespace) -> Path:
     """The repo a command works on: --repo, else the one around the current folder."""
     return (
         core.model.find_repo(a.repo, explicit=True)
@@ -40,7 +40,7 @@ def _repo(a: argparse.Namespace) -> Path:
     )
 
 
-def _check_stages_allowed(repo: Path) -> None:
+def check_stages_allowed(repo: Path) -> None:
     """D-606: light mode has no stages; a mode rk does not know refuses nothing."""
     if core.config.core_values(repo)["mode"] == "light":
         raise core.model.LedgerError(
@@ -49,12 +49,12 @@ def _check_stages_allowed(repo: Path) -> None:
         )
 
 
-def _entry(state: core.model.State, ref: str) -> core.model.Entry:
+def entry_of(state: core.model.State, ref: str) -> core.model.Entry:
     """The entry that `ref` names: an id, a label, the title or code of a stage."""
     return state[core.model.resolve(state, ref)]
 
 
-def _links(
+def real_links(
     state: core.model.State, links: list[str], flag: str = "--link"
 ) -> list[str]:
     """`links` as real ids, each resolved like any id argument; no duplicates."""
@@ -68,12 +68,12 @@ def _links(
     return list(dict.fromkeys(out))
 
 
-def _default_stage(state: core.model.State, typ: str, imported: bool) -> str:
+def default_stage(state: core.model.State, typ: str, imported: bool) -> str:
     """The stage the calling session claims; else the single open stage, if
     exactly one; else '' (R1)."""
     if imported or typ == "stage":
         return ""
-    mine: core.model.Entry | None = core.model._claimed(
+    mine: core.model.Entry | None = core.model.claimed_stage(
         state, core.model.session_id()
     )
     if mine is not None:
@@ -87,7 +87,7 @@ def _default_stage(state: core.model.State, typ: str, imported: bool) -> str:
 # ---- several entries in one call: all of them or none (DB-92, DB-104) ---------------
 
 
-def _ids(state: core.model.State, refs: list[str]) -> tuple[list[str], list[str]]:
+def real_ids(state: core.model.State, refs: list[str]) -> tuple[list[str], list[str]]:
     """The ids `refs` name, duplicates collapsed (an id and its label too), and
     one refusal line per ref that names none (DB-104: the caller checks the
     known ids too, then raises both sets together)."""
@@ -102,7 +102,7 @@ def _ids(state: core.model.State, refs: list[str]) -> tuple[list[str], list[str]
     return list(dict.fromkeys(found)), bad
 
 
-def _one_id(given: list[str]) -> list[str]:
+def one_id(given: list[str]) -> list[str]:
     """One refusal line for each option in `given`: it sets the own value of one entry,
     and the call names several (DB-92 Q2)."""
     return [
@@ -111,8 +111,8 @@ def _one_id(given: list[str]) -> list[str]:
     ]
 
 
-def _refusal(check: Callable[[], object]) -> list[str]:
-    """The refusal `check` raises, as lines for `_all_or_none` (DB-104: a
+def refusal(check: Callable[[], object]) -> list[str]:
+    """The refusal `check` raises, as lines for `all_or_none` (DB-104: a
     call-level refusal is listed with the unknown ids and the per-entry ones,
     not raised ahead of them); no lines when it passes."""
     try:
@@ -122,7 +122,7 @@ def _refusal(check: Callable[[], object]) -> list[str]:
     return []
 
 
-def _all_or_none(
+def all_or_none(
     items: list[str], one: Callable[[str], _T], prior: list[str] | None = None
 ) -> list[_T]:
     """DB-92: `one` of every item, all checked before anything is written; each
@@ -140,7 +140,7 @@ def _all_or_none(
             if msg not in errs:  # else a call-level refusal already listed (DB-104)
                 errs.append(msg if not many or _names(msg, x) else f"{x}: {msg}")
     if errs:
-        raise _refuse(errs)
+        raise refuse(errs)
     return out
 
 
@@ -150,7 +150,7 @@ def _names(text: str, eid: str) -> bool:
     return re.search(whole, text) is not None
 
 
-def _refuse(msgs: list[str]) -> core.model.LedgerError:
+def refuse(msgs: list[str]) -> core.model.LedgerError:
     """One error for several refusals: main prints each as its own `error:` line."""
     return core.model.LedgerError("\nerror: ".join(dict.fromkeys(msgs)))
 
@@ -172,7 +172,7 @@ def no_placeholder(text: str, flag: str = "--desc") -> str:
     return text
 
 
-def _one_line(text: str, flag: str) -> str:
+def one_line(text: str, flag: str) -> str:
     """`text` as one line; refused when it is empty or a copied placeholder."""
     line: str = " ".join(no_placeholder(text, flag).split())
     if not line:
@@ -180,19 +180,19 @@ def _one_line(text: str, flag: str) -> str:
     return line
 
 
-def _desc_of(a: argparse.Namespace | ledger.request.NewEntry) -> str:
+def desc_of(a: argparse.Namespace | ledger.request.NewEntry) -> str:
     """The stripped --desc of a command ('' when not given); a placeholder is
     refused (`no_placeholder`), except on an import."""
     desc: str = (getattr(a, "desc", None) or "").strip()
     return desc if getattr(a, "imported", False) else no_placeholder(desc)
 
 
-def _checked_of(a: argparse.Namespace | ledger.request.NewEntry) -> str:
+def checked_of(a: argparse.Namespace | ledger.request.NewEntry) -> str:
     """--checked (add, close, staged, land), "" when it is not given."""
     return no_placeholder((getattr(a, "checked", None) or "").strip(), "--checked")
 
 
-def _need_desc(cmd: str, e: core.model.Entry, desc: str) -> None:
+def need_desc(cmd: str, e: core.model.Entry, desc: str) -> None:
     """DB-89: an ending command needs a desc, given now or earlier on `e`."""
     if desc or e.desc:
         return
@@ -209,7 +209,7 @@ def _need_desc(cmd: str, e: core.model.Entry, desc: str) -> None:
     )
 
 
-def _need_note(a: argparse.Namespace) -> str:
+def need_note(a: argparse.Namespace) -> str:
     """The stripped --note; refused when it is empty, with what the command wants to
     know."""
     note: str = (a.note or "").strip()
@@ -222,12 +222,12 @@ def _need_note(a: argparse.Namespace) -> str:
     return note
 
 
-def _note_plus(old: str, text: str) -> str:
+def note_plus(old: str, text: str) -> str:
     """`text` on a new line after the old note; notes are never cut."""
     return f"{old}\n{text}" if old else text
 
 
-def _milestone(value: str | None) -> str | None:
+def milestone(value: str | None) -> str | None:
     """--milestone NAME (design v2 3.1): a release or submission name, one
     non-empty line, stripped; None when not given."""
     if value is None:
@@ -238,14 +238,14 @@ def _milestone(value: str | None) -> str | None:
     return name
 
 
-def _nonneg(value: int, flag: str) -> int:
+def nonneg(value: int, flag: str) -> int:
     """`value`, refused below 0."""
     if value < 0:
         raise core.model.LedgerError(f"{flag} must not be negative")
     return value
 
 
-def _say(lines: list[str]) -> None:
+def say(lines: list[str]) -> None:
     """Receipt lines on stdout, `note: ` lines on stderr."""
     for x in lines:
         print(x, file=sys.stderr if x.startswith("note: ") else sys.stdout)
@@ -254,14 +254,14 @@ def _say(lines: list[str]) -> None:
 # ---- titles -------------------------------------------------------------------------
 
 
-def _cut_title(value: str) -> tuple[str, str]:
+def cut_title(value: str) -> tuple[str, str]:
     """D-549 (add, supersede, set --title): (title, full). A one-line title over
     TITLE_MAX is cut at the last word that fits and `full` is the whole text, which
     the caller puts at the top of the note; otherwise `full` is "" and the title is
-    checked as `_title` does. One word longer than TITLE_MAX is cut inside it."""
+    checked as `valid_title` does. One word longer than TITLE_MAX is cut inside it."""
     text: str = value.strip()
     if len(text) <= ledger.constants.TITLE_MAX or "\n" in text or "\r" in text:
-        return core.model._title(value), ""
+        return core.model.valid_title(value), ""
     cut: str = text[:ledger.constants.TITLE_MAX]
     # the cut fell inside a word: drop that word
     if not text[ledger.constants.TITLE_MAX].isspace():
@@ -269,15 +269,15 @@ def _cut_title(value: str) -> tuple[str, str]:
         if m and m.start() > 0:
             cut = cut[:m.start()]
     cut = cut.rstrip().rstrip(",;:").rstrip() or text[:ledger.constants.TITLE_MAX]
-    return core.model._title(cut), text
+    return core.model.valid_title(cut), text
 
 
-def _full_note(full: str, note: str) -> str:
+def full_note(full: str, note: str) -> str:
     """D-549: the uncut title on the first line of the note, the note below it."""
     return f"{full}\n{note}" if note.strip() else full
 
 
-def _drop_head(note: str, title: str) -> str:
+def drop_head(note: str, title: str) -> str:
     """`note` without the full text a cut `title` left as its first line (D-549:
     a line over TITLE_MAX whose cut is the title), else `note` as is; a long line
     no cut wrote stays (crit1 R2-1)."""
@@ -285,7 +285,7 @@ def _drop_head(note: str, title: str) -> str:
     cut: bool = (
         bool(title)
         and len(first) > ledger.constants.TITLE_MAX
-        and _cut_title(first)[0] == title
+        and cut_title(first)[0] == title
     )
     return rest if cut else note
 
@@ -327,7 +327,7 @@ def title_lead(title: str) -> str:
 # ---- labels, and the names no two entries share -------------------------------------
 
 
-def _label(value: str, flag: str) -> str:
+def valid_label(value: str, flag: str) -> str:
     """`value` as a label; refuses other characters, an entry id and, for --label, a
     form without "/". A legacy id of an import is free in its form."""
     if not LABEL_RE.match(value):
@@ -348,10 +348,10 @@ def _label(value: str, flag: str) -> str:
     return value
 
 
-def _check_label(state: core.model.State, label: str, eid: str) -> None:
+def check_label(state: core.model.State, label: str, eid: str) -> None:
     """Refuse a label that already names another entry (label, stage title/code)."""
     others: list[core.model.Entry] = [
-        x for x in core.model._matches(state, label) if x.id != eid
+        x for x in core.model.matches(state, label) if x.id != eid
     ]
     if not others:
         return
@@ -368,7 +368,7 @@ def _check_label(state: core.model.State, label: str, eid: str) -> None:
     )
 
 
-def _check_names(
+def check_names(
     state: core.model.State,
     typ: str,
     title: str,
@@ -380,7 +380,7 @@ def _check_names(
     entry that is not imported (legacy duplicates are tolerated)."""
     checks: list[tuple[str, str, bool]] = []  # (what, name, labels only)
     if typ == "stage":
-        # as `_matches`: only such a title has a code
+        # as `matches`: only such a title has a code
         coded: bool = a.imported or bool(ledger.constants.STAGE_RE.match(title))
         names: list[str] = [title, title.split("-", 1)[0]] if coded else [title]
         checks += [(f"stage '{title}'", n, a.imported) for n in names]
@@ -389,8 +389,8 @@ def _check_names(
     for what, n, labels_only in checks:
         hits: list[core.model.Entry] = [
             x
-            for x in core.model._matches(state, n)
-            if not (a.imported and core.model._imported(x))
+            for x in core.model.matches(state, n)
+            if not (a.imported and core.model.is_imported(x))
             and not (labels_only and x.extra.get("legacy_id") != n)
         ]
         if hits:

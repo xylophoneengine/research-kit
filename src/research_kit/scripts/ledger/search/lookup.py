@@ -53,7 +53,7 @@ class RecallError(Exception):
 # ---- small helpers ------------------------------------------------------------------
 
 
-class _Opened:
+class Opened:
     """The index of a repo for a `with` block, closed after it. (contextlib.closing
     would load a module that a hook does without.)"""
 
@@ -70,14 +70,14 @@ class _Opened:
         self.con.close()
 
 
-def _repo(a: argparse.Namespace) -> Path:
+def repo_of(a: argparse.Namespace) -> Path:
     """The project that --repo names, else the one around the current folder."""
     if a.repo:
         return core.model.find_repo(a.repo, explicit=True)
     return core.model.find_repo(Path.cwd())
 
 
-def _sid(a: argparse.Namespace) -> str:
+def sid_of(a: argparse.Namespace) -> str:
     """The session that --sid names, else the calling one; '' when there is none."""
     given: str | None = getattr(a, "sid", None)
     return given.strip() if given is not None else core.model.session_id()
@@ -96,12 +96,12 @@ def clip(text: str, width: int) -> str:
     return cut.rstrip(" ,;:.(-") + "..."
 
 
-def _reason(e: Exception) -> str:
+def error_line(e: Exception) -> str:
     """An error as one line, for a part that must not cost the whole answer."""
     return clip(str(e) or type(e).__name__, REASON_CLIP)
 
 
-def _age(ts: str, now: datetime) -> str:
+def age(ts: str, now: datetime) -> str:
     """'45m', '5h' or '3d' since `ts`; '?' when it is no timestamp."""
     try:
         then: datetime = datetime.fromisoformat(ts).astimezone()
@@ -113,14 +113,14 @@ def _age(ts: str, now: datetime) -> str:
     return f"{mins // 60}h" if mins < 24 * 60 else f"{mins // (24 * 60)}d"
 
 
-def _when(ts: str, now: datetime) -> str:
+def when(ts: str, now: datetime) -> str:
     """HH:MM for today's events, MM-DD HH:MM for older ones."""
     if ts[:10] == now.date().isoformat():
         return ts[11:16]
     return f"{ts[5:10]} {ts[11:16]}".strip()
 
 
-def _verb(ev: str, status: str, keys: str) -> str:
+def verb(ev: str, status: str, keys: str) -> str:
     """The command an event came from, as far as its fields tell."""
     if ev in ("add", "claim"):
         return ev
@@ -130,12 +130,12 @@ def _verb(ev: str, status: str, keys: str) -> str:
     return "unpin" if "unpin" in named else "pin" if "pin" in named else "set"
 
 
-def _field(r: sqlite3.Row, name: str) -> str:
+def field(r: sqlite3.Row, name: str) -> str:
     """A field that `entries` has no column for, '' when the entry lacks it."""
     return str(json.loads(r["json"]).get(name) or "")
 
 
-class _Block:
+class Block:
     """Lines under a head, never longer than a budget. A line that does not fit is left
     out whole, never cut."""
 
@@ -194,7 +194,7 @@ class Line:
     cos: float | None = None
 
 
-def _from_hit(h: search.query.Hit) -> Line:
+def from_hit(h: search.query.Hit) -> Line:
     """A search.query.Hit as a Line."""
     return Line(
         id=h.id, type=h.type, status=h.status, inforce=bool(h.inforce),
@@ -204,7 +204,7 @@ def _from_hit(h: search.query.Hit) -> Line:
     )
 
 
-def _from_row(r: sqlite3.Row) -> Line:
+def from_row(r: sqlite3.Row) -> Line:
     """A row of `entries` as a Line that nothing was searched for."""
     return Line(
         id=r["id"], type=r["type"], status=r["status"], inforce=bool(r["inforce"]),
@@ -213,12 +213,12 @@ def _from_row(r: sqlite3.Row) -> Line:
     )
 
 
-def _is_mention(term: str) -> bool:
+def is_mention(term: str) -> bool:
     """A matched term that is an exact mention: an id, a label or a path."""
     return term.startswith(search.query.MENTION)
 
 
-def _hit_line(x: Line, num: float) -> str:
+def hit_line(x: Line, num: float) -> str:
     """The frozen line shape: <ID> <state> <num> <title><flags>[ <why>]. `num`
     (0.00 to 1.00) is what the list is ordered by, not the plain match. Flags:
     pin, the stage, `replaced? by <ID>` (a newer decision says it replaces this
@@ -233,12 +233,12 @@ def _hit_line(x: Line, num: float) -> str:
     return f"{x.id} {state} {num:.2f} {x.title}{flags}{' ' + x.why if x.why else ''}"
 
 
-def _tagged(x: Line) -> str:
+def tagged(x: Line) -> str:
     """`split(t) ledger(t) file(n)`: t = the term matched in the title or the
     label, n = only in the note or desc; an exact mention reads
     `=<id, label or path>(t)`."""
     out: list[str] = [
-        f"{t}(t)" if _is_mention(t) or t in x.head else f"{t}(n)" for t in x.terms
+        f"{t}(t)" if is_mention(t) or t in x.head else f"{t}(n)" for t in x.terms
     ]
     return " ".join(out) or "-"
 
@@ -250,7 +250,7 @@ def _newest(con: sqlite3.Connection) -> dict[str, str]:
     """Old decision in force -> the newest decision that says, in so many
     words, that it replaces it: the index's suspect pairs (old, new) followed
     to their end; the last pair of an old one wins. Only these change what is
-    shown. Same-subject chains (`_same_subject`) never do: they are a hint."""
+    shown. Same-subject chains (`same_subject`) never do: they are a hint."""
     step: dict[str, str] = dict(search.query.suspects(con))
     out: dict[str, str] = {}
     for old, new in step.items():
@@ -260,14 +260,14 @@ def _newest(con: sqlite3.Connection) -> dict[str, str]:
     return out
 
 
-def _same_subject(con: sqlite3.Connection) -> dict[str, str]:
+def same_subject(con: sqlite3.Connection) -> dict[str, str]:
     """Older decision in force -> the newest one whose title starts with the
     same words (the index's chains). One rule said twice, or two rules that
     both hold: the index cannot tell, so this is only ever shown as a hint."""
     return {old: new for old, new in search.query.chains(con) if old != new}
 
 
-def _older(newest: dict[str, str]) -> dict[str, list[str]]:
+def older_ones(newest: dict[str, str]) -> dict[str, list[str]]:
     """Newest member -> the ids it is newer than, the highest number first."""
     out: dict[str, list[str]] = {}
     for old, new in newest.items():
@@ -277,7 +277,7 @@ def _older(newest: dict[str, str]) -> dict[str, list[str]]:
     return out
 
 
-class _Claims:
+class Claims:
     """Which decisions in force a newer one says, in words, that it replaces, and what
     the texts for the agent make of it."""
 
@@ -285,7 +285,7 @@ class _Claims:
         """Reads the claims once, for all lines of one text."""
         self.con: sqlite3.Connection = con
         self.newest: dict[str, str] = _newest(con)
-        self.older: dict[str, list[str]] = _older(self.newest)
+        self.older: dict[str, list[str]] = older_ones(self.newest)
 
     def remark(
         self, eid: str, pinned: bool, was: dict[str, list[str]] | None = None
@@ -319,7 +319,7 @@ class _Claims:
         }
         out: dict[str, str] = {}
         for old in olds:
-            end: str = story.trace._chain(ents, old)[-1]
+            end: str = story.trace.chain_of(ents, old)[-1]
             pinned: bool = ents[end]["extra"].get("pin") is True
             out[old] = end if pinned else self.newest.get(end, end)
         return out
@@ -345,19 +345,19 @@ class _Claims:
                 if row is None or not row["inforce"]:
                     continue
                 x = replace(
-                    _from_row(row), rel=x.rel, score=x.score, terms=x.terms,
+                    from_row(row), rel=x.rel, score=x.score, terms=x.terms,
                     head=x.head, why=x.why,
                 )
             out.setdefault(x.id, x)
         return list(out.values())
 
 
-def _demote(con: sqlite3.Connection, found: list[Line]) -> list[Line]:
+def demote(con: sqlite3.Connection, found: list[Line]) -> list[Line]:
     """`found` for a listing: a decision a newer one says it replaces is
     flagged and comes after that one when the list holds both; an older
     decision of a same-subject chain is only flagged, never moved."""
     newest: dict[str, str] = _newest(con)
-    alike: dict[str, str] = _same_subject(con)
+    alike: dict[str, str] = same_subject(con)
     place: dict[str, int] = {x.id: i for i, x in enumerate(found)}
     for x in found:
         x.newer = newest.get(x.id, "")
@@ -374,7 +374,7 @@ def _demote(con: sqlite3.Connection, found: list[Line]) -> list[Line]:
 # ---- stages and files that a command or a hook names --------------------------------
 
 
-def _stage_ref(con: sqlite3.Connection, ref: str) -> str:
+def stage_ref(con: sqlite3.Connection, ref: str) -> str:
     """S-n for `ref`: a stage id, its title, or its code (`07` of `07-kind-topic`);
     refuses what names no stage or several."""
     rows: list[sqlite3.Row] = con.execute(
@@ -392,7 +392,7 @@ def _stage_ref(con: sqlite3.Connection, ref: str) -> str:
     return hits[0]
 
 
-def _rel_path(repo: Path, path: str) -> str | None:
+def rel_path(repo: Path, path: str) -> str | None:
     """`path` relative to the repo, posix, normalised; None when it is outside."""
     if not path.strip():
         return None
@@ -418,13 +418,13 @@ def from_here(repo: Path, path: str) -> str:
     base: Path = next(
         d
         for d in (here, *here.parents)
-        if d == top or core.model._main_checkout(d) == top
+        if d == top or core.model.main_checkout(d) == top
     )
     rel: str = posixpath.normpath((here.relative_to(base) / path).as_posix())
     return path if rel == ".." or rel.startswith("../") else rel
 
 
-def _about(con: sqlite3.Connection, repo: Path, rel: str) -> tuple[str, list[Line]]:
+def about_file(con: sqlite3.Connection, repo: Path, rel: str) -> tuple[str, list[Line]]:
     """The decisions in force about repo-relative `rel`, each with its reason:
     `ref` (it names the file) or `via <ID>` (an entry that names the file links
     it). Also the path as the ledger knows it: asked by absolute path, the
@@ -435,8 +435,8 @@ def _about(con: sqlite3.Connection, repo: Path, rel: str) -> tuple[str, list[Lin
     # project dir, /tmp on macOS)
     where: str = (repo.resolve() / rel).as_posix()
     for h in search.query.about_file(con, where, inforce=True):
-        x: Line = _from_hit(h)
-        named: list[str] = [t for t in x.terms if _is_mention(t)]
+        x: Line = from_hit(h)
+        named: list[str] = [t for t in x.terms if is_mention(t)]
         key = named[0][len(search.query.MENTION):] if named else key
         x.why = x.why or "ref"
         if x.inforce:
@@ -447,7 +447,7 @@ def _about(con: sqlite3.Connection, repo: Path, rel: str) -> tuple[str, list[Lin
 # ---- the commands -------------------------------------------------------------------
 
 
-def _add_command(
+def add_command(
     commands: argparse._SubParsersAction[argparse.ArgumentParser],
     common: argparse.ArgumentParser, name: str, text: str,
 ) -> argparse.ArgumentParser:
@@ -471,20 +471,20 @@ def _parser() -> argparse.ArgumentParser:
         dest="cmd", required=True
     )
     for options in (
-        search.find._find_options, search.find._inforce_options,
-        search.focus._brief_options, search.focus._focus_options,
-        entry_ops.pins._pin_options,
-        search.upkeep._index_options,
+        search.find.find_options, search.find.inforce_options,
+        search.focus.brief_options, search.focus.focus_options,
+        entry_ops.pins.pin_options,
+        search.upkeep.index_options,
     ):
         options(commands, common)
     return p
 
 
 HANDLERS: dict[str, Callable[[argparse.Namespace], int]] = {
-    "find": search.find._cmd_find, "inforce": search.find._cmd_inforce,
-    "brief": search.focus._cmd_brief,
-    "focus": search.focus._cmd_focus, "pin": entry_ops.pins._cmd_pin,
-    "unpin": entry_ops.pins._cmd_pin, "index": search.upkeep._cmd_index,
+    "find": search.find.cmd_find, "inforce": search.find.cmd_inforce,
+    "brief": search.focus.cmd_brief,
+    "focus": search.focus.cmd_focus, "pin": entry_ops.pins.cmd_pin,
+    "unpin": entry_ops.pins.cmd_pin, "index": search.upkeep.cmd_index,
 }
 
 

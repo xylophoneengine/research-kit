@@ -123,7 +123,7 @@ def core_values(repo: Path) -> dict[str, str]:
     AGENTS.md (pm/ local only) reads the main checkout's, as `read_config` does."""
     path: Path = repo / "AGENTS.md"
     if not path.is_file():
-        path = core.model._main_checkout(repo) / "AGENTS.md"
+        path = core.model.main_checkout(repo) / "AGENTS.md"
     try:
         text: str = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
@@ -141,7 +141,7 @@ def core_values(repo: Path) -> dict[str, str]:
 def read_config(repo: Path) -> dict[str, object]:
     """The object of pm/config.json with `pm` always set ("tracked" without the
     file or key); a linked worktree without the file reads its main checkout's
-    (`_main_checkout`). The only reader of the file; no git, no write. Refuses a file
+    (`main_checkout`). The only reader of the file; no git, no write. Refuses a file
     that is broken or has a value rk does not know."""
     try:
         raw: bytes = (repo / ledger.constants.CONFIG_REL).read_bytes()
@@ -155,7 +155,7 @@ def read_config(repo: Path) -> dict[str, object]:
 def _main_config(repo: Path) -> dict[str, object]:
     """The config of the main checkout of `repo`, which has no file of its own; the
     default when it is the main checkout itself."""
-    main: Path = core.model._main_checkout(repo)
+    main: Path = core.model.main_checkout(repo)
     if main == repo:
         return {"pm": "tracked"}
     try:
@@ -205,7 +205,7 @@ def sandbox_off(start: Path) -> bool:
             text: str = git.read_text(encoding="utf-8", errors="replace")
             gitdir: Path = repo / text.partition("gitdir:")[2].strip()
             if gitdir.parent.name == "worktrees" or not gitdir.is_dir():
-                return False  # its main checkout has no ledger (_main_checkout)
+                return False  # its main checkout has no ledger (main_checkout)
         return read_config(repo).get("sandbox") == "off"
     except (core.model.LedgerError, OSError):
         return False

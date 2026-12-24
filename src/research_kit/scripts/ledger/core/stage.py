@@ -23,7 +23,7 @@ def _to_open(st: core.model.Entry) -> str:
     return f"rk set {st.id} --status planned, then rk stage-open {st.id}"
 
 
-def _check_stage_open(
+def check_open(
     state: core.model.State,
     sid: str,
     typ: str,
@@ -50,7 +50,7 @@ def _check_stage_open(
     ):
         # an imported shelved stage is not planned again
         way: str = (
-            fix if core.model._imported(st) else f"open the stage: {_to_open(st)}"
+            fix if core.model.is_imported(st) else f"open the stage: {_to_open(st)}"
         )
         raise core.model.LedgerError(
             f"{sid} is {st.status}: a {status} {typ} cannot go into it (work runs "
@@ -67,7 +67,7 @@ def _check_stage_open(
         )
 
 
-def _check_stage_startable(state: core.model.State, e: core.model.Entry) -> None:
+def check_startable(state: core.model.State, e: core.model.Entry) -> None:
     """Refuse starting `e` (rk start, brief-check) while its stage is planned or
     shelved: work runs only in an open stage. An imported shelved stage cannot
     be planned again, so its text gives no way back."""
@@ -76,21 +76,21 @@ def _check_stage_startable(state: core.model.State, e: core.model.Entry) -> None
         return
     if st.status == "planned":
         raise core.model.LedgerError(f"stage {st.id} is planned: {_to_open(st)} first")
-    way: str = "" if core.model._imported(st) else f": {_to_open(st)}"
+    way: str = "" if core.model.is_imported(st) else f": {_to_open(st)}"
     raise core.model.LedgerError(f"stage {st.id} is shelved{way}")
 
 
 # ---- the number of a stage that opens -----------------------------------------------
 
 
-def _open_title(state: core.model.State, topic: str, follows: str | None) -> str:
+def open_title(state: core.model.State, topic: str, follows: str | None) -> str:
     """The title of `add stage <kind>-<topic> --open`: the next NN, or with
     `follows` (a stage NN[letter]-...) its NN plus the next letter from b. A code
     that already names an entry (a label, an imported stage) is skipped."""
     st: core.model.Entry | None = (
         None if follows is None else _followed(state, follows)
     )
-    code: str | None = next(core.model._free_codes(state, st), None)
+    code: str | None = next(core.model.free_codes(state, st), None)
     if code is None:
         raise core.model.LedgerError(
             f"--follows {follows}: the letters b to z are all taken"
@@ -130,7 +130,7 @@ def sentences(e: core.model.Entry) -> list[tuple[str, list[str], str]]:
     out: list[tuple[str, list[str], str]] = []
     for k, line in enumerate(str(e.extra.get("result", "")).splitlines()):
         text, ids = line, []
-        if m := core.model._records(line):
+        if m := core.model.records_match(line):
             text, ids = m[1] + m[3], [x.strip() for x in m[2].split(",")]
         out.append((text, ids, checks[k] if k < len(checks) else ""))
     return out
@@ -167,7 +167,7 @@ def changed_since_check(
         if (
             eid == e.id
             and f.get("result_check")
-            and not core.model._checks_another(e, f)
+            and not core.model.checks_another(e, f)
         ):
             since.clear()
         if how := _ended(was.get(eid), f):
@@ -209,10 +209,10 @@ def stage_texts(e: core.model.Entry) -> dict[str, str]:
     return {k: v for k, v in f.items() if v}
 
 
-def _signed_off(st: core.model.Entry, d: core.model.Entry) -> bool:
+def signed_off(st: core.model.Entry, d: core.model.Entry) -> bool:
     """Whether decision `d` signed stage `st` off. Up to 0.3.8 the note says so, with
     the number the decision had then."""
-    if d.id in core.model._ids_of(st.extra.get("signed_off")):
+    if d.id in core.model.ids_of(st.extra.get("signed_off")):
         return True
     return d.id in st.links and any(
         re.search(rf"\bsign-off {i}\b", st.note)

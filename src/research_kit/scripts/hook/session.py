@@ -58,7 +58,7 @@ NOT_TYPED: re.Pattern[str] = re.compile(
 # ---- recall (v0.3 context injection, design 3.7) ------------------------------------
 
 
-def _pointers(
+def pointers(
     call: hook.base.Call, root: str, sid: str, kind: str, budget: int, text: str
 ) -> str:
     """`rk pointers` (I5) for this session: the text it printed, or '' when rk is
@@ -78,18 +78,18 @@ def _pointers(
 
 
 def _wait() -> float:
-    """RECALL_WAIT, or RK_RECALL_WAIT (`_seconds`)."""
-    return hook.base._seconds("RK_RECALL_WAIT", hook.constants.RECALL_WAIT)
+    """RECALL_WAIT, or RK_RECALL_WAIT (`seconds`)."""
+    return hook.base.seconds("RK_RECALL_WAIT", hook.constants.RECALL_WAIT)
 
 
-def _recall_off(root: str) -> bool:
+def recall_off(root: str) -> bool:
     """RK_RECALL=off, or pm/config.json "recall": "off": no prompt or file pointers,
     no stop of a question."""
     if os.environ.get("RK_RECALL", "").strip().lower() == "off":
         return True
     try:
         cfg: object = json.loads(
-            (Path(hook.base._pm_root(root)) / "pm" / "config.json").read_text(
+            (Path(hook.base.pm_root(root)) / "pm" / "config.json").read_text(
                 encoding="utf-8"
             )
         )
@@ -106,16 +106,16 @@ def prompt(call: hook.base.Call) -> int:
     get ready for a compact it announces, a new kit (R18), a compact under way, then
     the pointers to decisions."""
     data: dict[str, object] = call.stdin_json() or {}
-    text: str = hook.base._field(data, "prompt")
-    sid: str = hook.base._hook_sid(data)
+    text: str = hook.base.field(data, "prompt")
+    sid: str = hook.base.hook_sid(data)
     lines: tuple[str, ...] = (
         _announced(text),
-        hook.kit_version._kit_notice(sid, hook.base._field(data, "transcript_path")),
-        _take_mark(data),
+        hook.kit_version.kit_notice(sid, hook.base.field(data, "transcript_path")),
+        take_mark(data),
     )
     said: str = "\n".join(x for x in lines if x)
     # R6 (D-297): the user sees the install line with each prompt
-    if not hook.base._rk_bin():
+    if not hook.base.rk_bin():
         out: dict[str, object] = {"systemMessage": hook.constants.INSTALL}
         if said:
             out["hookSpecificOutput"] = {
@@ -136,7 +136,7 @@ def _announced(text: str) -> str:
         return ""
     how: str = (
         "run the Prepare steps of rk guide compaction."
-        if hook.base._harness() in hook.constants.STDIN_CWD
+        if hook.base.harness_name() in hook.constants.STDIN_CWD
         else 'invoke the Skill tool with skill "research-kit:surviving-compaction" '
         "and run its Prepare steps."
     )
@@ -154,16 +154,17 @@ def _prompt_pointers(
     off, or a folder without a ledger. A short prompt that starts no skill of the kit is
     not looked up, it only marks the turn: no call under Codex, which stops no
     question."""
-    root: str = hook.base._kit_root(hook.base._project(data))
+    root: str = hook.base.kit_root(hook.base.project(data))
     typed: str = text.strip()
     short: bool = len(typed) < 12 and not KIT_CALL.match(typed)
     if (
-        not typed or NOT_TYPED.match(typed) or (short and hook.base._codex()) or not sid
-        or not hook.base._has_ledger(hook.base._pm_root(root))
-        or _recall_off(root) or call.teammate(data)
+        not typed or NOT_TYPED.match(typed) or (short and hook.base.is_codex())
+        or not sid
+        or not hook.base.has_ledger(hook.base.pm_root(root))
+        or recall_off(root) or call.teammate(data)
     ):
         return ""
-    return _pointers(call, root, sid, "prompt", 600, "" if short else text[:2000])
+    return pointers(call, root, sid, "prompt", 600, "" if short else text[:2000])
 
 
 # ---- a mark of an older rk (T-549, ended by D-728) ----------------------------------
@@ -174,20 +175,20 @@ def _prompt_pointers(
 MARK_SECONDS: int = 3600  # an older mark: the session was closed in between
 
 
-def _mark_path(data: dict[str, object]) -> Path | None:
+def mark_path(data: dict[str, object]) -> Path | None:
     """This session's mark file; None outside Claude Code, for a subagent's call (it
     carries the lead's session id) and without a usable id or home."""
-    if hook.base._harness() in hook.constants.STDIN_CWD or hook.base._field(
+    if hook.base.harness_name() in hook.constants.STDIN_CWD or hook.base.field(
         data, "agent_id"
     ):
         return None
-    return hook.base._cache_file("sessions", "compact-", hook.base._hook_sid(data))
+    return hook.base.cache_file("sessions", "compact-", hook.base.hook_sid(data))
 
 
-def _take_mark(data: dict[str, object]) -> str:
+def take_mark(data: dict[str, object]) -> str:
     """Remove this session's mark and give its line, so it is said once; '' for none,
     an old one or any error."""
-    path: Path | None = _mark_path(data)
+    path: Path | None = mark_path(data)
     if path is None:
         return ""
     mine: Path = path.with_name(f".{path.name}.{os.getpid()}.tmp")  # pruned if left
@@ -204,16 +205,16 @@ def _take_mark(data: dict[str, object]) -> str:
     return line if isinstance(line, str) and age <= MARK_SECONDS else ""
 
 
-def _with_mark(out: str, data: dict[str, object]) -> str:
+def with_mark(out: str, data: dict[str, object]) -> str:
     """The pre-tool output with the mark's line. Anything but no output or a pure
     additionalContext (a refusal, a question) stays as it is, and so does the mark."""
     context: str | None = _pure_context(out) if out else ""
-    line: str = "" if context is None else _take_mark(data)
+    line: str = "" if context is None else take_mark(data)
     if not line:
         return out
     buf: io.StringIO = io.StringIO()
     with contextlib.redirect_stdout(buf):
-        hook.base._context("\n".join(x for x in (context, line) if x))
+        hook.base.add_context("\n".join(x for x in (context, line) if x))
     return buf.getvalue()
 
 

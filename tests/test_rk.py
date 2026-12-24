@@ -218,7 +218,7 @@ def test_git_policy_integrator() -> None:  # R5a (D-155): init and sync --git
         repo: Path = setup(Path(d))
         before: dict[str, bytes | None] = snapshot(repo)
         code, out = run(kit_setup.cmd_init, repo, ["software"], "full", "integrator")
-        assert code == 1 and out == kit_setup._INTEGRATOR_REFUSAL + "\n", out
+        assert code == 1 and out == kit_setup.INTEGRATOR_REFUSAL + "\n", out
         code, out = run(kit_setup.cmd_init, repo, ["software"], "full", "integrator",
                         "tracked")
         assert code == 1 and "needs a local-only pm/" in out, out
@@ -226,7 +226,7 @@ def test_git_policy_integrator() -> None:  # R5a (D-155): init and sync --git
         assert run(kit_setup.cmd_init, repo, ["software"], "full", "user")[0] == 0
         before = snapshot(repo)
         code, out = run(kit_sync.cmd_sync, repo, True, False, None, "integrator")
-        assert code == 1 and out.endswith(kit_setup._INTEGRATOR_REFUSAL + "\n"), out
+        assert code == 1 and out.endswith(kit_setup.INTEGRATOR_REFUSAL + "\n"), out
         assert snapshot(repo) == before  # tracked pm/: nothing written
         code, out = run(kit_sync.cmd_sync, repo, True, False, "local", "integrator")
         assert code == 0, out  # --pm local in the same call
@@ -270,7 +270,7 @@ def test_sync_pm_tracked_refused_on_integrator_appendix() -> None:  # DB-113 F2
         code, out = run(kit_sync.cmd_sync, repo, True, False, "tracked")
         # DB-113 F2: the policy is the appendix's, the user typed no --git
         assert code == 1 and out.endswith(
-            kit_setup._INTEGRATOR_APPENDIX_REFUSAL + "\n"
+            kit_setup.INTEGRATOR_APPENDIX_REFUSAL + "\n"
         ), out
         assert "--git integrator" not in out and "Git policy: integrator" in out, out
         assert snapshot(repo) == before  # nothing written
@@ -822,7 +822,7 @@ def test_init_writes_only_the_parts_of_the_setup() -> None:
             repo: Path = _parts_repo(Path(d))
             code, out = runk(kit_setup.cmd_init, repo, ["paper"], mode, git, pm=pm)
             if (git, pm) == ("integrator", "tracked"):
-                assert code == 1 and out == kit_setup._INTEGRATOR_REFUSAL + "\n", out
+                assert code == 1 and out == kit_setup.INTEGRATOR_REFUSAL + "\n", out
                 head: str = kit_files.split(kit_files.render_core(
                     FAKE_PARTS, {"git": git, "mode": mode, "pm": pm}), "t")[0]
                 assert head.splitlines() == _fake_lines(git, mode, pm), head
@@ -945,7 +945,7 @@ def test_upgrade_refuses_integrator_with_a_tracked_pm() -> None:
         _edit(repo, "Git policy: user commits", "Git policy: integrator commits")
         before: bytes = (repo / "AGENTS.md").read_bytes()
         code, out = run(kit_setup.cmd_upgrade, repo)
-        assert code == 1 and kit_setup._INTEGRATOR_APPENDIX_REFUSAL in out, out
+        assert code == 1 and kit_setup.INTEGRATOR_APPENDIX_REFUSAL in out, out
         assert f"sync {repo}" in out, out  # the flags the text names are sync's
         assert (repo / "AGENTS.md").read_bytes() == before
         assert not (repo / "pm/stages").exists()
@@ -1177,9 +1177,9 @@ def test_global_rules() -> None:
 def test_diff_whitespace_only_change() -> None:
     """DB-96: a change that splitlines hides (final newline, CRLF) is not blank."""
     note: str = "whitespace-only change"
-    assert kit_files._diff("a\nb\n", "a\nb", "f").count(note) == 1
-    assert kit_files._diff("a\r\nb\r\n", "a\nb\n", "f").count(note) == 1
-    assert note not in kit_files._diff(
+    assert kit_files.diff("a\nb\n", "a\nb", "f").count(note) == 1
+    assert kit_files.diff("a\r\nb\r\n", "a\nb\n", "f").count(note) == 1
+    assert note not in kit_files.diff(
         "a\nb\n", "a\nc\n", "f"
     )  # a real diff stays as is
     with tempfile.TemporaryDirectory() as d:  # the global-rules dry run shows it
@@ -2536,9 +2536,9 @@ def test_windows_text_io_and_stdio() -> None:
     led: ModuleType = rk.ledger.constants
     with tempfile.TemporaryDirectory() as d:
         f: Path = Path(d) / "x.md"
-        kit_files._write(f, "a\nü →\n")
+        kit_files.write(f, "a\nü →\n")
         assert f.read_bytes() == "a\nü →\n".encode("utf-8"), f.read_bytes()
-        assert kit_files._read(f) == "a\nü →\n"
+        assert kit_files.read(f) == "a\nü →\n"
     saved: tuple[TextIO, TextIO, TextIO] = (sys.stdin, sys.stdout, sys.stderr)
     old: bool = led.WINDOWS
     try:
@@ -2621,6 +2621,20 @@ def _hook_module() -> ModuleType:
     return mod
 
 
+def judged(
+    h: ModuleType, cmd: str, powershell: bool = False, ledger: bool = True, cwd: str = ""
+) -> tuple[str, str]:
+    """What the delete guard says of `cmd`: the kind and the reason."""
+    return h.hook.guard.delete.verdict(
+        h.hook.base.Call(), cmd, powershell, ledger, cwd
+    )[:2]
+
+
+def is_delete(h: ModuleType, cmd: str, powershell: bool = False) -> bool:
+    """The delete guard refuses `cmd` as a delete."""
+    return judged(h, cmd, powershell)[0] == "deny"
+
+
 def test_teammate_guard_passes_a_plain_sleep() -> None:  # DB-276
     """`sleep` with one plain number passes the teammate-line guard (no decision);
     any other form of it, or a line with a write around it, is still refused."""
@@ -2649,14 +2663,14 @@ def test_hook_windows_bash_rules() -> None:
     ]
     for windows in (True, False):
         h.hook.constants.WINDOWS = windows
-        got: list[bool] = [h.hook.guard.delete.deletes(c) for c in cases]
+        got: list[bool] = [is_delete(h, c) for c in cases]
         assert got == [windows] * len(cases), (windows, got)
     # D-270 (R9 withdrawn, DB-100 m2 open): on Windows a heredoc body is read with
     # bash quoting whoever reads it, so a PowerShell body bash cannot read is unread
     # (the lead is asked, an agent denied): a ceiling
     h.hook.constants.WINDOWS = True
-    assert h.hook.guard.delete.deletes(
-        "cat <<'EOF' | pwsh -Command -\nRemove-Item x\nEOF"
+    assert is_delete(
+        h, "cat <<'EOF' | pwsh -Command -\nRemove-Item x\nEOF"
     )
     # keep-asserts (T-267 rounds 1 and 2): a body a shell may run denies, as at 6db75ea
     comment: str = "echo \\<#\nrm -rf y\n#>"
@@ -2687,17 +2701,17 @@ def test_hook_windows_bash_rules() -> None:
         ("cat <<'EOF' | pwsh -Command - | bash", quote, ""),
     ]
     missed: list[tuple[str, tuple[str, str]]] = [
-        (c, h.hook.guard.delete.verdict(c)) for c in (
+        (c, judged(h, c)) for c in (
             f"{head}\n{body}\nEOF{tail}" for head, body, tail in shell_first
-        ) if not h.hook.guard.delete.deletes(c)
+        ) if not is_delete(h, c)
     ]
     assert not missed, missed
     # crit1's fourth probe: a body with a stray quote; since T-419 (D-551) the guard
     # reads it with the quote closed, finds the rm and denies (6db75ea: unread, the
     # lead asked; bf9fd89 read it as PowerShell and passed it)
     unread: str = "bash <<'EOF' | pwsh -Command -\necho \"x`rm -rf y`\"\"\nEOF"
-    assert h.hook.guard.delete.verdict(unread)[0] == "deny", (
-        h.hook.guard.delete.verdict(unread)
+    assert judged(h, unread)[0] == "deny", (
+        judged(h, unread)
     )
     ps_cases: list[str] = [
         "powershell -Command - <<'EOF'\nWrite-Host \"a`\"b\"\nEOF",
@@ -2705,11 +2719,11 @@ def test_hook_windows_bash_rules() -> None:
     ]
     for windows in (True, False):
         h.hook.constants.WINDOWS = windows
-        kinds: list[str] = [h.hook.guard.delete.verdict(c)[0] for c in ps_cases]
+        kinds: list[str] = [judged(h, c)[0] for c in ps_cases]
         assert kinds == ["unread" if windows else ""] * len(ps_cases), (windows, kinds)
     h.hook.constants.WINDOWS = False
-    assert h.hook.guard.delete.deletes("rm -rf x") and not h.hook.guard.delete.deletes(
-        "ls -la"
+    assert is_delete(h, "rm -rf x") and not is_delete(
+        h, "ls -la"
     )
     assert h.hook.base.guarded_file("C:\\proj\\pat\\r\\PM\\Ledger.JSONL") == "ledger"
     assert h.hook.base.guarded_file("C:/r\\pm\\stages\\03b/LEDGER.md") == "record"
@@ -2874,7 +2888,7 @@ def test_hook_caps_fit_the_hooks_json_timeout() -> None:  # 0.3.2 W1, crit13 m2
     }
     os.environ.update({"RK_HOOK_TIMEOUT": "99", "RK_RECALL_WAIT": "99"})
     try:
-        assert h.hook.base._rk_timeout() == 12.0 and h.hook.session._wait() == 12.0
+        assert h.hook.base.rk_timeout() == 12.0 and h.hook.session._wait() == 12.0
     finally:
         for k, v in old.items():
             if v is None:
@@ -2912,7 +2926,7 @@ def test_windows_hooks_run_no_program_of_the_project() -> None:  # DB-350
         os.chdir(d)
         try:
             assert base.Call().run(["git", "status"], d) == (127, "git: not found\n")
-            assert base._rk_bin() == ""
+            assert base.rk_bin() == ""
         finally:
             os.chdir(here)
             shutil.which, base.hook.constants.WINDOWS = real
@@ -3227,8 +3241,8 @@ def test_hook_takes_the_task_line_from_trail() -> None:  # T-502
                     stand.forget("ledger.git.commit_hook")
                     sys.meta_path.insert(0, _BrokenTrail)
                 try:
-                    got: tuple[str, str] = h.hook.guard.delete.verdict(
-                        "git commit --allow-empty -m x", cwd=d
+                    got: tuple[str, str] = judged(
+                        h, "git commit --allow-empty -m x", cwd=d
                     )
                 finally:
                     if load == "broken":
@@ -3633,7 +3647,7 @@ def test_a_hung_session_start_leaves_the_handoff_lines() -> None:  # T-716
             "rk", 1, output=written.encode() or None
         )
         call: rk.hook.base.Call = rk.hook.base.Call()
-        with mock.patch.object(rk.hook.base, "_rk_bin", lambda: "rk"), \
+        with mock.patch.object(rk.hook.base, "rk_bin", lambda: "rk"), \
                 mock.patch.object(subprocess, "run", side_effect=late):
             got: str = rk.hook.compact._rk_start(call, "start", ".", "s", False, 900)
         assert got == kept and call.hung, (written, got)
@@ -3652,7 +3666,7 @@ def boom(call, *a, **k):
 h.hook.guard.calls.guard_delete = h.hook.guard.calls.ledger_guard = h.hook.guard.calls.guard_patch = boom
 h.hook.session.prompt = boom
 h.hook.guard.calls.opencode_patch_guard = h.hook.guard.calls.opencode_codemode_guard = boom
-h.hook.vibe._vibe_write_guard = boom
+h.hook.vibe.write_guard = boom
 h.hook.base.Call.hook_input = boom
 sys.exit(h.main([a for a in sys.argv[2:] if a != "--answered"]))
 """
@@ -3810,7 +3824,7 @@ def test_hook_input_nested_too_deep_stays_refused() -> None:
         if rc == 0:  # a newer Python reads it: the guard refuses the delete itself
             assert '"permissionDecision": "deny"' in out, out
         else:
-            assert rc == 71 and out.startswith("RecursionError in _json_obj"), (rc, out)
+            assert rc == 71 and out.startswith("RecursionError in json_obj"), (rc, out)
 
 
 def test_guard_sees_a_copy_that_lands_on_the_ledger() -> None:
@@ -3840,7 +3854,7 @@ def test_guard_sees_a_copy_that_lands_on_the_ledger() -> None:
             "gawk --include=inplace 1 pm/ledger.jsonl",
         ]
         missed: list[str] = [
-            c for c in writes if h.hook.guard.delete.verdict(c, cwd=repo)[0] != "ledger"
+            c for c in writes if judged(h, c, cwd=repo)[0] != "ledger"
         ]
         assert not missed, missed
         passes: list[str] = [
@@ -3853,8 +3867,8 @@ def test_guard_sees_a_copy_that_lands_on_the_ledger() -> None:
             "awk '{print $1}' pm/ledger.jsonl", "awk -i lib 1 pm/ledger.jsonl",
         ]
         wrong: list[tuple[str, tuple[str, str]]] = [
-            (c, h.hook.guard.delete.verdict(c, cwd=repo)) for c in passes
-            if h.hook.guard.delete.verdict(c, cwd=repo)[0]
+            (c, judged(h, c, cwd=repo)) for c in passes
+            if judged(h, c, cwd=repo)[0]
         ]
         assert not wrong, wrong
 
@@ -3897,14 +3911,14 @@ def test_guard_passes_a_dry_run() -> None:
     count as one."""
     h: ModuleType = _hook_module()
     refused: list[tuple[str, tuple[str, str]]] = [
-        (c, h.hook.guard.delete.verdict(c))
+        (c, judged(h, c))
         for c in DRY_RUNS
-        if h.hook.guard.delete.verdict(c)[0]
+        if judged(h, c)[0]
     ]
     assert not refused, refused
     passed: list[tuple[str, tuple[str, str]]] = [
-        (c, h.hook.guard.delete.verdict(c)) for c in REAL_DELETES
-        if h.hook.guard.delete.verdict(c)[0] != "deny"
+        (c, judged(h, c)) for c in REAL_DELETES
+        if judged(h, c)[0] != "deny"
     ]
     assert not passed, passed
     # a teammate runs none of these unasked, as before
@@ -3929,10 +3943,10 @@ def test_guard_on_windows_reads_a_message_as_text() -> None:
         '[[ $a != rm ]] && echo x',
     ]
     refused: list[str] = [
-        c for c in [*text, *test] if h.hook.guard.delete.verdict(c)[0]
+        c for c in [*text, *test] if judged(h, c)[0]
     ]
     refused += [
-        c for c in text if h.hook.guard.delete.verdict(c, True)[0]
+        c for c in text if judged(h, c, True)[0]
     ]  # the PowerShell tool
     assert not refused, refused
     deletes: list[str] = [
@@ -3940,13 +3954,13 @@ def test_guard_on_windows_reads_a_message_as_text() -> None:
         "a, del f", 'powershell -c "$x = rm f"', 'pwsh -c "a, rm f"',
         'cmd /c "echo a, del f"', 'Write-Host "a"; rm f', "Write-Host 'a, b', rm f",
     ]
-    passed: list[str] = [c for c in deletes if not h.hook.guard.delete.deletes(c, True)]
+    passed: list[str] = [c for c in deletes if not is_delete(h, c, True)]
     in_bash: list[str] = [
         'powershell -c "$x = rm f"', "x= rm f", 'echo "a, b"; rm f', "Remove-Item f",
         'cmd /c "echo a, del f"', 'trap "{ rm f; }" EXIT',
         "pwsh -Command - <<'EOF'\n$x = rm f\nEOF", '[ -f a ] && $x = rm f',
     ]
-    passed += [c for c in in_bash if not h.hook.guard.delete.deletes(c)]
+    passed += [c for c in in_bash if not is_delete(h, c)]
     assert not passed, passed
 
 
@@ -3960,12 +3974,12 @@ def test_guard_takes_a_drive_letter_for_a_path() -> None:
         passed: list[str] = [
             p
             for p in paths
-            if h.hook.guard.delete.verdict(f"git checkout {p}")[0] != "ask"
+            if judged(h, f"git checkout {p}")[0] != "ask"
         ]
         assert not passed, (windows, passed)
     asked: list[str] = [
         c for c in ("main", "x/y", "C", "HEAD:docs", "C:docs")
-        if h.hook.guard.delete.verdict(f"git checkout {c}")[0]
+        if judged(h, f"git checkout {c}")[0]
     ]
     assert not asked, asked
 
@@ -3991,7 +4005,7 @@ def test_guard_knows_an_absolute_path_on_windows() -> None:
         _g(repo, "add", "pm/ledger.jsonl")
         line: str = "cat > /tmp/exp-msg <<'EOF'\ntext\nEOF\ngit commit -F /tmp/exp-msg"
         with mock.patch.object(os.path, "isabs", newer):
-            got: tuple[str, str] = h.hook.guard.delete.verdict(line, cwd=str(repo))
+            got: tuple[str, str] = judged(h, line, cwd=str(repo))
             assert got[0] == "commit", ("a ledger-only commit passes", got)
             assert h.hook.guard.team._temp("/tmp/x", str(repo))
             assert not h.hook.guard.team._temp("tmp/x", str(repo))
@@ -3999,18 +4013,18 @@ def test_guard_knows_an_absolute_path_on_windows() -> None:
             with mock.patch.object(
                 os.path, "isabs", newer if to[0] == "/" else lambda p: p[:1] == "/"
             ):
-                assert h.hook.guard.effects._cd_to(["cd", to], "") == os.path.normpath(
+                assert h.hook.guard.effects.cd_to(["cd", to], "") == os.path.normpath(
                     to
                 ), to
-                assert h.hook.guard.shell._git_split(["-C", to, "status"])[2] == to, to
+                assert h.hook.guard.shell.git_split(["-C", to, "status"])[2] == to, to
         assert (
-            h.hook.guard.effects._cd_to(["cd", "a/b"], "")
+            h.hook.guard.effects.cd_to(["cd", "a/b"], "")
             == ""
-            == h.hook.guard.effects._cd_to(["cd", "C:a"], "")
+            == h.hook.guard.effects.cd_to(["cd", "C:a"], "")
         )
         h.hook.constants.WINDOWS = os.name == "nt"
         if not h.hook.constants.WINDOWS:  # a folder may be named C: there
-            assert h.hook.guard.effects._cd_to(["cd", "C:/a/b"], "") == ""
+            assert h.hook.guard.effects.cd_to(["cd", "C:/a/b"], "") == ""
 
 
 def test_guard_follows_a_cd_in_git_bash_on_windows() -> None:  # T-652
@@ -4063,7 +4077,7 @@ def test_guard_follows_a_cd_in_git_bash_on_windows() -> None:  # T-652
         for windows in (False, True):
             h.hook.constants.WINDOWS = windows
             got: list[tuple[str, str]] = [
-                (h.hook.guard.delete.verdict(c, cwd=at)[0], c) for _, c in rows
+                (judged(h, c, cwd=at)[0], c) for _, c in rows
             ]
             wrong += [(windows, *g) for g, row in zip(got, rows) if g != row]
         assert not wrong, wrong
@@ -4072,7 +4086,7 @@ def test_guard_follows_a_cd_in_git_bash_on_windows() -> None:  # T-652
             ("ask", "cd docs; git checkout -- c.txt"),
             ("ledger", "cd docs; echo x > STATUS.md"),
         ):
-            assert h.hook.guard.delete.verdict(line, True, cwd=at)[0] == want, line
+            assert judged(h, line, True, cwd=at)[0] == want, line
 
 
 def test_guard_reads_a_git_bash_drive() -> None:  # T-652
@@ -4092,17 +4106,17 @@ def test_guard_reads_a_git_bash_drive() -> None:  # T-652
     h.hook.constants.WINDOWS = True
     with mock.patch.object(os, "path", ntpath):
         cd: list[str] = [
-            h.hook.guard.effects._cd_to(["cd", to], at) for to, at, _ in rows
+            h.hook.guard.effects.cd_to(["cd", to], at) for to, at, _ in rows
         ]
         git: list[str] = [
-            ntpath.normpath(h.hook.guard.shell._git_split(["-C", to, "status"], at)[2])
+            ntpath.normpath(h.hook.guard.shell.git_split(["-C", to, "status"], at)[2])
             for to, at, _ in rows
         ]
     want: list[str] = [w for _, _, w in rows]
     assert cd == want, cd
     assert git == want, git
     h.hook.constants.WINDOWS = False
-    assert h.hook.guard.shell._git_split(["-C", "/c/a", "status"], "/x")[2] == "/c/a"
+    assert h.hook.guard.shell.git_split(["-C", "/c/a", "status"], "/x")[2] == "/c/a"
 
 
 def test_guard_reads_a_git_bash_drive_in_every_place() -> None:  # T-655
@@ -4134,11 +4148,11 @@ def test_guard_reads_a_git_bash_drive_in_every_place() -> None:  # T-655
             call: dict[str, object] = {
                 "cwd": "D:\\repo", "tool_input": {"workdir": f"{c}/repo/docs"}
             }
-            rows.append((f"workdir {c}", h.hook.base._shell_cwd(call), "C:/repo/docs"))
+            rows.append((f"workdir {c}", h.hook.base.shell_cwd(call), "C:/repo/docs"))
             # T-657: a temp folder, the session's repo, a copy with links, a patch
             team: ModuleType = h.hook.guard.team
-            rows.append((f"temp {c}", team._in_temp(f"{c}/T/r"), True))
-            rows.append((f"inside {c}", team._inside(f"{c}/repo/x", "C:\\repo"), True))
+            rows.append((f"temp {c}", team.in_temp(f"{c}/T/r"), True))
+            rows.append((f"inside {c}", team.in_repo(f"{c}/repo/x", "C:\\repo"), True))
             for to, want in (("repo", False), ("other", True)):
                 cp: list[str] = ["cp", "-r", f"{c}/{to}", f"{c}/T/x"]
                 with mock.patch.object(team, "_links", lambda p: "C:/repo" in p):
@@ -4153,7 +4167,7 @@ def test_guard_reads_a_git_bash_drive_in_every_place() -> None:  # T-655
                     f"cat > {c}/repo/{name} <<'E'\nrm f\nE\nrk set T-1 --commit HEAD"
                 )
                 rows.append(
-                    (line, h.hook.guard.delete.verdict(line, cwd="D:\\repo")[0], kind)
+                    (line, judged(h, line, cwd="D:\\repo")[0], kind)
                 )
     wrong: list[tuple[str, object, object]] = [r for r in rows if r[1] != r[2]]
     assert not wrong, wrong
@@ -4297,7 +4311,7 @@ def test_guard_small_faults() -> None:  # T-650
         for point, lines in SMALL_FAULTS.items():
             for want, some in zip(("", "deny"), lines):
                 got: list[tuple[str, str]] = [
-                    (c, h.hook.guard.delete.verdict(c, cwd=at)[0]) for c in some
+                    (c, judged(h, c, cwd=at)[0]) for c in some
                 ]
                 wrong += [(point, c, kind) for c, kind in got if kind != want]
     assert not wrong, wrong
@@ -4313,7 +4327,7 @@ def test_guard_takes_an_odd_digit_for_no_heredoc() -> None:
         toks: list[tuple[bool, str]] = [
             (False, "cat"), (True, op), (False, f"{mark}\u00b2")
         ]
-        (pipe,) = h.hook.guard.shell._pipelines(toks, ["the body"])
+        (pipe,) = h.hook.guard.shell.pipelines(toks, ["the body"])
         assert (pipe[0].bodies, pipe[0].writes) == ([], writes), op
 
 
@@ -4323,14 +4337,14 @@ def test_guard_reads_perl_options() -> None:  # T-650
     h: ModuleType = _hook_module()
     for args in ("-Mstrict -ne 'print'", "-MList::Util -lne 1", "-Ilib -ne 1",
                  "-ne 'print if /x/'"):
-        assert h.hook.guard.delete.verdict(f"perl {args} pm/ledger.jsonl")[0] == "", (
+        assert judged(h, f"perl {args} pm/ledger.jsonl")[0] == "", (
             args
         )
     for args in ("-Mstrict -i -pe 1", "-pi -e 1", "-pi.bak -Mstrict -e 1", "-wpi -e 1",
                  "-Mstrict -wpie 1", "-0777 -i -pe 1", "'-w -i' -pe 1", "'-p -i' -e 1",
                  "-0-i -pe 1"):
         assert (
-            h.hook.guard.delete.verdict(f"perl {args} pm/ledger.jsonl")[0] == "ledger"
+            judged(h, f"perl {args} pm/ledger.jsonl")[0] == "ledger"
         ), args
 
 
@@ -4340,7 +4354,7 @@ def test_guard_too_long_to_read() -> None:  # T-650
     h: ModuleType = _hook_module()
     big: str = "x" * (h.hook.constants.MAX_CMD + 1)
     text: str = f"cat > d.json <<'EOF'\n{{\"a clean run, remove, prune\": \"{big}\"}}\nEOF"
-    got: tuple[str, str] = h.hook.guard.delete.verdict(text)
+    got: tuple[str, str] = judged(h, text)
     assert got[0] == "unread" and "(too long to read, use the Write tool)" in got[1], got
     for c in (
         "rm f", "rimraf x", "rsync -a --delete a/ b/", "git clean -fd",
@@ -4349,7 +4363,7 @@ def test_guard_too_long_to_read() -> None:  # T-650
         "python3 -c 'from os import remove; remove(1)'",
         "python3 -c 'import shutil; shutil.rmtree(1)'", "tar --remove-files -cf a d",
     ):
-        assert h.hook.guard.delete.deletes(f"{c}; echo {big}"), c
+        assert is_delete(h, f"{c}; echo {big}"), c
 
 
 def test_guard_keeps_a_file_named_as_the_ledger() -> None:  # T-650
@@ -4362,7 +4376,7 @@ def test_guard_keeps_a_file_named_as_the_ledger() -> None:  # T-650
         "cp -R /tmp/l/pm /tmp/new/ && cp a/ledger.jsonl /tmp/new/pm/",
         "mv /tmp/new/pm y; ln -s $PWD/pm /tmp/new/pm; cp a/ledger.jsonl /tmp/new/pm/",
     ):
-        assert h.hook.guard.delete.verdict(c)[0] == "ledger", c
+        assert judged(h, c)[0] == "ledger", c
 
 
 def test_handoff_search_ends_in_time() -> None:  # T-650

@@ -30,11 +30,11 @@ class Start(entry_ops.steps.Change):
         """Refuses a name that is none for an owner or a branch, and an empty desc."""
         super().__init__(a)
         if a.owner is not None:
-            a.owner = core.model._name(a.owner, "--owner")
+            a.owner = core.model.valid_name(a.owner, "--owner")
         if a.branch is not None and not ledger.constants.GITNAME_RE.match(a.branch):
             raise core.model.LedgerError(f"--branch {a.branch}: not a branch name")
-        entry_ops.steps._check_desc(a.desc)
-        a.desc = ledger.inputs._desc_of(a) or None
+        entry_ops.steps.check_desc(a.desc)
+        a.desc = ledger.inputs.desc_of(a) or None
         self.new: entry_ops.steps.Fields = {
             o: getattr(a, o) for o in ("owner", "branch", "desc") if self.given(o)
         }
@@ -53,8 +53,8 @@ class Start(entry_ops.steps.Change):
         if e.status not in ("open", "staged"):  # staged: more work, a fix round
             raise core.model.LedgerError(f"{e.id} is {e.status}: use reopen first")
         # first: its text names stage-open
-        core.stage._check_stage_startable(state, e)
-        core.stage._check_stage_open(
+        core.stage.check_startable(state, e)
+        core.stage.check_open(
             state, e.stage, e.type, "running",
             f"re-stage it first: set {e.id} --stage S-<x>",
         )
@@ -105,11 +105,11 @@ class Move(entry_ops.steps.Change):
     def __init__(self, a: argparse.Namespace) -> None:
         """Refuses a missing note, a ref to no file and a text that is a placeholder."""
         super().__init__(a)
-        self.note: str = ledger.inputs._need_note(a)
-        self.refs: list[str] = git.files._check_refs(self.repo, a.ref)
-        self.desc: str = ledger.inputs._desc_of(a)
+        self.note: str = ledger.inputs.need_note(a)
+        self.refs: list[str] = git.files.check_refs(self.repo, a.ref)
+        self.desc: str = ledger.inputs.desc_of(a)
         a.desc = self.desc or None
-        self.checked: str = ledger.inputs._checked_of(a)
+        self.checked: str = ledger.inputs.checked_of(a)
 
     def change(
         self, state: core.model.State, e: core.model.Entry
@@ -128,7 +128,7 @@ class Move(entry_ops.steps.Change):
         """The status and why the entry has it."""
         return {
             "status": self.status,
-            "note": ledger.inputs._note_plus(e.note, self.note),
+            "note": ledger.inputs.note_plus(e.note, self.note),
             "reason": self.note,  # of this status; the next one replaces it
         }
 
@@ -143,8 +143,8 @@ class Move(entry_ops.steps.Change):
         """One line per entry."""
         for e in (state[i] for i in self.ids):
             print(
-                f"{self.verb} {e.id}: {core.model._cut(self.note)}"
-                f"{entry_ops.add.in_stage(e)}{core.status._unproved(e)}"
+                f"{self.verb} {e.id}: {core.model.cut_note(self.note)}"
+                f"{entry_ops.add.in_stage(e)}{core.status.unproved(e)}"
             )
 
 
@@ -172,7 +172,7 @@ class Settle(Move):
                 f"cannot {self.a.cmd} {e.id}: it is {e.status}{self.way_out(e)}"
             )
         if self.needs_desc(e):
-            ledger.inputs._need_desc(self.a.cmd, e, self.desc)
+            ledger.inputs.need_desc(self.a.cmd, e, self.desc)
 
     def _refuse_type(self, e: core.model.Entry) -> None:
         """Refuses `e` for its type, with the command that is for it; an event passes in
@@ -213,12 +213,12 @@ class Settle(Move):
             f["desc"] = self.desc
         f.update(self.work(state, e))
         if self.refs:
-            f["refs"] = core.model._union(e.refs, self.refs)
+            f["refs"] = core.model.union(e.refs, self.refs)
         links: list[str] = (
-            ledger.inputs._links(state, self.a.link) if self.given("link") else []
+            ledger.inputs.real_links(state, self.a.link) if self.given("link") else []
         )
         if links:
-            f["links"] = core.model._union(e.links, links)
+            f["links"] = core.model.union(e.links, links)
         return f
 
     def work(
@@ -230,7 +230,7 @@ class Settle(Move):
     def receipt(self, state: core.model.State) -> None:
         """Also the claim of a reopened stage, and who kept its own desc."""
         super().receipt(state)
-        ledger.inputs._say(self.said)
+        ledger.inputs.say(self.said)
         for i in self.ids:
             if self.desc and state[i].desc != self.desc:
                 _say_keeps_desc(i)
@@ -244,7 +244,7 @@ def _stage_ends_with(e: core.model.Entry) -> str:
             "shelved|dropped --note ..."
         )
     if e.status == "shelved":
-        back: str = "" if core.model._imported(e) else " (or --status planned)"
+        back: str = "" if core.model.is_imported(e) else " (or --status planned)"
         return (
             f"{e.id} is a shelved stage: use rk set {e.id} --status dropped "
             f"--note ...{back}"
@@ -273,8 +273,8 @@ class Close(Settle):
         super().receipt(state)
         for i in self.ids:
             if not self.a.commit:  # close reads no branch: say so when one has work
-                git.reading._warn_unmerged(self.repo, state, state[i])
-            git.reading._warn_uncommitted(self.repo, state[i])
+                git.reading.warn_unmerged(self.repo, state, state[i])
+            git.reading.warn_uncommitted(self.repo, state[i])
 
 
 class Drop(Settle):
@@ -319,7 +319,7 @@ class Reopen(Settle):
         events: list[entry_ops.steps.Fields] = super().events(state)
         stages: list[str] = [i for i in self.ids if state[i].type == "stage"]
         if stages:
-            events += core.model._claim_event(self.who, state, stages[-1], self.said)
+            events += core.model.claim_event(self.who, state, stages[-1], self.said)
         return events
 
     def check(self, state: core.model.State, e: core.model.Entry) -> None:
@@ -338,7 +338,7 @@ class Reopen(Settle):
 
     def way_out(self, e: core.model.Entry) -> str:
         """The commands that open a planned or shelved stage."""
-        if e.type != "stage" or core.model._imported(e):
+        if e.type != "stage" or core.model.is_imported(e):
             return ""
         return {
             "planned": f": rk stage-open {e.id}",
@@ -360,7 +360,7 @@ class Reopen(Settle):
             if closed and home is not None and home.type == "stage"
             else ""
         )
-        core.stage._check_stage_open(
+        core.stage.check_open(
             state, e.stage, e.type, "open",
             f"re-stage it first: set {e.id} --stage S-<x>{both}",
         )
@@ -373,10 +373,10 @@ class Reopen(Settle):
                 "name, so it can have no stage record (an imported stage); add "
                 "a new stage"
             )
-        folder: Path | None = stage_ops.record._record_folder(self.repo, e)
+        folder: Path | None = stage_ops.record.folder_of(self.repo, e)
         if folder is None or not folder.is_dir():
             raise core.model.LedgerError(
-                f"cannot reopen {e.id}: no folder {core.model._stage_dir(e)} (an "
+                f"cannot reopen {e.id}: no folder {core.model.stage_dir(e)} (an "
                 "imported or folderless stage); restore it or add a new stage"
             )
 
@@ -404,7 +404,7 @@ class Deliver(Move):
     def events(self, state: core.model.State) -> list[entry_ops.steps.Fields]:
         """One event per entry; refuses also options that go with one entry only."""
         self.ids, bad = self.find(state)
-        ledger.inputs._all_or_none(
+        ledger.inputs.all_or_none(
             self.ids, lambda i: self.check(state, state[i]), bad
         )
         entries: list[core.model.Entry] = [state[i] for i in self.ids]
@@ -423,7 +423,7 @@ class Deliver(Move):
 
     def find(self, state: core.model.State) -> tuple[list[str], list[str]]:
         """The ids of the entries, and a refusal for every name that is none."""
-        return ledger.inputs._ids(state, self.a.ids)
+        return ledger.inputs.real_ids(state, self.a.ids)
 
     def fields(
         self, state: core.model.State, e: core.model.Entry
@@ -437,7 +437,7 @@ class Deliver(Move):
             f["desc"] = self.desc
         f.update(git.reading.trace_fields(self.repo, state, e, self.a))
         if self.refs:
-            f["refs"] = core.model._union(e.refs, self.refs)
+            f["refs"] = core.model.union(e.refs, self.refs)
         return f
 
 
@@ -461,10 +461,10 @@ class Staged(Deliver):
         if e.status not in ("open", "running"):
             raise core.model.LedgerError(f"cannot stage {e.id}: it is {e.status}")
         self._check_home(state, e)
-        core.stage._check_stage_open(
+        core.stage.check_open(
             state, e.stage, e.type, "staged", "pick an open stage"
         )
-        ledger.inputs._need_desc(self.a.cmd, e, self.desc)
+        ledger.inputs.need_desc(self.a.cmd, e, self.desc)
 
     def _check_home(self, state: core.model.State, e: core.model.Entry) -> None:
         """Refuses work in a planned or shelved stage, with the way to open it."""
@@ -474,7 +474,7 @@ class Staged(Deliver):
         way: str = f"rk set {home.id} --status planned, then rk stage-open {home.id}"
         if home.status == "planned":
             way = f"rk stage-open {home.id}"
-        elif core.model._imported(home):
+        elif core.model.is_imported(home):
             way = f"re-stage it: rk set {e.id} --stage S-<x>"
         raise core.model.LedgerError(
             f"cannot stage {e.id}: its stage {home.id} is {home.status} (work "
@@ -507,7 +507,7 @@ class Land(Deliver):
                 f"cannot land {e.id}: it is in {e.stage or 'no stage'}, not "
                 f"{self.stage}"
             )
-        ledger.inputs._need_desc(self.a.cmd, e, self.desc)
+        ledger.inputs.need_desc(self.a.cmd, e, self.desc)
 
     def receipt(self, state: core.model.State) -> None:
         """Says so when there was nothing to land."""
@@ -524,7 +524,7 @@ def _bare_land(state: core.model.State, sid: str) -> list[str]:
     staged: list[core.model.Entry] = sorted(
         (e for e in state.values() if e.status == "staged"), key=lambda x: x.lines[0]
     )
-    scope: str = sid or ledger.inputs._default_stage(state, "task", False)
+    scope: str = sid or ledger.inputs.default_stage(state, "task", False)
     if scope or not staged:
         return [e.id for e in staged if e.stage == scope]
     who: str = (
@@ -555,27 +555,27 @@ class Supersede(entry_ops.steps.Change):
     def __init__(self, a: argparse.Namespace) -> None:
         """Refuses what rk add refuses of a decision: no owner, desc or reasons."""
         super().__init__(a)
-        self.title, self.full = ledger.inputs._cut_title(a.title)  # D-549
+        self.title, self.full = ledger.inputs.cut_title(a.title)  # D-549
         if a.owner is None:
             raise core.model.LedgerError(
                 "supersede needs --owner (who decided: user, lead or a teammate name)"
             )
-        self.owner: str = core.model._name(a.owner, "--owner")
-        self.desc: str = ledger.inputs._desc_of(a)
+        self.owner: str = core.model.valid_name(a.owner, "--owner")
+        self.desc: str = ledger.inputs.desc_of(a)
         if not self.desc:
             raise core.model.LedgerError(ledger.constants.NO_DESC)
-        self.why: entry_ops.steps.Fields = entry_ops.decisions._why_fields(
+        self.why: entry_ops.steps.Fields = entry_ops.decisions.why_fields(
             a, "supersede"
         )
-        self.refs: list[str] = git.files._check_refs(self.repo, a.ref)
+        self.refs: list[str] = git.files.check_refs(self.repo, a.ref)
 
     def events(self, state: core.model.State) -> list[entry_ops.steps.Fields]:
         """The new decision, the end of the old one, the tasks that follow; refuses an
         entry that is no decision in force."""
-        old: core.model.Entry = ledger.inputs._entry(state, self.a.id)
+        old: core.model.Entry = ledger.inputs.entry_of(state, self.a.id)
         if old.type != "decision":
             raise core.model.LedgerError(
-                f"{old.id} is {core.model._a(old.type)}, not a decision"
+                f"{old.id} is {core.model.with_article(old.type)}, not a decision"
             )
         if old.status != "done":
             raise core.model.LedgerError(f"{old.id} is {old.status}, not in force")
@@ -583,7 +583,7 @@ class Supersede(entry_ops.steps.Change):
         eid: str = core.model.next_id(
             state, ledger.constants.BUILTIN_TYPES["decision"]
         )
-        tasks: list[entry_ops.steps.Fields] = entry_ops.decisions._then_fields(
+        tasks: list[entry_ops.steps.Fields] = entry_ops.decisions.then_fields(
             state, self.who, self.a, eid, f
         )
         self.ids = [eid, old.id]
@@ -603,13 +603,13 @@ class Supersede(entry_ops.steps.Change):
             "title": self.title,
             "status": "done",
             "owner": self.owner,
-            "stage": ledger.inputs._default_stage(state, "decision", False),
-            "note": ledger.inputs._full_note(self.full, note) if self.full else note,
+            "stage": ledger.inputs.default_stage(state, "decision", False),
+            "note": ledger.inputs.full_note(self.full, note) if self.full else note,
             "desc": self.desc,
-            "links": core.model._union(
-                [old.id], ledger.inputs._links(state, self.a.link)
+            "links": core.model.union(
+                [old.id], ledger.inputs.real_links(state, self.a.link)
             ),
-            "refs": core.model._union([], self.refs),
+            "refs": core.model.union([], self.refs),
             "supersedes": old.id,
             **self.why,
         }
@@ -622,12 +622,12 @@ class Supersede(entry_ops.steps.Change):
         new: core.model.Entry = state[self.ids[0]]
         print(
             f"logged {new.id}: {self.title} (supersedes {self.ids[1]}; "
-            f"{core.model._stage_word(new)})"
+            f"{core.model.stage_word(new)})"
         )
-        entry_ops.decisions._say_then(state, new, self.a)
+        entry_ops.decisions.say_then(state, new, self.a)
         if self.full:
             print(ledger.constants.TITLE_CUT)
-        entry_ops.decisions._note_replaces(state, new)
+        entry_ops.decisions.note_replaces(state, new)
 
 
 # ---- the commands -------------------------------------------------------------------
@@ -661,7 +661,7 @@ def options(
         elif name in ("staged", "land"):
             _deliver_options(p, name)
         elif name == "set":
-            entry_ops.setting._set_options(p)
+            entry_ops.setting.set_options(p)
         else:
             _settle_options(p, name)
 

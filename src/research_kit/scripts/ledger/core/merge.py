@@ -37,8 +37,8 @@ def untold(repo: Path) -> dict[str, str]:
     (`_untold_gone`), and the numbers of the last days (`_untold_moves`). A ledger
     that cannot be read: only what is known without it."""
     out: dict[str, str] = dict.fromkeys(core.store.REPAIRS.take(), "")
-    path: Path | None = core.store._told_file(repo)
-    kept: set[str] = set(core.store._told_keys(path)) if path else set()
+    path: Path | None = core.store.told_file(repo)
+    kept: set[str] = set(core.store.told_keys(path)) if path else set()
     out.update((k[len(LATER):], k) for k in sorted(kept) if k.startswith(LATER))
     try:
         raw: bytes = (repo / ledger.constants.LEDGER_REL).read_bytes()
@@ -54,20 +54,20 @@ def told(repo: Path, keys: Iterable[str]) -> None:
     """Keeps that this computer's user was told `keys` (`untold`)."""
     new: set[str] = {k for x in keys for k in x.split("\n") if k}
     waited: set[str] = {k for k in new if k.startswith(LATER)}
-    core.store._keep(repo, new - waited, waited)
+    core.store.keep_told(repo, new - waited, waited)
 
 
 def _untold_moves(raw: bytes, kept: set[str], folder: Path) -> dict[str, str]:
     """As in `untold`: each entry of the ledger `raw` that got another number in the
     last TOLD_DAYS days, on whichever computer; then the lines of those days that may
-    mean another entry than they count for (`_guess_lines`). {} when `folder` could not
+    mean another entry than they count for (`guess_lines`). {} when `folder` could not
     keep that they were told."""
     if b'"renumber"' not in raw:
         return {}
     lines: list[bytes] = raw.split(b"\n")
     text: bytes = b"\n".join(x for x in lines if b'"renumber"' in x)
     moves: list[core.model.Line] = [
-        x for x in core.model._rows(text) if x[1].get("ev") == "renumber"
+        x for x in core.model.numbered_lines(text) if x[1].get("ev") == "renumber"
     ]
     if not moves:
         return {}
@@ -79,14 +79,14 @@ def _untold_moves(raw: bytes, kept: set[str], folder: Path) -> dict[str, str]:
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     if not os.access(folder, os.W_OK):
         return {}
-    state: core.model.State = core.model.fold(core.store._parse(raw))
+    state: core.model.State = core.model.fold(core.store.parse(raw))
     out: dict[str, str] = {}
     for key, now in new.items():
         if now in state:
             e: core.model.Entry = state[now]
             had: list[str] = core.model.numbers_before(e)
-            out[core.clashes._moved_line(had, e.title, now)] = key
-    for said, keys in core.clashes._guess_lines(state, guessed).items():
+            out[core.clashes.moved_line(had, e.title, now)] = key
+    for said, keys in core.clashes.guess_lines(state, guessed).items():
         out[f"{ledger.constants.LEDGER_REL}, by an older kit: {said}"] = "\n".join(keys)
     return out
 
@@ -97,10 +97,10 @@ def _new_numbers(
     """The renumber lines `moves` after the time `since` that were not told (`kept`):
     key -> the number the entry has now."""
     new: dict[str, str] = {}
-    for _, ev in core.clashes._renumbered(moves):
+    for _, ev in core.clashes.renumbered(moves):
         now: str = str(ev["id"])
-        key: str = f"{core.clashes._on(ev)[now]} {now}"
-        if (core.model._time(ev) or 0.0) > since and key not in kept:
+        key: str = f"{core.clashes.on_field(ev)[now]} {now}"
+        if (core.model.time_of(ev) or 0.0) > since and key not in kept:
             new[key] = now
     return new
 
@@ -110,15 +110,17 @@ def _new_guesses(
 ) -> list[core.clashes.Guess]:
     """The ledger `lines` that may mean another entry than they count for and were not
     told (`kept`), when they or the last of `moves` are from after `since`."""
-    left: set[bytes] = {core.clashes._move(n, ev)[0].encode("ascii") for n, ev in moves}
+    left: set[bytes] = {
+        core.clashes.move_of(n, ev)[0].encode("ascii") for n, ev in moves
+    }
     # no \b before it: a pattern that starts with text is found six times faster
     some: re.Pattern[bytes] = re.compile(rb"(?:%s)(?![0-9])" % b"|".join(left))
     naming: bytes = b"\n".join(x if some.search(x) else b"" for x in lines)
     guessed: list[core.clashes.Guess] = []
-    core.clashes._renumbered(core.model._rows(naming), guessed)
-    last: float = max(core.model._time(ev) or 0.0 for _, ev in moves)
+    core.clashes.renumbered(core.model.numbered_lines(naming), guessed)
+    last: float = max(core.model.time_of(ev) or 0.0 for _, ev in moves)
     return [
-        x for x in guessed if max(last, core.model._time(x[1]) or 0.0) > since
+        x for x in guessed if max(last, core.model.time_of(x[1]) or 0.0) > since
         and f"{core.model.line_key(x[1])} {x[2]}" not in kept
     ]
 
@@ -158,13 +160,13 @@ def _misfit(raw: bytes, copy: bytes, own: list[bytes]) -> str:
     can, and when the ledger itself is broken: every command says so."""
     if not raw.strip():  # the service may be writing it
         return "the ledger itself is empty"
-    if core.store._first(copy) != core.store._first(raw):
+    if core.store.first_line(copy) != core.store.first_line(raw):
         return "it does not start like the ledger, so it may be another project's"
     try:
-        core.store._repaired(copy)
+        core.store.repaired(copy)
     except core.model.LedgerError as err:
         return _fault(copy, str(err))
-    if _is_sound(core.store._both(raw, own)) or not _is_sound(raw):
+    if _is_sound(core.store.joined(raw, own)) or not _is_sound(raw):
         return ""
     return (  # not the error: it may name a number that neither file has
         "the two do not fit together, probably because a line was edited by hand: "
@@ -176,7 +178,7 @@ def _misfit(raw: bytes, copy: bytes, own: list[bytes]) -> str:
 def _is_sound(raw: bytes) -> bool:
     """Whether rk can read the ledger `raw`, double numbers aside."""
     try:
-        core.store._repaired(raw)
+        core.store.repaired(raw)
     except core.model.LedgerError:
         return False
     return True
@@ -186,7 +188,7 @@ def _fault(copy: bytes, err: str) -> str:
     """The error `err` of the second file `copy` in words that do not take it for the
     ledger."""
     why: str = err.removeprefix(ledger.constants.LEDGER_REL).removesuffix(
-        f"; {core.model._hint()}"
+        f"; {core.model.fix_hint()}"
     )
     why = re.sub(r"^:(\d+): ", r"line \1: ", why).lstrip(": ")
     last: int = copy.count(b"\n") + 1
@@ -237,7 +239,7 @@ def _join(repo: Path, copy: Path) -> tuple[str, str]:
     move comes last, when the lines are on disk in the file that is pm/ledger.jsonl
     now."""
     path: Path = repo / ledger.constants.LEDGER_REL
-    with core.store._open_ledger(repo) as fh:
+    with core.store.open_ledger(repo) as fh:
         try:
             fh.seek(0)
             raw: bytes = fh.read()
@@ -246,23 +248,23 @@ def _join(repo: Path, copy: Path) -> tuple[str, str]:
             if why or not own:
                 return "", why
             try:
-                new, _, state = core.store._repaired(core.store._both(raw, own))
+                new, _, state = core.store.repaired(core.store.joined(raw, own))
             except core.model.LedgerError:
                 return "", ""
-            core.store._write_whole(fh, new[len(raw):])
+            core.store.write_whole(fh, new[len(raw):])
             os.fsync(fh.fileno())
             now: os.stat_result = copy.stat()
-            if not core.store._is_file(fh, path) or (
+            if not core.store.is_file(fh, path) or (
                 (was.st_size, was.st_mtime_ns) != (now.st_size, now.st_mtime_ns)
             ):
                 return "", ""
             where: str = _put_aside(repo, copy)
             core.status.write_status(repo, state, after_write=True)
         finally:
-            core.store._unlock(fh)
+            core.store.unlock(fh)
     return (
         f"a second ledger file was joined: {_counted(own)} "
-        f"({core.store._ids_in(own)}) from {_quoted(copy)}, {where}"
+        f"({core.store.ids_in(own)}) from {_quoted(copy)}, {where}"
     ), ""
 
 
@@ -297,16 +299,16 @@ def join_copies(repo: Path) -> list[str]:
             said.append(receipt)
             more.add(LATER + receipt)
         elif why:  # tried again by every command, told once
-            path: Path | None = core.store._told_file(repo)
+            path: Path | None = core.store.told_file(repo)
             left: str = f"left {copy.name} {st.st_size} {st.st_mtime_ns}: {why}"
-            if path is not None and left not in core.store._told_keys(path):
+            if path is not None and left not in core.store.told_keys(path):
                 text: str = f"{_quoted(copy)} in pm/ was not joined to the ledger: "
                 more |= {left, LATER + text + why}
-    core.store._keep(repo, more, set())
+    core.store.keep_told(repo, more, set())
     return said
 
 
-def _left_files(repo: Path, raw: bytes) -> list[str]:
+def left_files(repo: Path, raw: bytes) -> list[str]:
     """For rk doctor: each second file that is still there, and why."""
     out: list[str] = []
     for copy in _second_files(repo):
@@ -326,11 +328,11 @@ def _left_files(repo: Path, raw: bytes) -> list[str]:
 # ---- lines that are gone ------------------------------------------------------------
 
 
-def _gone_lines(repo: Path, raw: bytes) -> list[bytes]:
+def gone_lines(repo: Path, raw: bytes) -> list[bytes]:
     """The lines this computer wrote (`_wrote`) that neither the ledger `raw` nor a
     second file holds: the service kept another version. None where git tracks the
     ledger: a branch switch takes lines away on purpose."""
-    path: Path | None = core.store._wrote_file(repo, raw)
+    path: Path | None = core.store.wrote_file(repo, raw)
     try:
         gone: list[bytes] = path.read_bytes().splitlines() if path else []
     except OSError:
@@ -350,10 +352,10 @@ def _gone_lines(repo: Path, raw: bytes) -> list[bytes]:
 
 
 def _untold_gone(repo: Path, raw: bytes, kept: set[str]) -> dict[str, str]:
-    """What the user does not know yet of `_gone_lines`, as in `untold`. Looks only
+    """What the user does not know yet of `gone_lines`, as in `untold`. Looks only
     when the ledger changed since the last look found nothing new: then the kept file
     has the ledger's time."""
-    path: Path | None = core.store._wrote_file(repo, raw)
+    path: Path | None = core.store.wrote_file(repo, raw)
     try:
         st: os.stat_result = (repo / ledger.constants.LEDGER_REL).stat()
         if path is None or st.st_size != len(raw) or (
@@ -362,7 +364,7 @@ def _untold_gone(repo: Path, raw: bytes, kept: set[str]) -> dict[str, str]:
             return {}
         new: dict[str, bytes] = {
             key: x
-            for x in _gone_lines(repo, raw)
+            for x in gone_lines(repo, raw)
             if (key := f"gone {hashlib.sha256(x).hexdigest()[:16]}") not in kept
         }
         if not new:
@@ -375,7 +377,7 @@ def _untold_gone(repo: Path, raw: bytes, kept: set[str]) -> dict[str, str]:
     )
     return {
         f"{len(new)} ledger line{s} that this computer wrote {are} gone from "
-        f"{ledger.constants.LEDGER_REL} ({core.store._ids_in([*new.values()])}): the "
+        f"{ledger.constants.LEDGER_REL} ({core.store.ids_in([*new.values()])}): the "
         "cloud service may have kept "
         f"another version of the file. rk does not put {them} back; {their} text: "
         f"{path}": "\n".join(new)

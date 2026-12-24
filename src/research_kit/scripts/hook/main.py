@@ -28,7 +28,7 @@ Run by the plugin's launcher (adapters/plugin/hooks/rk-hook.sh, D-421, shared by
 Claude Code, Codex, opencode and Mistral Vibe), which finds rk and, while rk is
 missing, too old or broken, refuses on its own what a guard protects and says so
 (D-284, D-297). The hooks file (opencode: its plugin) sets RK_HARNESS, read by
-`_harness` only; the hooks branch on RK_HARNESS codex (0.3.3 W3 ends 0.3.2's R5),
+`harness_name` only; the hooks branch on RK_HARNESS codex (0.3.3 W3 ends 0.3.2's R5),
 opencode (0.3.4 W3) and vibe (0.3.5 W2): the project is stdin cwd, the plugin root
 PLUGIN_ROOT (opencode: RK_PLUGIN_ROOT), no kit notice, and the compaction texts name
 rk guide compaction; under Codex and Vibe an ask becomes a deny. The hooks reach the
@@ -98,7 +98,7 @@ def _dispatch(call: hook.base.Call, event: str) -> int:
     if event == "prompt":
         return hook.session.prompt(call)
     if event in TEAMMATE_EVENTS:  # no output: the record only
-        hook.records._note_session(call.hook_input(), teammate=True)
+        hook.records.note_session(call.hook_input(), teammate=True)
         return 0
     print("usage: rk hook " + "|".join(EVENTS) + " [vibe]", file=sys.stderr)
     return 2
@@ -107,7 +107,7 @@ def _dispatch(call: hook.base.Call, event: str) -> int:
 def _tool_call(call: hook.base.Call, data: dict[str, object] | None) -> int:
     """Prints the guard's answer to a tool call, with the line of a compact under way
     when this session has a mark of one."""
-    mark: Path | None = None if data is None else hook.session._mark_path(data)
+    mark: Path | None = None if data is None else hook.session.mark_path(data)
     # no mark (one stat): the guards print as ever
     if data is None or mark is None or not os.path.exists(mark):
         return _pre_tool(call, data)
@@ -118,7 +118,7 @@ def _tool_call(call: hook.base.Call, data: dict[str, object] | None) -> int:
             rc = _pre_tool(call, data)
     finally:  # a guard that ends early keeps its answer
         out: str = buf.getvalue()
-        sys.stdout.write(hook.session._with_mark(out, data) if rc == 0 else out)
+        sys.stdout.write(hook.session.with_mark(out, data) if rc == 0 else out)
     return rc
 
 
@@ -127,11 +127,11 @@ def _pre_tool(call: hook.base.Call, data: dict[str, object] | None) -> int:
     the delete guard, a tool without a guard gets no answer."""
     if data is None:
         return guard.calls.guard_delete(call, data)
-    opencode, vibe = hook.base._opencode(), hook.base._vibe()
-    if (opencode or vibe) and hook.base._field(data, "agent_id"):
+    opencode, vibe = hook.base.is_opencode(), hook.base.is_vibe()
+    if (opencode or vibe) and hook.base.field(data, "agent_id"):
         # a child's first call
-        hook.records._note_session(data, teammate=True, once=True)
-    tool: str = hook.base._field(data, "tool_name")
+        hook.records.note_session(data, teammate=True, once=True)
+    tool: str = hook.base.field(data, "tool_name")
     # C16: no prompt inside opencode's Code Mode, so every ask there is a deny
     call.no_prompt = opencode and data.get("codemode") is True
     if call.no_prompt and (
@@ -140,7 +140,7 @@ def _pre_tool(call: hook.base.Call, data: dict[str, object] | None) -> int:
     ):
         return guard.calls.opencode_codemode_guard(call, data)
     if tool == "process.write" and vibe:
-        return hook.vibe._vibe_write_guard(call, data)
+        return hook.vibe.write_guard(call, data)
     return _by_tool(call, tool, data)
 
 
@@ -166,7 +166,7 @@ def _vibe_main(call: hook.base.Call, event: str) -> int:
     raw: dict[str, object] | None = call.stdin_json()
     if raw is None:
         return 0
-    data: dict[str, object] = hook.vibe._vibe_in(raw)
+    data: dict[str, object] = hook.vibe.as_claude(raw)
     call.given = data
     lead: str = hook.vibe.lead_of(data)
     given: str = os.environ.get("RK_SESSION_ID", "").strip()  # rk in Vibe's shell too
@@ -178,8 +178,8 @@ def _vibe_main(call: hook.base.Call, event: str) -> int:
         os.environ["RK_SESSION_ID"] = lead
     if event == "start":
         # before the record: an old one of this process is written anew
-        hook.vibe._vibe_prune()
-    kept: bool = hook.vibe._vibe_record(data, lead)
+        hook.vibe.prune()
+    kept: bool = hook.vibe.record(data, lead)
     # rk in Vibe's shell takes an RK_SESSION_ID, else the record (`_counts_for`)
     if event == "pre-tool" and not hook.vibe.judged(
         raw, given == lead if given else kept
@@ -240,21 +240,21 @@ def _stays_refused(call: hook.base.Call) -> bool:
     one the guard had already answered, a command with one of CRASH_WORDS,
     an edit of a file only rk writes, and one whose input could not be read. Every other
     call of the user or lead goes through, a team brief too."""
-    data: dict[str, object] | None = call.given if hook.base._vibe() else call.input
+    data: dict[str, object] | None = call.given if hook.base.is_vibe() else call.input
     if data is None or call.answered or call.teammate(data):
         return True
-    tool: str = hook.base._field(data, "tool_name")
+    tool: str = hook.base.field(data, "tool_name")
     if tool in LEDGER_TOOLS or tool in hook.constants.CODEX_TEAM_TOOLS:
-        path: str = hook.base._file_path(data)
+        path: str = hook.base.file_path(data)
         return bool(
             hook.base.guarded_file(path)
             or hook.base.guarded_file(os.path.realpath(path))
         )
-    if hook.constants.AUTOMATION_RE.fullmatch(tool) or hook.base._field(
+    if hook.constants.AUTOMATION_RE.fullmatch(tool) or hook.base.field(
         data, "tool_input", "bytesBase64"
     ):
         return True  # it runs later, or cannot be read
-    text: str = "\n".join([tool, *hook.base._strings(data.get("tool_input"))])
+    text: str = "\n".join([tool, *hook.base.strings(data.get("tool_input"))])
     if tool in ("apply_patch", "patch"):  # its headers, not the lines it writes
         text = "\n".join(
             " ".join(head) for head in hook.constants.PATCH_HEAD_RE.findall(text)
@@ -269,7 +269,7 @@ def _may_harm(text: str) -> bool:
     return any(
         CRASH_WORDS.search(t)
         or any(
-            guard.shell._hit(a, t) and guard.shell._hit(b, t)
+            guard.shell.hit(a, t) and guard.shell.hit(b, t)
             for a, b in hook.constants.PS_PAIRS
         )
         for t in (text, bare)
@@ -301,7 +301,7 @@ def main(argv: list[str]) -> int:
     call: hook.base.Call = hook.base.Call(start)
     _utf8_stdio()
     run: Callable[[hook.base.Call, str], int] = _dispatch
-    event: str = argv[0] if len(argv) == 1 and not hook.base._vibe() else ""
+    event: str = argv[0] if len(argv) == 1 and not hook.base.is_vibe() else ""
     if argv[1:] == ["vibe"] and argv[0] in EVENTS:
         os.environ["RK_HARNESS"] = "vibe"
         run, event = _vibe_main, argv[0]
@@ -313,7 +313,7 @@ def main(argv: list[str]) -> int:
         return _crashed(call, e, event)
     out: str = buf.getvalue()
     sys.stdout.write(
-        "# " + out if hook.base._codex() and out.lstrip().startswith("[") else out
+        "# " + out if hook.base.is_codex() and out.lstrip().startswith("[") else out
     )
     return rc
 

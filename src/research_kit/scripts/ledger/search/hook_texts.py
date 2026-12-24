@@ -99,7 +99,7 @@ class Shown:
         while self.left:
             repo, sid, keys = self.left.pop(0)
             try:
-                with search.lookup._Opened(repo, sync=False) as con:
+                with search.lookup.Opened(repo, sync=False) as con:
                     search.index.mark_shown(con, sid, keys)
             except Exception:  # noqa: BLE001 - a lost mark only repeats a pointer
                 pass
@@ -148,7 +148,7 @@ def _own_decisions(
     )
     # the brief's last line, a gap
     hold: int = len(search.focus.BRIEF_MORE.format(n=search.lookup.ALL)) + 2
-    return search.focus._anchor(
+    return search.focus.anchor(
         con, sid, left - (len(pinned) + hold if pinned else 0), pin_ids
     )
 
@@ -163,7 +163,7 @@ def session_block(
     `later`: as in `_mark`. Returns '' for "say nothing" and never raises."""
     if budget < MIN_BLOCK:
         return ""
-    with search.lookup._Opened(repo) as con:
+    with search.lookup.Opened(repo) as con:
         if con.execute("SELECT 1 FROM entries LIMIT 1").fetchone() is None:
             return ""
         if sid and mode in ("clear", "compact"):
@@ -229,7 +229,7 @@ def _note(repo: Path, sid: str, key: str, *drop: str) -> str:
     """Marks `key` for the session and takes back the marks `drop`; always ''."""
     if sid:
         # not open_index: its fallback in memory costs a build and keeps no mark
-        con: sqlite3.Connection = search.index._open_file(repo)
+        con: sqlite3.Connection = search.index.open_file(repo)
         try:
             con.executemany(
                 "DELETE FROM shown WHERE sid = ? AND key = ?", [(sid, k) for k in drop]
@@ -252,7 +252,7 @@ def _stop(repo: Path, sid: str) -> str:
     """Notes that a question is stopped and gives a text; '' when it may be asked."""
     if not sid or _recall_off(repo):
         return ""
-    with search.lookup._Opened(repo) as con:
+    with search.lookup.Opened(repo) as con:
         if (
             _forgetful(con)
             or search.index.shown(con, sid, [TURN, SEARCHED, STOPPED]) != {TURN}
@@ -278,7 +278,7 @@ class _Gate:
     A rare title term that is a word of the slash command's name needs no second.
     A pin changes nothing. Measured on 76 real prompts (T-509): 0.5 wrong records
     per 10 prompts instead of 4.9.
-    A replaced decision passes only when named by its id (DB-300): `_Claims.current`
+    A replaced decision passes only when named by its id (DB-300): `Claims.current`
     puts the one that holds in its place."""
 
     def __init__(self, con: sqlite3.Connection, command: frozenset[str]) -> None:
@@ -303,7 +303,7 @@ class _Gate:
             return (h.type, h.status) == ("decision", "superseded") and (
                 search.query.MENTION + h.id in h.terms
             )
-        if any(search.lookup._is_mention(t) for t in h.terms):
+        if any(search.lookup.is_mention(t) for t in h.terms):
             return True
         if h.rel < search.query.GATE_REL:
             return False
@@ -326,7 +326,7 @@ def _command(text: str) -> tuple[str, frozenset[str]]:
 
 
 def _point(
-    block: search.lookup._Block, hits: list[search.lookup.Line], tails: list[str]
+    block: search.lookup.Block, hits: list[search.lookup.Line], tails: list[str]
 ) -> list[str]:
     """Adds a line for each of `hits` that fits, whole: a title that has no room comes
     another time. `tails`: what follows a title. The keys that mark them as shown."""
@@ -357,19 +357,19 @@ def pointers(
     command: frozenset[str] = frozenset()
     if call or text.startswith("/"):
         text, command = _command(text)
-    with search.lookup._Opened(repo) as con:
+    with search.lookup.Opened(repo) as con:
         if _forgetful(con):
             return ""
-        claims: search.lookup._Claims = search.lookup._Claims(con)
+        claims: search.lookup.Claims = search.lookup.Claims(con)
         cands: list[search.lookup.Line] = _candidates(con, sid, text, command)
         ends: dict[str, str] = claims.successors(cands)
-        was: dict[str, list[str]] = search.lookup._older(ends)
+        was: dict[str, list[str]] = search.lookup.older_ones(ends)
         cands = claims.current(cands, ends)  # never a replaced decision
         seen: set[str] = search.index.shown(con, sid, [f"e:{h.id}" for h in cands])
         new: list[search.lookup.Line] = [h for h in cands if f"e:{h.id}" not in seen][
             :POINTER_MAX
         ]
-        block: search.lookup._Block = search.lookup._Block(POINTER_HEADS[kind], budget)
+        block: search.lookup.Block = search.lookup.Block(POINTER_HEADS[kind], budget)
         keys: list[str] = _point(block, new, [
             f"{_day(con, h.id)}: {search.lookup.clip(h.title, search.lookup.ALL)}"
             f"{claims.remark(h.id, h.pin, was)}"
@@ -389,7 +389,7 @@ def _candidates(
     gate: _Gate = _Gate(con, command)
     stage: str = search.query.claimed_stage(con, sid)
     hits: list[search.lookup.Line] = [
-        search.lookup._from_hit(h)
+        search.lookup.from_hit(h)
         for h
         in search.query.search(con, text, ctx_stage=stage, limit=search.lookup.ALL)
     ]
@@ -428,7 +428,7 @@ def _lately(con: sqlite3.Connection, sid: str, keys: list[str]) -> set[str]:
 
 
 def _of_the_file(hits: list[search.lookup.Line]) -> list[search.lookup.Line]:
-    """`hits` of `_about` for a pointer: the decisions that name the file
+    """`hits` of `about_file` for a pointer: the decisions that name the file
     (`ref`) first, then the pinned ones an entry naming the file links (`via`).
     An unpinned `via` decision is left out: a task that changed many files
     links its stage's decisions, which says nothing about this file (on a real
@@ -463,18 +463,18 @@ def file_pointers(
     raises."""
     if not sid or _recall_off(repo):
         return ""
-    rel: str | None = search.lookup._rel_path(repo, path)
+    rel: str | None = search.lookup.rel_path(repo, path)
     if rel is None:
         return ""
-    with search.lookup._Opened(repo) as con:
+    with search.lookup.Opened(repo) as con:
         key: str = f"f:{rel}"
         if _forgetful(con) or search.index.shown(con, sid, [key]):
             return ""
-        name, hits = search.lookup._about(con, repo, rel)
-        claims: search.lookup._Claims = search.lookup._Claims(con)
+        name, hits = search.lookup.about_file(con, repo, rel)
+        claims: search.lookup.Claims = search.lookup.Claims(con)
         hits = claims.current(_of_the_file(hits))  # never a replaced one
         new: list[search.lookup.Line] = _untold(con, sid, hits)[:POINTER_MAX]
-        block: search.lookup._Block = search.lookup._Block(
+        block: search.lookup.Block = search.lookup.Block(
             FILE_HEAD.format(path=name), budget
         )
         keys: list[str] = _point(block, new, [

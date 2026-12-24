@@ -1,6 +1,6 @@
 """What a git commit on a line would hold: never the ledger alone, and its task named.
 
-`_Commits` follows the commands of the line; `_commit_paths` and `_add_paths` read the
+`Commits` follows the commands of the line; `_commit_paths` and `_add_paths` read the
 words of git commit and git add. A part of the hooks: __init__.py lists all of them.
 """
 
@@ -19,7 +19,7 @@ from research_kit.scripts.ledger import git
 
 # ---- constants: the commit guard ----------------------------------------------------
 
-# the file no commit holds alone, as git names it (_Commits.commit).
+# the file no commit holds alone, as git names it (Commits.commit).
 # ponytail: a ledger in a subfolder of the git repo is not watched; compare with that
 # folder's name when a project keeps one there
 LEDGER_FILE: str = "pm/ledger.jsonl"
@@ -126,11 +126,11 @@ def _commit_paths(words: list[str]) -> _CommitWords | None:
 def _commit_option(w: str) -> _CommitOption | None:
     """The options in the word `w`; None when one is not known."""
     if w[:2] == "--":
-        if not guard.shell._long(w, COMMIT_FLAGS + COMMIT_VALUE):
+        if not guard.shell.is_long(w, COMMIT_FLAGS + COMMIT_VALUE):
             return None
-        every: bool = guard.shell._long(w, ("--all",))
-        include: bool = guard.shell._long(w, ("--include",))
-        if not guard.shell._long(w, COMMIT_VALUE):
+        every: bool = guard.shell.is_long(w, ("--all",))
+        include: bool = guard.shell.is_long(w, ("--include",))
+        if not guard.shell.is_long(w, COMMIT_VALUE):
             return _CommitOption(every, include)
         name, own, value = w.partition("=")
         return _CommitOption(every, include, name, value if own else None)
@@ -148,28 +148,28 @@ def _commit_text(
     vals: list[tuple[str, str]], bodies: list[str], said: str | None
 ) -> str:
     """The message that the options `vals` of a git commit (_commit_paths) give, its
-    trailers last: -m, and -F with the one heredoc of `bodies`; `said`: _doc_sub. ""
+    trailers last: -m, and -F with the one heredoc of `bodies`; `said`: doc_sub. ""
     when the line does not show it: an editor, a file, another commit's message, a
     word the shell still changes. ponytail: a $ in single quotes counts as one."""
     text: list[str] = []
     ends: list[str] = []
     for name, value in vals:
-        if name == "m" or guard.shell._long(name, ("--message", "--trailer")):
+        if name == "m" or guard.shell.is_long(name, ("--message", "--trailer")):
             if "$" in value or (said is None and hook.constants.SUB in value):
                 return ""
             value = value.replace(hook.constants.SUB, said or "")
             # git takes Task=T-7 too
-            if name != "m" and guard.shell._long(name, ("--trailer",)):
+            if name != "m" and guard.shell.is_long(name, ("--trailer",)):
                 ends.append(value.replace("=", ":", 1))
             else:
                 text.append(value)
-        elif name == "F" or guard.shell._long(name, ("--file",)):
+        elif name == "F" or guard.shell.is_long(name, ("--file",)):
             body: str | None = _doc_text(bodies[0]) if len(bodies) == 1 else None
             if body is None:
                 return ""
             text.append(body)
         # they take a -m beside them
-        elif guard.shell._long(name, ("--fixup", "--squash")):
+        elif guard.shell.is_long(name, ("--fixup", "--squash")):
             return ""
     return "\n\n".join([*text, *ends]) if text else ""
 
@@ -177,14 +177,14 @@ def _commit_text(
 def _doc_text(body: str) -> str | None:
     """A heredoc or here-string as its command gets it; None when the shell may change
     it first (an unquoted end word, <<-)."""
-    if isinstance(body, guard.lexer._Raw) or not re.search(
+    if isinstance(body, guard.lexer.Raw) or not re.search(
         rf"[$`\\\t{hook.constants.SUB}]", body
     ):
         return body
     return None
 
 
-def _doc_sub(top: str, inner: list[guard.shell._Cmd]) -> str | None:
+def doc_sub(top: str, inner: list[guard.shell.Cmd]) -> str | None:
     """What the one $( ) of the line `top` gives, `inner` its commands, when it only
     shows a heredoc: git commit -m "$(cat <<'EOF' ...)". ponytail: None with a second
     $( ), backtick or ${ } on the line, since a SUB does not say which one it is."""
@@ -210,11 +210,11 @@ def _add_paths(words: list[str]) -> tuple[list[str], bool] | None:
             ops += words[k + 1:]
             break
         if w[:2] == "--":
-            if not guard.shell._long(w, ADD_FLAGS):
+            if not guard.shell.is_long(w, ADD_FLAGS):
                 return None
-            if guard.shell._long(w, ("--all", "--no-ignore-removal")):
+            if guard.shell.is_long(w, ("--all", "--no-ignore-removal")):
                 whole = True
-            elif guard.shell._long(w, ("--update",)):
+            elif guard.shell.is_long(w, ("--update",)):
                 whole, new = True, False
         elif w[:1] == "-" and w != "-":
             if any(ch not in "Auv" for ch in w[1:]):
@@ -231,7 +231,7 @@ def _add_paths(words: list[str]) -> tuple[list[str], bool] | None:
 # ---- the commit guard ---------------------------------------------------------------
 
 
-class _Commits:
+class Commits:
     """What the git commits of a line would hold, followed along the line. `alone`: one
     would hold only the ledger; `untold`: one names no task (the hint)."""
 
@@ -247,16 +247,16 @@ class _Commits:
         self.taken: set[str] = set()  # what earlier commits of the line took
         self.switched: bool = False  # the branch may be another by now
         # the heredoc bodies of the command judged now and what a $( ) of its line gives
-        # (_doc_sub); None: a word of the line reads otherwise than _Lexer shows it
+        # (doc_sub); None: a word of the line reads otherwise than Lexer shows it
         self.texts: tuple[list[str], str | None] | None = None
         self.by: float = 0.0  # when the guard's time on this line ends
         self.places: dict[str, tuple[str, str] | None] = {}  # _place's answers
 
-    def ran(self, c: guard.shell._Cmd, win: bool, cwd: str) -> None:
+    def ran(self, c: guard.shell.Cmd, win: bool, cwd: str) -> None:
         """What command `c`, run in `cwd`, means for a later git commit on the line: an
         rk command may have written the ledger; one that may have changed another file,
         or the index, makes that commit unknown."""
-        name: str = guard.shell._name(c.argv[0], win) if c.argv else ""
+        name: str = guard.shell.command_name(c.argv[0], win) if c.argv else ""
         if name == "rk" and c.argv[1:2] and c.argv[1] in guard.harmless.RK_LEDGER and (
             c.argv[1:3] != ["add", "stage"]  # it may write the stage's folder
         ):
@@ -264,14 +264,14 @@ class _Commits:
             self.taken.discard(LEDGER_FILE)
         elif self._may_change(name, c.argv, win):
             self.unsure = True
-        for f in guard.effects._files(c, win):
+        for f in guard.effects.written_files(c, win):
             if f.isdigit() or f == "-" or f.startswith("/dev/"):
                 continue  # >&2, >&-, >/dev/null
             if (
-                not guard.shell._absolute(f)
+                not guard.shell.is_absolute(f)
                 or hook.constants.SHELL_WORD.search(f)
-                or not guard.team._in_temp(f)
-                or (not cwd or guard.team._inside(f, cwd))
+                or not guard.team.in_temp(f)
+                or (not cwd or guard.team.in_repo(f, cwd))
             ):
                 self.unsure = True
 
@@ -280,12 +280,12 @@ class _Commits:
         """The command `name` may change a file, the index, or where git looks for them;
         redirections are not looked at."""
         if not (
-            guard.shell._text_only(argv, win) or name in guard.effects.CD_WORDS
+            guard.shell.text_only(argv, win) or name in guard.effects.CD_WORDS
             or name in QUIET
         ):
             return True
         if name == "git":  # git diff --output=<file>
-            return any(guard.shell._long(w, ("--output",)) for w in argv[1:])
+            return any(guard.shell.is_long(w, ("--output",)) for w in argv[1:])
         return name == "export" and any(
             w.startswith("GIT_") or hook.constants.SHELL_WORD.search(w.split("=", 1)[0])
             for w in argv[1:]
@@ -318,7 +318,7 @@ class _Commits:
         place: tuple[str, str] | None = self._place(cwd)
         if place is None or not os.path.isfile(os.path.join(place[0], LEDGER_FILE)):
             return
-        tree: dict[str, str] | None = guard.effects._changes(
+        tree: dict[str, str] | None = guard.effects.git_changes(
             self.call, cwd, [":/"], self.by
         )
         if tree is None:  # a slow git: not asked again for each git add
@@ -349,7 +349,7 @@ class _Commits:
             return files, added
         paths: list[str] = got.paths or [":/"]
         named: set[str] | None = self._takes(cwd, paths, False)
-        now: dict[str, str] | None = guard.effects._changes(
+        now: dict[str, str] | None = guard.effects.git_changes(
             self.call, cwd, paths, self.by, bool(got.paths)
         )
         if named is None or now is None:
@@ -362,14 +362,14 @@ class _Commits:
         """The files whose changes git takes from the working tree for `paths` in
         `cwd` (`new`: untracked ones too), with the ledger an rk command of the line
         writes; None when git cannot tell."""
-        got: dict[str, str] | None = guard.effects._changes(
+        got: dict[str, str] | None = guard.effects.git_changes(
             self.call, cwd, paths, self.by, new
         )
         if got is None:
             return None
         out: set[str] = {n for n, xy in got.items() if xy[1] != " "}
         if self.logged and LEDGER_FILE not in out:
-            rc, ls = guard.effects._git_out(
+            rc, ls = guard.effects.git_out(
                 self.call, cwd, ["ls-files", "--full-name", "-z", "--", *paths], self.by
             )
             if rc != 0:
@@ -383,8 +383,8 @@ class _Commits:
         git cannot tell."""
         if cwd not in self.places:
             self.by = self.by or time.monotonic() + COMMIT_TIME
-            rc, out = guard.effects._git_out(self.call, cwd, ["rev-parse",
-                                                              "--show-toplevel", *(
+            rc, out = guard.effects.git_out(self.call, cwd, ["rev-parse",
+                                                             "--show-toplevel", *(
                 w for name in ("HEAD", *GIT_BUSY) for w in ("--git-path", name)
             )], self.by)
             top, *files = out.splitlines() or [""]
@@ -409,7 +409,7 @@ class _Commits:
         if re.search(git.commit_hook.TASK_LINE, text, re.M):
             return
         place: tuple[str, str] | None = None if self.switched else self._place(cwd)
-        if place is None or hook.base._ledger_root(place[0]) is None:
+        if place is None or hook.base.ledger_root(place[0]) is None:
             return
         try:
             head: str = Path(place[1]).read_text(encoding="utf-8", errors="replace")

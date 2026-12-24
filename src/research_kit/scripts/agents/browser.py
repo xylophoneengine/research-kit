@@ -178,10 +178,10 @@ def _change_tabs(repo: Path) -> Iterator[Tabs]:
     path: Path = repo / TABS_REL
     path.parent.mkdir(exist_ok=True)
     ignore: Path = path.parent / ".gitignore"
-    if not ignore.is_file():  # as hook.records._note_session: never in git
+    if not ignore.is_file():  # as hook.records.note_session: never in git
         ignore.write_text("*\n", encoding="utf-8")
     with open(path.with_suffix(".lock"), "ab+") as fh:
-        core.store._lock(fh, TABS_REL)
+        core.store.lock(fh, TABS_REL)
         try:
             tabs: Tabs = _read_tabs(repo)
             yield tabs
@@ -189,7 +189,7 @@ def _change_tabs(repo: Path) -> Iterator[Tabs]:
             tmp.write_text(json.dumps(tabs, indent=1), encoding="utf-8")
             core.model.replace_file(tmp, path)
         finally:
-            core.store._unlock(fh)
+            core.store.unlock(fh)
 
 
 # ---- rule 2: who may ----------------------------------------------------------------
@@ -603,7 +603,7 @@ def _run(words: list[str], names: list[str]) -> None:
 
 def main(argv: list[str]) -> int:
     """`rk browser <argv>`: exit 0, or 1 with one line on stderr."""
-    names, words = guard.team._split_who(argv)
+    names, words = guard.team.split_who(argv)
     if words in (["-h"], ["--help"]):
         print("usage: rk browser VERB ... [--who NAME]   (rk guide browser)")
         print("\n".join(f"  {v} {args}".rstrip() for v, args in VERBS.items()))

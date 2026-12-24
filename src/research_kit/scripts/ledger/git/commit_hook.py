@@ -161,9 +161,9 @@ def _text(path: Path) -> str | None:
         return None
 
 
-def _rev_parse(at: Path, *args: str) -> list[str]:
+def rev_parse(at: Path, *args: str) -> list[str]:
     """The lines git rev-parse answers, [] when it refuses or git cannot run."""
-    r: subprocess.CompletedProcess[bytes] | None = git.reading._git(
+    r: subprocess.CompletedProcess[bytes] | None = git.reading.run_git(
         at, ["rev-parse", *args]
     )
     return os.fsdecode(r.stdout).splitlines() if r and r.returncode == 0 else []
@@ -182,8 +182,8 @@ def _places(repo: Path) -> tuple[Path, Path, bool] | None:
     at: Path = repo.resolve()
     if not any(os.path.lexists(d / ".git") for d in (at, *at.parents)):
         return None
-    top: list[str] = _rev_parse(at, "--show-toplevel")
-    out: list[str] = _rev_parse(  # from the top: a relative core.hooksPath starts there
+    top: list[str] = rev_parse(at, "--show-toplevel")
+    out: list[str] = rev_parse(  # from the top: a relative core.hooksPath starts there
         Path(top[0]), "--git-common-dir", "--git-path", "hooks/commit-msg"
     ) if top else []
     if len(out) != 2:
@@ -264,7 +264,7 @@ def _start(repo: Path) -> list[str]:
         return []
     now: str = datetime.now().astimezone().isoformat(timespec="seconds")
     own: bool = cfg["pm"] == "tracked" or (repo / CONFIG).exists()
-    at: Path = repo if own else core.model._main_checkout(repo)
+    at: Path = repo if own else core.model.main_checkout(repo)
     (at / CONFIG).parent.mkdir(exist_ok=True)
     text: str = json.dumps({**cfg, "trail_since": now}, indent=2, ensure_ascii=False)
     core.model.write_utf8(at / CONFIG, text + "\n")

@@ -31,12 +31,12 @@ INDEX_HELD: str = (
 # ---- rk index -----------------------------------------------------------------------
 
 
-def _index_options(
+def index_options(
     commands: argparse._SubParsersAction[argparse.ArgumentParser],
     common: argparse.ArgumentParser,
 ) -> None:
     """The options of rk index."""
-    p: argparse.ArgumentParser = search.lookup._add_command(
+    p: argparse.ArgumentParser = search.lookup.add_command(
         commands, common, "index", "The derived index (pm/.index): status (default), "
         "rebuild, drop, path."
     )
@@ -95,16 +95,16 @@ def _embed_index(con: sqlite3.Connection, setup: str) -> int:
         emb: Callable[[list[str], bool], list[bytes]] = search.vectors.load(folder)
         written, left = search.vectors.embed(con, folder.name, emb, docs, cap=None)
     except Exception as e:  # a load or embedder error: one line (crit7 F4)
-        print(f"vectors: {search.lookup._reason(e)}")
+        print(f"vectors: {search.lookup.error_line(e)}")
         return 1
     fresh: int = search.vectors.count(con, folder.name, docs)
     print(f"vectors: {written} new, {fresh} of {len(docs)} entries ({folder.name})")
     return 1 if left else 0  # left: another session held the write lock
 
 
-def _cmd_index(a: argparse.Namespace) -> int:
+def cmd_index(a: argparse.Namespace) -> int:
     """rk index: path and drop, or the index brought up to date and what it holds."""
-    repo: Path = search.lookup._repo(a)
+    repo: Path = search.lookup.repo_of(a)
     folder: Path = search.index.index_dir(repo)
     if a.embed and a.action not in ("status", "rebuild"):
         raise search.lookup.RecallError("--embed goes with status or rebuild")
@@ -114,11 +114,11 @@ def _cmd_index(a: argparse.Namespace) -> int:
     if a.action == "drop":
         return _drop_index(folder)
     damaged: bool = search.index.damaged(repo)  # asked first: to open it mends it
-    with search.lookup._Opened(repo, sync=False) as con:
+    with search.lookup.Opened(repo, sync=False) as con:
         if damaged and search.index.is_memory(con):
             print(INDEX_HELD)
             return 1
-        setup: str = search.find._setup(repo)
+        setup: str = search.find.semantic_setup(repo)
         if damaged:
             print(INDEX_MENDED_EMBED if setup and not a.embed else INDEX_MENDED)
         took: str = _refresh(con, repo, a.action == "rebuild")

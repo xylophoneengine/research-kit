@@ -35,7 +35,7 @@ Provider = Callable[[str, list[tuple[str, str]]], list[tuple[str, float]]]
 # ---- search by meaning --------------------------------------------------------------
 
 
-def _setup(repo: Path) -> str:
+def semantic_setup(repo: Path) -> str:
     """The setup of search by meaning that pm/config.json names; '' without the key or
     with an unreadable config (D-250: nothing loaded)."""
     try:
@@ -54,7 +54,7 @@ def _semantic(
     broken, model folder, unknown setup (D-356: never on a machine that cannot run
     the runtime) and not `quiet`; (None, "") without a setup. rk find and the
     viewer's search use it (D-668), the hooks never do (D-303)."""
-    setup: str = _setup(repo)
+    setup: str = semantic_setup(repo)
     if not setup:
         return None, ""
     try:
@@ -64,7 +64,7 @@ def _semantic(
         fixable: bool = not why.startswith(search.semantic.UNSUPPORTED)
     except Exception as e:  # never costs the word answer
         # an installed runtime that breaks is fixable: say so
-        why, fixable = search.lookup._reason(e), True
+        why, fixable = search.lookup.error_line(e), True
     if fixable and not quiet:  # the word answer says why meaning is missing (DB-206)
         print(f"semantic: word results only ({why}); rk semantic status",
               file=sys.stderr)
@@ -160,7 +160,7 @@ class _Found:
             print(NO_MATCH.format(what=self.what))
         shown: list[tuple[search.lookup.Line, float]] = self.shown()
         for x, num in shown:
-            print(search.lookup._hit_line(x, num))
+            print(search.lookup.hit_line(x, num))
             if explain:
                 self._explain(x)
         if len(shown) < len(self.lines):
@@ -175,7 +175,7 @@ class _Found:
 
     def _explain(self, x: search.lookup.Line) -> None:
         """Prints what matched in a line, and its ranks when meaning was blended in."""
-        print(f"  terms: {search.lookup._tagged(x)}")
+        print(f"  terms: {search.lookup.tagged(x)}")
         if any(y.meaning for y in self.lines):
             cos: str = "-" if x.cos is None else f"{x.cos:.3f}"
             print(f"  ranks: word {x.word or '-'} meaning {x.meaning or '-'} cos {cos}")
@@ -196,19 +196,19 @@ def find_lines(
     copy of these steps."""
     hits: list[search.query.Hit] = search.query.search(
         con, text,types=types, inforce=inforce,
-        stage=search.lookup._stage_ref(con, stage) if stage else "",
+        stage=search.lookup.stage_ref(con, stage) if stage else "",
         ctx_stage=search.query.claimed_stage(con, sid), limit=search.lookup.ALL,
         semantic=semantic,
         events=events,
     )
-    return search.lookup._demote(con, [search.lookup._from_hit(h) for h in hits])
+    return search.lookup.demote(con, [search.lookup.from_hit(h) for h in hits])
 
 
 def _events_left_out(con: sqlite3.Connection, text: str, stage: str = "") -> int:
     """How many events the words of `text` match (D-641: a search skips them)."""
     return len(search.query.search(
         con, text, types=("event",),
-        stage=search.lookup._stage_ref(con, stage) if stage else "",
+        stage=search.lookup.stage_ref(con, stage) if stage else "",
         limit=search.lookup.ALL,
     ))
 
@@ -230,7 +230,7 @@ def _blended(
         try:
             return provider(query, docs)
         except Exception as e:
-            failed.append(search.lookup._reason(e))
+            failed.append(search.lookup.error_line(e))
             raise
 
     found: list[search.lookup.Line] = find_lines(
@@ -246,7 +246,7 @@ def _blended(
 def find_data(repo: Path, text: str, limit: int) -> dict[str, object]:
     """What `rk find --json --limit <limit> -- <text>` prints, returned (the
     viewer's /api/find); no type, stage or in-force filter."""
-    with search.lookup._Opened(repo) as con:
+    with search.lookup.Opened(repo) as con:
         own: bool = bool(core.model.own_event(repo))
         found, backend, _why = _blended(
             repo, con, text, sid=core.model.session_id(), events=own, quiet=True
@@ -255,12 +255,12 @@ def find_data(repo: Path, text: str, limit: int) -> dict[str, object]:
         return _Found(found, limit, backend, events=left).as_json()
 
 
-def _find_options(
+def find_options(
     commands: argparse._SubParsersAction[argparse.ArgumentParser],
     common: argparse.ArgumentParser,
 ) -> None:
     """The options of rk find."""
-    p: argparse.ArgumentParser = search.lookup._add_command(
+    p: argparse.ArgumentParser = search.lookup.add_command(
         commands, common, "find", "Ranked lookup over every entry; a line is "
         "<ID> <state> <0.00-1.00> <title> [pin,S-n]."
     )
@@ -275,17 +275,17 @@ def _find_options(
                    help="the matched terms per hit, and the backend")
 
 
-def _cmd_find(a: argparse.Namespace) -> int:
+def cmd_find(a: argparse.Namespace) -> int:
     """rk find: the ranked list, and how many events it left out."""
-    repo: Path = search.lookup._repo(a)
+    repo: Path = search.lookup.repo_of(a)
     text: str = " ".join(a.text)
-    with search.lookup._Opened(repo) as con:
+    with search.lookup.Opened(repo) as con:
         own: bool = bool(core.model.own_event(repo))
         lines, backend, why = _blended(
             repo, con, text, (a.type,) if a.type else (), a.in_force,
-            a.stage or "", search.lookup._sid(a), own,
+            a.stage or "", search.lookup.sid_of(a), own,
         )
-        search.hook_texts.note_search(repo, search.lookup._sid(a))
+        search.hook_texts.note_search(repo, search.lookup.sid_of(a))
         left: int = (
             0 if own or a.type or a.in_force
             else _events_left_out(con, text, a.stage or "")
@@ -305,12 +305,12 @@ def _cmd_find(a: argparse.Namespace) -> int:
 # ---- rk inforce ---------------------------------------------------------------------
 
 
-def _inforce_options(
+def inforce_options(
     commands: argparse._SubParsersAction[argparse.ArgumentParser],
     common: argparse.ArgumentParser,
 ) -> None:
     """The options of rk inforce."""
-    p: argparse.ArgumentParser = search.lookup._add_command(
+    p: argparse.ArgumentParser = search.lookup.add_command(
         commands, common, "inforce", "Decisions in force: all, those matching TEXT, "
         "or those that name a file (ref: directly; via <ID>: through a linked entry); "
         "then a suspect: line per decision another one says it replaces."
@@ -329,10 +329,10 @@ def _inforce_file(
     """The decisions about the file --file names, and what was asked for; says which
     file is meant when it is not the one of that name at the root."""
     typed: str = search.lookup.from_here(repo, a.file)
-    rel: str | None = search.lookup._rel_path(repo, typed)
+    rel: str | None = search.lookup.rel_path(repo, typed)
     if rel is None:
         raise search.lookup.RecallError(f"--file {a.file}: not a path inside the repo")
-    key, found = search.lookup._about(con, repo, rel)
+    key, found = search.lookup.about_file(con, repo, rel)
     if a.file not in (typed, key) and not a.json:
         print(f"file: {key}")  # one of that name may lie at the root too
     return found, f"--file {rel}"
@@ -349,28 +349,28 @@ def _inforce_lines(
         what: str = " ".join(a.text)
         hits: list[search.query.Hit] =search.query.search(
             con, what, types=("decision",), inforce=True, stage=stage,
-            ctx_stage=search.query.claimed_stage(con, search.lookup._sid(a)),
+            ctx_stage=search.query.claimed_stage(con, search.lookup.sid_of(a)),
             limit=search.lookup.ALL,
         )
-        return [search.lookup._from_hit(h) for h in hits], what
+        return [search.lookup.from_hit(h) for h in hits], what
     rows: sqlite3.Cursor = con.execute(
         "SELECT * FROM entries WHERE inforce = 1 ORDER BY pin DESC, "
         "cited DESC, instant(created) DESC, rid DESC"
     )
-    return [search.lookup._from_row(r) for r in rows], "decisions in force"
+    return [search.lookup.from_row(r) for r in rows], "decisions in force"
 
 
-def _cmd_inforce(a: argparse.Namespace) -> int:
+def cmd_inforce(a: argparse.Namespace) -> int:
     """rk inforce: the decisions in force (`_inforce_lines`); then one `suspect:`
     line per listed decision that another one says it replaces, and one `same
     subject?:` line per group of listed decisions whose titles start alike."""
-    repo: Path = search.lookup._repo(a)
-    with search.lookup._Opened(repo) as con:
-        stage: str = search.lookup._stage_ref(con, a.stage) if a.stage else ""
+    repo: Path = search.lookup.repo_of(a)
+    with search.lookup.Opened(repo) as con:
+        stage: str = search.lookup.stage_ref(con, a.stage) if a.stage else ""
         lines, what = _inforce_lines(con, repo, a, stage)
         if a.text or a.file is not None:
-            search.hook_texts.note_search(repo, search.lookup._sid(a))
-        lines = search.lookup._demote(con, [
+            search.hook_texts.note_search(repo, search.lookup.sid_of(a))
+        lines = search.lookup.demote(con, [
             x for x in lines
             if x.inforce and (not a.pinned or x.pin) and (not stage or x.stage == stage)
         ])
@@ -380,7 +380,7 @@ def _cmd_inforce(a: argparse.Namespace) -> int:
         found.alike = [
             [*reversed(olds), new]  # the oldest first, the newest last
             for new,
-            olds in search.lookup._older(search.lookup._same_subject(con)).items()
+            olds in search.lookup.older_ones(search.lookup.same_subject(con)).items()
             if listed & {new, *olds}
         ]
     if a.json:

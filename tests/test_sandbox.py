@@ -980,7 +980,7 @@ def test_guard_passes_one_rk_run_dash_c_line() -> None:
         assert team._team_deny(cmd, repo, repo) is False, cmd
     for cmd in refused:
         assert team._team_deny(cmd, repo, repo) is True, cmd
-    why: str = team._team_why("rk run -C $WT -- python3 a.py", repo, repo)
+    why: str = team.why("rk run -C $WT -- python3 a.py", repo, repo)
     assert "`$WT`" in why, why
     # D-573: the refusal names rk run for any line, reads included, both forms
     # crit5 B1: "your" task worktree, never another agent's; m2: temp-only outside one

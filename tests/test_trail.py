@@ -1333,7 +1333,7 @@ def test_settled_then_rebased() -> None:
     none: tuple[list[str], str, str] = ([], "none", "")
     # no gap: nothing more is asked of git than the commits
     calls: list[str] = []
-    real: Callable[..., Any] = ledger_git._git
+    real: Callable[..., Any] = ledger_git.run_git
 
     def spy(
         at: Path, args: list[str], *rest: bytes
@@ -1341,11 +1341,11 @@ def test_settled_then_rebased() -> None:
         calls.append(args[0])
         return real(at, args, *rest)
 
-    ledger_git._git = spy
+    ledger_git.run_git = spy
     try:
         assert judged(repo) == {"start": none, "a": settled, "b": none}
     finally:
-        ledger_git._git = real
+        ledger_git.run_git = real
     assert calls.count("log") == 1 and "patch-id" not in calls, calls
     # the same change once more, while the settled commit is there: a gap
     git(repo, "checkout", "-q", "-b", "t/T-2", start)

@@ -1,6 +1,6 @@
 """A shell line, letter by letter, as bash reads it.
 
-`_Lexer` makes one quote-aware pass (heredoc bodies, $( ) / backtick / <( ) bodies,
+`Lexer` makes one quote-aware pass (heredoc bodies, $( ) / backtick / <( ) bodies,
 $'..', ${..}, comments; a newline is ";"). Nothing is judged here. A part of the hooks:
 __init__.py lists all of them.
 """
@@ -25,15 +25,15 @@ NO_END: str = "here-document without its end line"
 # ---- letter by letter ---------------------------------------------------------------
 
 
-class _Unreadable(Exception):
+class Unreadable(Exception):
     """The guard cannot read the command as the shell would: ask the lead."""
 
 
-class _TooDeep(_Unreadable):
+class TooDeep(Unreadable):
     """Nesting over DEPTH / NEST: never skipped, even inside a body."""
 
 
-class _Raw(str):
+class Raw(str):
     """A heredoc body that its command reads as it stands here: the end word is
     quoted (nothing expands) and no leading tabs are cut (<<-)."""
 
@@ -44,7 +44,7 @@ class _Heredoc(NamedTuple):
     word: str  # ends the body
     strip: bool  # <<-: leading tabs are cut
     expand: bool  # $( ) and backticks in the body run
-    slot: int  # its place in _Lexer.docs
+    slot: int  # its place in Lexer.docs
 
 
 class _Level:
@@ -54,7 +54,7 @@ class _Level:
         """`nest`: the levels around it, refused over NEST; `stop`: the index where it
         ends at the latest."""
         if nest > NEST:
-            raise _TooDeep("nested too deep")
+            raise TooDeep("nested too deep")
         self.nest: int = nest
         self.stop: int = stop
         self.pend: list[_Heredoc] = []  # waiting for the newline
@@ -62,7 +62,7 @@ class _Level:
         self.fresh: bool = True  # a word starts here (so a # starts a comment)
 
 
-class _Lexer:
+class Lexer:
     """One left-to-right pass over a command, quoted as bash (or PowerShell) quotes it.
     run(): the shlex input of the top level, and `skels`, that of every $( ) /
     backtick / <( ) body; `docs`: heredoc bodies, numbered where their operator stood
@@ -87,7 +87,7 @@ class _Lexer:
         self.esc: str = "`" if ps else "\\"
         self.skels: list[str] = [] if skels is None else skels
         self.docs: list[str] = [] if docs is None else docs
-        self.raw: list[tuple[int, int]] = []  # where the _Raw bodies stand in `text`
+        self.raw: list[tuple[int, int]] = []  # where the Raw bodies stand in `text`
         self.quoted: Marks = PS_QUOTED if ps else QUOTED
         self.line: Marks = PS_LINE if ps else DASH_LINE if dash else BASH_LINE
 
@@ -97,7 +97,7 @@ class _Lexer:
         return self._commands(0, False), self.skels
 
     def shown(self) -> str:
-        """The text without its _Raw bodies: what the shell itself reads, lines that a
+        """The text without its Raw bodies: what the shell itself reads, lines that a
         backslash joins as one."""
         out: list[str] = []
         at: int = 0
@@ -111,7 +111,7 @@ class _Lexer:
         a hook past its timeout lets the command run)."""
         self.work[0] += n
         if self.work[0] > hook.constants.WORK:
-            raise _TooDeep(f"over {hook.constants.WORK} characters to scan")
+            raise TooDeep(f"over {hook.constants.WORK} characters to scan")
 
     def _keep(self, skel: str) -> None:
         """Adds the shlex input of a body, unless it is blank."""
@@ -123,7 +123,7 @@ class _Lexer:
         does not."""
         found: int = self.s.find(mark, start)
         if found < 0:
-            raise _Unreadable(missing)
+            raise Unreadable(missing)
         return found
 
     # the three kinds of stretches
@@ -145,9 +145,9 @@ class _Lexer:
             out.append(self._read(self.line, level))
         else:
             if sub:
-                raise _Unreadable("no closing )")
+                raise Unreadable("no closing )")
         if level.pend:
-            raise _Unreadable(NO_END)
+            raise Unreadable(NO_END)
         return "".join(out)
 
     def _quoted(self, level: _Level, closed: bool) -> str:
@@ -161,10 +161,10 @@ class _Lexer:
                 return "".join(out)
             out.append(self._read(self.quoted, level))
         if closed:
-            raise _Unreadable(hook.constants.OPEN_QUOTE)
+            raise Unreadable(hook.constants.OPEN_QUOTE)
         return "".join(out)
 
-    def _param(self, level: _Level) -> str:
+    def param(self, level: _Level) -> str:
         """${...}: only the $( ) / backtick bodies inside it run."""
         self.at += 2
         while self.at < len(self.s):
@@ -175,12 +175,12 @@ class _Lexer:
             if c == self.esc:
                 self.at += 2
             elif c == '"':
-                self._double(level)
+                self.double(level)
             elif self.s.startswith("${", self.at):
-                self._param(_Level(level.nest + 1, level.stop))
+                self.param(_Level(level.nest + 1, level.stop))
             else:
                 self._read(self.quoted, level)
-        raise _Unreadable("no closing }")
+        raise Unreadable("no closing }")
 
     def _read(self, marks: Marks, level: _Level) -> str:
         """The text for shlex of the longest of `marks` that stands here, and of what
@@ -206,55 +206,55 @@ class _Lexer:
             return " "
         return None
 
-    def _plain(self, level: _Level) -> str:
+    def plain(self, level: _Level) -> str:
         """A character of command text, an operator too."""
         c: str = self.s[self.at]
         self.at += 1
         level.depth += (c == "(") - (c == ")")
         return c
 
-    def _hidden(self, level: _Level) -> str:
+    def hidden(self, level: _Level) -> str:
         """A quoted character."""
         self.at += 1
         return self.s[self.at - 1].translate(HIDE)
 
-    def _escape(self, level: _Level) -> str:
+    def escape(self, level: _Level) -> str:
         """An escaped character; an escaped newline joins the lines."""
         if self.at + 1 >= level.stop:
-            raise _Unreadable("an escape at the end")
+            raise Unreadable("an escape at the end")
         self.at += 2
         c: str = self.s[self.at - 1]
         return "" if c == "\n" else "\\" + c.translate(HIDE)
 
-    def _backslash(self, level: _Level) -> str:
+    def backslash(self, level: _Level) -> str:
         """PowerShell's backslash, a character like any other: escaped for shlex."""
         self.at += 1
         return "\\\\"
 
-    def _single(self, level: _Level) -> str:
+    def single(self, level: _Level) -> str:
         """'...', with its quotes."""
         start: int = self.at
         self.at = self._find("'", start + 1, hook.constants.OPEN_QUOTE) + 1
         return self.s[start:self.at].translate(HIDE)
 
-    def _double(self, level: _Level) -> str:
+    def double(self, level: _Level) -> str:
         """"...", with its quotes."""
         self.at += 1
         return f'"{self._quoted(_Level(level.nest + 1, len(self.s)), True)}"'
 
-    def _ansi(self, level: _Level) -> str:
+    def ansi(self, level: _Level) -> str:
         """$'...', ANSI-C quoting: escapes kept literally."""
         start: int = self.at + 2
         end: int = start
         while end < len(self.s) and self.s[end] != "'":
             end += 2 if self.s[end] == "\\" else 1
         if end >= len(self.s):
-            raise _Unreadable(hook.constants.OPEN_QUOTE)
+            raise Unreadable(hook.constants.OPEN_QUOTE)
         self.at = end + 1
         text: str = re.sub(r"\\(.)", r"\1", self.s[start:end], flags=re.S)
         return shlex.quote(text.translate(HIDE))
 
-    def _ps_text(self, level: _Level) -> str:
+    def ps_text(self, level: _Level) -> str:
         """PowerShell's here-string, to a line '@ / "@: text, as a '...' string, so that
         the PS rules see it (crit1 N2: iex @'..'@)."""
         quote: str = self.s[self.at + 1]
@@ -267,7 +267,7 @@ class _Lexer:
         self.at = end + 3
         return shlex.quote(body.translate(HIDE))
 
-    def _sub(self, level: _Level) -> str:
+    def sub(self, level: _Level) -> str:
         """$( / <( / >( / @(: its body is kept, SUB stands for it."""
         arithmetic: bool = self.s.startswith("$((", self.at)
         if not (arithmetic and self._arithmetic(level)):
@@ -291,7 +291,7 @@ class _Lexer:
         self.at = end + 1
         return True
 
-    def _backtick(self, level: _Level) -> str:
+    def backtick(self, level: _Level) -> str:
         """`...`: its body, unescaped as bash does, is lexed on its own."""
         body: list[str] = []
         at: int = self.at + 1
@@ -301,28 +301,28 @@ class _Lexer:
             body.append(self.s[at])
             at += 1
         if at >= len(self.s):
-            raise _Unreadable("no closing backtick")
+            raise Unreadable("no closing backtick")
         self.at = at + 1
         self.spend(len(body))
-        inner: _Lexer = _Lexer(
+        inner: Lexer = Lexer(
             "".join(body), self.ps, self.work, self.skels, self.docs, self.dash
         )
         self._keep(inner._commands(level.nest + 1, False))
         return hook.constants.SUB
 
-    def _here_string(self, level: _Level) -> str:
+    def here_string(self, level: _Level) -> str:
         """<<<, an operator; it starts no heredoc."""
         self.at += 3
         return "<<<"
 
-    def _dash_and(self, level: _Level) -> str:
+    def dash_and(self, level: _Level) -> str:
         """The & of dash's &>: the command ends there."""
         self.at += 1
         return "& "
 
     # heredocs
 
-    def _heredoc(self, level: _Level) -> str:
+    def heredoc(self, level: _Level) -> str:
         """<<[-]word: its body is read at the newline; DOC<n> stands for it."""
         self.at += 2
         strip: bool = self.s.startswith("-", self.at)
@@ -331,7 +331,7 @@ class _Lexer:
             self.at += 1
         word, quoted = self._end_word()
         if not word and not quoted:
-            raise _Unreadable("here-document without its word")
+            raise Unreadable("here-document without its word")
         slot: int = len(self.docs)
         self.docs.append("")
         level.pend.append(_Heredoc(word, strip, not quoted, slot))
@@ -360,7 +360,7 @@ class _Lexer:
             quoted = quoted or c in "\\'\""
         return "".join(word), quoted
 
-    def _newline(self, level: _Level) -> str:
+    def newline(self, level: _Level) -> str:
         """The end of a line, and the bodies of the heredocs that wait for it."""
         self.at += 1
         for doc in level.pend:
@@ -370,7 +370,7 @@ class _Lexer:
                 self._quoted(_Level(level.nest + 1, end), False)
             body: str = self.s[start:end]
             if not (doc.expand or doc.strip):
-                body = _Raw(body)
+                body = Raw(body)
                 self.raw.append((start, end))
             self.docs[doc.slot] = body
             self.at = after
@@ -389,41 +389,41 @@ class _Lexer:
             if (line.lstrip("\t") if doc.strip else line) == doc.word:
                 return start, end + 1
             start = end + 1
-        raise _Unreadable(f"{NO_END} {doc.word}")
+        raise Unreadable(f"{NO_END} {doc.word}")
 
 
 # which method reads on from which mark ("": from any other character)
-Marks = dict[str, Callable[[_Lexer, _Level], str]]
+Marks = dict[str, Callable[[Lexer, _Level], str]]
 # inside "..."
 QUOTED: Marks = {
-    "\\": _Lexer._escape,
-    "$(": _Lexer._sub,
-    "`": _Lexer._backtick,
-    "${": _Lexer._param,
-    "": _Lexer._hidden,
+    "\\": Lexer.escape,
+    "$(": Lexer.sub,
+    "`": Lexer.backtick,
+    "${": Lexer.param,
+    "": Lexer.hidden,
 }
-PS_QUOTED: Marks = {**QUOTED, "`": _Lexer._escape, "\\": _Lexer._backslash}
+PS_QUOTED: Marks = {**QUOTED, "`": Lexer.escape, "\\": Lexer.backslash}
 # in the text of a command
 LINE: Marks = {
-    "": _Lexer._plain,
-    "\n": _Lexer._newline,
-    "'": _Lexer._single,
-    '"': _Lexer._double,
-    "<<<": _Lexer._here_string,
+    "": Lexer.plain,
+    "\n": Lexer.newline,
+    "'": Lexer.single,
+    '"': Lexer.double,
+    "<<<": Lexer.here_string,
 }
 DASH_LINE: Marks = {
     **QUOTED,
     **LINE,
-    "<(": _Lexer._sub,
-    ">(": _Lexer._sub,
-    "<<": _Lexer._heredoc,
-    "&>": _Lexer._dash_and,
+    "<(": Lexer.sub,
+    ">(": Lexer.sub,
+    "<<": Lexer.heredoc,
+    "&>": Lexer.dash_and,
 }
-BASH_LINE: Marks = {**DASH_LINE, "$'": _Lexer._ansi, "&>": _Lexer._plain}
+BASH_LINE: Marks = {**DASH_LINE, "$'": Lexer.ansi, "&>": Lexer.plain}
 PS_LINE: Marks = {
     **PS_QUOTED,
     **LINE,
-    "@(": _Lexer._sub,
-    "@'": _Lexer._ps_text,
-    '@"': _Lexer._ps_text,
+    "@(": Lexer.sub,
+    "@'": Lexer.ps_text,
+    '@"': Lexer.ps_text,
 }

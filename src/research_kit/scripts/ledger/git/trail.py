@@ -40,7 +40,7 @@ def _reasons(repo: Path, state: core.model.State) -> set[str]:
     reasons: set[str] = {  # a task that links one of them has its reason
         *(e.id for e in state.values()
           if e.type in ("decision", "debt") and e.status != "dropped"),
-        *(i for i, stands in git.commits._events(repo, state).items() if stands),
+        *(i for i, stands in git.commits.rk_events(repo, state).items() if stands),
     }  # fmt: skip
     named: set[str] = set()  # tasks that one of them names
     for r in reasons:  # a decision by `then` only: its links say no "it follows"
@@ -58,9 +58,9 @@ def _reasons(repo: Path, state: core.model.State) -> set[str]:
 def _needs_reason(e: core.model.Entry, since: datetime | None, older: bool) -> bool:
     """Whether `e` is a task that should have a reason: one logged since the trail
     started, or any with `older`; not a dropped or an imported one."""
-    if e.type != "task" or e.status == "dropped" or core.model._imported(e):
+    if e.type != "task" or e.status == "dropped" or core.model.is_imported(e):
         return False
-    at: datetime | None = git.commits._when(e.created)
+    at: datetime | None = git.commits.when(e.created)
     return older or (since is not None and at is not None and at >= since)
 
 
@@ -72,8 +72,8 @@ def gaps(
     event of their own or of a task they link, since the trail started unless
     `older`), and the counts. `stage`: only its decisions and tasks; a commit without
     a task has no stage."""
-    found, why = git.commits._judged(repo, state, older)
-    since: datetime | None = git.commits._since(repo)
+    found, why = git.commits.judged_commits(repo, state, older)
+    since: datetime | None = git.commits.trail_since(repo)
     mine: list[core.model.Entry] = [
         e for e in state.values() if not stage or e.stage == stage
     ]
@@ -86,7 +86,7 @@ def gaps(
     states: list[str] = [s for _, s in decided]
     return {
         "since": since.isoformat() if since else "",
-        "base": git.commits._base(repo),
+        "base": git.commits.base_branch(repo),
         "older": older,
         "why": why,  # no commits were judged, and why
         "counts": {
@@ -121,7 +121,7 @@ def _block(head: str, lines: list[str]) -> list[str]:
 
 def render(d: dict[str, Any]) -> str:
     """`gaps` as text: the counts, then a block for each list that is not empty."""
-    clip: Callable[[str], str] = core.status._clip
+    clip: Callable[[str], str] = core.status.clip
     n: dict[str, int] = d["counts"]
     text: str = f" ({n['text']} only named in the text)" if n["text"] else ""
     head: str = (
@@ -130,9 +130,9 @@ def render(d: dict[str, Any]) -> str:
     )
     out: list[str] = [
         f"trail: {d['why']}" if d["why"] else
-        f"{head}: {git.commits._count(n['commits'], 'commit')}, {n['task']} with a task"
+        f"{head}: {git.commits.count(n['commits'], 'commit')}, {n['task']} with a task"
         f"{text}, {n['none']} {'needs' if n['none'] == 1 else 'need'} none, "
-        f"{git.commits._count(n['gap'], 'gap')}",
+        f"{git.commits.count(n['gap'], 'gap')}",
         *_block(
             "commits without a task (settle: rk trail --settle <hash>=T-<n>|none)",
             [f"{c['short']} {c['date'][:10]} {clip(c['subject'])}: {c['why']}"
@@ -148,7 +148,7 @@ def render(d: dict[str, Any]) -> str:
         ),
     ]  # fmt: skip
     if d["decisions"]:
-        of: str = git.commits._count(d["decisions"], "decision")
+        of: str = git.commits.count(d["decisions"], "decision")
         out.append(f'"nothing to do": {d["nothing"]} of {of}')
     return "\n".join(out) + "\n"
 
@@ -156,13 +156,15 @@ def render(d: dict[str, Any]) -> str:
 # ---- rk trail -----------------------------------------------------------------------
 
 
-def _gap(reader: git.commits._Reader, h: str) -> str:
+def _gap(reader: git.commits.Reader, h: str) -> str:
     """The short hash of commit `h`; refused unless it is a gap."""
     if not ledger.constants.HASH_RE.match(h):
         raise core.model.LedgerError("want a commit hash (4 to 40 hex digits)")
-    raws: list[git.commits._Raw] = git.commits._log(reader.repo, "--no-walk", h) or []
+    raws: list[git.commits.Raw] = git.commits.read_log(
+        reader.repo, "--no-walk", h
+    ) or []
     if not raws:
-        raise core.model.LedgerError(git.reading._no_commit(reader.repo, h))
+        raise core.model.LedgerError(git.reading.no_commit(reader.repo, h))
     c: git.commits.Commit = reader.judge(raws[0], False)
     if c.source != "gap":
         raise core.model.LedgerError(
@@ -177,7 +179,7 @@ def _tasks_of(
 ) -> dict[str, str]:
     """The entry id, or "none", of each short hash in `pairs`; refuses them all, each
     with its reason, when one cannot be settled so. `own`: `own_event` of the repo."""
-    reader: git.commits._Reader = git.commits._Reader(repo, state)
+    reader: git.commits.Reader = git.commits.Reader(repo, state)
     out: dict[str, str] = {}
     errs: list[str] = []
     for h, to in pairs:
@@ -196,7 +198,7 @@ def _tasks_of(
         except core.model.LedgerError as e:
             errs.append(f"--settle {h}={to}: {e}")
     if errs:
-        raise ledger.inputs._refuse(errs)
+        raise ledger.inputs.refuse(errs)
     return out
 
 
@@ -205,13 +207,13 @@ def _no_task(
 ) -> tuple[str, dict[str, object]]:
     """The id and fields of an event that holds commits which need no task, as rk add
     event --commit logs it."""
-    title: str = f"no task needed: {git.commits._count(len(shorts), 'commit')}"
+    title: str = f"no task needed: {git.commits.count(len(shorts), 'commit')}"
     types: dict[str, str] = core.model.known_types(repo)
     new, kind = entry_ops.add.check(
         ledger.request.NewEntry("event", title), types, own
     )
     eid, f = entry_ops.add.build(new, kind, state, types["event"])
-    f["files"], f["commits"] = git.reading._trace_commits(repo, shorts)
+    f["files"], f["commits"] = git.reading.trace_commits(repo, shorts)
     f.update(git.commits.changes(repo, shorts))
     return eid, f
 
@@ -274,9 +276,9 @@ def main(argv: list[str]) -> int:
     if a.settle and (a.older or a.stage or a.json):
         p.error("--settle goes without --older, --stage and --json")
     try:
-        repo: Path = ledger.inputs._repo(a)
+        repo: Path = ledger.inputs.repo_of(a)
         if a.settle:
-            who: str = core.model._name(a.who, "--who")
+            who: str = core.model.valid_name(a.who, "--who")
             print("\n".join(settle(repo, who, [_pair(x) for x in a.settle])))
             return 0
         state: core.model.State = core.store.load(repo)

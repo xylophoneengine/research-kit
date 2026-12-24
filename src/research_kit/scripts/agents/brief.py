@@ -119,7 +119,7 @@ def reports_dir(repo: Path, state: core.model.State, e: core.model.Entry) -> Pat
     pm/logs/team/<date>-<token>/ (`rk guide brief`, Report folders)."""
     stage: core.model.Entry | None = state.get(e.stage) if e.stage else None
     if stage is not None:
-        return repo / core.model._stage_dir(stage).rstrip("/") / "notes" / "team"
+        return repo / core.model.stage_dir(stage).rstrip("/") / "notes" / "team"
     tok: str = stage_ops.sessions.token(state, core.model.session_id())
     return repo / "pm" / "logs" / "team" / (
         time.strftime("%Y-%m-%d") + (f"-{tok}" if tok else "")
@@ -232,7 +232,7 @@ def _run(a: argparse.Namespace, tier: Tier) -> int:
     if a.round is not None and a.round < 1:
         raise core.model.LedgerError("--round starts at 1")
     role: str = role_of(a.to)
-    who: str = core.model._name(a.who, "--who")
+    who: str = core.model.valid_name(a.who, "--who")
     repo: Path = (
         core.model.find_repo(a.repo, explicit=True) if a.repo
         else core.model.find_repo(Path.cwd())
@@ -273,7 +273,7 @@ def _task(state: core.model.State, ref: str) -> core.model.Entry:
             f"{e.id} is {e.status}: only an open, staged or running task gets a "
             "brief (rk reopen it first)"
         )
-    core.stage._check_stage_startable(state, e)
+    core.stage.check_startable(state, e)
     return e
 
 
@@ -415,18 +415,18 @@ def _refused_lines(block: list[str], repo: Path) -> Iterator[tuple[str, str]]:
     teammate-line guard would refuse; ends where a line goes on in the next one."""
     for line in block:
         command: bool = _is_command(line)
-        part: str = guard.team._team_why(line, str(repo), str(repo)) if command else ""
+        part: str = guard.team.why(line, str(repo), str(repo)) if command else ""
         if part == "a part the guard cannot read":
             return  # an open quote or heredoc: what follows may be inside it
         if part:
-            yield guard.team._team_cut(line.split()), part
+            yield guard.team.quoted(line.split()), part
         if line.endswith("\\") or ("<<" in line and not command):
             return  # what follows belongs to this line
 
 
 def _guard_notes(text: str, repo: Path) -> list[str]:
     """T-604: a note for each command of the brief that the teammate-line guard
-    would refuse, judged by the guard's own function (guard.team._team_why); three at
+    would refuse, judged by the guard's own function (guard.team.why); three at
     most, then their count. A warning only: whatever fails, there is none."""
     hits: dict[str, str] = {}
     try:
@@ -489,7 +489,7 @@ class NamedTasks:
         labels: dict[str, list[core.model.Entry]] = {}
         for x in state.values():
             lab: object = x.extra.get("legacy_id")
-            if isinstance(lab, str) and not core.model._imported(x):
+            if isinstance(lab, str) and not core.model.is_imported(x):
                 labels.setdefault(lab, []).append(x)
         ids: list[str] = []
         for line in self.lines:
@@ -511,7 +511,7 @@ class NamedTasks:
             if not hits:
                 break
             if len(hits) > 1:  # only via hand edits: --label is unique
-                self.problems.append(str(core.model._ambiguous(w, hits)))
+                self.problems.append(str(core.model.ambiguous(w, hits)))
             else:
                 ids.append(hits[0].id)
         return ids
@@ -523,11 +523,11 @@ class NamedTasks:
             return f"{eid} unknown"
         if e.type != "task":
             return f"{eid} is not a task"
-        if not core.model._is_open(e):
+        if not core.model.is_open(e):
             return f"{eid} is {e.status}"
         if e.status in self.starts:  # the one this call would start
             try:
-                core.stage._check_stage_startable(state, e)
+                core.stage.check_startable(state, e)
             except core.model.LedgerError as err:
                 return f"{eid}: {err}"
         return ""
@@ -549,7 +549,7 @@ def options(
     )
 
 
-def _cmd_brief_check(a: argparse.Namespace) -> int:
+def cmd_brief_check(a: argparse.Namespace) -> int:
     """Hook gate: rc 0 pass (open tasks named on TASK: lines -> running), 2 refuse.
 
     Only a brief (a line starting with DELIVERABLE:) is checked; no ledger = pass.
@@ -564,10 +564,12 @@ def _cmd_brief_check(a: argparse.Namespace) -> int:
     if not BRIEF_RE.search(text):
         return 0
     try:
-        repo: Path = ledger.inputs._repo(a)
+        repo: Path = ledger.inputs.repo_of(a)
     except core.model.LedgerError:
         return 0
-    tasks: NamedTasks = NamedTasks(text, core.model._name(a.who, "--who"), a.follow_up)
+    tasks: NamedTasks = NamedTasks(
+        text, core.model.valid_name(a.who, "--who"), a.follow_up
+    )
     try:
         core.store.append(repo, tasks.events)
     except core.model.LedgerError as e:

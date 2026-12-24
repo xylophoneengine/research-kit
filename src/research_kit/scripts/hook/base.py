@@ -21,7 +21,7 @@ from pathlib import Path, PureWindowsPath
 from research_kit.scripts import constants, hook
 
 # ---- the harness --------------------------------------------------------------------
-# the harness detection order of a CLI verb (`_harness(cli=True)`): its own copy of
+# the harness detection order of a CLI verb (`harness_name(cli=True)`): its own copy of
 # harness.DETECT (D-288); test_opencode_hook compares the two
 HOOK_DETECT: tuple[tuple[str, str], ...] = (
     ("vibe", "VIBE_SESSION"),
@@ -39,7 +39,7 @@ PLUGIN_VARS: dict[str, tuple[str, ...]] = {
 }
 
 
-def _harness(cli: bool = False) -> str:
+def harness_name(cli: bool = False) -> str:
     """The harness, the one reader (spec W3, 9): RK_HARNESS (a hook always has it:
     the hooks file or the plugin sets it, the launcher exports a default); with `cli`
     (a CLI verb: rk handoff snapshot) and RK_HARNESS empty, the first HOOK_DETECT
@@ -50,49 +50,49 @@ def _harness(cli: bool = False) -> str:
     return next((h for h, var in HOOK_DETECT if os.environ.get(var)), "")
 
 
-def _codex() -> bool:
+def is_codex() -> bool:
     """The hook runs under Codex: codex-hooks.json sets RK_HARNESS=codex (W1)."""
-    return _harness() == "codex"
+    return harness_name() == "codex"
 
 
-def _opencode() -> bool:
+def is_opencode() -> bool:
     """The hook runs under opencode: its plugin sets RK_HARNESS=opencode (I2)."""
-    return _harness() == "opencode"
+    return harness_name() == "opencode"
 
 
-def _vibe() -> bool:
+def is_vibe() -> bool:
     """The hook runs under Mistral Vibe: `rk hook <event> vibe` (K2)."""
-    return _harness() == "vibe"
+    return harness_name() == "vibe"
 
 
-def _project(data: dict[str, object]) -> str:
+def project(data: dict[str, object]) -> str:
     """The session's project folder: under Codex, opencode and Vibe (STDIN_CWD) stdin
     cwd (a CLAUDE_PROJECT_DIR is inherited from a Claude Code shell, S13, S31); else
     CLAUDE_PROJECT_DIR, then stdin cwd; else the current folder."""
-    if _harness() in hook.constants.STDIN_CWD:
-        return _field(data, "cwd") or os.getcwd()
-    return os.environ.get("CLAUDE_PROJECT_DIR") or _field(data, "cwd") or os.getcwd()
+    if harness_name() in hook.constants.STDIN_CWD:
+        return field(data, "cwd") or os.getcwd()
+    return os.environ.get("CLAUDE_PROJECT_DIR") or field(data, "cwd") or os.getcwd()
 
 
 # ---- the plugin and the installed rk ------------------------------------------------
 
 
-def _plugin() -> str:
+def plugin_root() -> str:
     """The plugin root the harness exports to its hooks (PLUGIN_VARS); '' when unset
     (m15: this file lives in the rk package, its own path names no plugin; the kit
     notice and R7 are then skipped)."""
-    names: tuple[str, ...] = PLUGIN_VARS.get(_harness(), ("CLAUDE_PLUGIN_ROOT",))
+    names: tuple[str, ...] = PLUGIN_VARS.get(harness_name(), ("CLAUDE_PLUGIN_ROOT",))
     return next((v for v in map(os.environ.get, names) if v), "")
 
 
-def _plugin_version() -> str:
+def plugin_version() -> str:
     """`version` of this plugin's plugin.json on disk; '' when it cannot be read or
     no plugin root is set."""
-    if not _plugin():
+    if not plugin_root():
         return ""
     try:
         v: object = json.loads(
-            (Path(_plugin()) / ".claude-plugin" / "plugin.json").read_text(
+            (Path(plugin_root()) / ".claude-plugin" / "plugin.json").read_text(
                 encoding="utf-8"
             )
         ).get("version")
@@ -119,7 +119,7 @@ def _which(name: str) -> str:
     return "" if hook.constants.WINDOWS and relative else found
 
 
-def _rk_bin() -> str:
+def rk_bin() -> str:
     """I3: the installed rk the hooks run, the first that is an executable file of
     $RK_BIN, rk on PATH, ~/.local/bin/rk (rk.exe on Windows); '' when none is (rk
     missing; a file that cannot run counts as missing, crit1 m3). The hooks never run
@@ -134,7 +134,7 @@ def _rk_bin() -> str:
     return ""
 
 
-def _on_path(rk: str) -> bool:
+def on_path(rk: str) -> bool:
     """`rk` is what a plain `rk` in the session's shell runs."""
     import shutil
 
@@ -146,13 +146,13 @@ def _rk_cmd() -> str:
     """The rk command words agents paste in a deny text: `rk` when that runs the
     installed rk (or none is found: the text then names the install line), else its
     quoted path."""
-    rk: str = _rk_bin()
-    return f'"{rk}"' if rk and not _on_path(rk) else "rk"
+    rk: str = rk_bin()
+    return f'"{rk}"' if rk and not on_path(rk) else "rk"
 
 
 def _with_install(text: str) -> str:
     """`text`, and the install line when rk is missing (a refusal it causes, R6)."""
-    return f"{text} {hook.constants.INSTALL}" if not _rk_bin() else text
+    return f"{text} {hook.constants.INSTALL}" if not rk_bin() else text
 
 
 # ---- the input ----------------------------------------------------------------------
@@ -175,11 +175,11 @@ def _read_stdin() -> bytes | bytearray:
             if not chunk:
                 return raw
             raw += chunk
-        elif not raw or _json_obj(raw) is not None:
+        elif not raw or json_obj(raw) is not None:
             return raw
 
 
-def _json_obj(raw: bytes | bytearray) -> dict[str, object] | None:
+def json_obj(raw: bytes | bytearray) -> dict[str, object] | None:
     """`raw` parsed as a JSON object, else None."""
     try:
         data: object = json.loads(raw.decode("utf-8", "replace"))
@@ -188,7 +188,7 @@ def _json_obj(raw: bytes | bytearray) -> dict[str, object] | None:
     return data if isinstance(data, dict) else None
 
 
-def _field(data: dict[str, object], *keys: str) -> str:
+def field(data: dict[str, object], *keys: str) -> str:
     """data[k1][k2]... when it is a string, else "" (jq's `// empty` / `strings`)."""
     v: object = data
     for k in keys:
@@ -196,18 +196,18 @@ def _field(data: dict[str, object], *keys: str) -> str:
     return v if isinstance(v, str) else ""
 
 
-def _strings(v: object) -> list[str]:
+def strings(v: object) -> list[str]:
     """Every string in a JSON value, in order."""
     if isinstance(v, str):
         return [v]
     if isinstance(v, dict):
-        return [s for x in v.values() for s in _strings(x)]
+        return [s for x in v.values() for s in strings(x)]
     if isinstance(v, list):
-        return [s for x in v for s in _strings(x)]
+        return [s for x in v for s in strings(x)]
     return []
 
 
-def _command(data: dict[str, object]) -> str:
+def command(data: dict[str, object]) -> str:
     """tool_input.command; a list (an exec form, ["bash", "-lc", ...]) is joined with
     shlex.join, so it is judged rather than passed (M1: fails closed)."""
     v: object = data.get("tool_input")
@@ -217,42 +217,42 @@ def _command(data: dict[str, object]) -> str:
     return v if isinstance(v, str) else ""
 
 
-def _file_path(data: dict[str, object]) -> str:
+def file_path(data: dict[str, object]) -> str:
     """tool_input.file_path (Claude Code), else filePath (opencode's documented key),
     else path (opencode 2.5.1's edit and write, as recorded)."""
     keys: tuple[str, ...] = ("file_path", "filePath", "path")
-    return next((p for k in keys if (p := _field(data, "tool_input", k))), "")
+    return next((p for k in keys if (p := field(data, "tool_input", k))), "")
 
 
-def _drive(path: str) -> str:
+def drive(path: str) -> str:
     """On Windows C:/a for the /c/a of Git Bash: Python would join it to C:\\c\\a."""
     if hook.constants.WINDOWS and re.match(r"/[A-Za-z](?:/|\Z)", path):
         return f"{path[1].upper()}:/{path[3:]}"
     return path
 
 
-def _shell_cwd(data: dict[str, object]) -> str:
+def shell_cwd(data: dict[str, object]) -> str:
     """The folder a shell call runs in: stdin cwd (else the current folder), joined
     with tool_input.workdir when it is a string (Codex, opencode; K3)."""
-    cwd: str = _field(data, "cwd") or os.getcwd()
-    wd: str = _field(data, "tool_input", "workdir")
-    return os.path.join(cwd, _drive(wd)) if wd else cwd
+    cwd: str = field(data, "cwd") or os.getcwd()
+    wd: str = field(data, "tool_input", "workdir")
+    return os.path.join(cwd, drive(wd)) if wd else cwd
 
 
-def _env_sid() -> str:
+def env_sid() -> str:
     """The first non-blank variable of SID_CHAIN, else '' (a copy of
     core.model.session_id)."""
     sids: list[str] = [os.environ.get(v, "").strip() for v in constants.SID_CHAIN]
     return next((sid for sid in sids if sid), "")
 
 
-def _hook_sid(data: dict[str, object]) -> str:
-    """The session id of the hook input (`session_id`), else `_env_sid()`; '' for
+def hook_sid(data: dict[str, object]) -> str:
+    """The session id of the hook input (`session_id`), else `env_sid()`; '' for
     neither."""
-    return _field(data, "session_id").strip() or _env_sid()
+    return field(data, "session_id").strip() or env_sid()
 
 
-def _sid_token(sid: str) -> str:
+def sid_token(sid: str) -> str:
     """core.model.sid_token's copy (D-288, D-497; test_ledger compares the two): an
     opencode id's last 8 characters (its random tail), any other id's first 8."""
     return sid[-8:] if re.fullmatch(r"ses_[0-9A-Za-z]{8,}", sid) else sid[:8]
@@ -276,7 +276,7 @@ OPENCODE_CODEMODE: str = (
 VIBE_ASK: str = "Vibe hooks cannot ask: the user runs this line in their own terminal."
 
 
-def _context(text: str) -> int:
+def add_context(text: str) -> int:
     """PreToolUse output that adds `text` and decides nothing."""
     print(json.dumps({"hookSpecificOutput": {
         "hookEventName": "PreToolUse", "additionalContext": text,
@@ -303,7 +303,7 @@ STARTED_FROM: dict[str, str] = {
 }
 
 
-def _seconds(name: str, default: float) -> float:
+def seconds(name: str, default: float) -> float:
     """$name (seconds, at most RECALL_WAIT_MAX) when it is a finite number above
     zero; else `default` (nan, inf, 0, a negative number or text)."""
     try:
@@ -313,16 +313,16 @@ def _seconds(name: str, default: float) -> float:
     return min(wait, RECALL_WAIT_MAX) if 0 < wait < float("inf") else default
 
 
-def _rk_timeout() -> float:
-    """RK_TIMEOUT, or RK_HOOK_TIMEOUT (`_seconds`): the bound of an rk call other
+def rk_timeout() -> float:
+    """RK_TIMEOUT, or RK_HOOK_TIMEOUT (`seconds`): the bound of an rk call other
     than the pointers."""
-    return _seconds("RK_HOOK_TIMEOUT", RK_TIMEOUT)
+    return seconds("RK_HOOK_TIMEOUT", RK_TIMEOUT)
 
 
-def _slow_rk() -> str:
+def slow_rk() -> str:
     """What to do when rk is installed but ran out of time (DB-174, DB-175); it names
     the tool that runs (DB-255)."""
-    where: str = STARTED_FROM.get(_harness(), "environment Claude Code starts from")
+    where: str = STARTED_FROM.get(harness_name(), "environment Claude Code starts from")
     return (
         f"Check that {_rk_cmd()} --version answers in a terminal; if rk is only "
         f"slow, set RK_HOOK_TIMEOUT (seconds, at most {RECALL_WAIT_MAX:g}) in the "
@@ -360,7 +360,7 @@ class Call:
         if self.given is not None:
             return self.given
         try:
-            self.input = _json_obj(_read_stdin())
+            self.input = json_obj(_read_stdin())
         except OSError:
             return None
         return self.input
@@ -382,13 +382,13 @@ class Call:
     def _no_ask(self, loses: bool) -> str:
         """The line that says why the user cannot be asked here; '' where a prompt
         shows."""
-        if _codex():
+        if is_codex():
             return CODEX_ASK
-        if _vibe():
+        if is_vibe():
             return VIBE_ASK
-        if _opencode() and loses:
+        if is_opencode() and loses:
             return OPENCODE_LOSES
-        return OPENCODE_CODEMODE if _opencode() and self.no_prompt else ""
+        return OPENCODE_CODEMODE if is_opencode() and self.no_prompt else ""
 
     def run(
         self, args: list[str], cwd: str, stdin: str = "", merge: bool = True,
@@ -439,12 +439,12 @@ class Call:
     ) -> tuple[int, str]:
         """`rk <args>` through I3, in `cwd`, the session id `sid` (when there is one) in
         RK_SESSION_ID and CLAUDE_CODE_SESSION_ID; (127, '') when rk is missing. Each
-        run is bounded (`timeout`, default `_rk_timeout()`, crit1 m1): once one ran out,
+        run is bounded (`timeout`, default `rk_timeout()`, crit1 m1): once one ran out,
         the hook runs rk no more, (124, '') (a hung rk never holds a session for long).
         RK_HOOK_CALL, the folder `cwd` as the hook names it: rk does not take what it
         says on stderr for read (rk.py's `_tell`), and rk session-start leads with the
         handoff files (start_text.py)."""
-        rk: str = _rk_bin()
+        rk: str = rk_bin()
         if not rk:
             return 127, ""
         if self.hung:
@@ -452,7 +452,7 @@ class Call:
         env: dict[str, str] = {**os.environ, "RK_HOOK_CALL": cwd}
         if sid:
             env.update(RK_SESSION_ID=sid, CLAUDE_CODE_SESSION_ID=sid)
-        limit: float = _rk_timeout() if timeout is None else timeout
+        limit: float = rk_timeout() if timeout is None else timeout
         return self.run([rk, *args], cwd, stdin, merge, env, limit)
 
     def look(self, args: list[str], timeout: float) -> tuple[int, str]:
@@ -471,7 +471,7 @@ class Call:
                 f"this hook run's {HOOK_BUDGET:g} s budget ran out before {what} "
                 "answered"
             )
-        return f"{what} did not answer in {_rk_timeout():g} s"
+        return f"{what} did not answer in {rk_timeout():g} s"
 
     def teammate(self, data: dict[str, object]) -> bool:
         """True for a call from a subagent (its input carries agent_id) or from a pane
@@ -483,9 +483,9 @@ class Call:
         session_id (Claude Code sets both for its hooks; a test run from inside a
         session inherits them, without that id). No ps (Windows) or no match: False, the
         lead's rules."""
-        if _field(data, "agent_id"):
+        if field(data, "agent_id"):
             return True
-        sid: str = _field(data, "session_id")
+        sid: str = field(data, "session_id")
         pid: str = os.environ.get("CLAUDE_PID", "")
         if (
             not sid
@@ -503,13 +503,13 @@ class Call:
 # ---- the repo and its ledger --------------------------------------------------------
 
 
-def _has_ledger(folder: str | Path) -> bool:
+def has_ledger(folder: str | Path) -> bool:
     """`folder` holds pm/ledger.jsonl. False too for a folder that may not be entered or
-    cannot exist, where Path.is_file raises on Python 3.9 (_has_pm the same)."""
+    cannot exist, where Path.is_file raises on Python 3.9 (has_pm the same)."""
     return os.path.isfile(os.path.join(folder, "pm", "ledger.jsonl"))
 
 
-def _has_pm(folder: str | Path) -> bool:
+def has_pm(folder: str | Path) -> bool:
     """`folder` holds a pm/ folder."""
     return os.path.isdir(os.path.join(folder, "pm"))
 
@@ -531,52 +531,52 @@ def _main_checkout(root: str) -> Path | None:
     return git.parent if git.name == ".git" else None
 
 
-def _ledger_main(root: str) -> str:
+def ledger_main(root: str) -> str:
     """The main checkout of linked worktree `root` when it holds pm/ledger.jsonl, the
     ledger rk uses then (core.model.find_repo), also over a pm/ of the worktree's own;
     else ''."""
     main: Path | None = _main_checkout(root)
-    return str(main) if main is not None and _has_ledger(main) else ""
+    return str(main) if main is not None and has_ledger(main) else ""
 
 
-def _worktree_ledger(root: str) -> bool:
+def worktree_ledger(root: str) -> bool:
     """`root` is a linked worktree whose main checkout holds pm/ledger.jsonl (pm/
     local-only: the worktree has none of its own)."""
-    return bool(_ledger_main(root))
+    return bool(ledger_main(root))
 
 
-def _pm_root(root: str) -> str:
+def pm_root(root: str) -> str:
     """The folder whose pm/ holds this session's files: `root` when it has a pm/;
     a linked worktree without one (pm/ local-only: its ledger is the main
     checkout's) takes the main checkout's (DB-113 F3); else `root`."""
-    if _has_pm(root):
+    if has_pm(root):
         return root
     main: Path | None = _main_checkout(root)
-    return str(main) if main is not None and _has_pm(main) else root
+    return str(main) if main is not None and has_pm(main) else root
 
 
-def _kit_root(root: str) -> str:
+def kit_root(root: str) -> str:
     """The session's repo folder: `root` or the nearest parent holding
     pm/ledger.jsonl (a session started in a subfolder, hunt finding 3; rk finds the
     ledger the same way). The walk stops at the nearest git top level (a .git file or
     folder): a submodule or nested repo is not the kit repo. Else `root`."""
     start: Path = Path(os.path.abspath(root))
     for d in (start, *start.parents):
-        if _has_ledger(d):
+        if has_ledger(d):
             return root if d == start else str(d)
         if os.path.lexists(d / ".git"):
             break
     return root
 
 
-def _ledger_root(root: str) -> str | None:
-    """The session's repo folder (_kit_root) when it has a ledger or is a linked
+def ledger_root(root: str) -> str | None:
+    """The session's repo folder (kit_root) when it has a ledger or is a linked
     worktree whose rk finds one; else None: the ledger rules are off."""
-    root = _kit_root(root)
-    return root if _has_ledger(root) or _worktree_ledger(root) else None
+    root = kit_root(root)
+    return root if has_ledger(root) or worktree_ledger(root) else None
 
 
-def _git_common(d: Path) -> Path | None:
+def git_common(d: Path) -> Path | None:
     """The git common folder of the checkout holding `d` (DB-193): the nearest .git
     folder, or what a .git file (a linked worktree) leads to; None outside git or when
     it cannot be read. Read from the files, git is not run (a prompt may call this)."""
@@ -700,7 +700,7 @@ def _spelled_out(file_path: str) -> list[str]:
     return parts
 
 
-def _guarded_reason(what: str) -> str:
+def guarded_reason(what: str) -> str:
     """The deny text for a write to a file guarded_file names `what`; while rk is
     missing it ends with the install line (R6)."""
     return _with_install(_guarded_text(what, _rk_cmd()))
@@ -708,13 +708,15 @@ def _guarded_reason(what: str) -> str:
 
 def _guarded_text(what: str, rk: str) -> str:
     """The refusal for the kind of file `what`, with `rk` as the way to call rk."""
-    return GUARDED[what].format(rk=rk, fix=HAND_FIX.get(_harness(), HAND_FIX_CLAUDE))
+    return GUARDED[what].format(
+        rk=rk, fix=HAND_FIX.get(harness_name(), HAND_FIX_CLAUDE)
+    )
 
 
 # ---- cache files --------------------------------------------------------------------
 
 
-def _cache_file(folder: str, prefix: str, key: str) -> Path | None:
+def cache_file(folder: str, prefix: str, key: str) -> Path | None:
     """<cache>/research-kit/<folder>/<prefix><key>.json, <cache> = $XDG_CACHE_HOME when
     it is absolute (a relative one is ignored, XDG spec), else ~/.cache; None for a
     `key` (an id) that is no plain file name, or no home."""
@@ -728,15 +730,15 @@ def _cache_file(folder: str, prefix: str, key: str) -> Path | None:
     return cache / "research-kit" / folder / f"{prefix}{key}.json"
 
 
-def _cached(path: Path) -> dict[str, object]:
+def cached(path: Path) -> dict[str, object]:
     """The JSON object of a cache file; {} when there is none to read."""
     try:
-        return _json_obj(path.read_bytes()) or {}
+        return json_obj(path.read_bytes()) or {}
     except OSError:
         return {}
 
 
-def _write_json(path: Path, data: dict[str, object]) -> bool:
+def write_json(path: Path, data: dict[str, object]) -> bool:
     """Write a cache file atomically (a temp file, then replace); False on any
     failure."""
     try:
@@ -749,7 +751,7 @@ def _write_json(path: Path, data: dict[str, object]) -> bool:
     return True
 
 
-def _prune_kit_states(folder: Path) -> None:
+def prune_kit_states(folder: Path) -> None:
     """DB-180: remove the state files (*.json, a left-over .tmp) older than 30 days
     in `folder` only; plain files, no recursion; any error is ignored, and an error
     on one file (it vanished: another session pruned it) skips only that file

@@ -21,7 +21,7 @@ THEN_TYPES: tuple[str, ...] = ("task", "debt", "deferred", "stage")
 # ---- what follows from a decision, and why it was made (D-636) ----------------------
 
 
-def _check_decision(
+def check_decision(
     a: argparse.Namespace | ledger.request.NewEntry, typ: str, what: str
 ) -> bool:
     """Whether one of the four decision options is given; refused on another type."""
@@ -30,13 +30,13 @@ def _check_decision(
     )
     if given and typ != "decision":
         raise core.model.LedgerError(
-            f"{what} is {core.model._a(typ)}: --then, --then-task, --because and "
-            "--rejected go only on a decision"
+            f"{what} is {core.model.with_article(typ)}: --then, --then-task, --because "
+            "and --rejected go only on a decision"
         )
     return given
 
 
-def _why_fields(
+def why_fields(
     a: argparse.Namespace | ledger.request.NewEntry, need: str = ""
 ) -> dict[str, object]:
     """--because and --rejected as fields. `need`: the command (add decision,
@@ -58,11 +58,11 @@ def _why_fields(
             errs.append(f"--{key} needs text")
         f[key] = ledger.inputs.no_placeholder(text.strip(), f"--{key}")
     if errs:
-        raise ledger.inputs._refuse(errs)
+        raise ledger.inputs.refuse(errs)
     return f
 
 
-def _then_fields(
+def then_fields(
     state: core.model.State,
     who: str,
     a: argparse.Namespace | ledger.request.NewEntry,
@@ -89,8 +89,8 @@ def _then_fields(
     gone: set[str] = {
         i for i in (core.model.then_ids(old) if old else [])
         if i in state and state[i].type == "stage"
-    } - set(ledger.inputs._links(state, a.link))
-    now: list[str] = core.model._union(
+    } - set(ledger.inputs.real_links(state, a.link))
+    now: list[str] = core.model.union(
         [x for x in have if x not in gone or x in ids], ids
     )
     if ids or now != have:
@@ -112,7 +112,7 @@ def _follows(
             said.append(f"{word}: {_then_text(word, text)}")
             continue
         try:
-            ids += ledger.inputs._links(state, [value], "--then")
+            ids += ledger.inputs.real_links(state, [value], "--then")
         except core.model.LedgerError as err:
             raise core.model.LedgerError(
                 f"{err}; --then takes {ledger.constants.THEN_FORMS}"
@@ -120,8 +120,9 @@ def _follows(
     for i in ids:
         if state[i].type not in THEN_TYPES:
             raise core.model.LedgerError(
-                f"--then {i}: {i} is {core.model._a(state[i].type)}; a decision is "
-                f"carried out by a {', '.join(THEN_TYPES[:-1])} or {THEN_TYPES[-1]}"
+                f"--then {i}: {i} is {core.model.with_article(state[i].type)}; a "
+                f"decision is carried out by a {', '.join(THEN_TYPES[:-1])} or "
+                f"{THEN_TYPES[-1]}"
             )
     if said and (ids or a.then_task or len(said) > 1):
         raise core.model.LedgerError(
@@ -150,26 +151,26 @@ def _tasks(
     st: core.model.Entry | None = state.get(home)
     stage: str = (
         st.id if st is not None and st.status in ("open", "planned")
-        else ledger.inputs._default_stage(state, "task", False)
+        else ledger.inputs.default_stage(state, "task", False)
     )
     prefix: str = ledger.constants.BUILTIN_TYPES["task"]
-    first: int = core.model._num(core.model.next_id(state, prefix))
+    first: int = core.model.num(core.model.next_id(state, prefix))
     events: list[dict[str, object]] = []
     for n, given in enumerate(titles, first):
-        title, full = ledger.inputs._cut_title(
+        title, full = ledger.inputs.cut_title(
             ledger.inputs.no_placeholder(given, "--then-task")
         )
         note: str = f"from {eid}"
         events.append(core.model.make_event(who, "add", f"{prefix}-{n}", {
             "type": "task", "title": title, "status": "open", "owner": "lead",
             "stage": stage,
-            "note": ledger.inputs._full_note(full, note) if full else note,
+            "note": ledger.inputs.full_note(full, note) if full else note,
             "links": [eid], "refs": [],
         }))  # fmt: skip
     return events
 
 
-def _say_then(
+def say_then(
     state: core.model.State,
     e: core.model.Entry,
     a: argparse.Namespace | ledger.request.NewEntry,
@@ -303,7 +304,7 @@ def says_replaces(text: str) -> list[str]:
     ]
 
 
-def _note_replaces(state: core.model.State, e: core.model.Entry) -> None:
+def note_replaces(state: core.model.State, e: core.model.Entry) -> None:
     """T-222 stretch (CORE-L 2, QW-1): decision `e` whose title, note or desc
     says it supersedes, replaces or overrides a decision still in force gets one
     stderr `note:` line naming rk supersede. Information only, never refused."""
@@ -311,7 +312,7 @@ def _note_replaces(state: core.model.State, e: core.model.Entry) -> None:
         return
     named: list[str] = sorted(
         {x for text in (e.title, e.note, e.desc) for x in says_replaces(text)},
-        key=core.model._num,
+        key=core.model.num,
     )
     live: list[str] = [
         i for i in named

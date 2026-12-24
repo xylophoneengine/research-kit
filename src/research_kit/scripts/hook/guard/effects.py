@@ -32,7 +32,7 @@ PATH_WORD: re.Pattern[str] = re.compile(
     r"^[:/\\]|^[A-Za-z]:[/\\]|^\.(?!\.\.)|/$|[*?[]|\{[^{},]*,[^{}]*\}"
 )
 # long options of git clean, git rm, git worktree prune and rsync that take no value:
-# the word after one of them is an option or operand of its own (_dry_run)
+# the word after one of them is an option or operand of its own (dry_run)
 DRY_FLAGS: frozenset[str] = frozenset({
     "--archive", "--cached", "--checksum", "--compress", "--del", "--delete",
     "--delete-after", "--delete-before", "--delete-delay", "--delete-during",
@@ -42,7 +42,7 @@ DRY_FLAGS: frozenset[str] = frozenset({
 })
 
 # after one of these the folder of the rest of the line is unknown, unless it is a plain
-# cd (_cd_to, DB-260); before the command word, env -C, sudo -D and GIT_DIR=... move git
+# cd (cd_to, DB-260); before the command word, env -C, sudo -D and GIT_DIR=... move git
 # away for that command
 CD_WORDS: frozenset[str] = frozenset({
     "cd", "pushd", "popd", "chdir", "sl", "set-location", "push-location",
@@ -52,28 +52,28 @@ CD_WORDS: frozenset[str] = frozenset({
 # ---- words and options --------------------------------------------------------------
 
 
-def _flag(word: str, short: str, long: str) -> bool:
+def has_flag(word: str, short: str, long: str) -> bool:
     """`word` is option `long`, or a short-option cluster holding one of `short`."""
     return word == long or (
         word[:1] == "-" and word[1:2] != "-" and any(c in short for c in word[1:])
     )
 
 
-def _operands(words: list[str]) -> str:
+def operands(words: list[str]) -> str:
     """The words that are no options, for an ask text; "?" for none."""
     return " ".join(w for w in words if not w.startswith("-")) or "?"
 
 
-def _values(argv: list[str], short: str, long: str) -> list[str]:
+def option_values(argv: list[str], short: str, long: str) -> list[str]:
     """The values that the option -`short` or `long` has in `argv`."""
     found: list[str | None] = [
-        guard.shell._line_opt(a, argv[k + 1 : k + 2], short, long)[0]
+        guard.shell.line_opt(a, argv[k + 1 : k + 2], short, long)[0]
         for k, a in enumerate(argv)
     ]
     return [v for v in found if v]
 
 
-def _after_options(args: list[str], takes: frozenset[str]) -> list[str]:
+def after_options(args: list[str], takes: frozenset[str]) -> list[str]:
     """`args` from the first word on that is no option; one in `takes` has the next word
     as its value."""
     i: int = 0
@@ -82,15 +82,17 @@ def _after_options(args: list[str], takes: frozenset[str]) -> list[str]:
     return args[i:]
 
 
-def _runs_py(c: guard.shell._Cmd, win: bool) -> bool:
+def runs_py(c: guard.shell.Cmd, win: bool) -> bool:
     """The command word of `c` is a Python."""
-    return bool(c.argv) and guard.shell._is_py(guard.shell._name(c.argv[0], win), win)
+    return bool(c.argv) and guard.shell.is_py(
+        guard.shell.command_name(c.argv[0], win), win
+    )
 
 
 # ---- the files a command writes -----------------------------------------------------
 
 
-def _files(c: guard.shell._Cmd, win: bool) -> list[str]:
+def written_files(c: guard.shell.Cmd, win: bool) -> list[str]:
     """Every file `c` writes, by a redirection or as an operand, as it is written."""
     return [*c.targets, *_written(c.argv, win)]
 
@@ -100,19 +102,19 @@ def _written(argv: list[str], win: bool) -> list[str]:
     truncate, sponge, patch, sed -i, perl -i and awk -i inplace, every mv operand, the
     last operand of cp / ln / install / rsync, dd's of=, the -o of sort, curl and patch.
     That last operand, or -t's value, may be a folder, so each source's name in it is
-    there too. Redirections are _Cmd.targets."""
+    there too. Redirections are Cmd.targets."""
     if not argv:
         return []
-    name: str = guard.shell._name(argv[0], win)
+    name: str = guard.shell.command_name(argv[0], win)
     ops: list[str] = [a for a in argv[1:] if a[:1] != "-"]
     if name in ("cp", "mv", "ln", "install", "rsync"):
         return _copies(name, argv, ops)
     if name == "dd":
         return [a[3:] for a in argv[1:] if a.startswith("of=")]
     if name in ("sort", "curl"):
-        return _values(argv, "o", "--output")
+        return option_values(argv, "o", "--output")
     if name == "patch":
-        return ops + _values(argv, "o", "--output")
+        return ops + option_values(argv, "o", "--output")
     if name in ("tee", "truncate", "sponge") or _in_place(name, argv):
         return ops
     return []
@@ -123,7 +125,7 @@ def _copies(name: str, argv: list[str], ops: list[str]) -> list[str]:
     name in every folder that may be the target; mv changes every operand."""
     folders: list[str] = ops[-1:]
     if name != "rsync":  # its -t keeps the times
-        folders += _values(argv, "t", "--target-directory")
+        folders += option_values(argv, "t", "--target-directory")
     names: list[str] = [re.split(r"[/\\:]", op)[-1] for op in ops]
     copies: list[str] = [f"{d}/{n}" for d in folders for n in names]
     return (ops if name == "mv" else ops[-1:]) + copies
@@ -133,7 +135,8 @@ def _in_place(name: str, argv: list[str]) -> bool:
     """A sed, perl or awk that writes its result back into the files it reads."""
     if name == "sed":
         return any(
-            a.startswith("--in-place") or _flag(a, "i", "--in-place") for a in argv[1:]
+            a.startswith("--in-place") or has_flag(a, "i", "--in-place")
+            for a in argv[1:]
         )
     # the rest of the word after -M, -m, -I, -e or -E is its value: -Mstrict; one word
     # may hold several options: '-w -i'
@@ -141,18 +144,18 @@ def _in_place(name: str, argv: list[str]) -> bool:
         return any(re.match(r"-[^MmIeE]*i", a) for a in argv[1:])
     return name == "awk" and any(
         os.path.basename(lib).startswith("inplace")
-        for lib in _values(argv, "i", "--include")
+        for lib in option_values(argv, "i", "--include")
     )
 
 
-def _guarded_at(path: str, team: bool = False) -> str | None:
+def guarded_at(path: str, team: bool = False) -> str | None:
     """guarded_file of `path`, or of the file that its links lead to."""
     return hook.base.guarded_file(path, team) or hook.base.guarded_file(
         os.path.realpath(path), team
     )
 
 
-def _guarded_name(path: str, team: bool = False) -> str | None:
+def guarded_name(path: str, team: bool = False) -> str | None:
     """guarded_file of a file whose folder is not known, by its name alone: as if it lay
     where rk keeps its own (fails closed)."""
     name: str = ntpath.basename(path)
@@ -164,7 +167,7 @@ def _guarded_name(path: str, team: bool = False) -> str | None:
 # ---- the folders of a line ----------------------------------------------------------
 
 
-def _cd_to(words: list[str], cwd: str) -> str:
+def cd_to(words: list[str], cwd: str) -> str:
     """The folder a plain `cd <word>` in `cwd` leads to: one literal word, ~ or ~/...
     read as $HOME; it may not exist yet (the caller treats that as a cd that may fail,
     D-543). "" (unknown) for any other `words`, or from an unknown `cwd` unless the
@@ -176,19 +179,19 @@ def _cd_to(words: list[str], cwd: str) -> str:
     if (
         to[:1] in ("", "-")
         or hook.constants.SHELL_WORD.search(to)
-        or not (cwd or guard.shell._absolute(to))
+        or not (cwd or guard.shell.is_absolute(to))
     ):
         return ""
-    return os.path.normpath(os.path.join(cwd, hook.base._drive(to)))
+    return os.path.normpath(os.path.join(cwd, hook.base.drive(to)))
 
 
-def _folders(cmds: list[guard.shell._Cmd], cwd: str) -> list[str]:
+def run_folders(cmds: list[guard.shell.Cmd], cwd: str) -> list[str]:
     """The folders a command of the line may run in: `cwd` and where its cds lead to
     from there; "" among them: unknown."""
     at: list[str] = [cwd]
     for c in cmds:
         if c.argv and c.argv[0] in CD_WORDS:
-            at = list(dict.fromkeys([*at, *(_cd_to(c.words, d) for d in at)]))
+            at = list(dict.fromkeys([*at, *(cd_to(c.words, d) for d in at)]))
             if len(at) > 50:
                 return [""]
     return at
@@ -197,7 +200,7 @@ def _folders(cmds: list[guard.shell._Cmd], cwd: str) -> list[str]:
 # ---- what a command would delete or overwrite ---------------------------------------
 
 
-def _dry_run(
+def dry_run(
     words: list[str], flags: str, shows: tuple[str, ...] = ("--dry-run",)
 ) -> bool:
     """A command with the arguments `words` deletes nothing: -n or one of `shows` is an
@@ -239,7 +242,7 @@ def _dry_letters(letters: str, flags: str) -> tuple[bool, bool]:
     return found, False
 
 
-def _git_shows(sub: str, more: list[str]) -> bool:
+def git_shows(sub: str, more: list[str]) -> bool:
     """`git <sub> <more>`, one that would delete, only shows what it would do or its
     help text, or (git rm --cached) leaves the file on disk."""
     action: str = ""
@@ -248,19 +251,19 @@ def _git_shows(sub: str, more: list[str]) -> bool:
     if more in (["-h"], ["--help"]):
         return True
     if sub == "clean":
-        return _dry_run(more, "dfiqxX")
+        return dry_run(more, "dfiqxX")
     if sub == "rm":
-        return _dry_run(more, "fqr", ("--dry-run", "--cached"))
-    return sub == "worktree" and action == "prune" and _dry_run(more, "v")
+        return dry_run(more, "fqr", ("--dry-run", "--cached"))
+    return sub == "worktree" and action == "prune" and dry_run(more, "v")
 
 
-def _overwritten(
+def overwritten(
     call: hook.base.Call, sub: str, words: list[str], cwd: str, fed: bool
 ) -> tuple[list[str] | None, bool]:
     """The paths whose files `git <sub> <words>` (checkout, restore or switch, in
     `cwd`) overwrites: [] for every tracked file, None for no file (it switches or
     creates a branch, changes the index only); and whether it settles a conflict
-    (--ours / --theirs: see _would_lose). `fed`: xargs adds words, so the paths are
+    (--ours / --theirs: see would_lose). `fed`: xargs adds words, so the paths are
     unknown: every file."""
     opts, ops, after = _checkout_words(words)
     force: bool = _has(opts, "-f", "--force")
@@ -310,7 +313,7 @@ def _checkout_words(
 
 def _has(opts: list[str], *names: str) -> bool:
     """One of `opts` is an option of `names`, or a prefix git takes for a long one."""
-    return any(o in names or guard.shell._long(o, names) for o in opts)
+    return any(o in names or guard.shell.is_long(o, names) for o in opts)
 
 
 def _is_path(call: hook.base.Call, word: str, cwd: str) -> bool:
@@ -321,11 +324,11 @@ def _is_path(call: hook.base.Call, word: str, cwd: str) -> bool:
     if word == "{}" or PATH_WORD.search(word):
         return True
     return bool(cwd) and _taken(cwd, word) and bool(
-        _git_out(call, cwd, ["rev-parse", "-q", "--verify", word + "^{commit}"])[0]
+        git_out(call, cwd, ["rev-parse", "-q", "--verify", word + "^{commit}"])[0]
     )
 
 
-def _would_lose(
+def would_lose(
     call: hook.base.Call, paths: list[str], cwd: str, settle: bool = False
 ) -> bool:
     """A tracked file in `paths` (none, or one the shell still changes: in the whole
@@ -337,7 +340,7 @@ def _would_lose(
         return True
     if any(hook.constants.SHELL_WORD.search(p) for p in paths):
         paths = []
-    rc, out = _git_out(
+    rc, out = git_out(
         call, cwd,
         ["status", "--porcelain", "-z", "--untracked-files=no", "--", *paths],
     )
@@ -350,7 +353,7 @@ def _would_lose(
     if not gone:
         return False
     # a deleted file comes back and nothing is lost, unless its place is taken
-    rc, top = _git_out(call, cwd, ["rev-parse", "--show-toplevel"])
+    rc, top = git_out(call, cwd, ["rev-parse", "--show-toplevel"])
     return rc != 0 or any(_taken(top.rstrip("\n"), e[3:]) for e in gone)
 
 
@@ -368,7 +371,7 @@ def _taken(top: str, name: str) -> bool:
     return True
 
 
-def _worktree_ask(target: str) -> str:
+def worktree_ask(target: str) -> str:
     """The ask text of `git worktree remove <target>` (also opencode's Code Mode
     opencode_worktree_remove)."""
     return (
@@ -380,7 +383,7 @@ def _worktree_ask(target: str) -> str:
 # ---- what git says ------------------------------------------------------------------
 
 
-def _git_out(
+def git_out(
     call: hook.base.Call, cwd: str, args: list[str], by: float = 0.0
 ) -> tuple[int, str]:
     """call.look of a reading git command in `cwd`, at most 2 s and, with `by` (a
@@ -397,13 +400,13 @@ def _git_out(
     )
 
 
-def _changes(
+def git_changes(
     call: hook.base.Call, cwd: str, paths: list[str], by: float, new: bool = False
 ) -> dict[str, str] | None:
     """git status of `paths` in `cwd`: file name from the repo's top -> its two-letter
     code (`new`: untracked files too; a submodule by its commit, whatever the config
-    ignores); None when git cannot tell (_git_out: 2 s, and not past `by`)."""
-    rc, out = _git_out(call, cwd, [
+    ignores); None when git cannot tell (git_out: 2 s, and not past `by`)."""
+    rc, out = git_out(call, cwd, [
         "status", "--porcelain", "-z", "--no-renames", "--ignore-submodules=dirty",
         f"--untracked-files={'all' if new else 'no'}", "--", *paths,
     ], by)

@@ -361,7 +361,7 @@ def test_child_rules() -> None:
     r: Path = cx.ledger_repo()
     cache: Path = new_cache()
     d: dict[str, Any] = sh(r, "touch notes.txt", child=True)
-    assert why(d, XDG_CACHE_HOME=str(cache)) == team._team_text(
+    assert why(d, XDG_CACHE_HOME=str(cache)) == team.refusal(
         "`touch notes.txt` (a write outside the temp folder)"
     )
     assert recorded(cache) == {"session": d["parent_session_id"]}
@@ -370,7 +370,7 @@ def test_child_rules() -> None:
     out: dict[str, Any] = call(r, "process.start", {"command": "git status",
                                                     "cwd": away}, child=True)
     # the folder of the line counts
-    assert why(out) == team._team_text("`git status`")
+    assert why(out) == team.refusal("`git status`")
     assert why(sh(cx.NOLEDGER, "touch notes.txt", child=True)) == ""
     assert why(spawn(r, "T-999", child=True)) == ""  # only the lead hands out work
     assert "gets no prompt" in why(sh(r, "git worktree remove x", child=True))
@@ -785,8 +785,8 @@ def test_bad_calls_exit_2() -> None:  # K2
 def test_texts_name_no_other_tool() -> None:
     with oc.env(RK_HARNESS="vibe", RK_BIN=str(cx.RK_BIN)):
         for text in (*(base._guarded_text(k, "rk") for k in (
-                "ledger", "notes", "record")), base._slow_rk(),
-                team._team_text("`;` after `rk`"),
+                "ledger", "notes", "record")), base.slow_rk(),
+                team.refusal("`;` after `rk`"),
                 vibe.VIBE_TYPED, vibe.VIBE_BYTES):
             sweep(text)
         buf: io.StringIO = io.StringIO()

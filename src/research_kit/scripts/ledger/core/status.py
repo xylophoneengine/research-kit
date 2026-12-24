@@ -66,7 +66,7 @@ def proof(e: core.model.Entry) -> str:
     return str(e.extra["checked"]) or ledger.constants.NOT_CHECKED
 
 
-def _unproved(e: core.model.Entry) -> str:
+def unproved(e: core.model.Entry) -> str:
     """Tail of a close or land receipt when nothing says how we know it worked."""
     if proof(e) != ledger.constants.NOT_CHECKED:
         return ""
@@ -81,29 +81,29 @@ def _place(e: core.model.Entry) -> Fraction:
     return Fraction(str(e.extra.get("queue", "0")))
 
 
-def _queue(state: core.model.State) -> list[core.model.Entry]:
+def plan_queue(state: core.model.State) -> list[core.model.Entry]:
     """The plan queue: the planned stages by their `queue` value (a Fraction as
     a string), then by id. A shelved stage's stale value is not looked at."""
     return sorted(
         (x for x in state.values() if x.type == "stage" and x.status == "planned"),
-        key=lambda x: (_place(x), core.model._num(x.id)),
+        key=lambda x: (_place(x), core.model.num(x.id)),
     )
 
 
-def _queue_end(state: core.model.State) -> str:
+def queue_end(state: core.model.State) -> str:
     """The queue value of a newly planned stage: after the last planned one."""
-    q: list[core.model.Entry] = _queue(state)
+    q: list[core.model.Entry] = plan_queue(state)
     return str(math.floor(_place(q[-1])) + 1) if q else "1"
 
 
-def _queue_slot(state: core.model.State, before: str | None, after: str | None) -> str:
+def queue_slot(state: core.model.State, before: str | None, after: str | None) -> str:
     """The queue value for a place: midway between planned stage `before` and its
     predecessor (its value - 1 when it is first), or between `after` and its
     successor (its value + 1 when it is last); the end when neither is given.
     The caller leaves the moved stage out of `state`."""
     ref: str | None = before if before is not None else after
     if ref is None:
-        return _queue_end(state)
+        return queue_end(state)
     flag, step = ("--before", -1) if before is not None else ("--after", 1)
     tid: str = core.model.resolve(state, ref, stage=True)
     if state[tid].status != "planned":
@@ -111,7 +111,7 @@ def _queue_slot(state: core.model.State, before: str | None, after: str | None) 
             f"{flag} {ref}: {tid} is {state[tid].status}; the target must be a "
             "planned stage"
         )
-    q: list[core.model.Entry] = _queue(state)
+    q: list[core.model.Entry] = plan_queue(state)
     i: int = [x.id for x in q].index(tid)
     at: Fraction = _place(q[i])
     if 0 <= i + step < len(q):
@@ -119,29 +119,24 @@ def _queue_slot(state: core.model.State, before: str | None, after: str | None) 
     return str(at + step)
 
 
-def _forecast(state: core.model.State) -> dict[str, str]:
+def plan_forecast(state: core.model.State) -> dict[str, str]:
     """`~NN` of each planned stage in queue order, as stage-open would give it
     now: the next free NN after `_max_nn` per plain stage; a follow-up (field
     `follows`, a stage with an NN) takes the next free letter of that NN and no
     place in the count. Shelved stages have none. Nothing is stored."""
     used: set[str] = set()
     out: dict[str, str] = {}
-    for e in _queue(state):
+    for e in plan_queue(state):
         t: core.model.Entry | None = state.get(str(e.extra.get("follows", "")))
         if t is not None and not ledger.constants.STAGE_RE.match(t.title):
             t = None
         code: str | None = next(
-            (c for c in core.model._free_codes(state, t) if c not in used), None
+            (c for c in core.model.free_codes(state, t) if c not in used), None
         )
         if code is not None:  # none: the letters b to z are all taken
             used.add(code)
             out[e.id] = f"~{code}"
     return out
-
-
-# public names for the viewer (viewer/answers.py); the private ones stay for the tests
-plan_queue = _queue
-plan_forecast = _forecast
 
 
 # ---- the status and the age that are shown ------------------------------------------
@@ -161,7 +156,7 @@ def age(ts: str, now: datetime) -> str:
     return f"{secs // 86400}d"
 
 
-def _since(e: core.model.Entry) -> str:
+def since(e: core.model.Entry) -> str:
     """Age base: a running entry counts from its latest start, others from creation."""
     return e.started if e.status == "running" and e.started else e.created
 
@@ -180,7 +175,7 @@ def shown_status(state: core.model.State, e: core.model.Entry) -> str:
     return e.status
 
 
-def _shown_with_claim(state: core.model.State, e: core.model.Entry) -> str:
+def shown_with_claim(state: core.model.State, e: core.model.Entry) -> str:
     """`shown_status`, and for a claimed stage the session's short token (`sid_token`):
     `running aaaaaaaa` (R4: rk list, STATUS.md)."""
     return shown_status(state, e) + (
@@ -188,36 +183,36 @@ def _shown_with_claim(state: core.model.State, e: core.model.Entry) -> str:
     )
 
 
-def _line_word(e: core.model.Entry, word: str, own: str) -> str:
+def line_word(e: core.model.Entry, word: str, own: str) -> str:
     """`word`, the status in a line that does not name the type: `event` in place of
     `done` for rk's event (D-641), which would read like a decision. `own`:
     `own_event` of the repo."""
     return "event" if e.type == "event" and word == "done" and not own else word
 
 
-def _has_status(state: core.model.State, e: core.model.Entry, status: str) -> bool:
+def has_status(state: core.model.State, e: core.model.Entry, status: str) -> bool:
     """`--status` match: the shown status; a claimed stage shows running but is
     stored open, so --status open lists it too (DB-111 F3)."""
     return shown_status(state, e) == status or (bool(e.claim) and e.status == status)
 
 
-def _shown_open(state: core.model.State, e: core.model.Entry) -> bool:
+def shown_open(state: core.model.State, e: core.model.Entry) -> bool:
     """In the open list and its counts (rk list, STATUS.md): shown open."""
     return shown_status(state, e) in ledger.constants.OPEN_STATUSES
 
 
-def _sort_key(e: core.model.Entry) -> tuple[int, int, str, int]:
+def sort_key(e: core.model.Entry) -> tuple[int, int, str, int]:
     """Running first, then open, then the rest; then type order, then id number."""
-    rank: int = 0 if e.status == "running" else 1 if core.model._is_open(e) else 2
+    rank: int = 0 if e.status == "running" else 1 if core.model.is_open(e) else 2
     builtin: list[str] = list(ledger.constants.BUILTIN_TYPES)
     trank: int = builtin.index(e.type) if e.type in builtin else len(builtin)
-    return (rank, trank, e.type, core.model._num(e.id))
+    return (rank, trank, e.type, core.model.num(e.id))
 
 
 # ---- one line about an entry --------------------------------------------------------
 
 
-def _clip(line: str, width: int = ledger.constants.LINE_MAX) -> str:
+def clip(line: str, width: int = ledger.constants.LINE_MAX) -> str:
     """`line`, cut to `width` characters with "..." at its end when it is longer."""
     return line if len(line) <= width else line[: width - 3] + "..."
 
@@ -226,19 +221,19 @@ def _item(
     e: core.model.Entry, now: datetime, width: int = ledger.constants.LINE_MAX
 ) -> str:
     """The line of an entry in STATUS.md: id, owner, age, title."""
-    mark: str = " [imported]" if core.model._imported(e) else ""
-    return _clip(f"- {e.id} ({e.owner}, {age(_since(e), now)}) {e.title}{mark}", width)
+    mark: str = " [imported]" if core.model.is_imported(e) else ""
+    return clip(f"- {e.id} ({e.owner}, {age(since(e), now)}) {e.title}{mark}", width)
 
 
 def _staged_item(e: core.model.Entry, now: datetime) -> str:
     """Staged block line: the item, then ` -- ` and the note. Over LINE_MAX the
     note (first line, at most 40 characters) stays whole and the title is cut."""
     reason: str = str(e.extra.get("reason") or "-")
-    line: str = f"{_item(e, now)} -- {core.model._cut(reason)}"
+    line: str = f"{_item(e, now)} -- {core.model.cut_note(reason)}"
     if len(line) <= ledger.constants.LINE_MAX:
         return line
     tail: str = f" -- {reason.splitlines()[0][:40]}"
-    return _clip(_item(e, now, ledger.constants.LINE_MAX - len(tail)) + tail)
+    return clip(_item(e, now, ledger.constants.LINE_MAX - len(tail)) + tail)
 
 
 def _stage_line(e: core.model.Entry, state: core.model.State, now: datetime) -> str:
@@ -250,29 +245,29 @@ def _stage_line(e: core.model.Entry, state: core.model.State, now: datetime) -> 
         f"{mine.count(s)} {s}"
         for s in ledger.constants.OPEN_STATUSES[::-1] if s in mine
     )
-    return _clip(
-        f"- {e.id} {e.title} ({_shown_with_claim(state, e)} {age(_since(e), now)}; "
+    return clip(
+        f"- {e.id} {e.title} ({shown_with_claim(state, e)} {age(since(e), now)}; "
         f"tasks: {tasks or 'none'})"
     )
 
 
-def _open_entries(state: core.model.State, stage: core.model.Entry) -> int:
+def open_entries(state: core.model.State, stage: core.model.Entry) -> int:
     """How many open or running entries (any type) belong to `stage`."""
     return sum(
-        1 for x in state.values() if x.stage == stage.id and core.model._is_open(x)
+        1 for x in state.values() if x.stage == stage.id and core.model.is_open(x)
     )
 
 
-def _planned_line(state: core.model.State) -> str:
+def planned_line(state: core.model.State) -> str:
     """`planned 3: ~03 paper-scan (2 entries), ~04 paper-draft (1), ...` in
     queue order, the open entries of each stage when not 0 (D-56; the first such
     count names its unit), cut between items to LINE_MAX with `+k more`; ""
     when no stage is planned."""
-    fc: dict[str, str] = _forecast(state)
+    fc: dict[str, str] = plan_forecast(state)
     items: list[str] = []
     first: bool = True  # the first count names its unit
-    for e in _queue(state):
-        k: int = _open_entries(state, e)
+    for e in plan_queue(state):
+        k: int = open_entries(state, e)
         unit: str = (" entry" if k == 1 else " entries") if first else ""
         first = first and not k
         tail: str = f" ({k}{unit})" if k else ""
@@ -301,7 +296,7 @@ def render_status(state: core.model.State, now: datetime) -> str:
         return [_item(e, now) for e in entries]
 
     open_: list[core.model.Entry] = sorted(  # shown open: D-56
-        (e for e in state.values() if _shown_open(state, e)), key=_sort_key
+        (e for e in state.values() if shown_open(state, e)), key=sort_key
     )
     rest: list[core.model.Entry] = [e for e in open_ if e.type != "stage"]
     staged: list[core.model.Entry] = [e for e in rest if e.status == "staged"]
@@ -312,7 +307,7 @@ def render_status(state: core.model.State, now: datetime) -> str:
     todo: list[core.model.Entry] = [e for e in others if e.status == "open"]
     shelved: list[core.model.Entry] = sorted(  # known, not planned now
         (e for e in state.values() if shown_status(state, e) == "shelved"),
-        key=_sort_key,
+        key=sort_key,
     )
     declared: list[str] = sorted(
         {e.type for e in rest} - set(ledger.constants.BUILTIN_TYPES)
@@ -345,18 +340,18 @@ def render_status(state: core.model.State, now: datetime) -> str:
 def _planned_items(state: core.model.State, now: datetime) -> list[str]:
     """The planned stages in queue order, each with its entries shown planned (D-56)
     behind it."""
-    fc: dict[str, str] = _forecast(state)
+    fc: dict[str, str] = plan_forecast(state)
     out: list[str] = []
-    for e in _queue(state):
+    for e in plan_queue(state):
         out.append(
-            _clip(
+            clip(
                 f"- {fc.get(e.id, '~?')} {e.id} {e.title} "
-                f"(entries: {_open_entries(state, e)})"
+                f"(entries: {open_entries(state, e)})"
             )
         )
         out += [
-            _clip(f"  {_item(x, now)}")
-            for x in sorted(state.values(), key=_sort_key)
+            clip(f"  {_item(x, now)}")
+            for x in sorted(state.values(), key=sort_key)
             if x.stage == e.id and shown_status(state, x) == "planned"
         ]
     return out
@@ -369,7 +364,7 @@ def _recent_decisions(state: core.model.State) -> list[str]:
         e for e in state.values() if e.type == "decision" and e.status == "done"
     ]
     return [
-        _clip(f"- {e.id} ({e.owner}, {e.created[:10]}) {e.title}")
+        clip(f"- {e.id} ({e.owner}, {e.created[:10]}) {e.title}")
         for e in decs[::-1][:RECENT_DECISIONS]
     ]
 

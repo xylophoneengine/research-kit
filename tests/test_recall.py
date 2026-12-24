@@ -133,7 +133,7 @@ def led(repo: Path, *argv: str, sid: str = "") -> str:
     if argv[:1] == ("supersede",) or argv[:2] == ("add", "decision"):
         argv = (*argv, "--then", "nothing:d", "--because", "d")
     with env(**({SID_ENV: sid} if sid else {})), mock.patch.object(
-        ledger_record, "_opening", return_value={}
+        ledger_record, "opening_fields", return_value={}
     ):
         code, out = _run(ledger.main, [*argv, "--repo", str(repo)])
     assert code == 0, (argv, out)
@@ -276,22 +276,22 @@ def test_clip_never_cuts_a_word() -> None:
 
 
 def test_verb_names_the_command() -> None:
-    assert recall._verb("add", "open", "status,title,type") == "add"
-    assert recall._verb("set", "done", "status") == "close"
-    assert recall._verb("set", "running", "status") == "start"
-    assert recall._verb("set", "", "pin") == "pin"
-    assert recall._verb("set", "", "note,unpin") == "unpin"  # DB-162
-    assert recall._verb("set", "", "note") == "set"
-    assert recall._verb("claim", "", "session") == "claim"
+    assert recall.verb("add", "open", "status,title,type") == "add"
+    assert recall.verb("set", "done", "status") == "close"
+    assert recall.verb("set", "running", "status") == "start"
+    assert recall.verb("set", "", "pin") == "pin"
+    assert recall.verb("set", "", "note,unpin") == "unpin"  # DB-162
+    assert recall.verb("set", "", "note") == "set"
+    assert recall.verb("claim", "", "session") == "claim"
 
 
 def test_rel_path_stays_inside_the_repo() -> None:
     with repo_dir() as repo:
-        assert recall._rel_path(repo, "src/./a.py") == "src/a.py"
-        assert recall._rel_path(repo, str(repo / "src" / "a.py")) == "src/a.py"
-        assert recall._rel_path(repo, "../x.py") is None
-        assert recall._rel_path(repo, str(repo.parent / "x.py")) is None
-        assert recall._rel_path(repo, "") is None
+        assert recall.rel_path(repo, "src/./a.py") == "src/a.py"
+        assert recall.rel_path(repo, str(repo / "src" / "a.py")) == "src/a.py"
+        assert recall.rel_path(repo, "../x.py") is None
+        assert recall.rel_path(repo, str(repo.parent / "x.py")) is None
+        assert recall.rel_path(repo, "") is None
 
 
 def test_commands_and_budgets_are_the_frozen_ones() -> None:  # contracts 5, 7
@@ -800,7 +800,7 @@ def test_find_fuses_with_a_ready_provider() -> None:  # arch3 R5, R13
         assert ("score", "keep the event log") in calls
         found: list[str] = [x.split(" ")[0] for x in out]
         # D-1 tops the word list, D-9 the vector list (tie: words first); D-10
-        # says it replaces D-9: _demote still puts D-9 below it
+        # says it replaces D-9: demote still puts D-9 below it
         assert found[0] == "D-1" and "DF-1" in found, out
         assert found.index("D-10") < found.index("D-9"), out
         assert "[S-2,replaced? by D-10]" in out[found.index("D-9")], out
@@ -1215,7 +1215,7 @@ def test_a_file_typed_in_a_subfolder_is_found() -> None:
             (repo / "src" / "docs" / "x.md").write_text("x\n")
             got: str = ok(repo, "inforce", "--file", "docs/x.md")
             assert "x stays short" in got and "file: src/" not in got, got
-            code, out = _run(trace._trace_main, ["a.py", "--repo", str(repo)])
+            code, out = _run(trace.trace_main, ["a.py", "--repo", str(repo)])
             assert code == 0 and out.startswith("src/a.py  named by"), out
             os.chdir(tree)  # its root holds the same paths as the project root
             assert "readme stays short" in ok(repo, "inforce", "--file", "README.md")
@@ -1749,9 +1749,9 @@ def test_session_id_lookup() -> None:  # arch1-r6 R12, I6: one lookup in the cor
     ]
     for given, want in cases:
         with env(**given):
-            assert recall._sid(ns) == want, (given, recall._sid(ns))
+            assert recall.sid_of(ns) == want, (given, recall.sid_of(ns))
     with env(RK_SESSION_ID=S1):
-        assert recall._sid(argparse.Namespace(sid=S2)) == S2
+        assert recall.sid_of(argparse.Namespace(sid=S2)) == S2
     with repo_dir() as repo:  # the same lookup reaches the commands
         seeded(repo)
         with env(RK_SESSION_ID=S2):

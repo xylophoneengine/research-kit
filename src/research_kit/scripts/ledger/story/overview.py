@@ -22,7 +22,7 @@ WORK: tuple[str, ...] = ("task", "debt", "deferred")  # what ends finished or dr
 VISIT_GAP: datetime.timedelta = datetime.timedelta(minutes=30)  # ends a visit
 VISIT_DAYS: int = 7  # what the strip shows while no earlier visit is known
 ITEMS_MAX: int = 1000  # changes in the strip's data: a busy week, all of it
-_KINDS: tuple[tuple[str, str, str], ...] = (  # of the strip: what matters first
+KINDS: tuple[tuple[str, str, str], ...] = (  # of the strip: what matters first
     ("release", "release", "releases"),  # kind, the words for one and for more
     ("stage", "stage opened or closed", "stages opened or closed"),
     ("decision", "decision", "decisions"), ("event", "event noted", "events noted"),
@@ -43,7 +43,7 @@ def visit_over(d: dict[str, Any], now: datetime.datetime) -> bool:
     """Whether the newest visit (`last`) of the visit file `d` has ended: a reload or a
     page left open belongs to it. One in the future: the clock was wrong then, its
     lines (`had`) are right."""
-    last: datetime.datetime | None = story.data._when(d["last"])
+    last: datetime.datetime | None = story.data.when(d["last"])
     return last is not None and (now - last > VISIT_GAP or (
         last - now > VISIT_GAP and d["last"] in d.get("had", {})))
 
@@ -61,7 +61,7 @@ def last_visit(repo: Path, folder: Path) -> str:
             at = d["last"]
     except (OSError, ValueError, RecursionError, KeyError, TypeError):
         return ""
-    return at if isinstance(at, str) and story.data._when(at) else ""
+    return at if isinstance(at, str) and story.data.when(at) else ""
 
 
 def lines_then(repo: Path, folder: Path, visit: str) -> frozenset[str] | None:
@@ -98,7 +98,7 @@ def line_keys(repo: Path) -> list[str]:
     return [key for key, _ in _keyed(repo)]
 
 
-def _new_lines(
+def new_lines(
     rows: list[dict[str, Any]], repo: Path, had: frozenset[str]
 ) -> set[int]:
     """The `line` of those `rows` of the index that are not among the lines `had`. A
@@ -138,7 +138,9 @@ def _happened(
         "running": "started", "done": "finished", "shelved": "put aside",
     }.get(now, now)
     if e.type == "decision":
-        own: dict[str, str] = {"superseded": story.data._replaced(e), "done": "decided"}
+        own: dict[str, str] = {
+            "superseded": story.data.replacement(e), "done": "decided"
+        }
         return "decision", own.get(now, what)
     if e.type == "stage" and now != "planned":
         own = {"open": what if again else "opened", "done": "closed"}
@@ -150,27 +152,27 @@ def _happened(
     return "other", what
 
 
-class _Strip:
+class Strip:
     """What happened since a visit: of each entry the newest change of each kind."""
 
     def __init__(
-        self, led: story.data._Ledger, visit: str, new: set[int] | None
+        self, led: story.data.Ledger, visit: str, new: set[int] | None
     ) -> None:
         """Reads the events since `visit` (not known: since the start of the day seven
-        days ago). `new`: the lines that were not here then (`_new_lines`); they count
+        days ago). `new`: the lines that were not here then (`new_lines`); they count
         whatever their date, since those of a second computer come later. Without it the
         time decides, and a visit dated ahead of the clock is none."""
         now: datetime.datetime = datetime.datetime.now().astimezone()
-        then: datetime.datetime | None = story.data._when(visit)
+        then: datetime.datetime | None = story.data.when(visit)
         week: datetime.datetime = now - datetime.timedelta(days=VISIT_DAYS)
-        self.led: story.data._Ledger = led
+        self.led: story.data.Ledger = led
         self.ahead: bool = then is not None and then > now
         self.known: bool = then is not None and not (self.ahead and new is None)
         self.new: set[int] | None = new if self.known else None
         self.since: str = visit if self.known else week.replace(
             hour=0, minute=0, second=0, microsecond=0
         ).isoformat()
-        self.start: datetime.datetime = story.data._when(self.since) or week
+        self.start: datetime.datetime = story.data.when(self.since) or week
         # (id, kind): its moment, its line, the item
         self.found: dict[
             tuple[str, str], tuple[datetime.datetime, int, dict[str, Any]]] = {}
@@ -201,7 +203,7 @@ class _Strip:
         self, e: core.model.Entry, kind: str, what: str, v: dict[str, Any]
     ) -> None:
         """Notes event `v` of `e`, unless it was there at the visit."""
-        at: datetime.datetime | None = story.data._when(v["ts"])
+        at: datetime.datetime | None = story.data.when(v["ts"])
         if at is None:
             return
         older: bool = at < self.start
@@ -210,9 +212,9 @@ class _Strip:
         if older and not self.ahead:
             what += ", arrived since"
         self.found[e.id, kind] = (at, v["line"], {
-            "ts": v["ts"], "kind": kind, "what": what, **story.data._ref(e),
+            "ts": v["ts"], "kind": kind, "what": what, **story.data.ref(e),
             "stage": e.stage,
-            "shown": kind != "other" and (kind != "event" or story.data._pinned(e)),
+            "shown": kind != "other" and (kind != "event" or story.data.pinned(e)),
         })
 
     def items(self) -> list[dict[str, Any]]:
@@ -220,8 +222,8 @@ class _Strip:
         return [x for _, _, x in sorted(self.found.values(), key=lambda f: f[:2])]
 
 
-def _strip_data(
-    led: story.data._Ledger, strip: _Strip, again: dict[str, list[str]]
+def strip_data(
+    led: story.data.Ledger, strip: Strip, again: dict[str, list[str]]
 ) -> dict[str, Any]:
     """What happened since the visit, what we were on, the next step, and what waits for
     the user."""
@@ -237,7 +239,7 @@ def _strip_data(
         "needs": _needs(led, again),
         "put_off": sum(  # the user's questions for later: no need now, but there
             e.owner == "user" and e.type == "deferred"
-            and core.status._shown_open(led.state, e)
+            and core.status.shown_open(led.state, e)
             for e in led.state.values()),
     }
 
@@ -246,7 +248,7 @@ def _kept(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """At most ITEMS_MAX of `items`, in their order. The places go to what is shown by
     default, by kind, then to the newest: starts push out no release, and events nobody
     marked no finished work."""
-    order: list[str] = [*(kind for kind, _, _ in _KINDS), "other"]
+    order: list[str] = [*(kind for kind, _, _ in KINDS), "other"]
     first: list[int] = sorted(
         range(len(items)),
         key=lambda k: (not items[k]["shown"], order.index(items[k]["kind"]), -k),
@@ -255,38 +257,38 @@ def _kept(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def _noted(
-    led: story.data._Ledger, start: datetime.datetime
+    led: story.data.Ledger, start: datetime.datetime
 ) -> core.model.Entry | None:
     """The newest event that names a next step; `start` stands for a date that cannot be
     read."""
     return max(
         (e for e in led.state.values() if led.rk_events and e.type == "event"
          and e.status != "dropped" and e.extra.get("next")),
-        key=lambda e: (story.data._when(e.created) or start, e.lines[0]), default=None,
+        key=lambda e: (story.data.when(e.created) or start, e.lines[0]), default=None,
     )
 
 
 def _needs(
-    led: story.data._Ledger, again: dict[str, list[str]]
+    led: story.data.Ledger, again: dict[str, list[str]]
 ) -> list[dict[str, str]]:
     """What waits for the user: their open entries, but none put aside on purpose;
     then the open stages that only lack the sign-off."""
     mine: list[tuple[core.model.Entry, str]] = [
         (e, f"{e.type} for you, {e.status}") for e in led.state.values()
         if e.owner == "user" and e.type not in ("deferred", "stage")
-        and core.status._shown_open(led.state, e)
+        and core.status.shown_open(led.state, e)
     ] + [
         (s, "its result is checked and waits for your sign-off") for s in led.stages
         if s.status == "open" and not core.stage.result_gap(s) and not again[s.id]
     ]
-    return [{**story.data._ref(e), "stage": e.stage, "why": why} for e, why in mine]
+    return [{**story.data.ref(e), "stage": e.stage, "why": why} for e, why in mine]
 
 
 # ---- the status page: the chapters (D-637) ------------------------------------------
 
 
-def _chapter(
-    led: story.data._Ledger, b: dict[str, Any], again: list[str]
+def chapter(
+    led: story.data.Ledger, b: dict[str, Any], again: list[str]
 ) -> dict[str, Any]:
     """Why the stage of block `b` was opened, its result, its turning points and what is
     left; `again`: what of the result to check again."""
@@ -307,11 +309,11 @@ def _chapter(
         "result": result, "checked": checked, "unchecked": f.get("unchecked", ""),
         "again": again,
         "turns": [{
-            **story.data._ref(e), "how": turns.how(e)
+            **story.data.ref(e), "how": turns.how(e)
         } for e in picked or turns.among(mem)],
         "turns_picked": bool(picked),
         "dropped": [
-            story.data._ref(e) for e in mem
+            story.data.ref(e) for e in mem
             if e.type in WORK and e.status in ("dropped", "shelved", "superseded")
         ],
         "open": b["left_open_total"],
@@ -321,7 +323,7 @@ def _chapter(
         "proof": [len(proofs) - old - unchecked, len(proofs)],
         "unrecorded": old,
         "finished": dict(collections.Counter(  # beside the tasks, by type
-            e.type for e in mem if e.type != "task" and _finished(e, led.rk_events))),
+            e.type for e in mem if e.type != "task" and is_finished(e, led.rk_events))),
         "corrections": f.get("corrections", "").splitlines(),
     }
 
@@ -343,7 +345,7 @@ def _result(s: core.model.Entry, said: str) -> tuple[list[dict[str, Any]], str]:
     return result, "not checked" if core.stage.result_gap(s) else "yes"
 
 
-def _finished(e: core.model.Entry, events: bool) -> bool:
+def is_finished(e: core.model.Entry, events: bool) -> bool:
     """`e` is work that ended finished: no decision, no stage and none of rk's own
     events (`events`: they exist here), which are `done` from the start."""
     return e.status == "done" and e.type not in ("decision", "stage") and not (
@@ -354,9 +356,9 @@ class _Turns:
     """Finds the turning points of a stage: releases, and decisions and tasks that were
     replaced, dropped, put aside or pinned."""
 
-    def __init__(self, led: story.data._Ledger, s: core.model.Entry) -> None:
+    def __init__(self, led: story.data.Ledger, s: core.model.Entry) -> None:
         """For stage `s`."""
-        self.led: story.data._Ledger = led
+        self.led: story.data.Ledger = led
         self.s: core.model.Entry = s
         self.names: dict[str, str] = {
             r["id"]: r["name"] for r in led.releases if r["stage"] == s.id}
@@ -366,10 +368,10 @@ class _Turns:
         if e.id in self.names:
             return f"released {self.names[e.id]}"
         if e.type == "decision" and e.status == "superseded":
-            return story.data._replaced(e)
+            return story.data.replacement(e)
         if e.status in ("dropped", "superseded", "shelved"):
             return "put aside" if e.status == "shelved" else "dropped"
-        return "pinned" if story.data._pinned(e) else ""
+        return "pinned" if story.data.pinned(e) else ""
 
     def among(self, mem: list[core.model.Entry]) -> list[core.model.Entry]:
         """The last TURNS_MAX turning points in the stage with the entries `mem`."""
@@ -382,7 +384,7 @@ class _Turns:
         v: dict[str, Any] = self.led.ended.get(e.id, {"ts": "", "line": 0})
         never: datetime.datetime = datetime.datetime.min.replace(
             tzinfo=datetime.timezone.utc)
-        return story.data._when(v["ts"]) or never, v["line"]
+        return story.data.when(v["ts"]) or never, v["line"]
 
     def _is_turn(self, e: core.model.Entry) -> bool:
         """Whether `e` is a turning point of the stage, not of a later one."""
