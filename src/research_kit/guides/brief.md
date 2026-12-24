@@ -138,7 +138,12 @@ install goes on to the user. A search or download fails there too
 on Linux with Python 3.14+ so does the default process pool (forkserver; the fork
 start method works). Not limited: the temp folders,
 which every session shares (read a teammate's temp script before you run it), and
-signals (`pkill` can stop your other processes). The guard passes a single
+signals (`pkill` can stop your other processes). So a brief for a test with
+made-up or random shell lines says: the program under test judges them, nothing ever
+runs them. Where only a run can prove something: a few lines written by hand, each one
+understood, under `rk run`, with stand-ins for every tool that changes or ends
+something. Why: a random letter made `Pgrep x` of `grep x`, and on macOS that ended every
+program of the user with an x in its name. The guard passes a single
 `rk run -- ...` or `rk run -C <path> -- ...` line without `VAR=` words (the path
 plain or quoted, nothing the shell expands: $, backtick, glob, brace list, leading
 ~), alone or piped into read-only filters (grep, head, tail, wc and the like), to
