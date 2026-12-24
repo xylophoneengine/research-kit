@@ -57,6 +57,7 @@ def _load(name: str, file: str) -> ModuleType:
 
 _load("rk", "rk.py")  # it makes the package research_kit known
 ledger: ModuleType = importlib.import_module("research_kit.scripts.ledger")
+ledger_store: ModuleType = importlib.import_module("research_kit.scripts.ledger_store")
 rkindex: ModuleType = importlib.import_module("research_kit.scripts.rkindex")
 
 S1: str = "sess-one"
@@ -722,7 +723,7 @@ def test_double_number_rebuilds() -> None:  # T-501
             else:
                 raise AssertionError("a double number without the flag is an error")
             assert dump(con) == before
-            ledger.REPAIR = True
+            ledger_store.REPAIR = True
             synced("rebuild")
             assert ledger.MENDED == [
                 'two entries were T-1: "from B" (added later) is now T-3'
@@ -745,7 +746,7 @@ def test_double_number_rebuilds() -> None:  # T-501
             got = rkindex.entry(con, "T-9")
             assert got is not None and got["title"] == "document the splitter", got
         finally:
-            ledger.REPAIR = False
+            ledger_store.REPAIR = False
             ledger.MENDED.clear()
             con.close()
 
@@ -1697,9 +1698,9 @@ def worker(repo: Path, k: int) -> int:
     how many of its opens fell back to memory."""
     # the test reads "rk waits" as the sign that this process is at the lock: rk
     # says it at once, and never gives up however long the others take to start
-    usual_s: float = ledger.LOCK_SAY_S
-    ledger.LOCK_SAY_S = 0.0
-    ledger.LOCK_MAX_S = math.inf
+    usual_s: float = ledger_store.LOCK_SAY_S
+    ledger_store.LOCK_SAY_S = 0.0
+    ledger_store.LOCK_MAX_S = math.inf
     os.environ.pop("RK_HOOK_CALL", None)  # under a hook rk does not say it
     memory: int = 0
     for i in range(ROUNDS):
@@ -1707,7 +1708,7 @@ def worker(repo: Path, k: int) -> int:
             add(i, f"T-{k}{i:03d}", "task", f"step {i} of plan {k}", "open",
                 note="n", sid=f"w{k}")
         ])
-        ledger.LOCK_SAY_S = usual_s  # only the first wait is the sign
+        ledger_store.LOCK_SAY_S = usual_s  # only the first wait is the sign
         con: sqlite3.Connection = rkindex.open_index(repo)
         try:
             rkindex.search(con, "splitting the ledgers of the plan")

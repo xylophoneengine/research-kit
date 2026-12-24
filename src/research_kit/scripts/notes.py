@@ -4,7 +4,7 @@ Two append-only JSON Lines stores beside the ledger, never the ledger itself
 (D-194, D-196). This one module serves rk (`rk note`, `rk inbox`, the notes
 block of `rk show`, the inbox notice) and the viewer's routes alike: one
 validation, one lock (D-195). A store changes only by a whole line appended
-under a lock on the store file itself (ledger.py's lock functions); a note or
+under a lock on the store file itself (ledger_store.py's lock functions); a note or
 inbox write never locks or writes the ledger, except `rk inbox take`, which
 adds its entry through rk add (lock order: inbox, then ledger).
 

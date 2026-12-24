@@ -17,6 +17,7 @@ pat@example.invalid
 # rk's read-only `token` subcommand (S-6 R7, a session's file token, no secret):
 # its handler entry in ledger.py and a hook test's expected text (a fake sid8).
 token": _cmd_token
+token": sessions
 token: ffffffff
 # Geist web fonts (OFL) bundled with the ledger browser UI; compressed binary.
 # The first path is where 47bb9eb added them (scanned by --all), the second where

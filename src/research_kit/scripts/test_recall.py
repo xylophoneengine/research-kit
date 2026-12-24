@@ -37,6 +37,7 @@ assert _spec is not None and _spec.loader is not None
 rk: ModuleType = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(rk)
 ledger: ModuleType = rk.ledger
+ledger_record: ModuleType = importlib.import_module("research_kit.scripts.ledger_record")
 recall: ModuleType = importlib.import_module("research_kit.scripts.recall")
 rkindex: ModuleType = importlib.import_module("research_kit.scripts.rkindex")
 stand: ModuleType = importlib.import_module("research_kit.scripts.test_stand_in")
@@ -108,7 +109,7 @@ def led(repo: Path, *argv: str, sid: str = "") -> str:
     if argv[:1] == ("supersede",) or argv[:2] == ("add", "decision"):
         argv = (*argv, "--then", "nothing:d", "--because", "d")
     with env(**({SID_ENV: sid} if sid else {})), mock.patch.object(
-        ledger, "_opening", return_value={}
+        ledger_record, "_opening", return_value={}
     ):
         code, out = _run(ledger.main, [*argv, "--repo", str(repo)])
     assert code == 0, (argv, out)

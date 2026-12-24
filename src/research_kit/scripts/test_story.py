@@ -2821,6 +2821,7 @@ def test_trace_commit() -> None:
 def test_story_runs_no_git() -> None:
     """The page and the text load without git; a thread asks it."""
     ledger: ModuleType = load("ledger", "ledger.py")
+    ledger_git: ModuleType = load("ledger_git", "ledger_git.py")
     real: Callable[..., Any] = ledger._git_run
     asked: list[object] = []
 
@@ -2832,7 +2833,7 @@ def test_story_runs_no_git() -> None:
         every_part(repo, rk)
         git(repo, "init", "-q", "-b", "main")
         out: io.StringIO = io.StringIO()
-        ledger._git_run = spy
+        ledger._git_run = ledger_git._git_run = spy
         try:
             with contextlib.redirect_stdout(out):
                 for form in ("text", "json", "html"):
@@ -2841,7 +2842,7 @@ def test_story_runs_no_git() -> None:
                 assert story.main(["--repo", str(repo), "--stage", "S-1"]) == 0
             assert asked, "control: the thread asks git"
         finally:
-            ledger._git_run = real
+            ledger._git_run = ledger_git._git_run = real
 
 
 def test_build_while_another_session_logs() -> None:

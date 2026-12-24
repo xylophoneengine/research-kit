@@ -416,11 +416,11 @@ def _install_hook(repo_dir: Path) -> None:
 
 
 # Not for a hook: it runs on every Bash and Edit, most of them need no ledger, and
-# ledger.py is the largest file to load. `main` hands a hook to hook.py before anything
-# here uses `ledger`; hook.py imports it in the rules that ask it. The other modules
-# are imported by the command that needs them.
+# ledger.py with its parts takes longest to load. `main` hands a hook to hook.py
+# before anything here uses `ledger`; hook.py imports it in the rules that ask it.
+# The other modules are imported by the command that needs them.
 if sys.argv[1:2] != ["hook"]:
-    from research_kit.scripts import ledger
+    from research_kit.scripts import ledger, ledger_model, ledger_store
 
 
 def _harness() -> str:
@@ -479,7 +479,7 @@ def _utf8_stdio() -> None:
     which cannot print most ledger titles, and stdin (the brief check's JSON) is
     decoded with it. UTF-8 both ways there; elsewhere the streams stay as set. And \\n:
     Git's bash keeps the \\r of a \\r\\n in $(rk ...), a path would end in it."""
-    if not ledger.WINDOWS:
+    if not ledger_model.WINDOWS:
         return
     for s in (sys.stdin, sys.stdout, sys.stderr):
         if isinstance(s, io.TextIOWrapper):
@@ -1533,16 +1533,16 @@ def main() -> int:
         from research_kit.scripts import hook
 
         return hook.main(_drop_who(argv)[1:])
-    outer: bool = not ledger.REPAIR  # not a command that runs within another
+    outer: bool = not ledger_store.REPAIR  # not a command that runs within another
     repo: Path | None = None
     if outer and argv and argv[0] not in UNTOLD_BY:
         repo = _ledger_repo(argv)
-    ledger.REPAIR = True
+    ledger_store.REPAIR = True
     try:
         return _main(repo)
     finally:
         if outer:
-            ledger.REPAIR = False
+            ledger_store.REPAIR = False
             _tell(repo, argv)
 
 

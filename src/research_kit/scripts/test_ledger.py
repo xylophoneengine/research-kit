@@ -37,6 +37,13 @@ rk: ModuleType = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(rk)
 L: ModuleType = rk.ledger
 stand: ModuleType = importlib.import_module("research_kit.scripts.test_stand_in")
+# the parts of the ledger store: a test replaces a name in the file that defines it
+MODEL: ModuleType = importlib.import_module("research_kit.scripts.ledger_model")
+STATUS: ModuleType = importlib.import_module("research_kit.scripts.ledger_status")
+STORE: ModuleType = importlib.import_module("research_kit.scripts.ledger_store")
+GIT: ModuleType = importlib.import_module("research_kit.scripts.ledger_git")
+MEND: ModuleType = importlib.import_module("research_kit.scripts.ledger_mend")
+RECORD: ModuleType = importlib.import_module("research_kit.scripts.ledger_record")
 Entry = L.Entry
 # no session id unless a test sets one (env(...)): claims, the default stage and
 # the session start lines depend on it, and the gate may run inside a session
@@ -91,11 +98,11 @@ def lrun(repo: Path, *argv: str) -> tuple[int, str]:
         or (argv[:2] == ("add", "stage") and "--open" in argv)
     ):
         asked: Callable[..., dict[str, object]] = L._opening
-        L._opening = lambda *_: {}
+        RECORD._opening = lambda *_: {}
         try:
             return lrun(repo, *argv, "--why", "d")
         finally:
-            L._opening = asked
+            RECORD._opening = asked
     ended_add: bool = (  # DB-106: add and supersede need --desc, imports do not
         argv[:1] in (("add",), ("supersede",)) and "--imported" not in argv
     )
@@ -273,7 +280,7 @@ spec.loader.exec_module(rk)  # first: subprocess takes a msvcrt for Windows
 m = types.ModuleType("msvcrt")
 m.LK_UNLCK, m.LK_LOCK, m.LK_NBLCK, m.locking = 0, 1, 2, locking
 sys.modules["msvcrt"] = m
-rk.ledger.WINDOWS = True
+rk.ledger_model.WINDOWS = True
 sys.argv = sys.argv[1:]
 sys.exit(rk.main())
 '''
@@ -304,15 +311,15 @@ def fake_msvcrt(
 @contextlib.contextmanager
 def as_windows(msvcrt: ModuleType | None = None) -> Iterator[None]:
     """The ledger's Windows paths for the block, with no wait between tries."""
-    old: tuple[bool, float] = (L.WINDOWS, L.WIN_POLL_S)
+    old: tuple[bool, float] = (MODEL.WINDOWS, MODEL.WIN_POLL_S)
     saved: ModuleType | None = sys.modules.get("msvcrt")
-    L.WINDOWS, L.WIN_POLL_S = True, 0.0
+    MODEL.WINDOWS, MODEL.WIN_POLL_S = True, 0.0
     if msvcrt is not None:
         sys.modules["msvcrt"] = msvcrt
     try:
         yield
     finally:
-        L.WINDOWS, L.WIN_POLL_S = old
+        MODEL.WINDOWS, MODEL.WIN_POLL_S = old
         if saved is None:
             sys.modules.pop("msvcrt", None)
         else:
@@ -468,12 +475,18 @@ def test_no_git_call() -> None:
     --commit), staged and land (file tracing; DB-78, DB-89) run git, only
     read-only subcommands, all through ledger._git; every other command never
     runs git."""
-    for src in (RK_PY, RK_PY.with_name("ledger.py")):
+    parts: list[Path] = sorted(RK_PY.parent.glob("ledger*.py"))
+    for src in (RK_PY, *parts):
         text: str = src.read_text()
         bad: tuple[str, ...] = ("os.system", "os.exec", "os.popen", "import pty")
         assert not any(w in text for w in bad), src
     assert "subprocess" not in RK_PY.read_text()
-    text = RK_PY.with_name("ledger.py").read_text()
+    # one text of all parts; those that may ask git come last, below the heading
+    asks: list[Path] = [
+        RK_PY.with_name(f"ledger_{m}.py") for m in ("git", "teardown", "checks")
+    ]
+    text = "".join(p.read_text() for p in parts if p not in asks)
+    text += "# ---- doctor ---" + "".join(p.read_text() for p in asks)
     assert text.count("subprocess.run(") == 1, "git only through _git"
     doc_start: int = text.index("# ---- doctor ---")
     doc_end: int = text.index("def _cmd_brief_check(")
@@ -5178,11 +5191,11 @@ def test_kit_version_order() -> None:  # T-213
 def as_kit(version: str) -> Iterator[None]:
     """`L.kit_version()` answers `version` for the block."""
     real: Callable[[], str] = L.kit_version
-    L.kit_version = lambda: version
+    MODEL.kit_version = lambda: version
     try:
         yield
     finally:
-        L.kit_version = real
+        MODEL.kit_version = real
 
 
 def test_newer_kit_with_suffixed_versions() -> None:  # T-213
@@ -5244,10 +5257,10 @@ def test_claim_line_stops_an_older_reader() -> None:  # R2, D-165: clean break
         kit: Callable[[], str] = L.kit_version
         events: tuple[str, ...] = L.EVENTS
         try:
-            L.kit_version, L.EVENTS = (lambda: "0.0.1"), ("add", "set")
+            MODEL.kit_version, MODEL.EVENTS = (lambda: "0.0.1"), ("add", "set")
             code, out = lrun(repo, "list")
         finally:
-            L.kit_version, L.EVENTS = kit, events
+            MODEL.kit_version, MODEL.EVENTS = kit, events
         assert code == 1 and out.startswith(
             f"error: pm/ledger.jsonl line 2 was written by kit {kit()}, newer than "
             "this rk (0.0.1): update research-kit, then run rk-sync and rk-doctor"
@@ -5659,11 +5672,11 @@ def test_stage_close_checks_again_under_the_lock() -> None:  # R5, DB-21
             return real(*args, **kw)
 
         before: bytes = (repo / L.LEDGER_REL).read_bytes()
-        L.append = racing
+        STORE.append = racing
         try:
             code, out = lrun(repo, "stage-close", "S-1", "--sign-off", "D-1")
         finally:
-            L.append = real
+            STORE.append = real
         assert code == 1 and "HARD missing stage folder (1)" in out, out
         assert "error: stage-close S-1 refused: 1 HARD finding(s) above" in out, out
         assert (repo / L.LEDGER_REL).read_bytes() == before
@@ -5799,11 +5812,11 @@ def test_reopened_stage_record_write_failure() -> None:  # blind11 F1
                 raise OSError(13, "denied")
             real(src, dst)
 
-        L.os.replace = deny
+        MODEL.os.replace = deny
         try:
             code, out = lrun(repo, "stage-close", "S-1", "--sign-off", "D-2")
         finally:
-            L.os.replace = real
+            MODEL.os.replace = real
         assert code == 1 and "could not be written" in out, out
         assert L.load(repo)["S-1"].status == "done" and rec.read_text() == first
         code, out = lrun(repo, "stage-close", "S-1")  # the documented rerun
@@ -6453,11 +6466,11 @@ def test_stage_open_rolls_back_rename() -> None:
                 raise OSError(28, "injected: no space left on device")
             return real(events)
 
-        L.fold = fold_fails_after_rename
+        MODEL.fold = fold_fails_after_rename
         try:
             code, out = lrun(repo, "stage-open", "S-1")
         finally:
-            L.fold = real
+            MODEL.fold = real
         assert code == 1 and "no space left on device: nothing was written" in out, out
         assert snapshot(Path(d)) == before  # P folder and file back, ledger as was
         assert (pdir / "notes/a.md").read_text() == "a"
@@ -7244,11 +7257,11 @@ def test_stage_rename_rolls_back() -> None:
                 raise OSError(28, "injected: no space left on device")
             return real(events)
 
-        L.fold = fold_fails_after_rename
+        MODEL.fold = fold_fails_after_rename
         try:
             code, out = lrun(repo, "stage-rename", "S-1", "paper-y")
         finally:
-            L.fold = real
+            MODEL.fold = real
         assert code == 1 and "no space left on device: nothing was written" in out, out
         assert snapshot(Path(d)) == before  # folder and file back, ledger as was
         assert (old / "notes/a.md").read_text() == "a"
@@ -8890,11 +8903,11 @@ def test_stage_record_write_failure_and_regenerate() -> None:
                 raise OSError(13, "denied")
             real(src, dst)
 
-        L.os.replace = deny
+        MODEL.os.replace = deny
         try:
             code, out = lrun(repo, "stage-close", "S-1", "--sign-off", "D-1")
         finally:
-            L.os.replace = real
+            MODEL.os.replace = real
         want: str = "pm/stages/01-paper-x/LEDGER.md could not be written: denied"
         assert code == 1 and want in out, out
         assert "rk stage-close S-1" in out, out  # says how to write it again
@@ -9249,11 +9262,11 @@ def test_stage_open_failure_after_write() -> None:
         )  # fmt: skip
         assert code == 0, out
         real: Any = L.write_status
-        L.write_status = _injected
+        STATUS.write_status = _injected
         try:
             code, out = lrun(repo, "stage-open", "S-1")
         finally:
-            L.write_status = real
+            STATUS.write_status = real
         # an error nobody expects there: the message must not say "nothing was written"
         assert code == 1 and "rk recent whether it logged" in out, out
         st: Any = L.load(repo)
@@ -11660,7 +11673,7 @@ def test_add_builds_the_stand_in_owner_only_after_every_refusal() -> None:  # DB
 
     with tempfile.TemporaryDirectory() as d:
         repo: Path = new_repo(Path(d))
-        L._name = spy
+        L._name = MODEL._name = spy
         try:
             for argv in (
                 ("add", "task", "no desc", "--note", "n"),  # NO_DESC
@@ -11677,7 +11690,7 @@ def test_add_builds_the_stand_in_owner_only_after_every_refusal() -> None:  # DB
             )
             assert code == 0 and "lead" in made, (out, err, made)
         finally:
-            L._name = real
+            L._name = MODEL._name = real
         assert L.load(repo)["T-1"].owner == "lead"
 
 
@@ -11767,11 +11780,11 @@ def git_spy(fail: str = "") -> Iterator[list[list[str]]]:
             return subprocess.CompletedProcess(args, 1, b"", b"boom\n")
         return real(repo, args, stdin)
 
-    L._git_run = spy
+    L._git_run = GIT._git_run = spy
     try:
         yield calls
     finally:
-        L._git_run = real
+        L._git_run = GIT._git_run = real
 
 
 def test_teardown_run_line_follows_harness() -> None:
@@ -12272,11 +12285,11 @@ def clock() -> Iterator[None]:
         out["ts"] = f"2026-12-22T{10 + h}:{m:02}:00+01:00"
         return out
 
-    L.make_event = ticking
+    MODEL.make_event = ticking
     try:
         yield
     finally:
-        L.make_event = real
+        MODEL.make_event = real
 
 
 def rk_run(repo: Path, *argv: str) -> str:
@@ -13003,11 +13016,11 @@ def test_every_reader_repairs() -> None:
     with tempfile.TemporaryDirectory() as d:  # the viewer, as `rk ui` runs it
         repo = new_repo(Path(d))
         write_lines(repo, *double)
-        L.REPAIR = True
+        STORE.REPAIR = True
         try:
             entries: list[dict[str, Any]] = ui.payload(repo)["entries"]
         finally:
-            L.REPAIR = False
+            STORE.REPAIR = False
             L.MENDED.clear()
         assert [(e["id"], e["title"]) for e in entries] == [
             ("T-1", "first task"), ("T-2", "second task")
@@ -13287,7 +13300,7 @@ def test_confirmed_change_counts() -> None:  # D-656
     ) -> dict[str, object]:
         return {**real(who, ev, eid, fields), "ts": f"2026-12-22T{now}+01:00"}
 
-    L.make_event = dated
+    MODEL.make_event = dated
     try:
         with tempfile.TemporaryDirectory() as d:
             now = "12:00:00"
@@ -13319,7 +13332,7 @@ def test_confirmed_change_counts() -> None:  # D-656
             assert len(L.load(repo)["T-1"].lines) == 6, jl(repo)
             assert max(x["ts"][11:19] for x in jl(repo)) <= "12:00:02", jl(repo)
     finally:
-        L.make_event = real
+        MODEL.make_event = real
 
 
 def test_order_of_times() -> None:  # D-655
@@ -13431,12 +13444,12 @@ GONE: str = "that this computer wrote"
 @contextlib.contextmanager
 def settled(seconds: float = 0.0) -> Iterator[None]:
     """How long a second file must rest; 0: one just written is joined at once."""
-    real: float = L.SETTLE_S
-    L.SETTLE_S = seconds
+    real: float = MEND.SETTLE_S
+    MEND.SETTLE_S = seconds
     try:
         yield
     finally:
-        L.SETTLE_S = real
+        MEND.SETTLE_S = real
 
 
 def two_folders(root: Path) -> tuple[Path, Path]:
@@ -13765,12 +13778,12 @@ def test_joined_file_that_cannot_be_moved() -> None:
         a, b = two_folders(Path(d))
         log_task(b, "other")
         put_file(a / "pm/ledger 2.jsonl", ledger_bytes(b))
-        L.replace_file = held
+        MODEL.replace_file = held
         try:
             out: str = rk_run(a, "list")
             again: str = rk_run(a, "list")
         finally:
-            L.replace_file = real
+            MODEL.replace_file = real
         assert f'{JOINED}1 entry (T-1) from "ledger 2.jsonl", which could not be' in out
         assert "stays in pm/ (held open)" in out and JOINED not in again, (out, again)
         assert "T-1" in L.load(a) and second_files(a) == ["ledger 2.jsonl"]
@@ -13877,15 +13890,15 @@ def test_line_written_into_a_replaced_ledger() -> None:
         real: Callable[..., None] = L._write_whole
 
         def replacing(*args: Any) -> None:
-            L._write_whole = real
+            STORE._write_whole = real
             put_file(a / L.LEDGER_REL, ledger_bytes(b))
             real(*args)
 
-        L._write_whole = replacing
+        STORE._write_whole = replacing
         try:
             out: str = rk_run(a, "add", "debt", "not lost", "--desc", "d")
         finally:
-            L._write_whole = real
+            STORE._write_whole = real
         assert "not lost" in view(a) and "other" in view(a), view(a)
         assert "warning" not in out and GONE not in out + rk_run(a, "list"), out
 
@@ -13948,15 +13961,15 @@ def test_missing_lines_that_are_no_loss() -> None:
         assert GONE not in rk_run(a, "list") + rk_run(a, "doctor")
     with tempfile.TemporaryDirectory() as d:
         a = new_repo(Path(d))
-        real: int = L.WROTE_MAX
-        L.WROTE_MAX = 3
+        real: int = STORE.WROTE_MAX
+        STORE.WROTE_MAX = 3
         try:
             for k in range(5):
                 log_task(a, f"t{k}")
             put_file(a / L.LEDGER_REL, ledger_bytes(a).splitlines(True)[0])
             assert f"3 ledger lines {GONE}" in rk_run(a, "list")
         finally:
-            L.WROTE_MAX = real
+            STORE.WROTE_MAX = real
 
 
 class Cloud:
@@ -14032,7 +14045,7 @@ def cloud_run(seed: int, root: Path) -> None:
     written: set[bytes] = set()
     titles: set[str] = {"base"}
     said: str = ""
-    L.make_event = dated
+    MODEL.make_event = dated
     try:
         for step in range(rng.randint(8, 24)):
             repo: Path = rng.choice((a, b))
@@ -14064,7 +14077,7 @@ def cloud_run(seed: int, root: Path) -> None:
                 said += rk_run(repo, "list")
                 written |= set(ledger_bytes(repo).splitlines())
     finally:
-        L.make_event = real
+        MODEL.make_event = real
     raw: bytes = ledger_bytes(a)
     lines: list[bytes] = raw.splitlines()
     assert raw == ledger_bytes(b), "the two ledgers differ"
@@ -14127,11 +14140,11 @@ def replaced_at_lock(repo: Path, times: int) -> Iterator[None]:
             put_file(repo / L.LEDGER_REL, ledger_bytes(repo))
         real(fh)
 
-    L._lock = lock
+    STORE._lock = lock
     try:
         yield
     finally:
-        L._lock = real
+        STORE._lock = real
 
 
 def test_ledger_replaced_while_rk_waits() -> None:
@@ -14294,11 +14307,11 @@ def test_file_errors_are_one_line() -> None:
         def unreadable(_: Path) -> dict[str, Entry]:
             raise PermissionError(errno.EACCES, "Permission denied", "/x/a file")
 
-        L.load = unreadable
+        STORE.load = unreadable
         try:
             code, out, _ = raw_err(repo, "list")
         finally:
-            L.load = config
+            STORE.load = config
         assert code == 1 and out.count("\n") == 1, out
         assert out.startswith("error: /x/a file: Permission denied"), out
 
@@ -14411,10 +14424,12 @@ def test_wait_for_the_lock_speaks_and_ends() -> None:
         except L.LedgerError as e:
             said.append(str(e))
 
-    old: tuple[float, float] = getattr(L, "LOCK_SAY_S", 0), getattr(L, "LOCK_MAX_S", 0)
+    old: tuple[float, float] = (
+        getattr(STORE, "LOCK_SAY_S", 0), getattr(STORE, "LOCK_MAX_S", 0)
+    )
     try:
         for hook, wrote in ((None, False), ("1", False), (None, True)):
-            L.LOCK_SAY_S, L.LOCK_MAX_S = 0.0, 0.2 if hook else 60.0
+            STORE.LOCK_SAY_S, STORE.LOCK_MAX_S = 0.0, 0.2 if hook else 60.0
             with tempfile.TemporaryDirectory() as d, env(RK_HOOK_CALL=hook):
                 repo: Path = new_repo(Path(d))
                 said: list[str] = []
@@ -14432,7 +14447,7 @@ def test_wait_for_the_lock_speaks_and_ends() -> None:
                                 break  # rk has said that it waits
                             time.sleep(0.01)
                         if not wrote:  # its time is up: at once, or after 0.2 s
-                            L.LOCK_MAX_S = min(L.LOCK_MAX_S, 0.2)
+                            STORE.LOCK_MAX_S = min(STORE.LOCK_MAX_S, 0.2)
                             waiter.join(60)
                         hung: bool = waiter.is_alive()
                         L._unlock(fh)
@@ -14445,7 +14460,7 @@ def test_wait_for_the_lock_speaks_and_ends() -> None:
                 else:
                     assert "nothing was written" in said[0] and jl(repo) == [], said
     finally:
-        L.LOCK_SAY_S, L.LOCK_MAX_S = old
+        STORE.LOCK_SAY_S, STORE.LOCK_MAX_S = old
 
 
 def test_teardown_looks_past_git_settings() -> None:
@@ -14520,7 +14535,7 @@ def git_works(repo: Path, new: bytes, held: bool, early: bool) -> Iterator[None]
         sleep(seconds)
 
     def writing(*args: Any) -> None:
-        L._write_whole = write
+        STORE._write_whole = write
         begin()
         write(*args)
 
@@ -14528,11 +14543,11 @@ def git_works(repo: Path, new: bytes, held: bool, early: bool) -> Iterator[None]
     if early:
         begin()
     else:
-        L._write_whole = writing
+        STORE._write_whole = writing
     try:
         yield
     finally:
-        time.sleep, L._write_whole = sleep, write
+        time.sleep, STORE._write_whole = sleep, write
         if left:
             end()
 
@@ -14614,7 +14629,7 @@ def test_wait_for_git_has_an_end() -> None:
     """A lock that a crashed git left: rk writes after a while and says in one line that
     it cannot be sure. No wait in a git hook (that git waits for rk), none where pm/ is
     local only, and no git command of its own at any time."""
-    old: float = getattr(L, "GIT_MAX_S", 0.0)
+    old: float = getattr(STORE, "GIT_MAX_S", 0.0)
     add: tuple[str, ...] = ("add", "task", "x", "--note", "n", "--desc", "d")
     sleep: Callable[[float], None] = time.sleep
     now: Callable[[], float] = time.monotonic
@@ -14631,7 +14646,7 @@ def test_wait_for_git_has_an_end() -> None:
         """The first wait for git uses up its time, and nothing else does."""
         return now() + 60 * len(waits)
 
-    L.GIT_MAX_S = 60.0
+    STORE.GIT_MAX_S = 60.0
     time.sleep, time.monotonic = waiting, later
     try:
         with tempfile.TemporaryDirectory() as d:
@@ -14655,7 +14670,7 @@ def test_wait_for_git_has_an_end() -> None:
             waits.clear()
             assert raw_err(repo, *add)[2] == "" and not waits, waits
     finally:
-        L.GIT_MAX_S, time.sleep, time.monotonic = old, sleep, now
+        STORE.GIT_MAX_S, time.sleep, time.monotonic = old, sleep, now
 
 
 def test_read_while_git_writes_the_ledger() -> None:

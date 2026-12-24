@@ -457,8 +457,9 @@ def test_a_fault_in_the_warning_never_fails_the_check() -> None:
     def fail(_: Path) -> bool:
         raise ValueError("embedded null character in path")
 
-    led.sandbox_off = fail
-    assert led._guard_notes(fence("curl -s u"), TMP) == []
+    rules: Any = importlib.import_module("research_kit.scripts.ledger_rules")
+    with mock.patch.object(rules, "sandbox_off", fail):
+        assert led._guard_notes(fence("curl -s u"), TMP) == []
     del sys.modules[spec.name]
 
 

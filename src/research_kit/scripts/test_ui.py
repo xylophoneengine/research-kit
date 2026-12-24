@@ -1756,17 +1756,19 @@ def test_api_diff_asks_git_once_per_pair() -> None:
             for i in range(14)
         ]
         calls: list[list[str]] = []
+        # ui.py takes `_git` from the front door, the parts from ledger_git
+        ledger_git: ModuleType = importlib.import_module("research_kit.scripts.ledger_git")
         real: Callable[..., Any] = ui.ledger._git
 
         def counted(at: Path, args: list[str], stdin: bytes = b"") -> Any:
             calls.append(args)
             return real(at, args, stdin)
 
-        ui.ledger._git = counted
+        ui.ledger._git = ledger_git._git = counted
         try:
             blocks, note = shown(repo, *hashes)
         finally:
-            ui.ledger._git = real
+            ui.ledger._git = ledger_git._git = real
         assert len(blocks) == 28 and note == "", (len(blocks), note)
         assert len(calls) <= 2 * len(hashes) + 1, len(calls)
 

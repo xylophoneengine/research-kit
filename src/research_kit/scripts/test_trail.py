@@ -1297,17 +1297,19 @@ def test_settled_then_rebased() -> None:
     none: tuple[list[str], str, str] = ([], "none", "")
     # no gap: nothing more is asked of git than the commits
     calls: list[str] = []
+    # trail.py takes `_git` from the front door, the parts from ledger_git
+    ledger_git: ModuleType = importlib.import_module("research_kit.scripts.ledger_git")
     real: Callable[..., Any] = rk.ledger._git
 
     def spy(at: Path, args: list[str], *rest: Any) -> Any:
         calls.append(args[0])
         return real(at, args, *rest)
 
-    rk.ledger._git = spy
+    rk.ledger._git = ledger_git._git = spy
     try:
         assert judged(repo) == {"start": none, "a": settled, "b": none}
     finally:
-        rk.ledger._git = real
+        rk.ledger._git = ledger_git._git = real
     assert calls.count("log") == 1 and "patch-id" not in calls, calls
     # the same change once more, while the settled commit is there: a gap
     git(repo, "checkout", "-q", "-b", "t/T-2", start)

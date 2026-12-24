@@ -2400,7 +2400,8 @@ def test_text_io_names_utf8() -> None:
     """Every text read names encoding=, every text write goes through the UTF-8
     LF helper: the Windows default is the code page (cp1252) and \\r\\n. A source
     check, because here (UTF-8 mode, \\n) a missing encoding= cannot fail."""
-    names: list[str] = ["rk.py", "ledger.py", "ui.py"]
+    names: list[str] = ["rk.py", "ui.py"]
+    names += sorted(p.name for p in RK_PY.parent.glob("ledger*.py"))
     for name in names:
         tree: ast.Module = ast.parse(RK_PY.with_name(name).read_text("utf-8"))
         for node in ast.walk(tree):
@@ -2431,7 +2432,7 @@ def test_windows_text_io_and_stdio() -> None:
     """Simulated Windows: files are written UTF-8 with \\n; a cp1252 pipe on
     stdin/stdout becomes UTF-8 (a title with an arrow would not encode) and gets \\n;
     off Windows the streams are left alone."""
-    led: ModuleType = rk.ledger
+    led: ModuleType = rk.ledger_model
     with tempfile.TemporaryDirectory() as d:
         f: Path = Path(d) / "x.md"
         rk._write(f, "a\nü →\n")
@@ -2472,7 +2473,7 @@ m = types.ModuleType("msvcrt")
 m.LK_UNLCK, m.LK_LOCK, m.LK_NBLCK = 0, 1, 2
 m.locking = lambda fd, mode, n: None
 sys.modules["msvcrt"] = m
-rk.ledger.WINDOWS = True
+rk.ledger_model.WINDOWS = True
 for argv in (["init", repo, "--kinds", "software", "--mode", "light"],
              ["add", "task", "t", "--note", "n", "--desc", "d", "--repo", repo],
              ["list", "--repo", repo], ["doctor", "--repo", repo],
@@ -2924,7 +2925,8 @@ def test_modules_load_siblings_through_rk() -> None:  # DB-199
 def test_ledger_and_rkindex_load_through_rk() -> None:  # DB-213
     """ledger.py, notes.py, ui.py and the index exist once, whoever asks for them:
     the index had two names, one in recall.py and one in story.py and the viewer."""
-    for file in ("scripts/ledger.py", "scripts/rkindex.py", "tools/preflight.py"):
+    parts: list[str] = [f"scripts/{p.name}" for p in RK_PY.parent.glob("ledger*.py")]
+    for file in (*parts, "scripts/rkindex.py", "tools/preflight.py"):
         src: str = (RK_PY.parents[1] / file).read_text(encoding="utf-8")
         assert "spec_from_file_location" not in src, file
     notes: ModuleType = importlib.import_module("research_kit.scripts.notes")
@@ -2963,6 +2965,7 @@ def test_a_file_started_as_a_file_finds_its_own_package() -> None:
     """The start lines make the package research_kit known and change nothing else:
     sys.path stays, each module is loaded once, and a research_kit in the folder rk is
     called in (a project's own) is not taken for it."""
+    parts: list[str] = [*sorted(p.stem for p in RK_PY.parent.glob("ledger*.py")), "notes"]
     with tempfile.TemporaryDirectory() as d:
         for own in (Path(d) / "research_kit" / "scripts" / "ledger.py",
                     Path(d) / "research_kit.py"):
@@ -2971,7 +2974,7 @@ def test_a_file_started_as_a_file_finds_its_own_package() -> None:
         for rel, loads in (
             ("scripts/rk.py", ""), ("scripts/hook.py", ""),
             ("scripts/plainshell.py", ""), ("tools/preflight.py", ""),
-            ("scripts/ui.py", "research_kit.scripts.ledger research_kit.scripts.notes"),
+            ("scripts/ui.py", " ".join(f"research_kit.scripts.{x}" for x in parts)),
         ):
             p: subprocess.CompletedProcess[str] = subprocess.run(
                 [sys.executable, "-c", START_PROBE, str(RK_PY.parents[1] / rel)],
