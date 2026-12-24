@@ -19,6 +19,7 @@ worded as such, never an instruction; it names no path outside the repo.
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import os
 import posixpath
@@ -28,7 +29,7 @@ import sqlite3
 import sys
 import time
 from collections.abc import Callable, Collection
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -39,7 +40,6 @@ from research_kit.scripts.ledger import core, search, story
 COMMANDS: tuple[str, ...] = (
     "find", "inforce", "brief", "focus", "index", "pin", "unpin"
 )
-LEDGER_REL: str = "pm/ledger.jsonl"
 # budgets in characters (design v2 3.7, frozen)
 FOCUS_BUDGET: int = 1400
 BRIEF_BUDGET: int = 3000
@@ -52,6 +52,7 @@ TITLE_CLIP: int = 100  # focus: titles of tasks are cut at a word end
 # pinned tier and every pointer line print it whole (160 at most in a ledger)
 DECISION_CLIP: int = 140
 DESC_CLIP: int = 200
+REASON_CLIP: int = 200  # why search by meaning failed
 POINTER_MAX: int = 3
 ANCHOR_MAX: int = 10
 LIST_MAX: int = 8  # lines per focus part
@@ -67,7 +68,6 @@ KIT_CALL: re.Pattern[str] = re.compile(
     r"|surviving-compaction|browser|team|waste|zotero)(?!\S)"
 )
 ALL: int = 1_000_000  # "no limit" for search.index.search
-GATE_REL: float = 0.34  # the pointer gate's floor; search.index.GATE_REL wins when set
 GATE_TERMS: int = 2  # matched terms a pointer needs without a mention
 GATE_TITLE: int = 4  # matched title words that are a strong match, rare or not
 # a term is rare when one entry in RARE_SHARE holds it, or RARE_MIN entries: on a
@@ -75,7 +75,6 @@ GATE_TITLE: int = 4  # matched title words that are a strong match, rare or not
 RARE_SHARE: int = 40
 RARE_MIN: int = 4
 REPOINT_S: int = 30 * 60  # a file pointer names a pinned decision again after this
-MENTION: str = "="  # rkindex: prefix in Hit.terms of an exact mention
 # What a hook function showed is marked in the index at once, or (DEFER, set by
 # the hook that waits for it) only when the hook calls `confirm()` after it has
 # the text: a call that outlives the hook's wait marks nothing (DB-131).
@@ -137,16 +136,6 @@ OLDER_HINT: str = " ({new} says it replaces this)"  # on a pinned decision only
 SAME_SUBJECT: str = (
     "same subject?: {ids} (newest {new}): if one replaced the other, rk supersede"
 )
-# rk pin --suggest: a decision worded as a rule, or one that other entries link
-RULE_WORDS: tuple[str, ...] = ("always", "never", "only", "every", "must", "default")
-RULE_WEIGHT: int = 3  # one rule word in a title counts like three links
-LINKS_CAP: int = 5  # links counted at most: a spec approval every task links is no rule
-SUGGEST_MAX: int = 15
-SUGGEST_HINT: str = 'rk pin <ID> --note "<why>"'
-SUGGEST_NONE: str = (
-    "no candidates: no unpinned decision in force is linked by another entry or "
-    "worded as a rule"
-)
 VERBS: dict[str, str] = {
     "done": "close", "running": "start", "staged": "staged", "dropped": "drop",
     "shelved": "shelve", "open": "reopen", "superseded": "supersede",
@@ -178,43 +167,35 @@ class RecallError(Exception):
     """User-facing error of a recall command; str(e) is the whole message."""
 
 
-@dataclass
-class Line:
-    """One result line: a search.index.Hit or an `entries` row, plus why it is
-    listed."""
-
-    id: str
-    type: str
-    status: str
-    inforce: bool
-    pin: bool
-    owner: str
-    stage: str
-    title: str
-    rel: float
-    score: float
-    terms: tuple[str, ...]
-    why: str = ""  # about a file: "ref" or "via <ID>"
-    head: tuple[str, ...] = ()  # those of `terms` matched in title or label
-    newer: str = ""  # the newest decision that says it replaces this one
-    alike: str = ""  # the newest decision whose title starts like this one's
-    word: int = 0  # fused only (search.index.Hit): rank in the word list, 0 none
-    meaning: int = 0  # rank in the vector list, 0 none
-    cos: float | None = None
+# ---- small helpers ------------------------------------------------------------------
 
 
-# ---- modules, repo, small helpers ---------------------------------------------
+class _Opened:
+    """The index of a repo for a `with` block, closed after it. (contextlib.closing
+    would load a module that a hook does without.)"""
+
+    def __init__(self, repo: Path, sync: bool = True) -> None:
+        """Opens it; `sync` as for search.index.open_index."""
+        self.con: sqlite3.Connection = search.index.open_index(repo, sync=sync)
+
+    def __enter__(self) -> sqlite3.Connection:
+        """The connection."""
+        return self.con
+
+    def __exit__(self, *_: object) -> None:
+        """Closes it, whatever happened."""
+        self.con.close()
 
 
 def _repo(a: argparse.Namespace) -> Path:
-    found: Path = (
-        core.model.find_repo(a.repo, explicit=True) if a.repo
-        else core.model.find_repo(Path.cwd())
-    )
-    return found
+    """The project that --repo names, else the one around the current folder."""
+    if a.repo:
+        return core.model.find_repo(a.repo, explicit=True)
+    return core.model.find_repo(Path.cwd())
 
 
 def _sid(a: argparse.Namespace) -> str:
+    """The session that --sid names, else the calling one; '' when there is none."""
     given: str | None = getattr(a, "sid", None)
     return given.strip() if given is not None else core.model.session_id()
 
@@ -230,6 +211,11 @@ def clip(text: str, width: int) -> str:
     if text[keep] != " " and " " in cut:
         cut = cut.rsplit(" ", 1)[0]
     return cut.rstrip(" ,;:.(-") + "..."
+
+
+def _reason(e: Exception) -> str:
+    """An error as one line, for a part that must not cost the whole answer."""
+    return clip(str(e) or type(e).__name__, REASON_CLIP)
 
 
 def _age(ts: str, now: datetime) -> str:
@@ -261,12 +247,71 @@ def _verb(ev: str, status: str, keys: str) -> str:
     return "unpin" if "unpin" in named else "pin" if "pin" in named else "set"
 
 
-def _words(x: Line) -> list[str]:
-    """The matched query terms of a hit, without its exact mentions."""
-    return [t for t in x.terms if not t.startswith(MENTION)]
+def _field(r: sqlite3.Row, name: str) -> str:
+    """A field that `entries` has no column for, '' when the entry lacks it."""
+    return str(json.loads(r["json"]).get(name) or "")
 
 
-def _from_hit(h: Any) -> Line:
+class _Block:
+    """Lines under a head, never longer than a budget. A line that does not fit is left
+    out whole, never cut."""
+
+    def __init__(self, head: str, budget: int) -> None:
+        """Starts with `head`, which counts."""
+        self.lines: list[str] = [head]
+        self.used: int = len(head)
+        self.budget: int = budget
+
+    def reserve(self, text: str) -> bool:
+        """Takes the room for `text` and the line end before it; False, and nothing
+        taken, when there is not enough."""
+        need: int = 1 + len(text)
+        if self.used + need > self.budget:
+            return False
+        self.used += need
+        return True
+
+    def add(self, line: str) -> bool:
+        """Adds `line` when it fits, and says whether it did."""
+        fits: bool = self.reserve(line)
+        if fits:
+            self.lines.append(line)
+        return fits
+
+    def text(self) -> str:
+        """The whole block."""
+        return "\n".join(self.lines)
+
+
+# ---- one result ---------------------------------------------------------------------
+
+
+@dataclass
+class Line:
+    """One result line: a search.index.Hit or an `entries` row, plus why it is
+    listed."""
+
+    id: str
+    type: str
+    status: str
+    inforce: bool
+    pin: bool
+    owner: str
+    stage: str
+    title: str
+    rel: float
+    score: float
+    terms: tuple[str, ...]
+    why: str = ""  # about a file: "ref" or "via <ID>"
+    head: tuple[str, ...] = ()  # those of `terms` matched in title or label
+    newer: str = ""  # the newest decision that says it replaces this one
+    alike: str = ""  # the newest decision whose title starts like this one's
+    word: int = 0  # fused only (search.index.Hit): rank in the word list, 0 none
+    meaning: int = 0  # rank in the vector list, 0 none
+    cos: float | None = None
+
+
+def _from_hit(h: search.index.Hit) -> Line:
     """A search.index.Hit as a Line."""
     return Line(
         id=h.id, type=h.type, status=h.status, inforce=bool(h.inforce),
@@ -277,11 +322,17 @@ def _from_hit(h: Any) -> Line:
 
 
 def _from_row(r: sqlite3.Row) -> Line:
+    """A row of `entries` as a Line that nothing was searched for."""
     return Line(
         id=r["id"], type=r["type"], status=r["status"], inforce=bool(r["inforce"]),
         pin=bool(r["pin"]), owner=r["owner"], stage=r["stage"], title=r["title"],
         rel=1.0, score=1.0, terms=(),
     )
+
+
+def _is_mention(term: str) -> bool:
+    """A matched term that is an exact mention: an id, a label or a path."""
+    return term.startswith(search.index.MENTION)
 
 
 def _hit_line(x: Line, num: float) -> str:
@@ -304,16 +355,12 @@ def _tagged(x: Line) -> str:
     label, n = only in the note or desc; an exact mention reads
     `=<id, label or path>(t)`."""
     out: list[str] = [
-        f"{t}(t)" if t.startswith(MENTION) or t in x.head else f"{t}(n)"
-        for t in x.terms
+        f"{t}(t)" if _is_mention(t) or t in x.head else f"{t}(n)" for t in x.terms
     ]
     return " ".join(out) or "-"
 
 
-def _suspects(con: sqlite3.Connection) -> list[tuple[str, str]]:
-    """(decision still in force, decision that says it replaces it) pairs."""
-    found: list[tuple[str, str]] = search.index.suspects(con)
-    return found
+# ---- decisions that others replace --------------------------------------------------
 
 
 def _newest(con: sqlite3.Connection) -> dict[str, str]:
@@ -339,8 +386,7 @@ def _same_subject(con: sqlite3.Connection) -> dict[str, str]:
     """Older decision in force -> the newest one whose title starts with the
     same words (the index's chains). One rule said twice, or two rules that
     both hold: the index cannot tell, so this is only ever shown as a hint."""
-    pairs: list[tuple[str, str]] = getattr(search.index, "chains", lambda con: [])(con)
-    return {old: new for old, new in pairs if old != new}
+    return {old: new for old, new in search.index.chains(con) if old != new}
 
 
 def _older(newest: dict[str, str]) -> dict[str, list[str]]:
@@ -353,75 +399,79 @@ def _older(newest: dict[str, str]) -> dict[str, list[str]]:
     return out
 
 
-def _remark(
-    newest: dict[str, str], older: dict[str, list[str]], eid: str, pinned: bool,
-    was: dict[str, list[str]] | None = None,
-) -> str:
-    """What a pointer or brief line adds about a replacement in words: the
-    newest decision names what it says it replaces; a pinned decision that a
-    newer one says it replaces (printed all the same) names that one. `was`:
-    as `older`, for the replaced decisions the prompt named by their id."""
-    out: str = NEWER_NOTE.format(olds=", ".join(older[eid])) if eid in older else ""
-    if pinned and eid in newest:
-        out += OLDER_HINT.format(new=newest[eid])
-    if was and eid in was:
-        out += REPLACES_NOTE.format(olds=", ".join(was[eid]))
-    return out
+class _Claims:
+    """Which decisions in force a newer one says, in words, that it replaces, and what
+    the texts for the agent make of it."""
 
+    def __init__(self, con: sqlite3.Connection) -> None:
+        """Reads the claims once, for all lines of one text."""
+        self.con: sqlite3.Connection = con
+        self.newest: dict[str, str] = _newest(con)
+        self.older: dict[str, list[str]] = _older(self.newest)
 
-def _successors(
-    con: sqlite3.Connection, lines: list[Line], newest: dict[str, str]
-) -> dict[str, str]:
-    """Each replaced decision among `lines` (`rk supersede`; the gate lets one
-    through only when named by its id) -> the decision to show for it: the end
-    of its chain, as `rk trace` follows it, or the one that says it replaces
-    that end. A pinned end is shown itself."""
-    olds: list[str] = [x.id for x in lines if not x.inforce]
-    if not olds:
-        return {}
-    ents: dict[str, dict[str, Any]] = {
-        r["id"]: json.loads(r["json"])
-        for r in con.execute(
-            "SELECT id, json FROM entries WHERE type = 'decision'"
-        )
-    }
-    out: dict[str, str] = {}
-    for old in olds:
-        end: str = story.trace._chain(ents, old)[-1]
-        pinned: bool = ents[end]["extra"].get("pin") is True
-        out[old] = end if pinned else newest.get(end, end)
-    return out
+    def remark(
+        self, eid: str, pinned: bool, was: dict[str, list[str]] | None = None
+    ) -> str:
+        """What a pointer or brief line adds about a replacement in words: the
+        newest decision names what it says it replaces; a pinned decision that a
+        newer one says it replaces (printed all the same) names that one. `was`:
+        as `older`, for the replaced decisions the prompt named by their id."""
+        out: str = ""
+        if eid in self.older:
+            out = NEWER_NOTE.format(olds=", ".join(self.older[eid]))
+        if pinned and eid in self.newest:
+            out += OLDER_HINT.format(new=self.newest[eid])
+        if was and eid in was:
+            out += REPLACES_NOTE.format(olds=", ".join(was[eid]))
+        return out
 
-
-def _current(
-    con: sqlite3.Connection, lines: list[Line], newest: dict[str, str],
-    ends: dict[str, str] | None = None,
-) -> list[Line]:
-    """`lines` with every replaced decision swapped for the newest member (at
-    its place, with its match), each entry once. A pinned decision is never
-    swapped: the user pinned that rule, so it is printed itself (with a hint,
-    `_remark`), whatever a newer decision says. `ends` (`_successors`): the
-    formally replaced ones, pinned or not; left out when what would take its
-    place is not in force."""
-    out: list[Line] = []
-    for x in lines:
-        new: str | None = (ends or {}).get(x.id) or (
-            None if x.pin else newest.get(x.id)
-        )
-        if new:
-            row: sqlite3.Row | None = con.execute(
-                "SELECT * FROM entries WHERE id = ?", (new,)
-            ).fetchone()
-            if row is None or not row["inforce"]:
-                continue
-            y: Line = _from_row(row)
-            y.rel, y.score, y.terms, y.head, y.why = (
-                x.rel, x.score, x.terms, x.head, x.why
+    def successors(self, lines: list[Line]) -> dict[str, str]:
+        """Each replaced decision among `lines` (`rk supersede`; the gate lets one
+        through only when named by its id) -> the decision to show for it: the end
+        of its chain, as `rk trace` follows it, or the one that says it replaces
+        that end. A pinned end is shown itself."""
+        olds: list[str] = [x.id for x in lines if not x.inforce]
+        if not olds:
+            return {}
+        ents: dict[str, dict[str, Any]] = {
+            r["id"]: json.loads(r["json"])
+            for r in self.con.execute(
+                "SELECT id, json FROM entries WHERE type = 'decision'"
             )
-            x = y
-        if all(x.id != o.id for o in out):
-            out.append(x)
-    return out
+        }
+        out: dict[str, str] = {}
+        for old in olds:
+            end: str = story.trace._chain(ents, old)[-1]
+            pinned: bool = ents[end]["extra"].get("pin") is True
+            out[old] = end if pinned else self.newest.get(end, end)
+        return out
+
+    def current(
+        self, lines: list[Line], ends: dict[str, str] | None = None
+    ) -> list[Line]:
+        """`lines` with every replaced decision swapped for the newest member (at
+        its place, with its match), each entry once. A pinned decision is never
+        swapped: the user pinned that rule, so it is printed itself (with a hint,
+        `remark`), whatever a newer decision says. `ends` (`successors`): the
+        formally replaced ones, pinned or not; left out when what would take its
+        place is not in force."""
+        out: dict[str, Line] = {}
+        for x in lines:
+            new: str = (ends or {}).get(x.id, "")
+            if not new and not x.pin:
+                new = self.newest.get(x.id, "")
+            if new:
+                row: sqlite3.Row | None = self.con.execute(
+                    "SELECT * FROM entries WHERE id = ?", (new,)
+                ).fetchone()
+                if row is None or not row["inforce"]:
+                    continue
+                x = replace(
+                    _from_row(row), rel=x.rel, score=x.score, terms=x.terms,
+                    head=x.head, why=x.why,
+                )
+            out.setdefault(x.id, x)
+        return list(out.values())
 
 
 def _demote(con: sqlite3.Connection, found: list[Line]) -> list[Line]:
@@ -436,14 +486,19 @@ def _demote(con: sqlite3.Connection, found: list[Line]) -> list[Line]:
         x.alike = "" if x.newer else alike.get(x.id, "")
 
     def key(x: Line) -> tuple[int, int, int]:
+        """Its own place, or right after the decision that replaces it."""
         mine: int = place[x.id]
         return (max(mine, place.get(x.newer, -1)), 1 if x.newer else 0, mine)
 
     return sorted(found, key=key)
 
 
+# ---- stages and files that a command or a hook names --------------------------------
+
+
 def _stage_ref(con: sqlite3.Connection, ref: str) -> str:
-    """S-n for `ref`: a stage id, its title, or its code (`07` of `07-kind-topic`)."""
+    """S-n for `ref`: a stage id, its title, or its code (`07` of `07-kind-topic`);
+    refuses what names no stage or several."""
     rows: list[sqlite3.Row] = con.execute(
         "SELECT id, title FROM entries WHERE type = 'stage'"
     ).fetchall()
@@ -503,27 +558,87 @@ def _about(con: sqlite3.Connection, repo: Path, rel: str) -> tuple[str, list[Lin
     where: str = (repo.resolve() / rel).as_posix()
     for h in search.index.about_file(con, where, inforce=True):
         x: Line = _from_hit(h)
-        key = next((t[len(MENTION):] for t in x.terms if t.startswith(MENTION)), key)
+        named: list[str] = [t for t in x.terms if _is_mention(t)]
+        key = named[0][len(search.index.MENTION):] if named else key
         x.why = x.why or "ref"
         if x.inforce:
             found.append(x)
     return key, found
 
 
-def _recall_off(repo: Path) -> bool:
-    """RK_RECALL=off, or pm/config.json {"recall": "off"}: no pointers."""
-    if os.environ.get("RK_RECALL", "").strip().lower() == "off":
-        return True
-    try:
-        cfg: object = json.loads(
-            (repo / "pm" / "config.json").read_text(encoding="utf-8")
+# ---- brief --------------------------------------------------------------------------
+
+
+class _Brief:
+    """The brief while it is put together, tier by tier, each decision once."""
+
+    def __init__(
+        self, con: sqlite3.Connection, rows: list[sqlite3.Row], budget: int
+    ) -> None:
+        """`rows`: all decisions in force, newest first; `budget`: characters, the
+        last line of the brief not counted."""
+        self.block: _Block = _Block(BRIEF_HEAD, budget)
+        self.ids: list[str] = []  # the decisions it names
+        self.full: bool = False  # something did not fit: no tier comes after it
+        self.rows: list[sqlite3.Row] = rows
+        self.by_id: dict[str, sqlite3.Row] = {r["id"]: r for r in rows}
+        self.claims: _Claims = _Claims(con)
+
+    def current(self, pinned: bool) -> list[sqlite3.Row]:
+        """The pinned decisions, or the others with a replaced one swapped for the
+        newest, each once; a pinned one is never swapped, so nothing unpinned enters
+        `pinned:`."""
+        got: dict[str, sqlite3.Row] = {}
+        for r in self.rows:
+            if bool(r["pin"]) != pinned:
+                continue
+            if not pinned:
+                r = self.by_id.get(self.claims.newest.get(r["id"], ""), r)
+            got.setdefault(r["id"], r)
+        return list(got.values())
+
+    def line(self, r: sqlite3.Row, width: int, dated: bool = False) -> str:
+        """The line of one decision, its title cut at `width`."""
+        date: str = f" {r['created'][:10]}" if dated else ""
+        note: str = self.claims.remark(r["id"], bool(r["pin"]))
+        return f"- {r['id']} {r['owner']}{date}: {clip(r['title'], width)}{note}"
+
+    def add_pins(self) -> None:
+        """The pinned tier: the most cited first, whole titles; then as many
+        descriptions as fit."""
+        pins: list[sqlite3.Row] = sorted(
+            self.current(pinned=True), key=lambda r: -int(r["cited"])
         )
-    except (OSError, ValueError):
-        return False
-    return isinstance(cfg, dict) and cfg.get("recall") == "off"
+        if not pins:  # a ledger nobody pinned in yet
+            self.block.add(BRIEF_COLD)
+            return
+        heads: list[str] = [self.line(r, ALL) for r in pins]
+        # a tiny budget: the least cited pinned ones are counted only
+        while heads and not self.block.reserve("\n".join(["pinned:", *heads])):
+            heads.pop()
+        self.full = len(heads) < len(pins)
+        if not heads:
+            return
+        self.block.lines.append("pinned:")  # with the titles: their room is reserved
+        for r, head in zip(pins, heads):
+            self.block.lines.append(head)
+            self.ids.append(r["id"])
+            desc: str = clip(_field(r, "desc"), DESC_CLIP)
+            if desc:  # ledger text: framed by its id
+                self.block.add(f"    {r['id']}: {desc}")
 
-
-# ---- brief, focus, anchor -------------------------------------------------------
+    def add_tier(
+        self, name: str, rows: list[sqlite3.Row], dated: bool = False
+    ) -> None:
+        """The tier `name` with as many of `rows` as fit; no name without a row."""
+        head: str = f"{name}\n"
+        for r in rows:
+            text: str = head + self.line(r, DECISION_CLIP, dated)
+            if self.full or not self.block.add(text):
+                self.full = True
+                return
+            self.ids.append(r["id"])
+            head = ""
 
 
 def brief(
@@ -543,86 +658,53 @@ def brief(
         "SELECT id, title, owner, stage, pin, created, json, cited FROM entries "
         "WHERE inforce = 1 ORDER BY created DESC, rid DESC"
     ).fetchall()
-    if not rows:
+    room: int = budget - len(BRIEF_MORE.format(n=len(rows))) - 1  # for the last line
+    if not rows or room < len(BRIEF_HEAD):
         return "", []
-    stage: str = search.index.claimed_stage(con, sid) if sid else ""
-    newest: dict[str, str] = _newest(con)
-    older: dict[str, list[str]] = _older(newest)
-    by_id: dict[str, sqlite3.Row] = {r["id"]: r for r in rows}
-    reserve: int = len(BRIEF_MORE.format(n=len(rows))) + 1
-    room: int = budget - len(BRIEF_HEAD) - reserve
-    if room < 0:
-        return "", []
-
-    def current(seq: list[sqlite3.Row]) -> list[sqlite3.Row]:
-        """`seq` with a replaced decision swapped for the newest, each once; a
-        pinned one is never swapped, so nothing unpinned enters `pinned:`."""
-        got: dict[str, sqlite3.Row] = {}
-        for r in seq:
-            if not r["pin"]:
-                r = by_id.get(newest.get(r["id"], ""), r)
-            got.setdefault(r["id"], r)
-        return list(got.values())
-
-    def line(r: sqlite3.Row, pinned: bool = False, dated: bool = False) -> str:
-        date: str = f" {r['created'][:10]}" if dated else ""
-        title: str = clip(r["title"], ALL if pinned else DECISION_CLIP)
-        note: str = _remark(newest, older, r["id"], bool(r["pin"]))
-        return f"- {r['id']} {r['owner']}{date}: {title}{note}"
-
-    pins: list[sqlite3.Row] = sorted(
-        current([r for r in rows if r["pin"]]), key=lambda r: -int(r["cited"])
-    )
-    out: list[str] = []
-    ids: list[str] = []
-    if not pins and len(BRIEF_COLD) + 1 <= room:  # a ledger nobody pinned in yet
-        out.append(BRIEF_COLD)
-        room -= len(BRIEF_COLD) + 1
-    heads: list[str] = [line(r, pinned=True) for r in pins]
-    while heads and len("pinned:") + 1 + sum(len(x) + 1 for x in heads) > room:
-        heads.pop()  # a tiny budget: the least cited pinned ones are counted only
-    if heads:
-        room -= len("pinned:") + 1 + sum(len(x) + 1 for x in heads)
-        out.append("pinned:")
-        for r, head in zip(pins, heads):
-            out.append(head)
-            ids.append(r["id"])
-            desc: str = clip(str(json.loads(r["json"]).get("desc") or ""), DESC_CLIP)
-            more: str = f"    {r['id']}: {desc}"  # ledger text: framed by its id
-            if desc and len(more) + 1 <= room:
-                out.append(more)
-                room -= len(more) + 1
+    b: _Brief = _Brief(con, rows, room)
+    b.add_pins()
     if pins_only:
-        return ("\n".join([BRIEF_HEAD, *out]), ids) if ids else ("", [])
-    rest: list[sqlite3.Row] = [
-        r for r in current([r for r in rows if not r["pin"]])
-        if r["id"] not in ids and r["id"] not in skip
-    ]
-    mine: list[sqlite3.Row] = [r for r in rest if stage and r["stage"] == stage]
-    tiers: list[tuple[str, list[str], list[str]]] = [
-        (f"stage {stage}:", [line(r) for r in mine], [r["id"] for r in mine]),
-    ]
-    late: list[sqlite3.Row] = [
-        r for r in rest if not (stage and r["stage"] == stage)
-    ][:RECENT_MAX]
-    tiers.append(
-        ("recent:", [line(r, dated=True) for r in late], [r["id"] for r in late])
-    )
-    full: bool = len(heads) < len(pins)
-    for name, texts, names in tiers:
-        for k, text in enumerate(texts):
-            need: int = len(text) + 1 + (len(name) + 1 if k == 0 else 0)
-            if full or need > room:
-                full = True
-                break
-            out += [name, text] if k == 0 else [text]
-            ids.append(names[k])
-            room -= need
-    left: int = len(rows) - len(set(ids) | (set(skip) & by_id.keys()))
-    if not ids:
+        return (b.block.text(), b.ids) if b.ids else ("", [])
+    stage: str = search.index.claimed_stage(con, sid)
+    mine: list[sqlite3.Row] = []
+    others: list[sqlite3.Row] = []
+    for r in b.current(pinned=False):
+        if r["id"] not in b.ids and r["id"] not in skip:
+            (mine if stage and r["stage"] == stage else others).append(r)
+    b.add_tier(f"stage {stage}:", mine)
+    b.add_tier("recent:", others[:RECENT_MAX], dated=True)
+    if not b.ids:
         return "", []
-    tail: list[str] = [BRIEF_MORE.format(n=left)] if left else []
-    return "\n".join([BRIEF_HEAD, *out, *tail]), ids
+    left: int = len(rows) - len(set(b.ids) | (set(skip) & b.by_id.keys()))
+    if left:
+        b.block.lines.append(BRIEF_MORE.format(n=left))
+    return b.block.text(), b.ids
+
+
+# ---- focus and anchor ---------------------------------------------------------------
+
+
+@dataclass
+class _Part:
+    """One list of the focus."""
+
+    name: str
+    lines: list[str]
+    more: str  # the command that lists them all
+    cap: int = LIST_MAX  # so many lines are shown
+
+    def __post_init__(self) -> None:
+        """No cap above the number of lines."""
+        self.cap = min(len(self.lines), self.cap)
+
+    def shown(self) -> list[str]:
+        """What it prints: nothing when it is empty, else its count and lines."""
+        if not self.lines:
+            return []
+        out: list[str] = [f"{self.name} ({len(self.lines)}):", *self.lines[:self.cap]]
+        if self.cap < len(self.lines):
+            out.append(f"+{len(self.lines) - self.cap}: {self.more}")
+        return out
 
 
 def _mine(
@@ -630,14 +712,61 @@ def _mine(
 ) -> list[sqlite3.Row]:
     """Entries of `status` in the claimed stage, plus those whose last event
     carries this session id; newest first."""
-    found: list[sqlite3.Row] = con.execute(
+    return con.execute(
         "SELECT id, title, owner, updated, json FROM entries WHERE status = ? "
         "AND type != 'stage' AND ((? != '' AND stage = ?) OR (? != '' AND "
         "last_line IN (SELECT line FROM events WHERE sid = ?))) "
         "ORDER BY updated DESC, rid DESC",
         (status, stage, stage, sid, sid),
     ).fetchall()
-    return found
+
+
+def _focus_parts(
+    con: sqlite3.Connection, stage: str, sid: str, now: datetime
+) -> list[_Part]:
+    """What runs, what is staged, and what of the stage waits on the user."""
+
+    def line(r: sqlite3.Row, who: str) -> str:
+        """One entry; `who`: whose it is, or where it is."""
+        return f"- {r['id']} {who}: {clip(r['title'], TITLE_CLIP)}"
+
+    running: list[str] = [
+        line(r, f"{r['owner']} {_age(_field(r, 'started') or r['updated'], now)}")
+        for r in _mine(con, "running", stage, sid)
+    ]
+    staged: list[str] = []
+    for r in _mine(con, "staged", stage, sid):
+        branch: str = _field(r, "branch")
+        staged.append(line(r, f"on {branch}" if branch else r["owner"]))
+    asks: list[str] = [
+        line(r, "user")
+        for r in con.execute(
+            "SELECT id, title FROM entries WHERE status = 'open' AND owner = 'user' "
+            "AND type != 'stage' AND stage = ? AND ? != '' "
+            "ORDER BY created DESC, rid DESC", (stage, stage),
+        )
+    ]
+    return [
+        _Part("running", running, "rk list --status running"),
+        _Part("staged", staged, "rk list --status staged"),
+        _Part("needs you", asks, "rk list --owner user"),
+    ]
+
+
+def _focus_head(
+    con: sqlite3.Connection, stage: str, sid: str, compact: bool
+) -> list[str]:
+    """The first two lines of the focus: the session, and the stage it claims."""
+    note: str = f"ledger records; {FOCUS_COMPACT}" if compact else "ledger records"
+    tok: str = core.model.sid_token(sid)  # D-497
+    head: str = f"[rk focus] session {tok} ({note})"
+    if not stage:
+        return [head, "stage: none claimed"]
+    row: sqlite3.Row | None = con.execute(
+        "SELECT title FROM entries WHERE id = ?", (stage,)
+    ).fetchone()
+    name: str = clip(row["title"] if row is not None else "", TITLE_CLIP)
+    return [head, f"stage: {stage} {name} (claimed by {tok})"]
 
 
 def focus(
@@ -654,68 +783,22 @@ def focus(
         return ""
     now: datetime = datetime.now().astimezone()
     stage: str = search.index.claimed_stage(con, sid)
-    note: str = f"ledger records; {FOCUS_COMPACT}" if compact else "ledger records"
-    tok: str = core.model.sid_token(sid)  # D-497
-    head: list[str] = [f"[rk focus] session {tok} ({note})"]
-    if stage:
-        row: sqlite3.Row | None = con.execute(
-            "SELECT title FROM entries WHERE id = ?", (stage,)
-        ).fetchone()
-        name: str = clip(row["title"] if row is not None else "", TITLE_CLIP)
-        head.append(f"stage: {stage} {name} (claimed by {tok})")
-    else:
-        head.append("stage: none claimed")
-
-    def title(r: sqlite3.Row) -> str:
-        return clip(r["title"], TITLE_CLIP)
-
-    running: list[str] = []
-    for r in _mine(con, "running", stage, sid):
-        since: str = str(json.loads(r["json"]).get("started") or r["updated"])
-        running.append(f"- {r['id']} {r['owner']} {_age(since, now)}: {title(r)}")
-    staged: list[str] = []
-    for r in _mine(con, "staged", stage, sid):
-        branch: str = str(json.loads(r["json"]).get("branch") or "")
-        where: str = f"on {branch}" if branch else r["owner"]
-        staged.append(f"- {r['id']} {where}: {title(r)}")
-    asks: list[str] = [
-        f"- {r['id']} user: {title(r)}"
-        for r in con.execute(
-            "SELECT id, title FROM entries WHERE status = 'open' AND owner = 'user' "
-            "AND type != 'stage' AND stage = ? AND ? != '' "
-            "ORDER BY created DESC, rid DESC", (stage, stage),
-        )
-    ]
+    head: list[str] = _focus_head(con, stage, sid, compact)
+    parts: list[_Part] = _focus_parts(con, stage, sid, now)
     last: list[str] = [
         f"{_when(e['ts'], now)} {_verb(e['ev'], e['status'], e['keys'])} {e['id']}"
         for e in search.index.session_events(con, sid, LAST_EVENTS)
     ]
-    parts: list[tuple[str, list[str], str]] = [
-        ("running", running, "rk list --status running"),
-        ("staged", staged, "rk list --status staged"),
-        ("needs you", asks, "rk list --owner user"),
-    ]
-    caps: list[int] = [min(len(lines), LIST_MAX) for _, lines, _ in parts]
-
-    def render() -> str:
-        out: list[str] = list(head)
-        for (name, lines, more), cap in zip(parts, caps):
-            if not lines:
-                continue
-            out.append(f"{name} ({len(lines)}):")
-            out += lines[:cap]
-            if cap < len(lines):
-                out.append(f"+{len(lines) - cap}: {more}")
-        if last:
-            out.append("last: " + " | ".join(last))
-        return "\n".join(out)
-
-    text: str = render()
-    while len(text) > budget and max(caps, default=0) > 0:
-        k: int = max(range(len(caps)), key=lambda i: (caps[i], i))  # longest part
-        caps[k] -= 1
-        text = render()
-    return text if len(text) <= budget else ""
+    end: list[str] = ["last: " + " | ".join(last)] if last else []
+    while True:
+        text: str = "\n".join([*head, *(x for p in parts for x in p.shown()), *end])
+        if len(text) <= budget:
+            return text
+        # the longest part gives a line, of equal ones the last
+        longest: _Part = max(reversed(parts), key=lambda p: p.cap)
+        if not longest.cap:
+            return ""
+        longest.cap -= 1
 
 
 def _anchor(
@@ -725,32 +808,40 @@ def _anchor(
     newer one replaces in words (a pinned one stays whatever is said), newest
     first: what a compaction summary must not contradict. `skip`: ids the
     pinned tier of the brief names. ('', []) when there is none or no room."""
-    newest: dict[str, str] = _newest(con)
-    older: dict[str, list[str]] = _older(newest)
+    claims: _Claims = _Claims(con)
     rows: list[sqlite3.Row] = [
         r for r in con.execute(
             "SELECT e.id, e.owner, e.title, e.pin FROM events v JOIN entries e ON "
             "e.id = v.id WHERE v.sid = ? AND v.ev = 'add' AND e.inforce = 1 "
             "ORDER BY v.line DESC", (sid,),
-        ) if (r["pin"] or r["id"] not in newest) and r["id"] not in skip
-    ][:ANCHOR_MAX]
-    lines: list[str] = [ANCHOR_HEAD]
+        ) if (r["pin"] or r["id"] not in claims.newest) and r["id"] not in skip
+    ]
+    block: _Block = _Block(ANCHOR_HEAD, budget)
     ids: list[str] = []
-    used: int = len(ANCHOR_HEAD)
-    for r in rows:
-        line: str = (
-            f"- {r['id']} {r['owner']}: {clip(r['title'], DECISION_CLIP)}"
-            f"{_remark(newest, older, r['id'], bool(r['pin']))}"
-        )
-        if used + 1 + len(line) > budget:
+    for r in rows[:ANCHOR_MAX]:
+        title: str = clip(r["title"], DECISION_CLIP)
+        note: str = claims.remark(r["id"], bool(r["pin"]))
+        if not block.add(f"- {r['id']} {r['owner']}: {title}{note}"):
             break
-        lines.append(line)
         ids.append(r["id"])
-        used += 1 + len(line)
-    return ("\n".join(lines), ids) if ids else ("", [])
+    return (block.text(), ids) if ids else ("", [])
 
 
-# ---- the functions the hooks call ----------------------------------------------
+# ---- the functions the hooks call: how they fail, what they mark --------------------
+
+
+def _silent(fn: Callable[..., str]) -> Callable[..., str]:
+    """`fn`, but '' when it raises: a hook never fails for the recall part."""
+
+    @functools.wraps(fn)
+    def run(*args: object, **kwargs: object) -> str:
+        """`fn`, or ''."""
+        try:
+            return fn(*args, **kwargs)
+        except Exception:  # noqa: BLE001 - by contract (design 4.4)
+            return ""
+
+    return run
 
 
 def _mark(con: sqlite3.Connection, repo: Path, sid: str, keys: list[str]) -> None:
@@ -767,68 +858,10 @@ def confirm() -> None:
     PENDING.clear()
     for repo, sid, keys in todo:
         try:
-            con: sqlite3.Connection = search.index.open_index(repo, sync=False)
-            try:
+            with _Opened(repo, sync=False) as con:
                 search.index.mark_shown(con, sid, keys)
-            finally:
-                con.close()
         except Exception:  # noqa: BLE001 - a lost mark only repeats a pointer
             pass
-
-
-def _quiet(fn: Callable[[], str]) -> str:
-    """fn(), or '' when it raises: a hook never fails for the recall part."""
-    try:
-        return fn()
-    except Exception:  # noqa: BLE001 - by contract (design 4.4)
-        return ""
-
-
-def session_block(repo: Path, sid: str, mode: str, budget: int) -> str:
-    """Focus, (after a compaction) the session's own decisions, the brief and one
-    line of lookup commands, within `budget` characters. `mode`: 'start',
-    'clear' or 'compact'; the last two forget what this session was shown.
-    Returns '' for "say nothing" and never raises."""
-    return _quiet(lambda: _session_block(repo, sid, mode, budget))
-
-
-def _session_block(repo: Path, sid: str, mode: str, budget: int) -> str:
-    if budget < MIN_BLOCK:
-        return ""
-    con: sqlite3.Connection = search.index.open_index(repo)
-    try:
-        if con.execute("SELECT 1 FROM entries LIMIT 1").fetchone() is None:
-            return ""
-        if sid and mode in ("clear", "compact"):
-            search.index.forget_shown(con, sid)
-        compact: bool = mode == "compact"
-        left: int = budget - len(LOOKUP) - 1
-        parts: list[str] = [focus(con, sid, min(FOCUS_BUDGET, left), compact)]
-        left -= len(parts[0]) + 1
-        ids: list[str] = []
-        if compact and sid:
-            # the pinned tier with its descriptions comes first: the anchor gets
-            # what is left of the budget after it, and the brief leaves out what
-            # the anchor names
-            pinned, pin_ids = brief(con, sid, min(BRIEF_BUDGET, left), pins_only=True)
-            hold: int = len(BRIEF_MORE.format(n=ALL)) + 2  # its last line, a gap
-            text, ids = _anchor(
-                con, sid, left - (len(pinned) + hold if pinned else 0), pin_ids
-            )
-            if text:
-                parts.append(text)
-                left -= len(text) + 1
-        text, named = brief(con, sid, min(BRIEF_BUDGET, left), skip=ids)
-        parts += [text, LOOKUP]
-        out: str = "\n".join(p for p in parts if p)
-        if len(out) > budget:
-            return ""
-        if sid:
-            keys: list[str] = [f"e:{i}" for i in dict.fromkeys([*ids, *named])]
-            _mark(con, repo, sid, [*keys, "focus"])
-        return out
-    finally:
-        con.close()
 
 
 def _forgetful(con: sqlite3.Connection) -> bool:
@@ -837,74 +870,67 @@ def _forgetful(con: sqlite3.Connection) -> bool:
     return bool(search.index.is_memory(con))
 
 
-class _Gate:
-    """The pointer gate for one prompt: silence beats a wrong record
-    (D-640). `passes`: in force, and an exact mention of the entry (its id, label
-    or a path of it) or a strong match: relevant enough (`min_rel`; words no entry
-    holds count against it), two or more matched terms, and one of them in the
-    title and rare in this ledger, or GATE_TITLE of them in the title: fewer everyday
-    words name no subject.
-    A rare title term that is a word of the slash command's name needs no second.
-    A pin changes nothing. Measured on 76 real prompts (T-509): 0.5 wrong records
-    per 10 prompts instead of 4.9.
-    A replaced decision passes only when named by its id (DB-300): `_current`
-    puts the one that holds in its place."""
-
-    def __init__(
-        self, con: sqlite3.Connection, min_rel: float, command: frozenset[str]
-    ) -> None:
-        self.con: sqlite3.Connection = con
-        self.min_rel: float = min_rel
-        self.command: frozenset[str] = command
-        self.n: int = con.execute(  # as `search` counts: no events (D-641)
-            "SELECT count(*) FROM entries WHERE type != 'event'"
-        ).fetchone()[0]
-        self._rare: dict[str, bool] = {}
-
-    def rare(self, term: str) -> bool:
-        """At most one entry in RARE_SHARE holds `term` anywhere, or RARE_MIN do."""
-        if term not in self._rare:
-            most: float = max(RARE_MIN, self.n / RARE_SHARE)
-            self._rare[term] = search.index.held(self.con, term) <= most
-        return self._rare[term]
-
-    def passes(self, h: Line) -> bool:
-        if not h.inforce:
-            return (h.type, h.status) == ("decision", "superseded") and (
-                MENTION + h.id in h.terms
-            )
-        words: list[str] = _words(h)
-        if len(words) < len(h.terms):  # an exact mention
-            return True
-        if h.rel < self.min_rel:
-            return False
-        return len(h.head) >= GATE_TITLE or any(
-            (len(words) >= GATE_TERMS or w in self.command) and self.rare(w)
-            for w in h.head
+def _recall_off(repo: Path) -> bool:
+    """RK_RECALL=off, or pm/config.json {"recall": "off"}: no pointers."""
+    if os.environ.get("RK_RECALL", "").strip().lower() == "off":
+        return True
+    try:
+        cfg: object = json.loads(
+            (repo / "pm" / "config.json").read_text(encoding="utf-8")
         )
+    except (OSError, ValueError):
+        return False
+    return isinstance(cfg, dict) and cfg.get("recall") == "off"
 
 
-def _command(text: str) -> tuple[str, frozenset[str]]:
-    """A command (`/`, or KIT_CALL's `@` and `$`) as query text:
-    `/plugin:some-command args` gives ("some command args", {"some", "command"}).
-    The plugin name is no query word: it matches entries about the plugin, not about
-    what the command does."""
-    parts: list[str] = text[1:].split(None, 1)
-    name: str = parts[0].rsplit(":", 1)[-1] if parts else ""
-    name = name.replace("-", " ").replace("_", " ")
-    args: str = parts[1] if len(parts) > 1 else ""
-    return f"{name} {args}".strip(), frozenset(name.lower().split())
+# ---- hooks: the start of a session --------------------------------------------------
 
 
-def pointers(
-    repo: Path, sid: str, text: str, kind: str = "prompt",
-    budget: int = POINTER_BUDGET,
-) -> str:
-    """At most three decisions in force that the words of a prompt (`kind`
-    'prompt', the only one) point at (`_Gate`), best match first, none twice in a
-    session. A pinned one is marked `[pin]` and treated like the others (D-640).
+def _own_decisions(
+    con: sqlite3.Connection, sid: str, left: int
+) -> tuple[str, list[str]]:
+    """The anchor after a compaction. The pinned tier with its descriptions comes
+    first: the anchor gets what is left of the budget `left` after it."""
+    pinned, pin_ids = brief(con, sid, min(BRIEF_BUDGET, left), pins_only=True)
+    hold: int = len(BRIEF_MORE.format(n=ALL)) + 2  # the brief's last line, a gap
+    return _anchor(con, sid, left - (len(pinned) + hold if pinned else 0), pin_ids)
+
+
+@_silent
+def session_block(repo: Path, sid: str, mode: str, budget: int) -> str:
+    """Focus, (after a compaction) the session's own decisions, the brief and one
+    line of lookup commands, within `budget` characters. `mode`: 'start',
+    'clear' or 'compact'; the last two forget what this session was shown.
     Returns '' for "say nothing" and never raises."""
-    return _quiet(lambda: _pointers(repo, sid, text, kind, budget))
+    if budget < MIN_BLOCK:
+        return ""
+    with _Opened(repo) as con:
+        if con.execute("SELECT 1 FROM entries LIMIT 1").fetchone() is None:
+            return ""
+        if sid and mode in ("clear", "compact"):
+            search.index.forget_shown(con, sid)
+        compact: bool = mode == "compact"
+        left: int = budget - len(LOOKUP) - 1
+        parts: list[str] = [focus(con, sid, min(FOCUS_BUDGET, left), compact)]
+        left -= len(parts[0]) + 1
+        own: list[str] = []
+        if compact and sid:
+            text, own = _own_decisions(con, sid, left)
+            if text:
+                parts.append(text)
+                left -= len(text) + 1
+        # the brief leaves out what the anchor names
+        text, named = brief(con, sid, min(BRIEF_BUDGET, left), skip=own)
+        out: str = "\n".join(p for p in (*parts, text, LOOKUP) if p)
+        if len(out) > budget:
+            return ""
+        if sid:
+            keys: list[str] = [f"e:{i}" for i in dict.fromkeys([*own, *named])]
+            _mark(con, repo, sid, [*keys, "focus"])
+        return out
+
+
+# ---- hooks: a question waits for a search -------------------------------------------
 
 
 def prompt_pointers(repo: Path, sid: str, text: str, budget: int) -> str:
@@ -922,17 +948,19 @@ def ask_first(repo: Path, sid: str, budget: int) -> str:
 
 def note_turn(repo: Path, sid: str) -> None:
     """The user wrote: from now on a search counts as new. Never raises."""
-    _quiet(lambda: _note(repo, sid, TURN, SEARCHED, STOPPED))
+    _note(repo, sid, TURN, SEARCHED, STOPPED)
 
 
 def note_search(repo: Path, sid: str) -> None:
     """This session searched the ledger (rk find, rk search, rk inforce TEXT or
     --file, rk trace, rk story; not rk show, which reads an entry one knows).
     Never raises."""
-    _quiet(lambda: _note(repo, sid, SEARCHED))
+    _note(repo, sid, SEARCHED)
 
 
+@_silent
 def _note(repo: Path, sid: str, key: str, *drop: str) -> str:
+    """Marks `key` for the session and takes back the marks `drop`; always ''."""
     if sid:
         # not open_index: its fallback in memory costs a build and keeps no mark
         con: sqlite3.Connection = search.index._open_file(repo)
@@ -950,14 +978,15 @@ def may_ask(repo: Path, sid: str) -> bool:
     """False once per turn: the ledger holds decisions, and this session ran no
     search since the user wrote. True whenever that cannot be known, also when the
     stop cannot be noted (it would come again). Never raises."""
-    return not _quiet(lambda: _stop(repo, sid))
+    return not _stop(repo, sid)
 
 
+@_silent
 def _stop(repo: Path, sid: str) -> str:
+    """Notes that a question is stopped and gives a text; '' when it may be asked."""
     if not sid or _recall_off(repo):
         return ""
-    con: sqlite3.Connection = search.index.open_index(repo)
-    try:
+    with _Opened(repo) as con:
         if (
             _forgetful(con)
             or search.index.shown(con, sid, [TURN, SEARCHED, STOPPED]) != {TURN}
@@ -968,8 +997,142 @@ def _stop(repo: Path, sid: str) -> str:
             return ""
         search.index.mark_shown(con, sid, [STOPPED])
         return "stop" if search.index.shown(con, sid, [STOPPED]) else ""
-    finally:
-        con.close()
+
+
+# ---- hooks: pointers ----------------------------------------------------------------
+
+
+class _Gate:
+    """The pointer gate for one prompt: silence beats a wrong record
+    (D-640). `passes`: in force, and an exact mention of the entry (its id, label
+    or a path of it) or a strong match: relevant enough (search.index.GATE_REL; words
+    no entry holds count against it), two or more matched terms, and one of them in the
+    title and rare in this ledger, or GATE_TITLE of them in the title: fewer everyday
+    words name no subject.
+    A rare title term that is a word of the slash command's name needs no second.
+    A pin changes nothing. Measured on 76 real prompts (T-509): 0.5 wrong records
+    per 10 prompts instead of 4.9.
+    A replaced decision passes only when named by its id (DB-300): `_Claims.current`
+    puts the one that holds in its place."""
+
+    def __init__(self, con: sqlite3.Connection, command: frozenset[str]) -> None:
+        """`command`: the words of the slash command's name, if the prompt is one."""
+        self.con: sqlite3.Connection = con
+        self.command: frozenset[str] = command
+        self.n: int = con.execute(  # as `search` counts: no events (D-641)
+            "SELECT count(*) FROM entries WHERE type != 'event'"
+        ).fetchone()[0]
+        self._rare: dict[str, bool] = {}
+
+    def rare(self, term: str) -> bool:
+        """At most one entry in RARE_SHARE holds `term` anywhere, or RARE_MIN do."""
+        if term not in self._rare:
+            most: float = max(RARE_MIN, self.n / RARE_SHARE)
+            self._rare[term] = search.index.held(self.con, term) <= most
+        return self._rare[term]
+
+    def passes(self, h: Line) -> bool:
+        """Whether the prompt is told of this hit (the rule stands above)."""
+        if not h.inforce:
+            return (h.type, h.status) == ("decision", "superseded") and (
+                search.index.MENTION + h.id in h.terms
+            )
+        if any(_is_mention(t) for t in h.terms):
+            return True
+        if h.rel < search.index.GATE_REL:
+            return False
+        return len(h.head) >= GATE_TITLE or any(
+            (len(h.terms) >= GATE_TERMS or w in self.command) and self.rare(w)
+            for w in h.head
+        )
+
+
+def _command(text: str) -> tuple[str, frozenset[str]]:
+    """A command (`/`, or KIT_CALL's `@` and `$`) as query text:
+    `/plugin:some-command args` gives ("some command args", {"some", "command"}).
+    The plugin name is no query word: it matches entries about the plugin, not about
+    what the command does."""
+    parts: list[str] = text[1:].split(None, 1)
+    name: str = parts[0].rsplit(":", 1)[-1] if parts else ""
+    name = name.replace("-", " ").replace("_", " ")
+    args: str = parts[1] if len(parts) > 1 else ""
+    return f"{name} {args}".strip(), frozenset(name.lower().split())
+
+
+def _point(block: _Block, hits: list[Line], tails: list[str]) -> list[str]:
+    """Adds a line for each of `hits` that fits, whole: a title that has no room comes
+    another time. `tails`: what follows a title. The keys that mark them as shown."""
+    keys: list[str] = []
+    for h, tail in zip(hits, tails):
+        mark: str = " [pin]" if h.pin else ""
+        if block.add(f"- {h.id}{mark} {h.owner}{tail}"):
+            # p: a file pointer does not name the pin again right after this
+            keys += [f"e:{h.id}", *([f"p:{h.id}"] if h.pin else [])]
+    return keys
+
+
+@_silent
+def pointers(
+    repo: Path, sid: str, text: str, kind: str = "prompt",
+    budget: int = POINTER_BUDGET,
+) -> str:
+    """At most three decisions in force that the words of a prompt (`kind`
+    'prompt', the only one) point at (`_Gate`), best match first, none twice in a
+    session. A pinned one is marked `[pin]` and treated like the others (D-640).
+    Returns '' for "say nothing" and never raises."""
+    text = text.strip()[:TEXT_READ]
+    if not sid or kind not in POINTER_HEADS:
+        return ""
+    call: bool = KIT_CALL.match(text) is not None
+    if (len(text) < TEXT_MIN and not call) or _recall_off(repo):
+        return ""
+    command: frozenset[str] = frozenset()
+    if call or text.startswith("/"):
+        text, command = _command(text)
+    with _Opened(repo) as con:
+        if _forgetful(con):
+            return ""
+        claims: _Claims = _Claims(con)
+        cands: list[Line] = _candidates(con, sid, text, command)
+        ends: dict[str, str] = claims.successors(cands)
+        was: dict[str, list[str]] = _older(ends)
+        cands = claims.current(cands, ends)  # never a replaced decision
+        seen: set[str] = search.index.shown(con, sid, [f"e:{h.id}" for h in cands])
+        new: list[Line] = [h for h in cands if f"e:{h.id}" not in seen][:POINTER_MAX]
+        block: _Block = _Block(POINTER_HEADS[kind], budget)
+        keys: list[str] = _point(block, new, [
+            f"{_day(con, h.id)}: {clip(h.title, ALL)}{claims.remark(h.id, h.pin, was)}"
+            for h in new
+        ])
+        if not keys:
+            return ""
+        _mark(con, repo, sid, keys)
+        return block.text()
+
+
+def _candidates(
+    con: sqlite3.Connection, sid: str, text: str, command: frozenset[str]
+) -> list[Line]:
+    """The hits for a prompt that pass the gate, best first by the score without the
+    weight of a pin."""
+    gate: _Gate = _Gate(con, command)
+    stage: str = search.index.claimed_stage(con, sid)
+    hits: list[Line] = [
+        _from_hit(h)
+        for h in search.index.search(con, text, ctx_stage=stage, limit=ALL)
+    ]
+    return sorted(
+        (h for h in hits if gate.passes(h)),
+        key=lambda h: h.pin * search.index.W_PIN * h.rel - h.score,
+    )
+
+
+def _day(con: sqlite3.Connection, eid: str) -> str:
+    """" 2026-01-31", the day an entry was made, with the blank before it."""
+    row: sqlite3.Row | None = con.execute(
+        "SELECT created FROM entries WHERE id = ?", (eid,)
+    ).fetchone()
+    return f" {row['created'][:10]}" if row is not None else ""
 
 
 def _lately(con: sqlite3.Connection, sid: str, keys: list[str]) -> set[str]:
@@ -992,72 +1155,6 @@ def _lately(con: sqlite3.Connection, sid: str, keys: list[str]) -> set[str]:
         return set()
 
 
-def _pointers(repo: Path, sid: str, text: str, kind: str, budget: int) -> str:
-    text = text.strip()[:TEXT_READ]
-    call: bool = kind == "prompt" and KIT_CALL.match(text) is not None
-    if not sid or kind not in POINTER_HEADS or (len(text) < TEXT_MIN and not call):
-        return ""
-    if _recall_off(repo):
-        return ""
-    min_rel: float = float(getattr(search.index, "GATE_REL", GATE_REL))
-    command: frozenset[str] = frozenset()
-    if call or (kind == "prompt" and text.startswith("/")):
-        text, command = _command(text)
-    con: sqlite3.Connection = search.index.open_index(repo)
-    try:
-        if _forgetful(con):
-            return ""
-        gate: _Gate = _Gate(con, min_rel, command)
-        hits: list[Line] = [
-            _from_hit(h) for h in search.index.search(
-                con, text, ctx_stage=search.index.claimed_stage(con, sid), limit=ALL
-            )
-        ]
-        cands: list[Line] = sorted(  # by the score without the weight of a pin
-            (h for h in hits if gate.passes(h)),
-            key=lambda h: h.pin * search.index.W_PIN * h.rel - h.score,
-        )
-        newest: dict[str, str] = _newest(con)
-        older: dict[str, list[str]] = _older(newest)
-        ends: dict[str, str] = _successors(con, cands, newest)
-        was: dict[str, list[str]] = _older(ends)
-        cands = _current(con, cands, newest, ends)  # never a replaced decision
-        seen: set[str] = search.index.shown(con, sid, [f"e:{h.id}" for h in cands])
-        lines: list[str] = [POINTER_HEADS[kind]]
-        keys: list[str] = []
-        used: int = len(lines[0])
-        for h in [h for h in cands if f"e:{h.id}" not in seen][:POINTER_MAX]:
-            row: sqlite3.Row | None = con.execute(
-                "SELECT created FROM entries WHERE id = ?", (h.id,)
-            ).fetchone()
-            date: str = f" {row['created'][:10]}" if row is not None else ""
-            mark: str = " [pin]" if h.pin else ""
-            line: str = (
-                f"- {h.id}{mark} {h.owner}{date}: {clip(h.title, ALL)}"
-                f"{_remark(newest, older, h.id, h.pin, was)}"
-            )
-            if used + 1 + len(line) > budget:
-                continue  # never a cut title: it comes with a later prompt
-            lines.append(line)
-            # p: a file pointer does not name the pin again right after this
-            keys += [f"e:{h.id}", *([f"p:{h.id}"] if h.pin else [])]
-            used += 1 + len(line)
-        if not keys:
-            return ""
-        _mark(con, repo, sid, keys)
-        return "\n".join(lines)
-    finally:
-        con.close()
-
-
-def file_pointers(repo: Path, sid: str, path: str, budget: int = FILE_BUDGET) -> str:
-    """The decisions in force about `path` (repo-relative, or absolute inside
-    the repo), once per file and session, at most three: those that name the
-    file, then pinned ones (marked `[pin]`) that an entry naming the file links
-    (`_of_the_file`). Returns '' for "say nothing" and never raises."""
-    return _quiet(lambda: _file_pointers(repo, sid, path, budget))
-
-
 def _of_the_file(hits: list[Line]) -> list[Line]:
     """`hits` of `_about` for a pointer: the decisions that name the file
     (`ref`) first, then the pinned ones an entry naming the file links (`via`).
@@ -1069,92 +1166,194 @@ def _of_the_file(hits: list[Line]) -> list[Line]:
     return sorted(kept, key=lambda h: h.why != "ref")  # stable: ref first
 
 
-def _file_pointers(repo: Path, sid: str, path: str, budget: int) -> str:
+def _untold(con: sqlite3.Connection, sid: str, hits: list[Line]) -> list[Line]:
+    """Those of `hits` that a file pointer may name now: a pinned one again after
+    REPOINT_S, any other never twice."""
+    seen: set[str] = search.index.shown(con, sid, [f"e:{h.id}" for h in hits])
+    told: set[str] = _lately(con, sid, [f"p:{h.id}" for h in hits if h.pin])
+    return [
+        h for h in hits
+        if (f"p:{h.id}" not in told if h.pin else f"e:{h.id}" not in seen)
+    ]
+
+
+@_silent
+def file_pointers(repo: Path, sid: str, path: str, budget: int = FILE_BUDGET) -> str:
+    """The decisions in force about `path` (repo-relative, or absolute inside
+    the repo), once per file and session, at most three: those that name the
+    file, then pinned ones (marked `[pin]`) that an entry naming the file links
+    (`_of_the_file`). Returns '' for "say nothing" and never raises."""
     if not sid or _recall_off(repo):
         return ""
     rel: str | None = _rel_path(repo, path)
     if rel is None:
         return ""
-    con: sqlite3.Connection = search.index.open_index(repo)
-    try:
+    with _Opened(repo) as con:
         key: str = f"f:{rel}"
         if _forgetful(con) or search.index.shown(con, sid, [key]):
             return ""
         name, hits = _about(con, repo, rel)
-        newest: dict[str, str] = _newest(con)
-        older: dict[str, list[str]] = _older(newest)
-        hits = _current(con, _of_the_file(hits), newest)  # never a replaced one
-        seen: set[str] = search.index.shown(con, sid, [f"e:{h.id}" for h in hits])
-        told: set[str] = _lately(con, sid, [f"p:{h.id}" for h in hits if h.pin])
-        lines: list[str] = [FILE_HEAD.format(path=name)]
-        keys: list[str] = [key]
-        used: int = len(lines[0])
-        for h in [  # a pinned one: again after REPOINT_S; others: never twice
-            h for h in hits
-            if (f"p:{h.id}" not in told if h.pin else f"e:{h.id}" not in seen)
-        ][:POINTER_MAX]:
-            mark: str = " [pin]" if h.pin else ""
-            line: str = (
-                f"- {h.id}{mark} {h.owner}: {clip(h.title, ALL)}"
-                f"{_remark(newest, older, h.id, h.pin)}"
-            )
-            if used + 1 + len(line) > budget:
-                continue  # never a cut title
-            lines.append(line)
-            keys += [f"e:{h.id}", *([f"p:{h.id}"] if h.pin else [])]
-            used += 1 + len(line)
-        _mark(con, repo, sid, keys)
-        return "\n".join(lines) if len(lines) > 1 else ""
-    finally:
-        con.close()
+        claims: _Claims = _Claims(con)
+        hits = claims.current(_of_the_file(hits))  # never a replaced one
+        new: list[Line] = _untold(con, sid, hits)[:POINTER_MAX]
+        block: _Block = _Block(FILE_HEAD.format(path=name), budget)
+        keys: list[str] = _point(block, new, [
+            f": {clip(h.title, ALL)}{claims.remark(h.id, h.pin)}" for h in new
+        ])
+        _mark(con, repo, sid, [key, *keys])
+        return block.text() if keys else ""
 
 
-# ---- commands -------------------------------------------------------------------
+# ---- search by meaning --------------------------------------------------------------
 
 
-def _numbers(found: list[Line]) -> dict[str, float]:
-    """The number of each line: its score as a share of the first line's, never
-    more than the line above it."""
-    top: float = found[0].score if found else 0.0
-    nums: dict[str, float] = {}
-    last: float = 1.0
-    for x in found:
-        last = min(last, x.score / top if top > 0 else 0.0)
-        nums[x.id] = last
-    return nums
+def _setup(repo: Path) -> str:
+    """The setup of search by meaning that pm/config.json names; '' without the key or
+    with an unreadable config (D-250: nothing loaded)."""
+    try:
+        setup: object = core.config.read_config(repo).get("semantic")
+    except core.model.LedgerError:
+        return ""
+    return setup if isinstance(setup, str) else ""
 
 
-def _json_block(
-    found: list[Line], limit: int, backend: str,
-    suspects: list[tuple[str, str]] | None = None,
-    alike: list[list[str]] | None = None, events: int = 0,
-) -> dict[str, object]:
-    """What `--json` prints: the first `limit` lines (0: all) as dicts. `events`:
-    how many events match and are left out, a key only when there are any."""
-    nums: dict[str, float] = _numbers(found)
-    hits: list[dict[str, object]] = []
-    for x in found if limit <= 0 else found[:limit]:
-        d: dict[str, Any] = asdict(x)
-        d["rel"], d["score"] = round(x.rel, 4), round(nums[x.id], 2)
-        d["terms"] = list(x.terms)
-        # frozen keys, then optional ones
-        del d["head"], d["newer"], d["alike"], d["word"], d["meaning"], d["cos"]
-        if not x.why:
-            del d["why"]
+def _semantic(
+    repo: Path, con: sqlite3.Connection, quiet: bool = False
+) -> tuple[Provider | None, str]:
+    """(provider, model) when pm/config.json names a semantic setup that is
+    ready and every entry has a vector (`_provider`); (None, the reason) when not,
+    the reason also as one stderr line when the user can fix it: packages missing or
+    broken, model folder, unknown setup (D-356: never on a machine that cannot run
+    the runtime) and not `quiet`; (None, "") without a setup. rk find and the
+    viewer's search use it (D-668), the hooks never do (D-303)."""
+    setup: str = _setup(repo)
+    if not setup:
+        return None, ""
+    try:
+        folder, why = search.semantic.ready(setup)
+        if folder is not None:
+            return _provider(con, folder)
+        fixable: bool = not why.startswith(search.semantic.UNSUPPORTED)
+    except Exception as e:  # never costs the word answer
+        # an installed runtime that breaks is fixable: say so
+        why, fixable = _reason(e), True
+    if fixable and not quiet:  # the word answer says why meaning is missing (DB-206)
+        print(f"semantic: word results only ({why}); rk semantic status",
+              file=sys.stderr)
+    return None, why
+
+
+def _provider(
+    con: sqlite3.Connection, folder: Path
+) -> tuple[Provider | None, str]:
+    """(provider, model) of the model in `folder`, after embedding up to 64 missing
+    entries; (None, the reason) while some still lack a fresh vector (D-349: a partial
+    vector list would lift the oldest entries) or the index can keep none."""
+    if search.index.is_memory(con):
+        return None, IN_MEMORY
+    embed: Callable[[list[str], bool], list[bytes]] = search.vectors.load(folder)
+    docs: list[tuple[str, str]] = search.index.docs(con)
+    left: int = search.vectors.embed(con, folder.name, embed, docs)[1]
+    if left:
+        return None, PARTIAL.format(fresh=len(docs) - left, n=len(docs))
+    return search.vectors.provider(con, folder.name, embed), folder.name
+
+
+# ---- what a search found ------------------------------------------------------------
+
+# the frozen keys of a line in --json, in their order; `_Found.as_json` adds the others
+JSON_KEYS: tuple[str, ...] = (
+    "id", "type", "status", "inforce", "pin", "owner", "stage", "title"
+)
+
+
+@dataclass
+class _Found:
+    """The answer of find and inforce (frozen shapes, design 3.5).
+    The number of a line (--json: `score`) is the value the list is ordered
+    by, as a share of the first line's; a line moved down (a replaced
+    decision) never shows more than the line above it. `rel` stays the plain
+    match."""
+
+    lines: list[Line]
+    limit: int  # so many are shown, 0: all
+    backend: str
+    what: str = ""  # what was asked for
+    # how many events match and are left out, a key of --json only when there are any
+    events: int = 0
+    semantic: str = ""  # why rk find did not blend; --explain ends with it
+    # inforce only, in --json the keys "suspects" and "same_subject"
+    suspects: list[tuple[str, str]] | None = None
+    alike: list[list[str]] | None = None  # same-subject groups, the newest last
+
+    def shown(self) -> list[tuple[Line, float]]:
+        """The lines that are shown, each with its number."""
+        top: float = self.lines[0].score if self.lines else 0.0
+        out: list[tuple[Line, float]] = []
+        last: float = 1.0
+        for x in self.lines if self.limit <= 0 else self.lines[:self.limit]:
+            last = min(last, x.score / top if top > 0 else 0.0)
+            out.append((x, last))
+        return out
+
+    def as_json(self) -> dict[str, object]:
+        """What `--json` prints."""
+        out: dict[str, object] = {
+            "hits": [self._hit(x, num) for x, num in self.shown()],
+            "total": len(self.lines),
+            "backend": self.backend,
+        }
+        if self.suspects is not None:
+            out["suspects"] = [list(p) for p in self.suspects]
+            out["same_subject"] = self.alike or []
+        if self.events:
+            out["events"] = self.events
+        return out
+
+    @staticmethod
+    def _hit(x: Line, num: float) -> dict[str, object]:
+        """One line for `--json`: the frozen keys, then those that it has."""
+        d: dict[str, object] = {k: getattr(x, k) for k in JSON_KEYS}
+        d.update(rel=round(x.rel, 4), score=round(num, 2), terms=list(x.terms))
+        if x.why:
+            d["why"] = x.why
         if x.meaning and x.cos is not None:
             d["cos"] = round(x.cos, 4)
         if x.newer:
             d["replaced_by"] = x.newer
         if x.alike:
             d["same_subject_as"] = x.alike
-        hits.append(d)
-    out: dict[str, object] = {"hits": hits, "total": len(found), "backend": backend}
-    if suspects is not None:
-        out["suspects"] = [list(p) for p in suspects]
-        out["same_subject"] = alike or []
-    if events:
-        out["events"] = events
-    return out
+        return d
+
+    def show(self, footer: str, explain: bool = False) -> None:
+        """Prints it for people. `footer`: how to see the lines that the limit cut;
+        `explain`: also what matched, and the backend, that one on no match too."""
+        if not self.lines:
+            print(NO_MATCH.format(what=self.what))
+        shown: list[tuple[Line, float]] = self.shown()
+        for x, num in shown:
+            print(_hit_line(x, num))
+            if explain:
+                self._explain(x)
+        if len(shown) < len(self.lines):
+            print(f"{len(shown)} of {len(self.lines)} {footer}")
+        if explain and (self.lines or self.semantic):
+            why: str = f"; semantic: {self.semantic}" if self.semantic else ""
+            print(f"backend: {self.backend}{why}")
+        for old, new in self.suspects or []:
+            print(SUSPECT.format(old=old, new=new))
+        for group in self.alike or []:
+            print(SAME_SUBJECT.format(ids=", ".join(group), new=group[-1]))
+
+    def _explain(self, x: Line) -> None:
+        """Prints what matched in a line, and its ranks when meaning was blended in."""
+        print(f"  terms: {_tagged(x)}")
+        if any(y.meaning for y in self.lines):
+            cos: str = "-" if x.cos is None else f"{x.cos:.3f}"
+            print(f"  ranks: word {x.word or '-'} meaning {x.meaning or '-'} cos {cos}")
+
+
+# ---- rk find ------------------------------------------------------------------------
 
 
 def find_lines(
@@ -1164,11 +1363,11 @@ def find_lines(
 ) -> list[Line]:
     """The lines `rk find` and the viewer's search list, best first: the index
     search (`stage`: a stage reference or '', `sid`: the session whose claimed
-    stage ranks first, `semantic`: the provider, only from `_cmd_find`, `events`:
+    stage ranks first, `semantic`: the provider, only from `_blended`, `events`:
     list the type event too), a replaced decision moved below its newest. The one
     copy of these steps."""
-    hits: list[Any] = search.index.search(
-        con, text, types=types, inforce=inforce,
+    hits: list[search.index.Hit] = search.index.search(
+        con, text,types=types, inforce=inforce,
         stage=_stage_ref(con, stage) if stage else "",
         ctx_stage=search.index.claimed_stage(con, sid), limit=ALL, semantic=semantic,
         events=events,
@@ -1184,53 +1383,6 @@ def _events_left_out(con: sqlite3.Connection, text: str, stage: str = "") -> int
     ))
 
 
-def _semantic(
-    repo: Path, con: sqlite3.Connection, quiet: bool = False
-) -> tuple[Provider | None, str]:
-    """(provider, model) when pm/config.json names a semantic setup that is
-    ready and, after embedding up to 64 missing entries, every entry has a
-    fresh vector (D-349: a partial vector list would lift the oldest entries);
-    (None, the reason) when not, the reason also as one stderr line when the
-    user can fix it: packages missing or broken, model folder, unknown setup
-    (D-356: never on a machine that cannot run the runtime) and not `quiet`;
-    (None, "") without the key or with an unreadable config (D-250: nothing
-    loaded). rk find and the viewer's search use it (D-668), the hooks never
-    do (D-303)."""
-    try:
-        setup: object = core.config.read_config(repo).get("semantic")
-    except core.model.LedgerError:
-        return None, ""
-    if not isinstance(setup, str) or not setup:
-        return None, ""
-
-    def hint(why: str) -> None:  # the word answer says why meaning is missing (DB-206)
-        if not quiet:
-            print(f"semantic: word results only ({why}); rk semantic status",
-                  file=sys.stderr)
-
-    try:
-        folder: Path | None
-        folder, why = search.semantic.ready(setup)
-        if folder is None:
-            if not why.startswith(
-                search.semantic.UNSUPPORTED
-            ):  # nothing to fix there (D-356)
-                hint(why)
-            return None, why
-        if search.index.is_memory(con):
-            return None, IN_MEMORY
-        embed: Callable[[list[str], bool], list[bytes]] = search.vectors.load(folder)
-        docs: list[tuple[str, str]] = search.index.docs(con)
-        left: int = search.vectors.embed(con, folder.name, embed, docs)[1]
-        if left:
-            return None, PARTIAL.format(fresh=len(docs) - left, n=len(docs))
-        return search.vectors.provider(con, folder.name, embed), folder.name
-    except Exception as e:  # never costs the word answer
-        why = clip(str(e) or type(e).__name__, 200)
-        hint(why)  # an installed runtime that breaks is fixable: say so
-        return None, why
-
-
 def _blended(
     repo: Path, con: sqlite3.Connection, text: str, types: tuple[str, ...] = (),
     inforce_only: bool = False, stage: str = "", sid: str = "", events: bool = False,
@@ -1242,11 +1394,13 @@ def _blended(
     failed: list[str] = []
 
     def guarded(query: str, docs: list[tuple[str, str]]) -> list[tuple[str, float]]:
+        """The provider; the index falls back to words when it raises, so why it did
+        is kept here."""
         assert provider is not None
         try:
             return provider(query, docs)
-        except Exception as e:  # rkindex falls back to words; say why
-            failed.append(clip(str(e) or type(e).__name__, 200))
+        except Exception as e:
+            failed.append(_reason(e))
             raise
 
     found: list[Line] = find_lines(
@@ -1262,65 +1416,42 @@ def _blended(
 def find_data(repo: Path, text: str, limit: int) -> dict[str, object]:
     """What `rk find --json --limit <limit> -- <text>` prints, returned (the
     viewer's /api/find); no type, stage or in-force filter."""
-    con: sqlite3.Connection = search.index.open_index(repo)
-    try:
+    with _Opened(repo) as con:
         own: bool = bool(core.model.own_event(repo))
         found, backend, _why = _blended(
             repo, con, text, sid=core.model.session_id(), events=own, quiet=True
         )
         left: int = 0 if own else _events_left_out(con, text)
-        return _json_block(found, limit, backend, events=left)
-    finally:
-        con.close()
+        return _Found(found, limit, backend, events=left).as_json()
 
 
-def _print_lines(
-    found: list[Line], limit: int, backend: str, as_json: bool, what: str,
-    explain: bool = False, footer: str = "(--limit 0: all)",
-    suspects: list[tuple[str, str]] | None = None,
-    alike: list[list[str]] | None = None, semantic: str = "", events: int = 0,
-) -> int:
-    """The result block of find and inforce (frozen shapes, design 3.5).
-    `suspects` and `alike` (same-subject groups, the newest last): inforce
-    only; in --json the extra keys "suspects" and "same_subject". `semantic`:
-    why rk find did not blend; --explain ends with it, also on no match.
-    The number of a line (--json: `score`) is the value the list is ordered
-    by, as a share of the first line's; a line moved down (a replaced
-    decision) never shows more than the line above it. `rel` stays the plain
-    match."""
-    shown: list[Line] = found if limit <= 0 else found[:limit]
-    nums: dict[str, float] = _numbers(found)
-    if as_json:
-        print(json.dumps(_json_block(found, limit, backend, suspects, alike, events)))
-        return 0
-    if not found:
-        print(NO_MATCH.format(what=what))
-    fused: bool = any(x.meaning for x in found)
-    for x in shown:
-        print(_hit_line(x, nums[x.id]))
-        if explain:
-            print(f"  terms: {_tagged(x)}")
-        if explain and fused:
-            cos: str = "-" if x.cos is None else f"{x.cos:.3f}"
-            print(f"  ranks: word {x.word or '-'} meaning {x.meaning or '-'} cos {cos}")
-    if len(shown) < len(found):
-        print(f"{len(shown)} of {len(found)} {footer}")
-    if explain and (found or semantic):
-        print(f"backend: {backend}" + (f"; semantic: {semantic}" if semantic else ""))
-    for old, new in suspects or []:
-        print(SUSPECT.format(old=old, new=new))
-    for group in alike or []:
-        print(SAME_SUBJECT.format(ids=", ".join(group), new=group[-1]))
-    return 0
+def _find_options(
+    commands: argparse._SubParsersAction[argparse.ArgumentParser],
+    common: argparse.ArgumentParser,
+) -> None:
+    """The options of rk find."""
+    p: argparse.ArgumentParser = _add_command(
+        commands, common, "find", "Ranked lookup over every entry; a line is "
+        "<ID> <state> <0.00-1.00> <title> [pin,S-n]."
+    )
+    p.add_argument("text", nargs="+", metavar="TEXT")
+    p.add_argument("--type", default="")
+    p.add_argument("--in-force", action="store_true",
+                   help="only decisions in force (status done)")
+    p.add_argument("--stage", default="")
+    p.add_argument("--limit", type=int, default=10, help="0: all")
+    p.add_argument("--json", action="store_true")
+    p.add_argument("--explain", action="store_true",
+                   help="the matched terms per hit, and the backend")
 
 
 def _cmd_find(a: argparse.Namespace) -> int:
+    """rk find: the ranked list, and how many events it left out."""
     repo: Path = _repo(a)
-    con: sqlite3.Connection = search.index.open_index(repo)
-    try:
-        text: str = " ".join(a.text)
+    text: str = " ".join(a.text)
+    with _Opened(repo) as con:
         own: bool = bool(core.model.own_event(repo))
-        found, backend, why = _blended(
+        lines, backend, why = _blended(
             repo, con, text, (a.type,) if a.type else (), a.in_force,
             a.stage or "", _sid(a), own,
         )
@@ -1329,137 +1460,218 @@ def _cmd_find(a: argparse.Namespace) -> int:
             0 if own or a.type or a.in_force
             else _events_left_out(con, text, a.stage or "")
         )
-        _print_lines(
-            found, a.limit, backend, a.json, text, a.explain,
-            "(--limit 0: all; --explain: matched terms)", semantic=why, events=left,
-        )
-        if left and not a.json:
-            what: str = "1 event also matches" if left == 1 else (
-                f"{left} events also match"
-            )
-            stage: str = f" --stage {a.stage}" if a.stage else ""
-            print(f"{what}: rk find {shlex.quote(text)} --type event{stage}")
+    found: _Found = _Found(lines, a.limit, backend, text, left, why)
+    if a.json:
+        print(json.dumps(found.as_json()))
         return 0
-    finally:
-        con.close()
+    found.show("(--limit 0: all; --explain: matched terms)", a.explain)
+    if left:
+        what: str = "1 event also matches" if left == 1 else f"{left} events also match"
+        stage: str = f" --stage {a.stage}" if a.stage else ""
+        print(f"{what}: rk find {shlex.quote(text)} --type event{stage}")
+    return 0
+
+
+# ---- rk inforce ---------------------------------------------------------------------
+
+
+def _inforce_options(
+    commands: argparse._SubParsersAction[argparse.ArgumentParser],
+    common: argparse.ArgumentParser,
+) -> None:
+    """The options of rk inforce."""
+    p: argparse.ArgumentParser = _add_command(
+        commands, common, "inforce", "Decisions in force: all, those matching TEXT, "
+        "or those that name a file (ref: directly; via <ID>: through a linked entry); "
+        "then a suspect: line per decision another one says it replaces."
+    )
+    p.add_argument("text", nargs="*", metavar="TEXT")
+    p.add_argument("--file", default=None, metavar="PATH")
+    p.add_argument("--stage", default="")
+    p.add_argument("--pinned", action="store_true")
+    p.add_argument("--limit", type=int, default=20, help="0: all")
+    p.add_argument("--json", action="store_true")
+
+
+def _inforce_file(
+    con: sqlite3.Connection, repo: Path, a: argparse.Namespace
+) -> tuple[list[Line], str]:
+    """The decisions about the file --file names, and what was asked for; says which
+    file is meant when it is not the one of that name at the root."""
+    typed: str = from_here(repo, a.file)
+    rel: str | None = _rel_path(repo, typed)
+    if rel is None:
+        raise RecallError(f"--file {a.file}: not a path inside the repo")
+    key, found = _about(con, repo, rel)
+    if a.file not in (typed, key) and not a.json:
+        print(f"file: {key}")  # one of that name may lie at the root too
+    return found, f"--file {rel}"
+
+
+def _inforce_lines(
+    con: sqlite3.Connection, repo: Path, a: argparse.Namespace, stage: str
+) -> tuple[list[Line], str]:
+    """The decisions that --file or TEXT ask for, else all (pinned first, then the most
+    cited, then the newest); and what was asked for."""
+    if a.file is not None:
+        return _inforce_file(con, repo, a)
+    if a.text:
+        what: str = " ".join(a.text)
+        hits: list[search.index.Hit] =search.index.search(
+            con, what, types=("decision",), inforce=True, stage=stage,
+            ctx_stage=search.index.claimed_stage(con, _sid(a)), limit=ALL,
+        )
+        return [_from_hit(h) for h in hits], what
+    rows: sqlite3.Cursor = con.execute(
+        "SELECT * FROM entries WHERE inforce = 1 ORDER BY pin DESC, "
+        "cited DESC, created DESC, rid DESC"
+    )
+    return [_from_row(r) for r in rows], "decisions in force"
 
 
 def _cmd_inforce(a: argparse.Namespace) -> int:
-    """Decisions in force: all (pinned first, then the most cited, then the
-    newest), those matching TEXT, or those about a file; then one `suspect:`
+    """rk inforce: the decisions in force (`_inforce_lines`); then one `suspect:`
     line per listed decision that another one says it replaces, and one `same
     subject?:` line per group of listed decisions whose titles start alike."""
     repo: Path = _repo(a)
-    con: sqlite3.Connection = search.index.open_index(repo)
-    try:
+    with _Opened(repo) as con:
         stage: str = _stage_ref(con, a.stage) if a.stage else ""
-        found: list[Line]
-        what: str = " ".join(a.text)
-        if a.file is not None:
-            typed: str = from_here(repo, a.file)
-            rel: str | None = _rel_path(repo, typed)
-            if rel is None:
-                raise RecallError(f"--file {a.file}: not a path inside the repo")
-            key, found = _about(con, repo, rel)
-            if a.file not in (typed, key) and not a.json:
-                print(f"file: {key}")  # one of that name may lie at the root too
-            what = f"--file {rel}"
-        elif a.text:
-            found = [
-                _from_hit(h)
-                for h in search.index.search(
-                    con,
-                    what,
-                    types=("decision",),
-                    inforce=True,
-                    stage=stage,
-                    ctx_stage=search.index.claimed_stage(con, _sid(a)),
-                    limit=ALL,
-                )
-            ]
-        else:
-            found = [
-                _from_row(r) for r in con.execute(
-                    "SELECT * FROM entries WHERE inforce = 1 ORDER BY pin DESC, "
-                    "cited DESC, created DESC, rid DESC"
-                )
-            ]
-            what = "decisions in force"
+        lines, what = _inforce_lines(con, repo, a, stage)
         if a.text or a.file is not None:
             note_search(repo, _sid(a))
-        found = _demote(con, [
-            x for x in found
+        lines = _demote(con, [
+            x for x in lines
             if x.inforce and (not a.pinned or x.pin) and (not stage or x.stage == stage)
         ])
-        listed: set[str] = {x.id for x in (found if a.limit <= 0 else found[:a.limit])}
-        pairs: list[tuple[str, str]] = [
-            p for p in _suspects(con) if p[0] in listed or p[1] in listed
-        ]
-        groups: list[list[str]] = [
+        found: _Found = _Found(lines, a.limit, search.index.backend(con), what)
+        listed: set[str] = {x.id for x, _ in found.shown()}
+        found.suspects = [p for p in search.index.suspects(con) if listed & {*p}]
+        found.alike = [
             [*reversed(olds), new]  # the oldest first, the newest last
             for new, olds in _older(_same_subject(con)).items()
             if listed & {new, *olds}
         ]
-        return _print_lines(
-            found, a.limit, search.index.backend(con), a.json, what, suspects=pairs,
-            alike=groups,
-        )
-    finally:
-        con.close()
+    if a.json:
+        print(json.dumps(found.as_json()))
+    else:
+        found.show("(--limit 0: all)")
+    return 0
+
+
+# ---- rk brief, rk focus -------------------------------------------------------------
+
+
+def _brief_options(
+    commands: argparse._SubParsersAction[argparse.ArgumentParser],
+    common: argparse.ArgumentParser,
+) -> None:
+    """The options of rk brief."""
+    p: argparse.ArgumentParser = _add_command(
+        commands, common, "brief",
+        "The decisions in force as the session-start hook prints them.",
+    )
+    p.add_argument("--sid", default=None, help=f"default: {ledger.constants.SID_NAMES}")
+    p.add_argument("--budget", type=int, default=BRIEF_BUDGET, help="characters")
 
 
 def _cmd_brief(a: argparse.Namespace) -> int:
-    con: sqlite3.Connection = search.index.open_index(_repo(a))
-    try:
+    """rk brief: prints it, or nothing when there is nothing in force."""
+    with _Opened(_repo(a)) as con:
         text: str = brief(con, _sid(a), a.budget)[0]
-    finally:
-        con.close()
     if text:
         print(text)
     return 0
 
 
+def _focus_options(
+    commands: argparse._SubParsersAction[argparse.ArgumentParser],
+    common: argparse.ArgumentParser,
+) -> None:
+    """The options of rk focus."""
+    p: argparse.ArgumentParser = _add_command(
+        commands, common, "focus",
+        "Where a session stands: stage, running, staged, needs you, last.",
+    )
+    p.add_argument("--sid", default=None, help=f"default: {ledger.constants.SID_NAMES}")
+    p.add_argument("--compact", action="store_true",
+                   help="as printed after a compaction")
+
+
 def _cmd_focus(a: argparse.Namespace) -> int:
+    """rk focus: prints it; without a session id only a line on stderr."""
     if not _sid(a):  # nobody can be said to claim, run or log anything
         print(f"rk focus: no session id ({ledger.constants.SID_NAMES} is not set); "
               "give --sid SID", file=sys.stderr)
         return 0
-    con: sqlite3.Connection = search.index.open_index(_repo(a))
-    try:
+    with _Opened(_repo(a)) as con:
         text: str = focus(con, _sid(a), compact=a.compact)
-    finally:
-        con.close()
     if text:
         print(text)
     return 0
 
 
+# ---- rk pin, rk unpin ---------------------------------------------------------------
+# They change the ledger, the rest of this file reads it: one block, so that it can move
+# to entry_ops (T-691). From above it uses _repo, _Opened, RecallError, Line, _from_row
+# and _hit_line; from below _add_command.
+
+# rk pin --suggest: a decision worded as a rule, or one that other entries link
+RULE_WORDS: tuple[str, ...] = ("always", "never", "only", "every", "must", "default")
+RULE_WEIGHT: int = 3  # one rule word in a title counts like three links
+LINKS_CAP: int = 5  # links counted at most: a spec approval every task links is no rule
+SUGGEST_MAX: int = 15
+SUGGEST_HINT: str = 'rk pin <ID> --note "<why>"'
+SUGGEST_NONE: str = (
+    "no candidates: no unpinned decision in force is linked by another entry or "
+    "worded as a rule"
+)
+
+
+def _pin_options(
+    commands: argparse._SubParsersAction[argparse.ArgumentParser],
+    common: argparse.ArgumentParser,
+) -> None:
+    """The options of rk pin and rk unpin."""
+    for name in ("pin", "unpin"):
+        p: argparse.ArgumentParser = _add_command(
+            commands, common, name, "A pinned decision in force leads every session "
+            "brief; written as a set event with the boolean field pin."
+        )
+        p.add_argument("ids", nargs="*", metavar="ID")
+        p.add_argument("--note", default=None, metavar="WHY")
+        if name == "pin":
+            p.add_argument(
+                "--suggest", action="store_true",
+                help="list candidates (decisions others link or worded as a "
+                "rule); writes nothing",
+            )
+
+
+def _pin_score(r: sqlite3.Row) -> tuple[int, str]:
+    """How much speaks for a pin, and what: the entries linking it (LINKS_CAP at most)
+    + RULE_WEIGHT per rule word in its title. ponytail: a word list and a link count, no
+    judgement; the user picks."""
+    said: set[str] = {w.strip(".,;:!?()'\"") for w in r["title"].lower().split()}
+    words: list[str] = [w for w in RULE_WORDS if w in said]
+    cited: list[str] = [f"cited {r['cited']}"] if r["cited"] else []
+    score: int = min(int(r["cited"]), LINKS_CAP) + RULE_WEIGHT * len(words)
+    return score, ", ".join([*cited, *words])
+
+
 def _suggest(repo: Path) -> int:
     """`rk pin --suggest`: read-only. The unpinned decisions in force that speak
-    for a pin, best first: score = entries linking it (LINKS_CAP at most) +
-    RULE_WEIGHT per rule word in its title; the newest first among equals;
-    SUGGEST_MAX at most. Each
-    in the find line shape (rel = its share of the best score), then why.
-    ponytail: a word list and a link count, no judgement; the user picks."""
-    con: sqlite3.Connection = search.index.open_index(repo)
-    try:
+    for a pin, best first, the newest first among equals; SUGGEST_MAX at most. Each
+    in the find line shape (the number: its share of the best score), then why."""
+    with _Opened(repo) as con:
         rows: list[sqlite3.Row] = con.execute(
             "SELECT * FROM entries WHERE inforce = 1 AND pin = 0 "
             "ORDER BY created DESC, rid DESC"
         ).fetchall()
-    finally:
-        con.close()
     scored: list[tuple[int, Line]] = []
     for r in rows:
-        said: set[str] = {w.strip(".,;:!?()'\"") for w in r["title"].lower().split()}
-        words: list[str] = [w for w in RULE_WORDS if w in said]
-        score: int = min(int(r["cited"]), LINKS_CAP) + RULE_WEIGHT * len(words)
+        score, why = _pin_score(r)
         if score:
-            x: Line = _from_row(r)
-            x.why = ", ".join(
-                [*([f"cited {r['cited']}"] if r["cited"] else []), *words]
-            )
-            scored.append((score, x))
+            scored.append((score, replace(_from_row(r), why=why)))
     scored.sort(key=lambda p: -p[0])  # stable: the newest stays first among equals
     if not scored:
         print(SUGGEST_NONE)
@@ -1468,6 +1680,34 @@ def _suggest(repo: Path) -> int:
         print(_hit_line(x, score / scored[0][0]))
     print(SUGGEST_HINT)
     return 0
+
+
+def _named_once(state: core.model.State, refs: list[str]) -> list[str]:
+    """The ids that `refs` name, each once; one unknown refuses them all, and the
+    message names every unknown one."""
+    ids: list[str] = []
+    bad: list[str] = []
+    for ref in refs:
+        try:
+            ids.append(core.model.resolve(state, ref))
+        except core.model.LedgerError as e:
+            bad.append(str(e))
+    if bad:
+        raise core.model.LedgerError("; ".join(bad) + "; nothing written")
+    return list(dict.fromkeys(ids))
+
+
+def _checked_who(a: argparse.Namespace) -> str:
+    """Who pins or unpins; refuses a call without an ID, and a --note without text."""
+    if not a.ids:
+        raise RecallError(
+            f"rk {a.cmd} needs an ID" + (
+                "; rk pin --suggest lists candidates" if a.cmd == "pin" else "")
+        )
+    who: str = core.model._name(a.who, "--who")
+    if a.note is not None and not a.note.strip():
+        raise RecallError("--note needs text: why it is pinned or unpinned")
+    return who
 
 
 def _cmd_pin(a: argparse.Namespace) -> int:
@@ -1479,51 +1719,107 @@ def _cmd_pin(a: argparse.Namespace) -> int:
         if a.ids:
             raise RecallError("--suggest takes no ID: it lists candidates to pin")
         return _suggest(repo)
-    if not a.ids:
-        raise RecallError(
-            f"rk {a.cmd} needs an ID" + (
-                "; rk pin --suggest lists candidates" if a.cmd == "pin" else "")
-        )
-    who: str = core.model._name(a.who, "--who")
+    who: str = _checked_who(a)
     want: bool = a.cmd == "pin"
-    if a.note is not None and not a.note.strip():
-        raise RecallError("--note needs text: why it is pinned or unpinned")
     said: list[str] = []
 
-    def build(state: dict[str, Any]) -> list[dict[str, object]]:
+    def events(state: core.model.State) -> list[dict[str, object]]:
+        """The events that pin or unpin what is not yet so; notes a line for each
+        entry in `said`."""
         said.clear()
-        ids: list[str] = []
-        bad: list[str] = []
-        for ref in a.ids:
-            try:
-                eid: str = core.model.resolve(state, ref)
-            except core.model.LedgerError as e:
-                bad.append(str(e))
-                continue
-            if eid not in ids:
-                ids.append(eid)
-        if bad:
-            raise core.model.LedgerError("; ".join(bad) + "; nothing written")
-        events: list[dict[str, object]] = []
-        for eid in ids:
-            e: Any = state[eid]
+        made: list[dict[str, object]] = []
+        for eid in _named_once(state, a.ids):
+            e: core.model.Entry = state[eid]
             if bool(e.extra.get("pin")) == want:
                 said.append(f"{eid} is {'already' if want else 'not'} pinned")
                 continue
             f: dict[str, object] = {"pin": want}
             if a.note is not None:
                 f["note"] = ledger.inputs._note_plus(e.note, a.note.strip())
-            events.append(core.model.make_event(who, "set", eid, f))
+            made.append(core.model.make_event(who, "set", eid, f))
             said.append(f"{'pinned' if want else 'unpinned'} {eid}: {e.title}")
-        return events
+        return made
 
-    core.store.append(repo, build)
+    core.store.append(repo, events)
     for line in said:
         print(line)
     return 0
 
 
+# ---- rk index -----------------------------------------------------------------------
+
+
+def _index_options(
+    commands: argparse._SubParsersAction[argparse.ArgumentParser],
+    common: argparse.ArgumentParser,
+) -> None:
+    """The options of rk index."""
+    p: argparse.ArgumentParser = _add_command(
+        commands, common, "index", "The derived index (pm/.index): status (default), "
+        "rebuild, drop, path."
+    )
+    p.add_argument("action", nargs="?", default="status",
+                   choices=("status", "rebuild", "drop", "path"))
+    p.add_argument("--embed", action="store_true",
+                   help="then embed every entry without a fresh vector (meaning-"
+                   "based search: the `semantic` key of pm/config.json)")
+
+
+def _drop_index(folder: Path) -> int:
+    """rk index drop: deletes the index files; it is derived, the next read rebuilds
+    it. Refuses when a file cannot be deleted."""
+    files: list[Path] = sorted(folder.glob("index.sqlite*")) if folder.is_dir() else []
+    for f in files:
+        try:
+            f.unlink()
+        except OSError as e:
+            raise RecallError(f"{f.name} in {folder} stays: {e.strerror}") from None
+    if files:
+        try:
+            folder.rmdir()
+        except OSError:
+            pass  # something else lives there: leave it
+    print("index: dropped" if files else "index: nothing to drop")
+    return 0
+
+
+def _refresh(con: sqlite3.Connection, repo: Path, anew: bool) -> str:
+    """Brings the index up to the ledger, or builds it `anew`; what that took."""
+    if anew:
+        t0: float = time.monotonic()
+        search.index.rebuild(con, repo)
+        return f"{int((time.monotonic() - t0) * 1000)} ms"
+    state: str = search.index.sync(con, repo)
+    kb: int = round((repo / ledger.constants.LEDGER_REL).stat().st_size / 1024)
+    return f"{state} (ledger {kb} KB)"
+
+
+def _embed_index(con: sqlite3.Connection, setup: str) -> int:
+    """rk index --embed: a vector for every entry without a fresh one. Prints the count
+    or why there is none; 1 when some entry still lacks one."""
+    if not setup:
+        print('vectors: off (no "semantic" key in pm/config.json; rk semantic on)')
+        return 1
+    folder, why = search.semantic.ready(setup)
+    if folder is not None and search.index.is_memory(con):
+        folder, why = None, IN_MEMORY
+    if folder is None:
+        print(f"vectors: {why}")
+        return 1
+    docs: list[tuple[str, str]] = search.index.docs(con)
+    try:
+        emb: Callable[[list[str], bool], list[bytes]] = search.vectors.load(folder)
+        written, left = search.vectors.embed(con, folder.name, emb, docs, cap=None)
+    except Exception as e:  # a load or embedder error: one line (crit7 F4)
+        print(f"vectors: {_reason(e)}")
+        return 1
+    fresh: int = search.vectors.count(con, folder.name, docs)
+    print(f"vectors: {written} new, {fresh} of {len(docs)} entries ({folder.name})")
+    return 1 if left else 0  # left: another session held the write lock
+
+
 def _cmd_index(a: argparse.Namespace) -> int:
+    """rk index: path and drop, or the index brought up to date and what it holds."""
     repo: Path = _repo(a)
     folder: Path = search.index.index_dir(repo)
     if a.embed and a.action not in ("status", "rebuild"):
@@ -1531,76 +1827,39 @@ def _cmd_index(a: argparse.Namespace) -> int:
     if a.action == "path":
         print(folder)
         return 0
-    if a.action == "drop":  # the index is derived: the next read rebuilds it
-        gone: int = 0
-        for f in sorted(folder.glob("index.sqlite*")) if folder.is_dir() else []:
-            try:
-                f.unlink()
-            except OSError as e:
-                raise RecallError(f"{f.name} in {folder} stays: {e.strerror}") from None
-            gone += 1
-        if gone:
-            try:
-                folder.rmdir()
-            except OSError:
-                pass  # something else lives there: leave it
-        print("index: dropped" if gone else "index: nothing to drop")
-        return 0
-    damaged: bool = search.index.damaged(
-        repo
-    )  # asked first: opening the index mends it
-    con: sqlite3.Connection = search.index.open_index(repo, sync=False)
-    try:
+    if a.action == "drop":
+        return _drop_index(folder)
+    damaged: bool = search.index.damaged(repo)  # asked first: to open it mends it
+    with _Opened(repo, sync=False) as con:
         if damaged and search.index.is_memory(con):
             print(INDEX_HELD)
             return 1
-        try:
-            setup: object = core.config.read_config(repo).get("semantic")
-        except core.model.LedgerError:
-            setup = None
-        meaning: bool = isinstance(setup, str) and bool(setup)
+        setup: str = _setup(repo)
         if damaged:
-            print(INDEX_MENDED_EMBED if meaning and not a.embed else INDEX_MENDED)
-        t0: float = time.monotonic()
-        if a.action == "rebuild":
-            search.index.rebuild(con, repo)
-            last: str = f"{int((time.monotonic() - t0) * 1000)} ms"
-        else:
-            state: str = search.index.sync(con, repo)
-            kb: int = round((repo / LEDGER_REL).stat().st_size / 1024)
-            last = f"{state} (ledger {kb} KB)"
+            print(INDEX_MENDED_EMBED if setup and not a.embed else INDEX_MENDED)
+        took: str = _refresh(con, repo, a.action == "rebuild")
         n: int = con.execute("SELECT count(*) FROM entries").fetchone()[0]
         m: int = con.execute("SELECT count(*) FROM events").fetchone()[0]
-        print(f"index: {n} entries, {m} events, {search.index.backend(con)}, {last}")
-        if not a.embed:  # loads neither vectors.py nor semantic.py (D-303)
-            return 0
-        if not isinstance(setup, str) or not setup:
-            print('vectors: off (no "semantic" key in pm/config.json; rk semantic on)')
-            return 1
-        found: Path | None
-        why: str
-        found, why = search.semantic.ready(setup)
-        if found is None:
-            print(f"vectors: {why}")
-            return 1
-        if search.index.is_memory(con):
-            print(f"vectors: {IN_MEMORY}")
-            return 1
-        docs: list[tuple[str, str]] = search.index.docs(con)
-        try:
-            emb: Callable[[list[str], bool], list[bytes]] = search.vectors.load(found)
-            written, left = search.vectors.embed(con, found.name, emb, docs, cap=None)
-        except Exception as e:  # a load or embedder error: one line (crit7 F4)
-            print(f"vectors: {clip(str(e) or type(e).__name__, 200)}")
-            return 1
-        fresh: int = search.vectors.count(con, found.name, docs)
-        print(f"vectors: {written} new, {fresh} of {len(docs)} entries ({found.name})")
-        return 1 if left else 0  # left: another session held the write lock
-    finally:
-        con.close()
+        print(f"index: {n} entries, {m} events, {search.index.backend(con)}, {took}")
+        # without --embed neither vectors.py nor semantic.py is loaded (D-303)
+        return _embed_index(con, setup) if a.embed else 0
+
+
+# ---- the commands -------------------------------------------------------------------
+
+
+def _add_command(
+    commands: argparse._SubParsersAction[argparse.ArgumentParser],
+    common: argparse.ArgumentParser, name: str, text: str,
+) -> argparse.ArgumentParser:
+    """The parser of the command `name`; `text`: what its --help says."""
+    return commands.add_parser(
+        name, parents=[common], allow_abbrev=False, description=text
+    )
 
 
 def _parser() -> argparse.ArgumentParser:
+    """The parser of all commands of this file."""
     common: argparse.ArgumentParser = argparse.ArgumentParser(
         add_help=False, allow_abbrev=False
     )
@@ -1609,73 +1868,14 @@ def _parser() -> argparse.ArgumentParser:
     p: argparse.ArgumentParser = argparse.ArgumentParser(
         prog="rk", allow_abbrev=False
     )
-    sub = p.add_subparsers(dest="cmd", required=True)
-
-    def cmd(name: str, text: str) -> argparse.ArgumentParser:
-        made: argparse.ArgumentParser = sub.add_parser(
-            name, parents=[common], allow_abbrev=False, description=text
-        )
-        return made
-
-    f: argparse.ArgumentParser = cmd(
-        "find", "Ranked lookup over every entry; a line is "
-        "<ID> <state> <0.00-1.00> <title> [pin,S-n]."
+    commands: argparse._SubParsersAction[argparse.ArgumentParser] = p.add_subparsers(
+        dest="cmd", required=True
     )
-    f.add_argument("text", nargs="+", metavar="TEXT")
-    f.add_argument("--type", default="")
-    f.add_argument("--in-force", action="store_true",
-                   help="only decisions in force (status done)")
-    f.add_argument("--stage", default="")
-    f.add_argument("--limit", type=int, default=10, help="0: all")
-    f.add_argument("--json", action="store_true")
-    f.add_argument("--explain", action="store_true",
-                   help="the matched terms per hit, and the backend")
-    i: argparse.ArgumentParser = cmd(
-        "inforce", "Decisions in force: all, those matching TEXT, or those "
-        "that name a file (ref: directly; via <ID>: through a linked entry); "
-        "then a suspect: line per decision another one says it replaces."
-    )
-    i.add_argument("text", nargs="*", metavar="TEXT")
-    i.add_argument("--file", default=None, metavar="PATH")
-    i.add_argument("--stage", default="")
-    i.add_argument("--pinned", action="store_true")
-    i.add_argument("--limit", type=int, default=20, help="0: all")
-    i.add_argument("--json", action="store_true")
-    b: argparse.ArgumentParser = cmd(
-        "brief", "The decisions in force as the session-start hook prints them."
-    )
-    b.add_argument("--sid", default=None, help=f"default: {ledger.constants.SID_NAMES}")
-    b.add_argument("--budget", type=int, default=BRIEF_BUDGET, help="characters")
-    fo: argparse.ArgumentParser = cmd(
-        "focus", "Where a session stands: stage, running, staged, needs you, last."
-    )
-    fo.add_argument(
-        "--sid", default=None, help=f"default: {ledger.constants.SID_NAMES}"
-    )
-    fo.add_argument("--compact", action="store_true",
-                    help="as printed after a compaction")
-    for name in ("pin", "unpin"):
-        pn: argparse.ArgumentParser = cmd(
-            name, "A pinned decision in force leads every session brief; "
-            "written as a set event with the boolean field pin."
-        )
-        pn.add_argument("ids", nargs="*", metavar="ID")
-        pn.add_argument("--note", default=None, metavar="WHY")
-        if name == "pin":
-            pn.add_argument(
-                "--suggest", action="store_true",
-                help="list candidates (decisions others link or worded as a "
-                "rule); writes nothing",
-            )
-    x: argparse.ArgumentParser = cmd(
-        "index", "The derived index (pm/.index): status (default), rebuild, drop, "
-        "path."
-    )
-    x.add_argument("action", nargs="?", default="status",
-                   choices=("status", "rebuild", "drop", "path"))
-    x.add_argument("--embed", action="store_true",
-                   help="then embed every entry without a fresh vector (meaning-"
-                   "based search: the `semantic` key of pm/config.json)")
+    for options in (
+        _find_options, _inforce_options, _brief_options, _focus_options, _pin_options,
+        _index_options,
+    ):
+        options(commands, common)
     return p
 
 
@@ -1686,6 +1886,7 @@ HANDLERS: dict[str, Callable[[argparse.Namespace], int]] = {
 
 
 def main(argv: list[str]) -> int:
+    """Runs the command in `argv`, prints what refuses it; the exit code."""
     a: argparse.Namespace = _parser().parse_args(argv)
     try:
         return HANDLERS[a.cmd](a)

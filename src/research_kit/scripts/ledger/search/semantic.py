@@ -64,12 +64,16 @@ class SemanticError(Exception):
 
 
 class ModelFile(NamedTuple):
+    """One file of a model, as it must be on disk."""
+
     path: str  # inside the model repo and inside the model folder
     size: int
     sha256: str
 
 
 class Setup(NamedTuple):
+    """A model that rk can use, pinned to one commit of its repo."""
+
     repo: str  # Hugging Face model repo id
     revision: str  # its commit: the files below are those of this one
     files: tuple[ModelFile, ...]
@@ -121,7 +125,7 @@ SETUPS: dict[str, Setup] = {
 opener: Callable[..., Any] | None = None
 
 
-# ---- is this machine one the runtime exists for ------------------------------
+# ---- is this machine one the runtime exists for -------------------------------------
 
 
 def _ints(text: str) -> tuple[int, ...]:
@@ -131,6 +135,7 @@ def _ints(text: str) -> tuple[int, ...]:
 
 
 def _environment() -> dict[str, str]:
+    """This machine, under the PEP 508 names that MARKER uses."""
     import platform
 
     return {
@@ -160,7 +165,7 @@ def unsupported(env: Mapping[str, str] | None = None) -> str:
     return ""
 
 
-# ---- the model folder --------------------------------------------------------
+# ---- the model folder ---------------------------------------------------------------
 
 
 def data_dir(
@@ -189,6 +194,7 @@ def model_dir(setup: str) -> Path:
 
 
 def _sha256(path: Path) -> str:
+    """The SHA-256 of a file, read in pieces: a model may be larger than the memory."""
     h: Any = hashlib.sha256()
     with path.open("rb") as fh:
         for block in iter(lambda: fh.read(CHUNK), b""):
@@ -211,18 +217,23 @@ def _problem(f: ModelFile, folder: Path, hashed: bool) -> str:
 
 
 def _first_problem(setup: str, folder: Path, hashed: bool) -> str:
-    for f in SETUPS[setup].files:
-        why: str = _problem(f, folder, hashed)
-        if why:
-            return why
-    return ""
+    """The first `_problem` among the files of `setup`, "" when all are there."""
+    whys = (_problem(f, folder, hashed) for f in SETUPS[setup].files)
+    return next((why for why in whys if why), "")
 
 
 def _have(package: str) -> bool:
+    """The package can be imported; it is not loaded to find out."""
     return importlib.util.find_spec(package) is not None
 
 
+def _have_all() -> bool:
+    """All three packages of the runtime can be imported."""
+    return all(_have(p) for p in PACKAGES)
+
+
 def _version(package: str) -> str | None:
+    """The installed version of a package, None when it has none on record."""
     from importlib import metadata
 
     try:
@@ -242,7 +253,7 @@ def ready(setup: str) -> tuple[Path | None, str]:
         return None, why
     if setup not in SETUPS:
         return None, f'unknown semantic setup "{setup}" in pm/config.json'
-    if not all(_have(p) for p in PACKAGES):
+    if not _have_all():
         return None, NOT_INSTALLED
     folder: Path = model_dir(setup)
     why = _first_problem(setup, folder, False)
@@ -251,12 +262,13 @@ def ready(setup: str) -> tuple[Path | None, str]:
     return folder, ""
 
 
-# ---- the checked download (R16) ----------------------------------------------
+# ---- the checked download (R16) -----------------------------------------------------
 # SETUPS is a constant of this file: its file kinds and paths are checked once, by
 # test_manifest_is_the_measured_model, not on every fetch
 
 
 def _failure(st: Setup, folder: Path, why: str) -> SemanticError:
+    """A fetch that failed, with what the user can do by hand instead."""
     base: str = f"https://huggingface.co/{st.repo}"
     lines: list[str] = [
         f"could not fetch the model: {why}",
@@ -322,13 +334,7 @@ def fetch(setup: str, folder: Path) -> list[str]:
     return got
 
 
-# ---- the commands ------------------------------------------------------------
-
-
-def _runtime() -> str:
-    if not all(_have(p) for p in PACKAGES):
-        return NOT_INSTALLED
-    return ", ".join(f"{p} {_version(p) or 'unknown'}" for p in PACKAGES)
+# ---- the key in pm/config.json ------------------------------------------------------
 
 
 def _own_config(repo: Path, off: bool) -> dict[str, object]:
@@ -380,8 +386,11 @@ def _write_key(repo: Path, setup: str | None) -> bool:
     return True
 
 
+# ---- the vectors --------------------------------------------------------------------
+
+
 def _vectors_modules() -> tuple[ModuleType, ModuleType]:
-    """(vectors, rkindex); SemanticError when one will not load."""
+    """(vectors, index); SemanticError when one will not load."""
     try:
         return search.vectors, search.index
     except (ImportError, OSError) as e:
@@ -398,10 +407,9 @@ def _oneline(e: Exception, plain: type) -> str:
 
 
 def _embed_all(repo: Path, folder: Path) -> int:
-    """Embed every entry (exp15's provider API) and print the count line."""
+    """Embeds every entry without a fresh vector and prints how many have one; the
+    exit code: 1 when some have none."""
     try:
-        vx: ModuleType
-        ix: ModuleType
         vx, ix = _vectors_modules()
     except SemanticError as e:
         print(f"vectors: cannot embed: {e}")
@@ -414,8 +422,6 @@ def _embed_all(repo: Path, folder: Path) -> int:
             print("vectors: the index is in memory (no writable index folder)")
             return 1
         docs: list[tuple[str, str]] = ix.docs(con)
-        written: int
-        left: int
         written, left = vx.embed(con, folder.name, emb, docs, None)
         fresh: int = vx.count(con, folder.name, docs)
     except Exception as e:  # noqa: BLE001 - VectorsError, an onnxruntime error in
@@ -432,51 +438,9 @@ def _embed_all(repo: Path, folder: Path) -> int:
     return 0
 
 
-def _on(repo: Path) -> int:
-    if not all(_have(p) for p in PACKAGES):
-        print(NOT_INSTALLED)
-        return 1
-    try:  # a config that cannot take the key is told before 25 MB are fetched
-        core.config.read_config(repo)
-        _own_config(repo, False)
-    except (core.model.LedgerError, SemanticError) as e:
-        print(e)
-        return 1
-    folder: Path = model_dir(DEFAULT)
-    todo: list[ModelFile] = missing(DEFAULT, folder)
-    if todo:
-        mb: float = sum(f.size for f in todo) / 1e6
-        print(f"fetching {len(todo)} model files ({mb:.1f} MB) from huggingface.co",
-              flush=True)
-    try:
-        fetch(DEFAULT, folder)
-    except SemanticError as e:
-        print(e)
-        return 1
-    print(f"model: {folder} ok")
-    try:
-        _write_key(repo, DEFAULT)
-    except SemanticError as e:
-        print(e)
-        return 1
-    print(f"semantic: on ({DEFAULT})")
-    return _embed_all(repo, folder)
-
-
-def _off(repo: Path) -> int:
-    try:
-        changed: bool = _write_key(repo, None)
-    except (core.model.LedgerError, SemanticError) as e:
-        print(e)
-        return 1
-    print("semantic: off" + ("" if changed else " (it was not on)"))
-    return 0
-
-
 def _vectors_line(repo: Path, folder: Path) -> str:
+    """How many entries have a fresh vector, or why that cannot be said."""
     try:
-        vx: ModuleType
-        ix: ModuleType
         vx, ix = _vectors_modules()
     except SemanticError as e:
         return f"vectors: unavailable: {e}"
@@ -510,14 +474,47 @@ def _load_problem(folder: Path) -> str:
     return ""
 
 
+# ---- rk semantic --------------------------------------------------------------------
+
+
+def _on(repo: Path) -> int:
+    """rk semantic on: fetches what is missing of the model, writes the key, embeds."""
+    if not _have_all():
+        print(NOT_INSTALLED)
+        return 1
+    # a config that cannot take the key is told before 25 MB are fetched
+    core.config.read_config(repo)
+    _own_config(repo, False)
+    folder: Path = model_dir(DEFAULT)
+    todo: list[ModelFile] = missing(DEFAULT, folder)
+    if todo:
+        mb: float = sum(f.size for f in todo) / 1e6
+        print(f"fetching {len(todo)} model files ({mb:.1f} MB) from huggingface.co",
+              flush=True)
+    fetch(DEFAULT, folder)
+    print(f"model: {folder} ok")
+    _write_key(repo, DEFAULT)
+    print(f"semantic: on ({DEFAULT})")
+    return _embed_all(repo, folder)
+
+
+def _off(repo: Path) -> int:
+    """rk semantic off: removes the key; model and vectors stay."""
+    changed: bool = _write_key(repo, None)
+    print("semantic: off" + ("" if changed else " (it was not on)"))
+    return 0
+
+
+def _runtime() -> str:
+    """The versions of the three packages, or how to get them."""
+    if not _have_all():
+        return NOT_INSTALLED
+    return ", ".join(f"{p} {_version(p) or 'unknown'}" for p in PACKAGES)
+
+
 def _status(repo: Path | None) -> int:
-    key: object = None
-    if repo is not None:
-        try:
-            key = core.config.read_config(repo).get(KEY)
-        except core.model.LedgerError as e:
-            print(e)
-            return 1
+    """rk semantic status: always four lines; without a repo, what the machine has."""
+    key: object = None if repo is None else core.config.read_config(repo).get(KEY)
     on: bool = isinstance(key, str)
     print(f"semantic: on ({key})" if on else "semantic: off")
     if isinstance(key, str) and key not in SETUPS:  # the reason rk find gives too
@@ -529,7 +526,7 @@ def _status(repo: Path | None) -> int:
     setup: str = key if isinstance(key, str) else DEFAULT
     folder: Path = model_dir(setup)
     why: str = _first_problem(setup, folder, True)
-    if not why and all(_have(p) for p in PACKAGES):
+    if not why and _have_all():
         why = _load_problem(folder)
     print(f"model: {folder} {why or 'ok'}")
     if repo is None:
@@ -542,7 +539,26 @@ def _status(repo: Path | None) -> int:
     return 0
 
 
+def _run(action: str, repo_arg: Path | None) -> int:
+    """The command `action` in the repo it names or stands in; LedgerError or
+    SemanticError when it cannot be done."""
+    try:
+        repo: Path = (
+            core.model.find_repo(repo_arg, explicit=True) if repo_arg
+            else core.model.find_repo(Path.cwd())
+        )
+    except core.model.LedgerError:
+        if action != "status":  # status outside a repo: what the machine has
+            raise
+        return _status(None)
+    commands: dict[str, Callable[[Path], int]] = {
+        "on": _on, "off": _off, "status": _status
+    }
+    return commands[action](repo)
+
+
 def main(argv: list[str]) -> int:
+    """rk semantic: runs the action in `argv`, prints what refuses it; the exit code."""
     p: argparse.ArgumentParser = argparse.ArgumentParser(
         prog="rk semantic", description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -554,24 +570,11 @@ def main(argv: list[str]) -> int:
     if a.action != "off" and cause:  # D-307: say it, write nothing
         print(cause)
         return 1 if a.action == "on" else 0
-    repo: Path | None
     try:
-        repo = (
-            core.model.find_repo(a.repo, explicit=True) if a.repo
-            else core.model.find_repo(Path.cwd())
-        )
-    except core.model.LedgerError as e:
-        if a.action != "status":  # status outside a repo: what the machine has
-            print(e)
-            return 1
-        repo = None
-    if a.action == "on":
-        assert repo is not None
-        return _on(repo)
-    if a.action == "off":
-        assert repo is not None
-        return _off(repo)
-    return _status(repo)
+        return _run(a.action, a.repo)
+    except (core.model.LedgerError, SemanticError) as e:
+        print(e)
+        return 1
 
 
 if __name__ == "__main__":
