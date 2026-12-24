@@ -13,9 +13,24 @@ from research_kit.scripts import ledger
 from research_kit.scripts.ledger import core
 
 TEMPLATE_DIR: Path = core.model.SCRIPT.parents[3] / "template"
+# the appendix lines that choose the parts of the core AGENTS.md (the first of each
+# key counts, as in rk.py get_field; words after the value are the user's remark):
+# axis -> (key, the line with a value the kit knows)
+APPENDIX: dict[str, tuple[str, re.Pattern[str]]] = {
+    "git": (
+        "Git policy:",
+        re.compile(r"^Git policy:[ \t]*(user|orchestrator|integrator) commits\b"),
+    ),
+    "mode": ("Mode:", re.compile(r"^Mode:[ \t]*(full|light)\b")),
+}
+
+
+# ---- the stamps of the rule files ---------------------------------------------------
 
 
 def _line1_stamp(path: Path) -> str | None:
+    """The stamp on line 1 of a rule file; None without one, or when the file cannot be
+    read."""
     try:
         with path.open(encoding="utf-8") as fh:
             first: str = fh.readline()
@@ -84,24 +99,17 @@ def written_for(values: dict[str, str]) -> str:
     return f"<!-- rk:written-for {pairs} -->"
 
 
-# the appendix lines that choose the parts of the core AGENTS.md (the first of each
-# key counts, as in rk.py get_field; words after the value are the user's remark)
-_POLICY_RE: re.Pattern[str] = re.compile(
-    r"^Git policy:[ \t]*(user|orchestrator|integrator) commits\b"
-)
-_MODE_RE: re.Pattern[str] = re.compile(r"^Mode:[ \t]*(full|light)\b")
+# ---- the values the rules are written for -------------------------------------------
 
 
 def appendix_values(text: str) -> dict[str, str]:
     """The `git` and `mode` part names an AGENTS.md text names below its appendix
     heading; "" for a missing line or a value the kit does not know."""
-    out: dict[str, str] = {"git": "", "mode": ""}
+    out: dict[str, str] = dict.fromkeys(APPENDIX, "")
     app: str = re.split(r"^## Project appendix", text, maxsplit=1, flags=re.M)[-1]
     if app == text:  # no heading: nothing is the repo's own
         return out
-    for axis, key, pat in (
-        ("git", "Git policy:", _POLICY_RE), ("mode", "Mode:", _MODE_RE)
-    ):
+    for axis, (key, pat) in APPENDIX.items():
         line: str = next((x for x in app.splitlines() if x.startswith(key)), "")
         m: re.Match[str] | None = pat.match(line)
         out[axis] = m.group(1) if m else ""
@@ -127,26 +135,41 @@ def core_values(repo: Path) -> dict[str, str]:
     return {**appendix_values(text), "pm": pm}
 
 
+# ---- pm/config.json -----------------------------------------------------------------
+
+
 def read_config(repo: Path) -> dict[str, object]:
     """The object of pm/config.json with `pm` always set ("tracked" without the
     file or key); a linked worktree without the file reads its main checkout's
-    (`_main_checkout`). The only reader of the file; no git, no write."""
+    (`_main_checkout`). The only reader of the file; no git, no write. Refuses a file
+    that is broken or has a value rk does not know."""
     try:
         raw: bytes = (repo / ledger.constants.CONFIG_REL).read_bytes()
     except (FileNotFoundError, NotADirectoryError):
-        main: Path = core.model._main_checkout(repo)
-        if main == repo:
-            return {"pm": "tracked"}
-        try:
-            return read_config(main)
-        # name the file read: the main checkout's (DB-68)
-        except core.model.LedgerError as e:
-            msg: str = str(e).removeprefix(ledger.constants.CONFIG_REL)
-            raise core.model.LedgerError(
-                f"{main / ledger.constants.CONFIG_REL}{msg}"
-            ) from None
+        return _main_config(repo)
     except OSError:  # a folder, no permission: as unreadable JSON
         raw = b""
+    return _checked_config(raw)
+
+
+def _main_config(repo: Path) -> dict[str, object]:
+    """The config of the main checkout of `repo`, which has no file of its own; the
+    default when it is the main checkout itself."""
+    main: Path = core.model._main_checkout(repo)
+    if main == repo:
+        return {"pm": "tracked"}
+    try:
+        return read_config(main)
+    # name the file read: the main checkout's (DB-68)
+    except core.model.LedgerError as e:
+        msg: str = str(e).removeprefix(ledger.constants.CONFIG_REL)
+        raise core.model.LedgerError(
+            f"{main / ledger.constants.CONFIG_REL}{msg}"
+        ) from None
+
+
+def _checked_config(raw: bytes) -> dict[str, object]:
+    """The config in the text `raw` of the file, as `read_config` gives it."""
     try:
         obj: object = json.loads(raw.decode("utf-8"))
     except (ValueError, RecursionError):  # not UTF-8, not JSON, nested too deep

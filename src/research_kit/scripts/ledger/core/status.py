@@ -6,11 +6,9 @@ A part of the ledger store: __init__.py lists all of them.
 from __future__ import annotations
 
 import argparse
-import itertools
 import math
-import string
 import sys
-from collections.abc import Iterator
+from collections.abc import Iterable
 from datetime import datetime
 from fractions import Fraction
 from pathlib import Path
@@ -19,9 +17,21 @@ from research_kit.scripts import ledger
 from research_kit.scripts.ledger import core
 
 RECENT_DECISIONS: int = 5
+# the sections of STATUS.md for what is open, by type; one that the project declares
+# itself comes after them
+OPEN_SECTIONS: dict[str, str] = {
+    "task": "Open tasks",
+    "fetch": "Open fetches",
+    "debt": "Open debt",
+    "handoff": "Open handoffs",
+    "deferred": "Deferred",
+}
 
 
-def decision_state(state: dict[str, core.model.Entry], e: core.model.Entry) -> str:
+# ---- what became of an entry --------------------------------------------------------
+
+
+def decision_state(state: core.model.State, e: core.model.Entry) -> str:
     """What became of decision `e`, worked out from `then`: "to do" while an entry
     it names is unfinished or it says "later", "carried out" when all are done,
     "partly dropped" when one was dropped or shelved, "nothing to do", or
@@ -66,36 +76,35 @@ def _checked_of(a: argparse.Namespace | ledger.request.NewEntry) -> str:
 
 def _unproved(e: core.model.Entry) -> str:
     """Tail of a close or land receipt when nothing says how we know it worked."""
-    return (
-        f" ({ledger.constants.NOT_CHECKED})"
-        if proof(e) == ledger.constants.NOT_CHECKED
-        else ""
-    )
+    if proof(e) != ledger.constants.NOT_CHECKED:
+        return ""
+    return f" ({ledger.constants.NOT_CHECKED})"
 
 
-def _queue(state: dict[str, core.model.Entry]) -> list[core.model.Entry]:
+# ---- the queue of the planned stages ------------------------------------------------
+
+
+def _place(e: core.model.Entry) -> Fraction:
+    """The place of planned stage `e` in the queue, stored as text."""
+    return Fraction(str(e.extra.get("queue", "0")))
+
+
+def _queue(state: core.model.State) -> list[core.model.Entry]:
     """The plan queue: the planned stages by their `queue` value (a Fraction as
     a string), then by id. A shelved stage's stale value is not looked at."""
     return sorted(
         (x for x in state.values() if x.type == "stage" and x.status == "planned"),
-        key=lambda x: (
-            Fraction(str(x.extra.get("queue", "0"))),
-            core.model._num(x.id),
-        ),
+        key=lambda x: (_place(x), core.model._num(x.id)),
     )
 
 
-def _queue_end(state: dict[str, core.model.Entry]) -> str:
+def _queue_end(state: core.model.State) -> str:
     """The queue value of a newly planned stage: after the last planned one."""
     q: list[core.model.Entry] = _queue(state)
-    if not q:
-        return "1"
-    return str(math.floor(Fraction(str(q[-1].extra.get("queue", "0")))) + 1)
+    return str(math.floor(_place(q[-1])) + 1) if q else "1"
 
 
-def _queue_slot(
-    state: dict[str, core.model.Entry], before: str | None, after: str | None
-) -> str:
+def _queue_slot(state: core.model.State, before: str | None, after: str | None) -> str:
     """The queue value for a place: midway between planned stage `before` and its
     predecessor (its value - 1 when it is first), or between `after` and its
     successor (its value + 1 when it is last); the end when neither is given.
@@ -103,7 +112,7 @@ def _queue_slot(
     ref: str | None = before if before is not None else after
     if ref is None:
         return _queue_end(state)
-    flag: str = "--before" if before is not None else "--after"
+    flag, step = ("--before", -1) if before is not None else ("--after", 1)
     tid: str = core.model.resolve(state, ref, stage=True)
     if state[tid].status != "planned":
         raise core.model.LedgerError(
@@ -111,14 +120,14 @@ def _queue_slot(
             "planned stage"
         )
     q: list[core.model.Entry] = _queue(state)
-    vals: list[Fraction] = [Fraction(str(x.extra.get("queue", "0"))) for x in q]
     i: int = [x.id for x in q].index(tid)
-    if before is not None:
-        return str((vals[i - 1] + vals[i]) / 2 if i else vals[i] - 1)
-    return str((vals[i] + vals[i + 1]) / 2 if i + 1 < len(vals) else vals[i] + 1)
+    at: Fraction = _place(q[i])
+    if 0 <= i + step < len(q):
+        return str((at + _place(q[i + step])) / 2)
+    return str(at + step)
 
 
-def _forecast(state: dict[str, core.model.Entry]) -> dict[str, str]:
+def _forecast(state: core.model.State) -> dict[str, str]:
     """`~NN` of each planned stage in queue order, as stage-open would give it
     now: the next free NN after `_max_nn` per plain stage; a follow-up (field
     `follows`, a stage with an NN) takes the next free letter of that NN and no
@@ -127,15 +136,10 @@ def _forecast(state: dict[str, core.model.Entry]) -> dict[str, str]:
     out: dict[str, str] = {}
     for e in _queue(state):
         t: core.model.Entry | None = state.get(str(e.extra.get("follows", "")))
-        codes: Iterator[str] = (
-            f"{n:02d}" for n in itertools.count(core.model._max_nn(state) + 1)
-        )
-        if t is not None and ledger.constants.STAGE_RE.match(t.title):
-            nn: str = t.title.split("-", 1)[0].rstrip(string.ascii_lowercase)
-            codes = iter([nn + c for c in string.ascii_lowercase[1:]])
+        if t is not None and not ledger.constants.STAGE_RE.match(t.title):
+            t = None
         code: str | None = next(
-            (c for c in codes if c not in used and not core.model._matches(state, c)),
-            None,
+            (c for c in core.model._free_codes(state, t) if c not in used), None
         )
         if code is not None:  # none: the letters b to z are all taken
             used.add(code)
@@ -146,6 +150,9 @@ def _forecast(state: dict[str, core.model.Entry]) -> dict[str, str]:
 # public names for the viewer (viewer/server.py); the private ones stay for the tests
 plan_queue = _queue
 plan_forecast = _forecast
+
+
+# ---- the status and the age that are shown ------------------------------------------
 
 
 def age(ts: str, now: datetime) -> str:
@@ -167,7 +174,7 @@ def _since(e: core.model.Entry) -> str:
     return e.started if e.status == "running" and e.started else e.created
 
 
-def shown_status(state: dict[str, core.model.Entry], e: core.model.Entry) -> str:
+def shown_status(state: core.model.State, e: core.model.Entry) -> str:
     """The status shown (D-56; display only, nothing stored): an open entry
     that is not a stage, in a planned or shelved stage, shows that stage's
     status; a claimed (open) stage shows running (R4); any other entry its
@@ -181,9 +188,7 @@ def shown_status(state: dict[str, core.model.Entry], e: core.model.Entry) -> str
     return e.status
 
 
-def _shown_with_claim(
-    state: dict[str, core.model.Entry], e: core.model.Entry
-) -> str:
+def _shown_with_claim(state: core.model.State, e: core.model.Entry) -> str:
     """`shown_status`, and for a claimed stage the session's short token (`sid_token`):
     `running aaaaaaaa` (R4: rk list, STATUS.md)."""
     return shown_status(state, e) + (
@@ -198,15 +203,13 @@ def _line_word(e: core.model.Entry, word: str, own: str) -> str:
     return "event" if e.type == "event" and word == "done" and not own else word
 
 
-def _has_status(
-    state: dict[str, core.model.Entry], e: core.model.Entry, status: str
-) -> bool:
+def _has_status(state: core.model.State, e: core.model.Entry, status: str) -> bool:
     """`--status` match: the shown status; a claimed stage shows running but is
     stored open, so --status open lists it too (DB-111 F3)."""
     return shown_status(state, e) == status or (bool(e.claim) and e.status == status)
 
 
-def _shown_open(state: dict[str, core.model.Entry], e: core.model.Entry) -> bool:
+def _shown_open(state: core.model.State, e: core.model.Entry) -> bool:
     """In the open list and its counts (rk list, STATUS.md): shown open."""
     return shown_status(state, e) in ledger.constants.OPEN_STATUSES
 
@@ -219,18 +222,20 @@ def _sort_key(e: core.model.Entry) -> tuple[int, int, str, int]:
     return (rank, trank, e.type, core.model._num(e.id))
 
 
+# ---- one line about an entry --------------------------------------------------------
+
+
 def _clip(line: str, width: int = ledger.constants.LINE_MAX) -> str:
+    """`line`, cut to `width` characters with "..." at its end when it is longer."""
     return line if len(line) <= width else line[: width - 3] + "..."
 
 
 def _item(
     e: core.model.Entry, now: datetime, width: int = ledger.constants.LINE_MAX
 ) -> str:
-    return _clip(
-        f"- {e.id} ({e.owner}, {age(_since(e), now)}) {e.title}"
-        + (" [imported]" if core.model._imported(e) else ""),
-        width,
-    )
+    """The line of an entry in STATUS.md: id, owner, age, title."""
+    mark: str = " [imported]" if core.model._imported(e) else ""
+    return _clip(f"- {e.id} ({e.owner}, {age(_since(e), now)}) {e.title}{mark}", width)
 
 
 def _staged_item(e: core.model.Entry, now: datetime) -> str:
@@ -244,34 +249,29 @@ def _staged_item(e: core.model.Entry, now: datetime) -> str:
     return _clip(_item(e, now, ledger.constants.LINE_MAX - len(tail)) + tail)
 
 
-def _stage_line(
-    e: core.model.Entry, state: dict[str, core.model.Entry], now: datetime
-) -> str:
-    mine: list[core.model.Entry] = [
-        x for x in state.values() if x.type == "task" and x.stage == e.id
+def _stage_line(e: core.model.Entry, state: core.model.State, now: datetime) -> str:
+    """The line of an open stage: its status and age, how many tasks it has open."""
+    mine: list[str] = [
+        x.status for x in state.values() if x.type == "task" and x.stage == e.id
     ]
-    parts: list[str] = [
-        f"{n} {s}"
-        for s in ledger.constants.OPEN_STATUSES[::-1]
-        if (n := sum(1 for x in mine if x.status == s))
-    ]
-    tasks: str = ", ".join(parts) or "none"
+    tasks: str = ", ".join(
+        f"{mine.count(s)} {s}"
+        for s in ledger.constants.OPEN_STATUSES[::-1] if s in mine
+    )
     return _clip(
         f"- {e.id} {e.title} ({_shown_with_claim(state, e)} {age(_since(e), now)}; "
-        f"tasks: {tasks})"
+        f"tasks: {tasks or 'none'})"
     )
 
 
-def _open_entries(
-    state: dict[str, core.model.Entry], stage: core.model.Entry
-) -> int:
+def _open_entries(state: core.model.State, stage: core.model.Entry) -> int:
     """How many open or running entries (any type) belong to `stage`."""
     return sum(
         1 for x in state.values() if x.stage == stage.id and core.model._is_open(x)
     )
 
 
-def _planned_line(state: dict[str, core.model.Entry]) -> str:
+def _planned_line(state: core.model.State) -> str:
     """`planned 3: ~03 paper-scan (2 entries), ~04 paper-draft (1), ...` in
     queue order, the open entries of each stage when not 0 (D-56; the first such
     count names its unit), cut between items to LINE_MAX with `+k more`; ""
@@ -297,94 +297,93 @@ def _planned_line(state: dict[str, core.model.Entry]) -> str:
     return line if n else ""
 
 
-def render_status(state: dict[str, core.model.Entry], now: datetime) -> str:
+# ---- pm/STATUS.md -------------------------------------------------------------------
+
+
+def render_status(state: core.model.State, now: datetime) -> str:
+    """The text of pm/STATUS.md at the time `now`; a section without a line is left
+    out."""
+
+    def items(entries: Iterable[core.model.Entry]) -> list[str]:
+        """A line for each entry."""
+        return [_item(e, now) for e in entries]
+
     open_: list[core.model.Entry] = sorted(  # shown open: D-56
         (e for e in state.values() if _shown_open(state, e)), key=_sort_key
     )
-    stages: list[core.model.Entry] = [e for e in open_ if e.type == "stage"]
     rest: list[core.model.Entry] = [e for e in open_ if e.type != "stage"]
-    stamp: str = now.isoformat(timespec="seconds")
-    out: list[str] = [
-        "# Status (generated)",
-        "",
-        f"Generated from {ledger.constants.LEDGER_REL} by rk.py at {stamp}. "
-        f"Do not edit: hand edits are blocked and overwritten. Open: {len(open_)}.",
+    staged: list[core.model.Entry] = [e for e in rest if e.status == "staged"]
+    users: list[core.model.Entry] = [
+        e for e in rest if e.owner == "user" and e.status != "staged"
     ]
-
-    def section(title: str, lines: list[str]) -> None:
-        if lines:
-            out.extend(["", f"## {title}", *lines])
-
-    section("Stages", [_stage_line(e, state, now) for e in stages])
-    section(  # D-49: work done, not on the base branch yet; the note says where
-        "Staged (done, not landed)",
-        [_staged_item(e, now) for e in rest if e.status == "staged"],
+    others: list[core.model.Entry] = [e for e in rest if e.owner != "user"]
+    todo: list[core.model.Entry] = [e for e in others if e.status == "open"]
+    shelved: list[core.model.Entry] = sorted(  # known, not planned now
+        (e for e in state.values() if shown_status(state, e) == "shelved"),
+        key=_sort_key,
     )
-    section(
-        "Running",
-        [_item(e, now) for e in rest if e.status == "running" and e.owner != "user"],
-    )
-    section(
-        "Needs you",
-        [_item(e, now) for e in rest if e.owner == "user" and e.status != "staged"],
-    )
-    fixed: dict[str, str] = {
-        "task": "Open tasks",
-        "fetch": "Open fetches",
-        "debt": "Open debt",
-        "handoff": "Open handoffs",
-        "deferred": "Deferred",
-    }
     declared: list[str] = sorted(
         {e.type for e in rest} - set(ledger.constants.BUILTIN_TYPES)
     )
-    for typ, title in [*fixed.items(), *((t, f"Open {t}") for t in declared)]:
-        section(
-            title,
-            [
-                _item(e, now)
-                for e in rest
-                if e.type == typ and e.status == "open" and e.owner != "user"
-            ],
-        )
+    titles: dict[str, str] = {**OPEN_SECTIONS, **{t: f"Open {t}" for t in declared}}
+    sections: list[tuple[str, list[str]]] = [
+        ("Stages", [_stage_line(e, state, now) for e in open_ if e.type == "stage"]),
+        # D-49: work done, not on the base branch yet; the note says where
+        ("Staged (done, not landed)", [_staged_item(e, now) for e in staged]),
+        ("Running", items(e for e in others if e.status == "running")),
+        ("Needs you", items(users)),
+        *((x, items(e for e in todo if e.type == typ)) for typ, x in titles.items()),
+        ("Planned stages", _planned_items(state, now)),
+        ("Shelved", items(shelved)),
+        ("Recent decisions", _recent_decisions(state)),
+    ]
+    out: list[str] = [
+        "# Status (generated)",
+        "",
+        f"Generated from {ledger.constants.LEDGER_REL} by rk.py at "
+        f"{now.isoformat(timespec='seconds')}. "
+        f"Do not edit: hand edits are blocked and overwritten. Open: {len(open_)}.",
+    ]
+    for title, lines in sections:
+        if lines:
+            out += ["", f"## {title}", *lines]
+    return "\n".join(out) + "\n"
+
+
+def _planned_items(state: core.model.State, now: datetime) -> list[str]:
+    """The planned stages in queue order, each with its entries shown planned (D-56)
+    behind it."""
     fc: dict[str, str] = _forecast(state)
-    planned: list[str] = []
-    for e in _queue(state):  # each stage, then its entries shown planned (D-56)
-        planned.append(
+    out: list[str] = []
+    for e in _queue(state):
+        out.append(
             _clip(
                 f"- {fc.get(e.id, '~?')} {e.id} {e.title} "
                 f"(entries: {_open_entries(state, e)})"
             )
         )
-        planned += [
+        out += [
             _clip(f"  {_item(x, now)}")
             for x in sorted(state.values(), key=_sort_key)
             if x.stage == e.id and shown_status(state, x) == "planned"
         ]
-    section("Planned stages", planned)
-    shelved: list[core.model.Entry] = (
-        sorted(  # known, not planned now: not in the open view
-            (e for e in state.values() if shown_status(state, e) == "shelved"),
-            key=_sort_key,
-        )
-    )
-    section("Shelved", [_item(e, now) for e in shelved])
+    return out
+
+
+def _recent_decisions(state: core.model.State) -> list[str]:
+    """The last RECENT_DECISIONS decisions in force, the newest first: `state` is in
+    the order they were added."""
     decs: list[core.model.Entry] = [
         e for e in state.values() if e.type == "decision" and e.status == "done"
     ]
-    decs.reverse()  # the newest first: `state` is in the order they were added
-    section(
-        "Recent decisions",
-        [
-            _clip(f"- {e.id} ({e.owner}, {e.created[:10]}) {e.title}")
-            for e in decs[:RECENT_DECISIONS]
-        ],
-    )
-    return "\n".join(out) + "\n"
+    return [
+        _clip(f"- {e.id} ({e.owner}, {e.created[:10]}) {e.title}")
+        for e in decs[::-1][:RECENT_DECISIONS]
+    ]
 
 
 def write_status(
-    repo: Path, state: dict[str, core.model.Entry], after_write: bool = False
+    repo: Path, state: core.model.State, after_write: bool = False
 ) -> None:
     """Regenerate STATUS.md. `after_write`: ledger lines were just written. Then a
     file error (a full disk; on Windows a STATUS.md that a sync client, an editor or

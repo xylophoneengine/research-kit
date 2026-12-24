@@ -1,6 +1,10 @@
 """What an entry is, its events folded, how an id is found.
 
 A part of the ledger store: __init__.py lists all of them.
+
+A ledger is a list of lines, each an event: an entry is added, changed, claimed or gets
+another number. `fold` makes the entries out of them. What the numbers in a line mean
+once two computers have used one twice is worked out before that, in clashes.py.
 """
 
 from __future__ import annotations
@@ -8,13 +12,14 @@ from __future__ import annotations
 import difflib
 import functools
 import hashlib
+import itertools
 import json
 import os
 import re
 import string
 import subprocess
 import time
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import datetime
 from fractions import Fraction
@@ -31,6 +36,9 @@ TYPE_DECL_RE: re.Pattern[str] = re.compile(
 )
 CHECK_FIELDS: tuple[str, ...] = ("result_check", "check_by", "check_key", "unchecked")
 SENTENCE_RE: re.Pattern[str] = re.compile(r"(.*?)\s*\(([^()]*)\)(\.?)")
+VERSION_RE: re.Pattern[str] = re.compile(
+    r"(\d+(?:\.\d+)*)(?:([+-])([0-9A-Za-z.-]+))?"
+)
 HINT: str = (
     "fix the line by hand outside Claude (agents' edits of the ledger are blocked)"
 )
@@ -59,6 +67,8 @@ class DuplicateId(LedgerError):
 
 @dataclass
 class Entry:
+    """One entry of the ledger as its lines have made it."""
+
     id: str
     type: str
     title: str
@@ -83,19 +93,11 @@ class Entry:
 
 
 State = dict[str, Entry]  # the ledger folded: every entry by its id
+Event = dict[str, object]  # what one line of the ledger holds
+Line = tuple[int, Event]  # an event and its line number in the file
 
 
-# ---- reading and folding ----------------------------------------------------
-
-
-def _hint() -> str:
-    """The hand-fix hint of a bad ledger line: HINT (it names Claude) under Claude
-    Code only, else HINT_AGENT (DB-251; D-489: none too)."""
-    return HINT if _detected() == "claude-code" else HINT_AGENT
-
-
-def _bad(n: int, what: str, hint: str | None = None) -> LedgerError:
-    return LedgerError(f"{ledger.constants.LEDGER_REL}:{n}: {what}; {hint or _hint()}")
+# ---- where the ledger is ------------------------------------------------------------
 
 
 def _worktree_main(gitdir: PurePath) -> PurePath | None:
@@ -113,11 +115,9 @@ def _main_checkout(d: Path) -> Path:
     `d`, e.g. for a submodule, also one inside a worktree. Never runs git."""
     git: Path | None = _git_file(d)
     main: PurePath | None = _worktree_main(git) if git else None
-    return (
-        Path(main)
-        if main and (Path(main) / ledger.constants.LEDGER_REL).is_file()
-        else d
-    )
+    if main and (Path(main) / ledger.constants.LEDGER_REL).is_file():
+        return Path(main)
+    return d
 
 
 def _git_file(d: Path) -> Path | None:
@@ -151,20 +151,35 @@ def find_repo(start: Path, explicit: bool = False) -> Path:
     also when the worktree has no pm/ (local-only: pm/ is not in git).
     """
     start = start.resolve()
-    for d in [start] if explicit else [start, *start.parents]:
+    folders: list[Path] = [start] if explicit else [start, *start.parents]
+    for d in folders:
         if (d / ledger.constants.LEDGER_REL).is_file():
             return d if explicit else _main_checkout(d)
-    for d in [] if explicit else [start, *start.parents]:
-        if os.path.lexists(d / ".git"):  # the nearest git root: a worktree?
-            main: Path = _main_checkout(d)
-            if main != d:
-                return main
-            break
+    if not explicit:  # the nearest git root: a worktree?
+        top: Path | None = next(
+            (d for d in folders if os.path.lexists(d / ".git")), None
+        )
+        if top is not None and (main := _main_checkout(top)) != top:
+            return main
     where: str = "" if explicit else " or above"
     raise LedgerError(
         f"no {ledger.constants.LEDGER_REL} in {start}{where}; run rk init or pass "
         "--repo"
     )
+
+
+def cache_folder() -> Path | None:
+    """rk's folder in the user's cache: under $XDG_CACHE_HOME when that is absolute,
+    else ~/.cache; None without a home."""
+    xdg: str = os.environ.get("XDG_CACHE_HOME", "")
+    try:
+        base: Path = Path(xdg) if os.path.isabs(xdg) else Path.home() / ".cache"
+    except RuntimeError:
+        return None
+    return base / "research-kit"
+
+
+# ---- the types of entries -----------------------------------------------------------
 
 
 def _declared(repo: Path) -> list[tuple[str, str]]:
@@ -194,10 +209,10 @@ def own_event(repo: Path) -> str:
         lines: list[tuple[str, str]] = _declared(repo)
     except (OSError, LedgerError):  # LedgerError: not UTF-8
         return ""
-    return next(
-        (f"{where} declares {x.rstrip()}" for where, x in lines
-         if x.startswith("<!-- rk:type event ")), "",
-    )
+    for where, line in lines:
+        if line.startswith("<!-- rk:type event "):
+            return f"{where} declares {line.rstrip()}"
+    return ""
 
 
 def known_types(repo: Path) -> dict[str, str]:
@@ -228,6 +243,7 @@ def known_types(repo: Path) -> dict[str, str]:
 
 
 def check_type(name: str, types: dict[str, str]) -> str:
+    """`name` when it is one of `types`; else refuses it and names the closest one."""
     if name in types:
         return name
     close: list[str] = difflib.get_close_matches(name, list(types), n=1)
@@ -240,13 +256,95 @@ def _a(typ: str) -> str:
     return f"{'an' if typ[0] in 'aeiou' else 'a'} {typ}"
 
 
-def _rows(raw: bytes) -> list[tuple[int, dict[str, object]]]:
+# ---- the kit that wrote a line, and what to do about a bad one ----------------------
+
+
+@functools.cache
+def kit_version() -> str:
+    """The kit version from the core's VERSION file; 'unknown' if unreadable."""
+    try:
+        v: str = KIT_VERSION.read_text(encoding="utf-8").strip()
+    except (OSError, ValueError):
+        return "unknown"
+    return v or "unknown"
+
+
+def _version(v: str) -> tuple[Any, ...]:
+    """A kit version as a key that sorts the way versions do (T-213): the dotted
+    numbers first, then `-<suffix>` (a pre-release: below the release), no suffix,
+    `+<suffix>` (a build after the release: above it, below the next number); two
+    suffixes compare by the number they end in (none = 0), then by text. Returns
+    () for a string that is neither form (never compared as newer)."""
+    m: re.Match[str] | None = VERSION_RE.fullmatch(v)
+    if m is None:
+        return ()
+    nums: tuple[int, ...] = tuple(map(int, m[1].split(".")))
+    rank: int = {"-": 0, None: 1, "+": 2}[m[2]]
+    tail: re.Match[str] | None = re.search(r"\d+$", m[3] or "")
+    return nums, rank, int(tail[0]) if tail else 0, m[3] or ""
+
+
+def _is_newer(kit: object) -> bool:
+    """Whether `kit`, the stamp of a line, is a version above the one of this rk."""
+    mine: tuple[Any, ...] = _version(kit_version())
+    return isinstance(kit, str) and bool(mine) and _version(kit) > mine
+
+
+def _detected() -> str:
+    """The detected harness (harness.detect); '' when `harness.load` refuses its
+    capability file (ValueError). Callers read '' as unknown: the advisory teardown
+    tail, the plain `rk sync` hint, no CLAUDE.md made by rk init or rk sync. A
+    harness.py that fails to import is an install fault and raises."""
+    tool: str = harness.detect()
+    try:
+        harness.load(tool)
+    except ValueError:
+        return ""
+    return tool
+
+
+def _hint() -> str:
+    """The hand-fix hint of a bad ledger line: HINT (it names Claude) under Claude
+    Code only, else HINT_AGENT (DB-251; D-489: none too)."""
+    return HINT if _detected() == "claude-code" else HINT_AGENT
+
+
+def _hint_for(kit: object) -> str:
+    """The upgrade hint when `kit` (a line's `kit` stamp) is newer than this rk,
+    else the plain hand-fix hint (DB-124 m3)."""
+    return NEWER if _is_newer(kit) else _hint()
+
+
+def _bad(n: int, what: str, hint: str | None = None) -> LedgerError:
+    """The error of ledger line `n`: what is wrong with it and what to do."""
+    return LedgerError(f"{ledger.constants.LEDGER_REL}:{n}: {what}; {hint or _hint()}")
+
+
+def _newer_kit(events: list[Line], err: LedgerError) -> None:
+    """Raise the clear error when the line `err` names was written by a kit newer
+    than this one (its fields may be unknown here); else return."""
+    m: re.Match[str] | None = re.match(
+        rf"{re.escape(ledger.constants.LEDGER_REL)}:(\d+): ", str(err)
+    )
+    for n, ev in events:
+        if m and n == int(m[1]) and _is_newer(ev.get("kit")):
+            raise LedgerError(
+                f"{ledger.constants.LEDGER_REL} line {n} was written by kit "
+                f"{ev.get('kit')}, newer than this rk ({kit_version()}): update "
+                "research-kit, then run rk-sync and rk-doctor"
+            ) from None
+
+
+# ---- the lines of a ledger ----------------------------------------------------------
+
+
+def _rows(raw: bytes) -> list[Line]:
     """(line number, line) of each line, as they stand in the file. The same line a
     second time does not count: git can write one twice (a merge pull, then a rebase
     pull with lines not committed, D-654). Accepted loss: a change that an older kit
     wrote twice within one second, with another one between, counts once (`_date`
     sees to it that this kit writes no such line)."""
-    out: list[tuple[int, dict[str, object]]] = []
+    out: list[Line] = []
     seen: set[bytes] = set()
     raw = raw.removeprefix(b"\xef\xbb\xbf")  # an editor's BOM (bughunt L4)
     for n, bline in enumerate(raw.split(b"\n"), 1):
@@ -265,12 +363,12 @@ def _rows(raw: bytes) -> list[tuple[int, dict[str, object]]]:
 
 
 def _has_half(val: object) -> bool:
-    return (
-        ledger.constants.HALF_RE.search(json.dumps(val, ensure_ascii=False)) is not None
-    )
+    """Whether a text in `val` holds a half character, which is no valid UTF-8."""
+    text: str = json.dumps(val, ensure_ascii=False)
+    return ledger.constants.HALF_RE.search(text) is not None
 
 
-def _refuse_half(ev: dict[str, object]) -> None:
+def _refuse_half(ev: Event) -> None:
     """Refuses a new line `ev` with a half character in one of its texts."""
     f: object = ev["f"]
     assert isinstance(f, dict)
@@ -283,15 +381,13 @@ def _refuse_half(ev: dict[str, object]) -> None:
             )
 
 
-def _readable(
-    raw: bytes, events: list[tuple[int, dict[str, object]]]
-) -> list[tuple[int, dict[str, object]]]:
+def _readable(raw: bytes, events: list[Line]) -> list[Line]:
     """`events` of the ledger `raw` with a ? for each half character, which an older
     kit took. Only after `_renumbered`: a line_key is made of the text as written."""
     if not ledger.constants.HALF_LINE_RE.search(raw):
         return events
     lines: list[bytes] = raw.split(b"\n")
-    out: list[tuple[int, dict[str, object]]] = []
+    out: list[Line] = []
     for n, ev in events:
         if ledger.constants.HALF_LINE_RE.search(lines[n - 1]) and _has_half(ev):
             ev = json.loads(
@@ -301,15 +397,21 @@ def _readable(
     return out
 
 
-def line_key(ev: dict[str, object]) -> str:
+def line_key(ev: Event) -> str:
     """A ledger line's name, from its content: the same on every computer. Without
     `on`: the adds of one write may name each other."""
-    plain: dict[str, object] = {k: v for k, v in ev.items() if k != "on"}
+    plain: Event = {k: v for k, v in ev.items() if k != "on"}
     text: str = json.dumps(plain, sort_keys=True)
     return hashlib.sha256(text.encode("ascii")).hexdigest()[:16]
 
 
-def _time(ev: dict[str, object]) -> float | None:
+def _entry_key(add: Event) -> str:
+    """The name of the entry that the line `add` made, whatever its number is: what
+    `on` of other lines holds of the line_key."""
+    return line_key(add)[:ledger.constants.ON_HEX]
+
+
+def _time(ev: Event) -> float | None:
     """The time of a line in seconds; None when it cannot be read or has no zone."""
     try:
         at: datetime = datetime.fromisoformat(str(ev.get("ts")))
@@ -318,144 +420,19 @@ def _time(ev: dict[str, object]) -> float | None:
     return at.timestamp() if at.tzinfo else None
 
 
-def _when(ev: dict[str, object]) -> tuple[float, str]:
+def _when(ev: Event) -> tuple[float, str]:
     """Sort key: the earlier line first, in the same order on every computer."""
     return _time(ev) or 0.0, line_key(ev)
 
 
-def _ids_of(then: object) -> list[str]:
-    """The ids of a decision's `then`; [] for "later: ...", "nothing: ..." or none."""
-    ids: list[str] = str(then).split(", ")
-    return ids if all(ledger.constants.ID_RE.match(i) for i in ids) else []
-
-
-def _records(sentence: str) -> re.Match[str] | None:
-    """SENTENCE_RE on one line of a stage's `result` that ends with its records, "...
-    released (T-5, D-3)": group 2 holds their ids; None without such a list."""
-    m: re.Match[str] | None = SENTENCE_RE.fullmatch(sentence)
-    if (
-        m
-        and m[1]
-        and all(ledger.constants.ID_RE.match(x.strip()) for x in m[2].split(","))
-    ):
-        return m
-    return None
-
-
-def numbers_before(e: Entry, at: float = 0.0) -> list[str]:
-    """The numbers that entry `e` had at the time `at` (in seconds) and has no more: []
-    for one that never moved or had moved by then (`_renumbered`)."""
-    numbers, _, until = str(e.extra.get("was", "")).partition(" until ")
-    return numbers.split(", ") if at < (_time({"ts": until}) or 0.0) else []
-
-
-def _check_files(val: object, n: int) -> list[dict[str, object]]:
-    """The `files` field of an event: a list of {path, old, status, add, del,
-    commit} (add and del ints, -1 for a binary file); a bad shape is refused."""
-    if not isinstance(val, list):
-        raise _bad(n, "field files must be a list of file objects")
-    for x in val:
-        if not (
-            isinstance(x, dict)
-            and set(x) == set(FILE_KEYS)
-            and all(isinstance(x[k], str) for k in ("path", "old", "commit"))
-            and x["status"] in FILE_STATUSES
-            and all(isinstance(x[k], int) and not isinstance(x[k], bool)
-                    for k in ("add", "del"))
-        ):
-            raise _bad(
-                n, f"field files: each file needs {', '.join(FILE_KEYS)} "
-                "(status A, M, D or R; add and del integers)"
-            )
-    return [dict(x) for x in val]
-
-
-def _apply(e: Entry, f: dict[str, object], n: int) -> None:
-    for key, val in f.items():
-        if key in STR_FIELDS:
-            if not isinstance(val, str):
-                raise _bad(n, f"field {key} must be a string")
-            setattr(e, key, val)
-        elif key in LIST_FIELDS:
-            if not isinstance(val, list) or not all(isinstance(v, str) for v in val):
-                raise _bad(n, f"field {key} must be a list of strings")
-            setattr(e, key, [str(v) for v in val])
-        elif key == "files":
-            e.files = _check_files(val, n)
-        elif isinstance(val, (str, bool)):
-            e.extra[key] = val
-            if key == "date" and isinstance(val, str):
-                e.created = val
-        else:
-            raise _bad(n, f"field {key} must be a string or boolean")
-
-
-def _checks_another(e: Entry, f: dict[str, object]) -> bool:
-    """Whether `f` holds verdicts for another draft than the one stage `e` has now: the
-    other computer had stored its own meanwhile. Verdicts name their draft by its key
-    (`_cmd_stage_result`); those of a line that names none count for no draft."""
-    return bool(f.get("result_check")) and (
-        f.get("check_key") != e.extra.get("result_key", "")
-    )
-
-
-VERSION_RE: re.Pattern[str] = re.compile(
-    r"(\d+(?:\.\d+)*)(?:([+-])([0-9A-Za-z.-]+))?"
-)
-
-
-def _version(v: str) -> tuple[Any, ...]:
-    """A kit version as a key that sorts the way versions do (T-213): the dotted
-    numbers first, then `-<suffix>` (a pre-release: below the release), no suffix,
-    `+<suffix>` (a build after the release: above it, below the next number); two
-    suffixes compare by the number they end in (none = 0), then by text. Returns
-    () for a string that is neither form (never compared as newer)."""
-    m: re.Match[str] | None = VERSION_RE.fullmatch(v)
-    if m is None:
-        return ()
-    nums: tuple[int, ...] = tuple(map(int, m[1].split(".")))
-    rank: int = {"-": 0, None: 1, "+": 2}[m[2]]
-    tail: re.Match[str] | None = re.search(r"\d+$", m[3] or "")
-    return nums, rank, int(tail[0]) if tail else 0, m[3] or ""
-
-
-def _hint_for(kit: object) -> str:
-    """The upgrade hint when `kit` (a line's `kit` stamp) is newer than this rk,
-    else the plain hand-fix hint (DB-124 m3)."""
-    mine: tuple[Any, ...] = _version(kit_version())
-    newer: bool = isinstance(kit, str) and bool(mine) and _version(kit) > mine
-    return NEWER if newer else _hint()
-
-
-def _newer_kit(events: list[tuple[int, dict[str, object]]], err: LedgerError) -> None:
-    """Raise the clear error when the line `err` names was written by a kit newer
-    than this one (its fields may be unknown here); else return."""
-    m: re.Match[str] | None = re.match(
-        rf"{re.escape(ledger.constants.LEDGER_REL)}:(\d+): ", str(err)
-    )
-    mine: tuple[Any, ...] = _version(kit_version())
-    for n, ev in events:
-        kit: object = ev.get("kit")
-        if m and n == int(m[1]) and isinstance(kit, str) and mine:
-            if _version(kit) > mine:
-                raise LedgerError(
-                    f"{ledger.constants.LEDGER_REL} line {n} was written by kit {kit}, "
-                    "newer than "
-                    f"this rk ({kit_version()}): update research-kit, then run "
-                    "rk-sync and rk-doctor"
-                ) from None
-
-
-def _by_time(
-    events: list[tuple[int, dict[str, object]]],
-) -> list[tuple[int, dict[str, object]]]:
+def _by_time(events: list[Line]) -> list[Line]:
     """The lines in the order of their times, so that of two changes the later one
     counts wherever a git pull put it (D-655). As they stand in the file: lines of
     the same time; one whose time cannot be read, after all above it. A line that is
     older than the add of its entry (a clock that is behind) comes after the add."""
     last: float = 0.0
     added: dict[str, float] = {}  # id -> when it was added
-    timed: list[tuple[float, tuple[int, dict[str, object]]]] = []
+    timed: list[tuple[float, Line]] = []
     for n, ev in events:
         own: float | None = _time(ev)
         at: float = last if own is None else own
@@ -467,97 +444,134 @@ def _by_time(
     return [x for _, x in timed]
 
 
-def fold(
-    events: list[tuple[int, dict[str, object]]],
-    state: dict[str, Entry] | None = None,
-) -> dict[str, Entry]:
+# ---- ids in the texts of an entry ---------------------------------------------------
+
+
+def _ids_of(then: object) -> list[str]:
+    """The ids of a decision's `then`; [] for "later: ...", "nothing: ..." or none."""
+    ids: list[str] = str(then).split(", ")
+    return ids if all(ledger.constants.ID_RE.match(i) for i in ids) else []
+
+
+def then_ids(e: Entry) -> list[str]:
+    """The entries that carry decision `e` out; [] for "later", "nothing" or none."""
+    return _ids_of(e.extra.get("then"))
+
+
+def _records(sentence: str) -> re.Match[str] | None:
+    """SENTENCE_RE on one line of a stage's `result` that ends with its records, "...
+    released (T-5, D-3)": group 2 holds their ids; None without such a list."""
+    m: re.Match[str] | None = SENTENCE_RE.fullmatch(sentence)
+    if m is None or not m[1]:
+        return None
+    ids: list[str] = [x.strip() for x in m[2].split(",")]
+    return m if all(ledger.constants.ID_RE.match(x) for x in ids) else None
+
+
+def numbers_before(e: Entry, at: float = 0.0) -> list[str]:
+    """The numbers that entry `e` had at the time `at` (in seconds) and has no more: []
+    for one that never moved or had moved by then (`_renumbered`)."""
+    numbers, _, until = str(e.extra.get("was", "")).partition(" until ")
+    return numbers.split(", ") if at < (_time({"ts": until}) or 0.0) else []
+
+
+# ---- folding: the lines become entries ----------------------------------------------
+
+
+def fold(events: list[Line], state: State | None = None) -> State:
     """Fold events into a new state, or into `state` in place when given: in the
     order of their times (`_by_time`). A line that fails and was written by a newer
     kit says so (`_newer_kit`)."""
     try:
-        return _fold(_by_time(events), state)
+        return _fold(_by_time(events), {} if state is None else state)
     except LedgerError as err:
         _newer_kit(events, err)
         raise
 
 
-def _fold(
-    events: list[tuple[int, dict[str, object]]],
-    state: dict[str, Entry] | None,
-) -> dict[str, Entry]:
-    state = {} if state is None else state
+def _fold(events: list[Line], state: State) -> State:
+    """`state` with `events` put into it in the order given; refuses a line that is
+    broken or does not fit the lines before it."""
     for n, ev in events:
-        ts, who, kind, eid, f = (ev.get(k) for k in ("ts", "who", "ev", "id", "f"))
-        if not (
-            isinstance(ts, str)
-            and isinstance(who, str)
-            and isinstance(eid, str)
-            and isinstance(f, dict)
-        ):
-            raise _bad(n, "needs string ts, who, id and an object f")
-        if kind not in EVENTS:
-            raise _bad(n, f"unknown ev {kind!r}", NEWER)
-        if not ledger.constants.ID_RE.match(eid):
-            raise _bad(n, f"bad id {eid!r}")
-        status: object = f.get("status")
-        if status is not None and status not in ledger.constants.STATUSES:
-            raise _bad(n, f"unknown status {status!r}")
-        queue: object = f.get("queue")
-        if queue is not None:  # a Fraction string, read by _queue
-            try:
-                Fraction(queue if isinstance(queue, str) else "")
-            except (ValueError, ZeroDivisionError):
-                raise _bad(
-                    n, f"bad queue {queue!r}: want a number like 2 or 3/2"
-                ) from None
-        if kind == "claim":
-            claimed: Entry | None = _claim(state, eid, f, n, ev.get("kit"))
-            if claimed is None:  # ignored: the entry's age and lines stay (DB-113)
-                continue
-            entry = claimed
-        elif kind == "add":
-            if eid in state:
-                raise DuplicateId(
-                    f"{ledger.constants.LEDGER_REL}: duplicate id {eid}: lines "
-                    f"{state[eid].lines[0]} and {n}; {_hint()}"
-                )
-            if not (
-                isinstance(f.get("type"), str)
-                and isinstance(f.get("title"), str)
-                and status is not None
-            ):
-                raise _bad(n, "an add needs type, title and status")
-            entry: Entry = Entry(
-                eid, "", "", "", "", "", "", [], [], ts, ts, {}, []
-            )
-            state[eid] = entry
-        else:
-            found: Entry | None = state.get(eid)
-            if found is None and kind == "renumber":  # its add stands further down
-                continue
-            if found is None:
-                raise _bad(n, f"set on unknown id {eid}")
-            entry = found
-        if _checks_another(entry, f):
-            f = {k: v for k, v in f.items() if k not in CHECK_FIELDS}
-        if kind != "claim":
-            _apply(entry, f, n)
-        if status == "running":
+        ts, eid, f = _checked_line(n, ev)
+        entry: Entry | None = _entry_of(state, n, ev, ts, eid, f)
+        if entry is None:  # ignored: the entry's age and lines stay (DB-113)
+            continue
+        if ev["ev"] != "claim":
+            _apply(entry, _own_fields(entry, f), n)
+        if f.get("status") == "running":
             entry.started = ts
         if entry.status != "open":  # stage-close, drop or shelve end a claim
             entry.claim = entry.unclaimed = ""
-        at: float | None = _time(ev)
-        was: float | None = _time({"ts": entry.updated})
-        # by the instant, not the text: a line older than the add (`_by_time`) may
-        # come from another time zone
-        if (ts > entry.updated) if at is None or was is None else at > was:
+        if _later(ts, entry.updated):
             entry.updated = ts
         entry.lines.append(n)
     return state
 
 
+def _checked_line(n: int, ev: Event) -> tuple[str, str, dict[str, object]]:
+    """(time, id, fields) of a line; refuses one that no rk of this version writes."""
+    ts, who, kind, eid, f = (ev.get(k) for k in ("ts", "who", "ev", "id", "f"))
+    if not (
+        isinstance(ts, str)
+        and isinstance(who, str)
+        and isinstance(eid, str)
+        and isinstance(f, dict)
+    ):
+        raise _bad(n, "needs string ts, who, id and an object f")
+    if kind not in EVENTS:
+        raise _bad(n, f"unknown ev {kind!r}", NEWER)
+    if not ledger.constants.ID_RE.match(eid):
+        raise _bad(n, f"bad id {eid!r}")
+    status: object = f.get("status")
+    if status is not None and status not in ledger.constants.STATUSES:
+        raise _bad(n, f"unknown status {status!r}")
+    queue: object = f.get("queue")
+    if queue is not None:  # a Fraction string, read by _queue
+        try:
+            Fraction(queue if isinstance(queue, str) else "")
+        except (ValueError, ZeroDivisionError):
+            raise _bad(
+                n, f"bad queue {queue!r}: want a number like 2 or 3/2"
+            ) from None
+    return ts, eid, f
+
+
+def _entry_of(
+    state: State, n: int, ev: Event, ts: str, eid: str, f: dict[str, object]
+) -> Entry | None:
+    """The entry that a line is about, a new one for an add; None for a line without
+    effect. Refuses a change of an entry that is not there."""
+    if ev["ev"] == "add":
+        return _added(state, n, ts, eid, f)
+    if ev["ev"] == "claim":
+        return _claim(state, eid, f, n, ev.get("kit"))
+    e: Entry | None = state.get(eid)
+    if e is None and ev["ev"] != "renumber":  # there its add stands further down
+        raise _bad(n, f"set on unknown id {eid}")
+    return e
+
+
+def _added(state: State, n: int, ts: str, eid: str, f: dict[str, object]) -> Entry:
+    """A new, empty entry in `state`; refuses a number that is taken and an add
+    without what every entry has."""
+    if eid in state:
+        raise DuplicateId(
+            f"{ledger.constants.LEDGER_REL}: duplicate id {eid}: lines "
+            f"{state[eid].lines[0]} and {n}; {_hint()}"
+        )
+    if not (
+        isinstance(f.get("type"), str)
+        and isinstance(f.get("title"), str)
+        and f.get("status") is not None
+    ):
+        raise _bad(n, "an add needs type, title and status")
+    state[eid] = Entry(eid, "", "", "", "", "", "", [], [], ts, ts, {}, [])
+    return state[eid]
+
+
 def _claim(
-    state: dict[str, Entry], eid: str, f: dict[str, object], n: int, kit: object = None
+    state: State, eid: str, f: dict[str, object], n: int, kit: object = None
 ) -> Entry | None:
     """A claim line (D-153, D-165): session f["session"] takes open stage `eid`;
     its claim on any other stage ends (one stage per session). A claim on a
@@ -586,7 +600,78 @@ def _claim(
     return e
 
 
+def _checks_another(e: Entry, f: dict[str, object]) -> bool:
+    """Whether `f` holds verdicts for another draft than the one stage `e` has now: the
+    other computer had stored its own meanwhile. Verdicts name their draft by its key
+    (`_cmd_stage_result`); those of a line that names none count for no draft."""
+    return bool(f.get("result_check")) and (
+        f.get("check_key") != e.extra.get("result_key", "")
+    )
+
+
+def _own_fields(e: Entry, f: dict[str, object]) -> dict[str, object]:
+    """`f` without the verdicts when they are for another draft than `e` has."""
+    if not _checks_another(e, f):
+        return f
+    return {k: v for k, v in f.items() if k not in CHECK_FIELDS}
+
+
+def _apply(e: Entry, f: dict[str, object], n: int) -> None:
+    """Puts the fields `f` of line `n` into `e`; refuses a value of the wrong type.
+    A field that `Entry` has no place for goes into `extra`."""
+    for key, val in f.items():
+        if key in STR_FIELDS:
+            if not isinstance(val, str):
+                raise _bad(n, f"field {key} must be a string")
+            setattr(e, key, val)
+        elif key in LIST_FIELDS:
+            if not isinstance(val, list) or not all(isinstance(v, str) for v in val):
+                raise _bad(n, f"field {key} must be a list of strings")
+            setattr(e, key, [str(v) for v in val])
+        elif key == "files":
+            e.files = _check_files(val, n)
+        elif isinstance(val, (str, bool)):
+            e.extra[key] = val
+            if key == "date" and isinstance(val, str):
+                e.created = val
+        else:
+            raise _bad(n, f"field {key} must be a string or boolean")
+
+
+def _check_files(val: object, n: int) -> list[dict[str, object]]:
+    """The `files` field of an event: a list of {path, old, status, add, del,
+    commit} (add and del ints, -1 for a binary file); a bad shape is refused."""
+    if not isinstance(val, list):
+        raise _bad(n, "field files must be a list of file objects")
+    for x in val:
+        if not (
+            isinstance(x, dict)
+            and set(x) == set(FILE_KEYS)
+            and all(isinstance(x[k], str) for k in ("path", "old", "commit"))
+            and x["status"] in FILE_STATUSES
+            and all(isinstance(x[k], int) and not isinstance(x[k], bool)
+                    for k in ("add", "del"))
+        ):
+            raise _bad(
+                n, f"field files: each file needs {', '.join(FILE_KEYS)} "
+                "(status A, M, D or R; add and del integers)"
+            )
+    return [dict(x) for x in val]
+
+
+def _later(ts: str, than: str) -> bool:
+    """Whether the time `ts` is after `than`. By the instant, not the text: a line
+    older than the add (`_by_time`) may come from another time zone."""
+    at: float | None = _time({"ts": ts})
+    was: float | None = _time({"ts": than})
+    return ts > than if at is None or was is None else at > was
+
+
+# ---- a new line, and the session that writes it -------------------------------------
+
+
 def next_id(state: Iterable[str], prefix: str) -> str:
+    """The number after the highest one that an id in `state` has with `prefix`."""
     nums: list[int] = [
         int(m.group(2))
         for eid in state
@@ -595,21 +680,10 @@ def next_id(state: Iterable[str], prefix: str) -> str:
     return f"{prefix}-{max(nums, default=0) + 1}"
 
 
-@functools.cache
-def kit_version() -> str:
-    """The kit version from the core's VERSION file; 'unknown' if unreadable."""
-    try:
-        v: str = KIT_VERSION.read_text(encoding="utf-8").strip()
-    except (OSError, ValueError):
-        return "unknown"
-    return v or "unknown"
-
-
-def make_event(
-    who: str, ev: str, eid: str, fields: dict[str, object]
-) -> dict[str, object]:
+def make_event(who: str, ev: str, eid: str, fields: dict[str, object]) -> Event:
+    """A line of now, stamped with the kit, the session and the harness."""
     ts: str = datetime.now().astimezone().isoformat(timespec="seconds")
-    out: dict[str, object] = {
+    out: Event = {
         "ts": ts, "who": who, "ev": ev, "id": eid, "f": fields, "kit": kit_version()
     }
     sid: str = session_id()
@@ -636,54 +710,52 @@ def session_id() -> str:
     return ""
 
 
-def cache_folder() -> Path | None:
-    """rk's folder in the user's cache: under $XDG_CACHE_HOME when that is absolute,
-    else ~/.cache; None without a home."""
-    xdg: str = os.environ.get("XDG_CACHE_HOME", "")
-    try:
-        base: Path = Path(xdg) if os.path.isabs(xdg) else Path.home() / ".cache"
-    except RuntimeError:
-        return None
-    return base / "research-kit"
-
-
 def vibe_session() -> str:
-    """The id of the Vibe session this process runs under (0.3.5 W3, K1): one
-    `ps -A -o pid=,ppid=` call (2 s limit), then from this process's parent upward, at
-    most VIBE_WALK_MAX pids, the first one with a non-empty `session` string in
-    vibe/<pid>.json of `cache_folder` (hook/vibe.py writes the file). '' when
-    `ps` is missing, fails or is slow, or no pid has a usable file: never an id of
-    another tool."""
+    """The id of the Vibe session this process runs under (0.3.5 W3, K1): from this
+    process's parent upward, at most VIBE_WALK_MAX pids, the first one with a file of
+    hook/vibe.py (`_vibe_sid`). '' when `ps` is missing, fails or is slow, or no pid
+    has a usable file: never an id of another tool."""
     folder: Path | None = cache_folder()
     if folder is None:
         return ""
+    parent: dict[str, str] | None = _parents()
+    if parent is None:
+        return ""
+    pid: str = str(os.getppid())
+    for _ in range(VIBE_WALK_MAX):
+        if sid := _vibe_sid(folder / "vibe" / f"{pid}.json"):
+            return sid
+        pid = parent.get(pid, "")
+        if not pid:
+            break
+    return ""
+
+
+def _parents() -> dict[str, str] | None:
+    """The parent pid of every process, by one `ps -A -o pid=,ppid=` call (2 s limit);
+    None when that fails."""
     try:
         text: str = subprocess.check_output(
             ["ps", "-A", "-o", "pid=,ppid="], stderr=subprocess.DEVNULL, timeout=2,
             text=True, errors="replace",
         )
     except (OSError, subprocess.SubprocessError):  # no ps
+        return None
+    rows: list[list[str]] = [line.split() for line in text.splitlines()]
+    return {
+        cols[0]: cols[1] for cols in rows
+        if len(cols) == 2 and all(c.isascii() and c.isdigit() for c in cols)
+    }
+
+
+def _vibe_sid(path: Path) -> str:
+    """The `session` string in a file of hook/vibe.py; '' without a usable one."""
+    try:
+        data: object = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):  # no file, or one that is not JSON
         return ""
-    parent: dict[str, str] = {}
-    for line in text.splitlines():
-        cols: list[str] = line.split()
-        if len(cols) == 2 and all(c.isascii() and c.isdigit() for c in cols):
-            parent[cols[0]] = cols[1]
-    pid: str = str(os.getppid())
-    for _ in range(VIBE_WALK_MAX):
-        try:
-            data: object = json.loads(
-                (folder / "vibe" / f"{pid}.json").read_text(encoding="utf-8")
-            )
-        except (OSError, ValueError):  # no file, or one that is not JSON: go on up
-            data = None
-        sid: object = data.get("session") if isinstance(data, dict) else None
-        if isinstance(sid, str) and sid.strip():
-            return sid.strip()
-        pid = parent.get(pid, "")
-        if not pid:
-            break
-    return ""
+    sid: object = data.get("session") if isinstance(data, dict) else None
+    return sid.strip() if isinstance(sid, str) else ""
 
 
 def sid_token(sid: str) -> str:
@@ -694,7 +766,7 @@ def sid_token(sid: str) -> str:
     return sid[-8:] if re.fullmatch(r"ses_[0-9A-Za-z]{8,}", sid) else sid[:8]
 
 
-def _claimed(state: dict[str, Entry], sess: str) -> Entry | None:
+def _claimed(state: State, sess: str) -> Entry | None:
     """The stage session `sess` claims (none for '')."""
     return next((x for x in state.values() if sess and x.claim == sess), None)
 
@@ -711,9 +783,7 @@ def _no_sid(run_from: str = "") -> str:
     return f"no session id ({ledger.constants.SID_NAMES} unset){run_from}"
 
 
-def _claim_event(
-    who: str, state: dict[str, Entry], stage: str, said: list[str]
-) -> list[dict[str, object]]:
+def _claim_event(who: str, state: State, stage: str, said: list[str]) -> list[Event]:
     """The claim line of open stage `stage` for the calling session (R3), its
     receipt line in `said`; without a session id [] and a `note: ` line (`_say`
     prints it on stderr)."""
@@ -736,6 +806,164 @@ def _claim_event(
     return [make_event(who, "claim", stage, {"session": sess})]
 
 
+# ---- finding an entry by what the user calls it -------------------------------------
+
+
+def _is_called(e: Entry, ref: str) -> bool:
+    """Whether `ref` names `e` other than by id: its label, or for a stage its exact
+    title or its code (the title up to the first '-', `03b` of `03b-paper-x`). A
+    planned title (<kind>-<topic>) has no code; an imported one keeps its own."""
+    if e.extra.get("legacy_id") == ref:
+        return True
+    if e.type != "stage":
+        return False
+    if ref == e.title:
+        return True
+    return ref == e.title.split("-", 1)[0] and (
+        _imported(e) or bool(ledger.constants.STAGE_RE.match(e.title))
+    )
+
+
+def _matches(state: State, ref: str) -> list[Entry]:
+    """The entries that `ref` names other than by id (`_is_called`)."""
+    return [x for x in state.values() if _is_called(x, ref)]
+
+
+def _ambiguous(ref: str, hits: list[Entry]) -> LedgerError:
+    """The refusal of a name that several entries have."""
+    cands: str = "; ".join(f"{x.id} {x.title}" for x in hits)
+    return LedgerError(f"'{ref}' names more than one entry ({cands}); pass the id")
+
+
+def _not_there(state: State, ref: str, stage: bool) -> LedgerError:
+    """The refusal of a name that no entry has. For a number that only one computer had
+    given, it says which one the entry has now."""
+    if stage:
+        return LedgerError(f"no stage '{ref}'")
+    now: str = " or ".join(x.id for x in state.values() if ref in numbers_before(x))
+    return LedgerError(f"no such entry {ref}" + (f": it is {now} now" if now else ""))
+
+
+def resolve(state: State, ref: str, stage: bool = False) -> str:
+    """The real id for `ref`: an id (always wins), else the single entry `ref`
+    names by label, stage title or stage code. `stage`: it must be a stage, and
+    only stages count as matches when one does."""
+    e: Entry | None = state.get(ref)
+    if e is None:
+        hits: list[Entry] = _matches(state, ref)
+        if stage:
+            hits = [x for x in hits if x.type == "stage"] or hits
+        if len(hits) > 1:
+            raise _ambiguous(ref, hits)
+        if not hits:
+            raise _not_there(state, ref, stage)
+        e = hits[0]
+    if stage and e.type != "stage":
+        name: str = ref if ref == e.id else f"{ref} ({e.id})"
+        raise LedgerError(f"{name} is a {e.type}, not a stage")
+    return e.id
+
+
+def _name(value: str, flag: str) -> str:
+    """`value` when it is a name without spaces; else refuses the option `flag`."""
+    if not ledger.constants.NAME_RE.match(value):
+        raise LedgerError(f"{flag} '{value}': letters, digits, _ . - only")
+    return value
+
+
+def _title(value: str) -> str:
+    """`value` without space around it; refuses one that is empty, too long or has
+    several lines."""
+    title: str = value.strip()
+    if not title or "\n" in title or "\r" in title:
+        raise LedgerError("the title is one non-empty line")
+    if len(title) > ledger.constants.TITLE_MAX:
+        raise LedgerError(
+            f"the title has {len(title)} characters (at most "
+            f"{ledger.constants.TITLE_MAX}); "
+            "put detail in --note"
+        )
+    return title
+
+
+# ---- the number and the folder of a stage -------------------------------------------
+
+
+def _nn(title: str) -> str:
+    """The digits a stage title NN[letter]-<kind>-<topic> begins with."""
+    return title.split("-", 1)[0].rstrip(string.ascii_lowercase)
+
+
+def _max_nn(state: State) -> int:
+    """The highest NN of a stage title NN[letter]-<kind>-<topic>, imported stages
+    too (else the next NN can hit a legacy folder); 0 if none."""
+    return max(
+        (
+            int(_nn(x.title))
+            for x in state.values()
+            if x.type == "stage" and ledger.constants.STAGE_RE.match(x.title)
+        ),
+        default=0,
+    )
+
+
+def _free_codes(state: State, follows: Entry | None) -> Iterator[str]:
+    """The codes a new stage can get, the first one first: the numbers after `_max_nn`,
+    or for a stage that `follows` one with an NN, that NN with the letters b to z. A
+    code that already names an entry (a label, an imported stage) is left out."""
+    codes: Iterator[str] = (f"{n:02d}" for n in itertools.count(_max_nn(state) + 1))
+    if follows is not None:
+        nn: str = _nn(follows.title)
+        codes = iter([nn + c for c in string.ascii_lowercase[1:]])
+    return (c for c in codes if not _matches(state, c))
+
+
+def _stage_dir(e: Entry) -> str:
+    """The folder of stage `e`: pm/stages/P-<n>-<kind>-<topic>/ (n of S-n) for a
+    planned title (not imported), else pm/stages/<title>/. The folder keeps the number
+    the stage was planned with when it gets another one."""
+    if not _imported(e) and ledger.constants.PLAN_RE.match(e.title):
+        first: str = (numbers_before(e) or [e.id])[0]
+        return f"pm/stages/P-{_num(first)}-{e.title}/"
+    return f"pm/stages/{e.title}/"
+
+
+# ---- small words about an entry -----------------------------------------------------
+
+
+def _num(eid: str) -> int:
+    """The number in an id."""
+    return int(eid.rsplit("-", 1)[1])
+
+
+def _is_open(e: Entry) -> bool:
+    """Stored: what checks decide on (drop, stage-close, start, records)."""
+    return e.status in ledger.constants.OPEN_STATUSES
+
+
+def _imported(e: Entry) -> bool:
+    """Whether `e` is history that was written elsewhere (rk import)."""
+    return e.extra.get("imported") is True
+
+
+def _stage_word(e: Entry) -> str:
+    """The stage of `e` as a receipt names it."""
+    return f"stage {e.stage}" if e.stage else "no stage"
+
+
+def _cut(note: str) -> str:
+    """The first line of a note that is not empty, at most 60 characters of it."""
+    return note.splitlines()[0][:60]
+
+
+def _union(old: list[str], new: list[str]) -> list[str]:
+    """`old` and then what only `new` has, each once."""
+    return list(dict.fromkeys([*old, *new]))
+
+
+# ---- writing a file -----------------------------------------------------------------
+
+
 def replace_file(src: Path, dst: Path) -> None:
     """os.replace. On Windows it fails while another process has `dst` open (an
     editor, an indexer, a virus scanner): retried for about two seconds."""
@@ -753,140 +981,3 @@ def write_utf8(path: Path, text: str) -> None:
     the Windows code page and \\r\\n there (its newline= needs Python 3.10)."""
     with path.open("w", encoding="utf-8", newline="\n") as fh:
         fh.write(text)
-
-
-def _matches(state: dict[str, Entry], ref: str) -> list[Entry]:
-    """Entries `ref` names other than by id: its label, or for a stage its exact
-    title or its code (the title up to the first '-', `03b` of `03b-paper-x`). A
-    planned title (<kind>-<topic>) has no code; an imported one keeps its own."""
-    return [
-        x
-        for x in state.values()
-        if x.extra.get("legacy_id") == ref
-        or (
-            x.type == "stage"
-            and (
-                ref == x.title
-                or (
-                    ref == x.title.split("-", 1)[0]
-                    and (_imported(x) or bool(ledger.constants.STAGE_RE.match(x.title)))
-                )
-            )
-        )
-    ]
-
-
-def _ambiguous(ref: str, hits: list[Entry]) -> LedgerError:
-    cands: str = "; ".join(f"{x.id} {x.title}" for x in hits)
-    return LedgerError(f"'{ref}' names more than one entry ({cands}); pass the id")
-
-
-def resolve(state: dict[str, Entry], ref: str, stage: bool = False) -> str:
-    """The real id for `ref`: an id (always wins), else the single entry `ref`
-    names by label, stage title or stage code. `stage`: it must be a stage, and
-    only stages count as matches when one does."""
-    e: Entry | None = state.get(ref)
-    if e is None:
-        hits: list[Entry] = _matches(state, ref)
-        if stage:
-            hits = [x for x in hits if x.type == "stage"] or hits
-        if len(hits) > 1:
-            raise _ambiguous(ref, hits)
-        if not hits:
-            now: str = " or ".join(  # a number that only one computer had given it
-                x.id for x in state.values() if ref in numbers_before(x)
-            )
-            raise LedgerError(
-                f"no stage '{ref}'" if stage
-                else f"no such entry {ref}" + (f": it is {now} now" if now else "")
-            )
-        e = hits[0]
-    if stage and e.type != "stage":
-        name: str = ref if ref == e.id else f"{ref} ({e.id})"
-        raise LedgerError(f"{name} is a {e.type}, not a stage")
-    return e.id
-
-
-def _name(value: str, flag: str) -> str:
-    if not ledger.constants.NAME_RE.match(value):
-        raise LedgerError(f"{flag} '{value}': letters, digits, _ . - only")
-    return value
-
-
-def _title(value: str) -> str:
-    title: str = value.strip()
-    if not title or "\n" in title or "\r" in title:
-        raise LedgerError("the title is one non-empty line")
-    if len(title) > ledger.constants.TITLE_MAX:
-        raise LedgerError(
-            f"the title has {len(title)} characters (at most "
-            f"{ledger.constants.TITLE_MAX}); "
-            "put detail in --note"
-        )
-    return title
-
-
-def then_ids(e: Entry) -> list[str]:
-    """The entries that carry decision `e` out; [] for "later", "nothing" or none."""
-    return _ids_of(e.extra.get("then"))
-
-
-def _max_nn(state: dict[str, Entry]) -> int:
-    """The highest NN of a stage title NN[letter]-<kind>-<topic>, imported stages
-    too (else the next NN can hit a legacy folder); 0 if none."""
-    return max(
-        (
-            int(x.title.split("-", 1)[0].rstrip(string.ascii_lowercase))
-            for x in state.values()
-            if x.type == "stage" and ledger.constants.STAGE_RE.match(x.title)
-        ),
-        default=0,
-    )
-
-
-def _stage_dir(e: Entry) -> str:
-    """The folder of stage `e`: pm/stages/P-<n>-<kind>-<topic>/ (n of S-n) for a
-    planned title (not imported), else pm/stages/<title>/. The folder keeps the number
-    the stage was planned with when it gets another one."""
-    if not _imported(e) and ledger.constants.PLAN_RE.match(e.title):
-        first: str = (numbers_before(e) or [e.id])[0]
-        return f"pm/stages/P-{_num(first)}-{e.title}/"
-    return f"pm/stages/{e.title}/"
-
-
-def _num(eid: str) -> int:
-    return int(eid.rsplit("-", 1)[1])
-
-
-def _is_open(e: Entry) -> bool:
-    """Stored: what checks decide on (drop, stage-close, start, records)."""
-    return e.status in ledger.constants.OPEN_STATUSES
-
-
-def _imported(e: Entry) -> bool:
-    return e.extra.get("imported") is True
-
-
-def _stage_word(e: Entry) -> str:
-    return f"stage {e.stage}" if e.stage else "no stage"
-
-
-def _cut(note: str) -> str:
-    return note.splitlines()[0][:60]
-
-
-def _union(old: list[str], new: list[str]) -> list[str]:
-    return list(dict.fromkeys([*old, *new]))
-
-
-def _detected() -> str:
-    """The detected harness (harness.detect); '' when `harness.load` refuses its
-    capability file (ValueError). Callers read '' as unknown: the advisory teardown
-    tail, the plain `rk sync` hint, no CLAUDE.md made by rk init or rk sync. A
-    harness.py that fails to import is an install fault and raises."""
-    tool: str = harness.detect()
-    try:
-        harness.load(tool)
-    except ValueError:
-        return ""
-    return tool
