@@ -47,11 +47,12 @@ temp-only run ruff's and mypy's caches too. uv starts with an empty cache there:
 run` works in a project that is synced already; one that must install fails (no
 network).
 Ceilings: the temp folders are shared with every other session (the lead's and the
-teammates' scratch folders: read a script there before running it); signals are not
-limited (pkill can stop the user's other processes); metadata calls Landlock cannot
-restrict (chmod, chown, utime, xattr of the user's files elsewhere); hard links into
-the worktree made before the run; a background process the command leaves behind
-stays sandboxed but outlives the .git pointer check."""
+teammates' scratch folders: read a script there before running it); on Linux signals
+are not limited (pkill can stop the user's other processes; Landlock ABI 6 could);
+metadata calls Landlock cannot restrict (chmod, chown, utime, xattr of the user's
+files elsewhere); hard links into the worktree made before the run; a background
+process the command leaves behind stays sandboxed but outlives the .git pointer
+check."""
 
 from __future__ import annotations
 
@@ -112,15 +113,16 @@ MACH_ALLOW: tuple[str, ...] = (
     "com.apple.FSEvents", "com.apple.sysmond",
 )
 MDNS: str = "/private/var/run/mDNSResponder"  # name lookups: the one way out (D-552)
-# macOS profile: the deny line is sandbox-runtime's allow-by-default one without
-# signal (D-548 keeps it); later rules win, so the allows follow their deny and the
-# .git pointer's deny comes last
+# macOS profile: the deny line is sandbox-runtime's allow-by-default one; a signal
+# reaches only what runs in the same sandbox (E-4: a pkill in a test ended the user's
+# programs). Later rules win, so the allows follow their deny and the .git pointer's
+# deny comes last
 PROFILE: str = """(version 1)
 (allow default)
 (deny appleevent-send file-mount job-creation lsopen mach-lookup mach-priv-task-port
-  mach-task-name network* process-info-setcontrol system-socket)
+  mach-task-name network* process-info-setcontrol signal system-socket)
 (deny file-ioctl (regex #"^/dev/bpf"))
-(allow mach-priv-task-port (target same-sandbox))
+(allow mach-priv-task-port signal (target same-sandbox))
 (allow mach-lookup {mach})
 (allow system-socket (require-all (socket-domain AF_SYSTEM) (socket-protocol 2)))
 (allow system-socket (socket-domain AF_UNIX))

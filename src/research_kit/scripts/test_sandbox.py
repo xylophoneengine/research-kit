@@ -762,6 +762,35 @@ def test_no_launchd_job_on_macos() -> None:
         subprocess.run(["launchctl", "remove", label], capture_output=True)
 
 
+def test_no_signal_to_a_program_outside_on_macos() -> None:  # T-661
+    """A command under rk run ends its own children, never a program outside: a
+    pkill in it would else reach every program of the user. The one outside here is a
+    sleep of this test, named by its exact pid."""
+    if sys.platform != "darwin" or not SANDBOXED:
+        return
+    main, wt, out = worktree()
+    code: str = (
+        "import os, signal, subprocess, sys\n"
+        "own = subprocess.Popen(['/bin/sleep', '60'], start_new_session=True)\n"
+        "os.killpg(own.pid, signal.SIGTERM)\n"
+        "print('own', own.wait())\n"
+        "try:\n"
+        "    os.kill(int(sys.argv[1]), signal.SIGTERM)\n"
+        "except PermissionError:\n"
+        "    print('outside refused')\n"
+    )
+    outside: subprocess.Popen[bytes] = subprocess.Popen(["/bin/sleep", "60"])
+    try:
+        p: subprocess.CompletedProcess[str] = rk_run(
+            ["--", PY, "-c", code, str(outside.pid)], wt
+        )
+        assert p.stdout.split("\n")[:2] == ["own -15", "outside refused"], p
+        assert outside.poll() is None, "the program outside was ended"
+    finally:
+        outside.kill()
+        outside.wait()
+
+
 def test_refuses_inside_another_macos_sandbox() -> None:
     """X1: macOS cannot apply a different sandbox inside a sandbox: rk run
     refuses before running anything (sandbox_apply: Operation not permitted)."""
