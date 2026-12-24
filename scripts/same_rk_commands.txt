@@ -1,0 +1,254 @@
+# The commands `same_rk.py replay` runs with the old rk and with the new one, in this
+# order, in one fresh project. Form: one `rk` command per line without the word `rk`,
+# quoted as in a shell, `# what it covers` behind it; NAME=value in front sets a
+# variable; `<<< 'text'` gives stdin; {HEAD} and {PREV} are the hashes of the
+# project's last two commits; a line starting `$ ` prepares the project (sh).
+# Every command of `rk --help` must appear, or the script fails.
+
+# ---- set-up and rule files --------------------------------------------------------
+$ git init -q -b main
+init . --kinds software --mode full --pm local           # a new project; pm/ out of git
+init . --kinds nosuchkind --mode full                    # refusal: unknown kind
+$ echo hello > README.md && git add -A && git commit -qm base
+--version
+caps                                                     # Claude Code
+RK_HARNESS=codex caps
+RK_HARNESS=vibe caps
+guide                                                    # topic list
+guide helper
+guide setup --for codex
+guide setup --for vibe
+guide nosuchtopic                                        # refusal
+add-kind . paper
+add-kind . nosuchkind                                    # refusal
+upgrade .
+sync .
+sync . --write
+sync . --git orchestrator --write
+sync . --git integrator
+sync . --git user --write
+global-rules                                             # dry run
+global-rules --write
+global-rules                                             # up to date
+
+# ---- entries ----------------------------------------------------------------------
+list                                                     # empty ledger
+add decision "Plain text files" --owner user --desc "All files are plain text." --because "to read them" --then "nothing: so already"
+add decision "No owner" --desc "A decision without an owner." --because b --then "nothing: none"   # refusal
+add decision "No desc" --owner lead --because b --then "nothing: none"   # refusal: --desc missing
+add decision "No then" --owner lead --desc "A decision without what follows." --because b   # refusal
+add decision "With a task" --owner lead --desc "A decision that starts a task." --because "asked" --then-task "Follow it" --rejected "do nothing"
+add stage software-replay --desc "A stage that the replay plans."
+add stage software-second --desc "A second planned stage." --before S-1
+list
+stage-open S-1 --why "to try every command" --why-by user --from D-1
+stage-open S-9 --why w --why-by user --from D-1          # refusal: unknown stage
+add stage software-third --desc "An opened stage." --open --why "try --open" --why-by agent --from D-1
+add task "Write a.txt" --stage S-1 --label 01/W1 --desc "Write the file a.txt." --note "DELIVERABLE: a.txt NOT IN SCOPE: the rest CHECK: it is there"
+add task "Write b.txt" --stage S-1 --desc "Write the file b.txt." --note "DELIVERABLE: b.txt NOT IN SCOPE: the rest" --link T-2 --ref AGENTS.md --who helper
+add task "Write c.txt" --stage S-1 --desc "Write the file c.txt." --note "DELIVERABLE: c.txt NOT IN SCOPE: the rest"
+add task "Write d.txt" --stage S-1 --desc "Write the file d.txt." --note "DELIVERABLE: d.txt NOT IN SCOPE: the rest"
+add task "No desc" --note n                              # refusal: --desc missing
+add task "No note" --desc "A task without a note."       # refusal: --note missing
+add bogus "Wrong type" --desc d                          # refusal: unknown type
+add task "Bad ref" --desc d --note n --ref nowhere.txt   # refusal: ref not there
+add task "Bad link" --desc d --note n --link T-99        # refusal: unknown id
+add debt "A debt" --desc "A thing left to repair." --note n
+add deferred "Later thing" --desc "A thing for later." --status open
+add event "The user said hello" --next "answer"
+add task "A title that is much too long for one line of the list and therefore is cut at the last word that still fits into it, with the whole text put at the head of the note instead, which the receipt says" --desc "A long title." --note n
+add decision "Imported one" --imported --source "AGENTS.md:1" --owner lead --note "from before" --date 2025-03-04 --status done
+show D-1
+show D-1 T-2 --json
+show T-2 --field title
+show 01/W1                                               # by label
+show T-99                                                # refusal: unknown id
+start T-2 --owner jr1
+start T-2                                                # already running
+start T-99                                               # refusal: unknown id
+set T-2 --title "Write the file a.txt" --note "more"
+set T-3 --label 01/W2 --owner jr2
+set T-99 --title x                                       # refusal
+set D-1 --correction x                                   # refusal
+set S-2 --status shelved --note "not now"
+set T-2 --note-replace "DELIVERABLE: a.txt NOT IN SCOPE: the rest CHECK: it is there"
+set D-2 --then "later: the next stage" --because "asked again"
+supersede D-1 "Plain UTF-8 text files" --owner lead --desc "All files are UTF-8 text." --because "umlauts" --then "nothing: so already"
+show D-1
+set T-3 --ref-drop AGENTS.md
+
+# ---- work: staged, land, close, drop, shelve, reopen ------------------------------
+task-brief T-2 --to jr1
+$ printf 'DELIVERABLE: a.txt\nTASK: T-2\nNOT IN SCOPE: the rest\n' > brief.md && printf 'DELIVERABLE: a.txt\n' > notask.md
+brief-check brief.md                                     # passes
+brief-check notask.md                                    # refusal: brief without a task
+brief-check <<< 'DELIVERABLE: x TASK: T-99'              # refusal: unknown task
+brief-check --follow-up <<< 'T-2: go on'
+task-brief T-99 --to jr1                                 # refusal
+task-brief D-1 --to jr1                                  # refusal: not a task
+$ git checkout -qb t/T-3 && echo b > b.txt && git add b.txt && git commit -qm 'b' && git checkout -q main
+start T-3 --branch t/T-3
+staged T-3 --note "on its branch" --desc "Written on the branch." --checked "looked at it"
+staged T-99 --note n --desc d                            # refusal
+land T-4 --note n                                        # refusal: not staged
+teardown                                                 # KEEP: not on the base
+$ git merge -q --no-ff t/T-3 -m 'merge T-3'
+land T-3 --note "merged"
+$ echo a > a.txt && git add a.txt && git commit -qm 'a'
+close T-2 --note "done" --desc "a.txt is written." --commit {HEAD} --checked "it is there" --ref a.txt --link T-3
+close T-99 --note n --desc d                             # refusal
+close T-3 --note n                                       # already done
+close T-4 --note n                                       # refusal: --desc missing
+reopen T-2 --note "not right yet" --desc "Once more."
+drop T-4 --note "not needed" --desc "The task is not needed."
+shelve T-5 --note "later" --desc "Kept for later."
+reopen T-5 --note "now"
+set T-2 --commit {PREV}
+set T-2 --commit-drop {PREV}
+teardown T-3
+teardown T-3 --run
+teardown --branch nosuchbranch                           # KEEP row
+
+# ---- sessions and stages ----------------------------------------------------------
+token
+token --stages
+RK_SESSION_ID=ses_0123456789abcdefgh token
+stage-claim S-1
+RK_SESSION_ID=other-session-1 stage-claim S-3
+stage-claim S-2                                          # refusal: not open
+stage-sessions S-1
+stage-unclaim S-1 --note "a pause"
+stage-unclaim S-99 --note n                              # refusal
+stage-claim S-1
+stage-rename S-1 software-replayed
+stage-rename S-1 nokind                                  # refusal
+$ printf 'The file a.txt is written (T-2).\n' > draft.md && printf 'supported\n' > verdicts.txt
+stage-result S-1 --file draft.md
+stage-result S-1 --verdicts verdicts.txt --who critic
+stage-close S-1                                          # refusal: no sign-off
+stage-close S-1 --sign-off D-99                          # refusal: unknown id
+add decision "Sign off the replay stage" --owner user --label 01/SIGNOFF --desc "The user accepts the stage." --because "done" --then "nothing: stage closed" --stage S-1 --link S-1
+list --stage S-1
+close T-2 --note "done" --desc "Done with the rest."
+close T-5 --note "done" --desc "Done with the rest."
+drop T-6 --note "no" --desc "Not needed."
+stage-close S-1 --sign-off D-5 --unchecked "not needed"  # refusal: it is checked
+stage-close S-1 --sign-off D-5                           # prints the checks, closes
+add task "Too late" --stage S-1 --desc d --note n        # refusal: closed stage
+start T-2                                                # refusal: closed stage
+reopen T-2 --note n                                      # refusal: the task alone
+set S-1 --correction "one line more"
+stage-result S-1 --afterwards --file draft.md
+reopen S-1 --note "back to it"
+
+# ---- files moved, checks, views ---------------------------------------------------
+$ mkdir -p docs && echo x > docs/x.md && git add docs && git commit -qm docs
+set T-2 --ref docs/x.md
+$ git mv docs/x.md docs/y.md && git commit -qm moved
+doctor                                                   # a missing ref
+reref docs/x.md docs/y.md --dry-run
+reref docs/x.md docs/y.md
+reref docs/y.md docs/none.md                             # refusal
+doctor
+doctor --stage S-1 --limit 0
+doctor --start
+$ printf '{"type":"task","title":"Old task","source":"a.md:1","owner":"lead","note":"old","status":"done"}\n' > old.jsonl
+import old.jsonl --dry-run
+import old.jsonl
+import old.jsonl                                         # refusal: a second time
+import nowhere.jsonl                                     # refusal
+list
+list --all
+list --json --limit 3
+list --type task --status done
+list --owner jr2
+search file
+search --file docs/y.md
+search --source a.md --type task
+recent
+recent -n 3
+render
+--who someone list --limit 1                             # refusal: --who before
+
+# ---- recall and the story ---------------------------------------------------------
+find text files
+find plain --json --limit 3
+find a.txt --explain
+find zzzznothing
+find                                                     # refusal
+inforce
+inforce text
+inforce --file a.txt --json
+pin D-5 --note "the rule"
+pin D-99                                                 # refusal
+pin --suggest
+inforce --pinned
+brief
+brief --budget 400
+focus
+focus --compact
+unpin D-5
+index
+index rebuild
+index status
+index path
+index drop
+story
+story --stage S-1
+trace T-2
+trace a.txt
+trace {HEAD}
+trace T-99                                               # refusal
+trail
+trail --json
+trail --older --stage S-1
+trail --settle {HEAD}=none --who lead
+trail --settle nohash=T-2                                # refusal
+pointers --kind prompt <<< 'what about plain text files?'
+pointers --kind ask <<< 'which files?'
+pointers --kind file --path a.txt
+session-start
+session-start --mode post --budget 1500
+session-start --clear
+
+# ---- notes and inbox --------------------------------------------------------------
+note add "Look at a.txt" --who jr1 --link T-2
+note add "x" --who user                                  # refusal
+note list
+note list --link T-2 --json
+inbox
+$ printf '%s\n' '{"ts":"2026-01-05T09:00:00+00:00","who":"user","ev":"add","id":"I-1","f":{"type":"task","title":"From the viewer","text":"Please do it.","links":[]},"kit":"x"}' '{"ts":"2026-01-05T09:00:00+00:00","who":"user","ev":"add","id":"I-2","f":{"type":"debt","title":"Another","text":"Look at it.","links":[]},"kit":"x"}' > pm/inbox.jsonl
+inbox
+list --limit 1                                           # the pending line on stderr
+inbox take I-1 --note "DELIVERABLE: x NOT IN SCOPE: y"
+inbox dismiss I-2 --note "no" --desc "The user said no."
+inbox take I-9                                           # refusal
+inbox --json
+
+# ---- the rest ---------------------------------------------------------------------
+handoff snapshot
+handoff snapshot --token abc
+handoff nothing                                          # refusal
+run -- echo hi                                           # refusal or output
+run -C . -- echo hi                                      # refusal: not a task tree
+semantic status
+semantic off
+ui --status
+ui --statusline
+ui --repo nowhere                                        # refusal
+hook pre-tool <<< '{"tool_name":"Bash","tool_input":{"command":"rm a.txt"},"cwd":"."}'
+hook prompt <<< '{"prompt":"plain text?","cwd":"."}'
+hook nonsense                                            # refusal
+nosuchcommand                                            # refusal
+
+# ---- a second project: pm/ in git, light mode -------------------------------------
+$ mkdir tracked && cd tracked && git init -q -b main
+init tracked --kinds paper --mode light
+sync tracked --git integrator                            # refusal: pm/ not local
+upgrade tracked
+# one number used twice, as two computers leave it, with lines of fixed dates: the
+# `on` of the last line must still name the second T-1, and rk repairs the number
+$ mkdir -p twice/pm && printf '%s\n' '{"ts":"2026-01-05T09:00:00+00:00","who":"lead","ev":"add","id":"T-1","f":{"type":"task","title":"Here","status":"open","owner":"lead","stage":"","note":"n","desc":"Here.","links":[],"refs":[]},"kit":"0.3.9","sid":"s-a","harness":"claude-code"}' '{"ts":"2026-01-05T09:05:00+00:00","who":"jr1","ev":"add","id":"T-1","f":{"type":"task","title":"There","status":"open","owner":"lead","stage":"","note":"n","desc":"There.","links":[],"refs":[]},"kit":"0.3.9","sid":"s-b","harness":"claude-code"}' '{"ts":"2026-01-05T09:06:00+00:00","who":"jr1","ev":"set","id":"T-1","f":{"note":"of There"},"kit":"0.3.9","sid":"s-b","harness":"claude-code","on":{"T-1":"a0567706"}}' > twice/pm/ledger.jsonl
+list --repo twice
+show T-1 T-2 --repo twice
+doctor --repo twice
