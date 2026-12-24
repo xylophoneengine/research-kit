@@ -17,7 +17,6 @@ import re
 import subprocess
 import sys
 import tempfile
-import time
 import traceback
 from collections.abc import Callable, Iterator
 from importlib.machinery import ModuleSpec
@@ -522,20 +521,29 @@ def test_html_size_scales_with_stages_not_entries() -> None:
             out.append(ev(f"{day}T17:00", "set", f"S-{k}", status="done"))
         return out
 
+    def count(_frame: Any, event: str, _arg: Any) -> None:
+        if event in ("call", "c_call"):
+            calls[-1] += 1
+
     sizes: list[int] = []
+    calls: list[int] = []  # function calls: the work done, the same on any machine
     for n_stages, per in ((6, 100), (12, 500)):  # 600 and 6000 entries
         with fixture(many(n_stages, per)) as (_repo, con):
-            t0: float = time.perf_counter()
-            s: dict[str, Any] = story.build(con)
-            page: str = story.render_html(s)
-            took: float = time.perf_counter() - t0
+            calls.append(0)
+            sys.setprofile(count)
+            try:
+                s: dict[str, Any] = story.build(con)
+                page: str = story.render_html(s)
+            finally:
+                sys.setprofile(None)
         assert s["project"]["entries"] >= n_stages * per, s["project"]
-        assert took < 5.0, took
         for k in range(1, n_stages + 1):
             assert f'id="stage-S-{k}"' in page, f"stage S-{k}"
         sizes.append(len(page))
     assert sizes[1] < 150_000, sizes  # 6000 entries, 12 stages
     assert sizes[1] < sizes[0] * 5, sizes  # capped lists: not linear in entries
+    # ten times the entries: about 9 times the calls; each entry against each: 100
+    assert calls[1] < calls[0] * 20, calls
 
 
 def test_build_does_not_touch_the_ledger() -> None:

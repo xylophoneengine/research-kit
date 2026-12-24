@@ -20,6 +20,8 @@ from collections.abc import Callable
 from importlib.machinery import ModuleSpec
 from pathlib import Path
 from types import ModuleType
+from typing import Any
+from unittest import mock
 
 HERE: Path = Path(__file__).resolve().parent
 _spec: ModuleSpec | None = importlib.util.spec_from_file_location(
@@ -202,15 +204,23 @@ def test_a_spent_budget_is_named_not_the_timeout() -> None:  # DB-229
         "nothing from rk here)\n"
     )
     old: str | None = os.environ.get("RK_BIN")
+    limits: list[float] = []  # of each program the hook starts
+
+    def hung(*_args: Any, timeout: float, **_kwargs: Any) -> None:
+        limits.append(timeout)
+        raise subprocess.TimeoutExpired("rk", timeout)
+
     try:
-        # skipped: nothing is left; cut: 1 s is left, under the 10 s per call
-        for rk, gone in ((REAL, hook.HOOK_BUDGET + 1), (slow, hook.HOOK_BUDGET - 1)):
-            os.environ["RK_BIN"] = str(rk)
-            hook._START[:] = [time.monotonic() - gone]
+        os.environ["RK_BIN"] = str(slow)
+        # skipped: nothing is left; cut: 9 s are left, under the 10 s per call
+        for left, started in ((-1, 0), (9, 1)):
+            hook._START[:] = [time.monotonic() - hook.HOOK_BUDGET + left]
             hook._HUNG[0] = hook._SPENT[0] = False
-            t0: float = time.monotonic()
-            got: str = hook._rk_part(["list"], str(r))
-            assert got == note and time.monotonic() - t0 < 5, (rk, got)
+            limits.clear()
+            with mock.patch.object(subprocess, "run", hung):
+                got: str = hook._rk_part(["list"], str(r))
+            assert got == note, (left, got)
+            assert len(limits) == started and all(x <= left for x in limits), limits
         hook._START[:] = []  # no budget: the per-call timeout ran out
         hook._HUNG[0] = hook._SPENT[0] = False
         os.environ["RK_HOOK_TIMEOUT"] = "1"

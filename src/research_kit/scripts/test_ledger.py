@@ -27,6 +27,7 @@ from importlib.machinery import ModuleSpec
 from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 from types import ModuleType
 from typing import Any
+from unittest import mock
 
 # -I drops the script dir from sys.path, so load rk.py by path.
 RK_PY: Path = Path(__file__).with_name("rk.py")
@@ -4156,18 +4157,27 @@ def test_vibe_session_walk_limits() -> None:  # 0.3.5 T1: 20 steps, cycles, time
         chain: list[int] = [start, *range(900001, 900040)]
         rows: str = "".join(f"{a} {b}\\n" for a, b in zip(chain, chain[1:]))
         stand.stand_in(ps, f'#!/bin/sh\nprintf "{rows}"\n')
+        ask: Callable[..., str] = subprocess.check_output
+
+        def patient(*args: Any, **kwargs: Any) -> str:
+            """The 2 s that rk gives ps are 60 s: the stand-in may start late."""
+            return ask(*args, **{**kwargs, "timeout": 60})
+
         with env(PATH=stand.bare_path(bindir), XDG_CACHE_HOME=str(cache)):
+            with mock.patch.object(subprocess, "check_output", patient):
+                assert L.vibe_session() == ""
+                _vibe_file(cache, chain[19], json.dumps({"session": "step-20"}))
+                assert L.vibe_session() == "step-20"  # the 20th pid is still read
+                (cache / "research-kit" / "vibe" / f"{chain[19]}.json").unlink()
+                _vibe_file(cache, chain[20], json.dumps({"session": "step-21"}))
+                assert L.vibe_session() == ""  # the 21st is not
+                cycle: str = f'#!/bin/sh\nprintf "{start} {start}\\n"\n'
+                stand.stand_in(ps, cycle)
+                assert L.vibe_session() == ""
+            # slower than the 2 s limit: who waits for its answer finds the session
+            _vibe_file(cache, chain[19], json.dumps({"session": "waited"}))
+            stand.stand_in(ps, f'#!/bin/sh\nsleep 30\nprintf "{rows}"\n')
             assert L.vibe_session() == ""
-            _vibe_file(cache, chain[19], json.dumps({"session": "step-20"}))
-            assert L.vibe_session() == "step-20"  # the 20th pid is still read
-            (cache / "research-kit" / "vibe" / f"{chain[19]}.json").unlink()
-            _vibe_file(cache, chain[20], json.dumps({"session": "step-21"}))
-            assert L.vibe_session() == ""  # the 21st is not
-            stand.stand_in(ps, f'#!/bin/sh\nprintf "{start} {start}\\n"\n')  # a cycle
-            assert L.vibe_session() == ""
-            stand.stand_in(ps, "#!/bin/sh\nsleep 5\n")  # slower than the 2 s limit
-            t0: float = time.monotonic()
-            assert L.vibe_session() == "" and time.monotonic() - t0 < 4
             stand.stand_in(ps, "#!/bin/sh\nexit 3\n")
             assert L.vibe_session() == ""
 
@@ -13773,13 +13783,14 @@ def test_second_file_that_is_still_written() -> None:
         mine: bytes = ledger_bytes(a)
         put_file(a / "pm/ledger 2.jsonl", mine)
         put_file(a / L.LEDGER_REL, ledger_bytes(b))
-        out: str = rk_run(a, "list")
-        assert not any(x in out for x in (JOINED, LEFT, GONE)), out
-        assert second_files(a) == ["ledger 2.jsonl"]
-        assert ledger_bytes(a) == ledger_bytes(b)
-        assert '"ledger 2.jsonl": 1 line of its own, joined by the next' in rk_run(
-            a, "doctor"
-        )
+        with settled(3600):  # just written, however long the commands take
+            out: str = rk_run(a, "list")
+            assert not any(x in out for x in (JOINED, LEFT, GONE)), out
+            assert second_files(a) == ["ledger 2.jsonl"]
+            assert ledger_bytes(a) == ledger_bytes(b)
+            assert '"ledger 2.jsonl": 1 line of its own, joined by the next' in rk_run(
+                a, "doctor"
+            )
         later: float = time.time() + 86400
         os.utime(a / "pm/ledger 2.jsonl", (later, later))
         with settled(0.05):
@@ -14396,10 +14407,9 @@ def test_wait_for_the_lock_speaks_and_ends() -> None:
             said.append(str(e))
 
     old: tuple[float, float] = getattr(L, "LOCK_SAY_S", 0), getattr(L, "LOCK_MAX_S", 0)
-    L.LOCK_SAY_S, L.LOCK_MAX_S = 0.1, 0.4
     try:
-        for hook, hold_s, wrote in ((None, 5.0, False), ("1", 5.0, False),
-                                    (None, 0.2, True)):
+        for hook, wrote in ((None, False), ("1", False), (None, True)):
+            L.LOCK_SAY_S, L.LOCK_MAX_S = 0.0, 0.2 if hook else 60.0
             with tempfile.TemporaryDirectory() as d, env(RK_HOOK_CALL=hook):
                 repo: Path = new_repo(Path(d))
                 said: list[str] = []
@@ -14411,10 +14421,16 @@ def test_wait_for_the_lock_speaks_and_ends() -> None:
                     L._lock(fh)
                     with contextlib.redirect_stderr(err):
                         waiter.start()
-                        waiter.join(hold_s)
+                        while not hook and waiter.is_alive():
+                            if "\n" in err.getvalue():
+                                break  # rk has said that it waits
+                            time.sleep(0.01)
+                        if not wrote:  # its time is up: at once, or after 0.2 s
+                            L.LOCK_MAX_S = min(L.LOCK_MAX_S, 0.2)
+                            waiter.join(60)
                         hung: bool = waiter.is_alive()
                         L._unlock(fh)
-                        waiter.join(5.0)
+                        waiter.join(60)
                 assert wrote or not hung, "rk waits for ever"
                 assert err.getvalue().count("\n") == (hook is None), err.getvalue()
                 assert hook or "another rk" in err.getvalue(), err.getvalue()
@@ -14594,7 +14610,23 @@ def test_wait_for_git_has_an_end() -> None:
     local only, and no git command of its own at any time."""
     old: float = getattr(L, "GIT_MAX_S", 0.0)
     add: tuple[str, ...] = ("add", "task", "x", "--note", "n", "--desc", "d")
-    L.GIT_MAX_S = 0.3
+    sleep: Callable[[float], None] = time.sleep
+    now: Callable[[], float] = time.monotonic
+    waits: list[float] = []  # for git only: rk also sleeps when a file is held
+
+    def waiting(seconds: float) -> None:
+        if sys._getframe(1).f_code.co_name == "_let_git_finish":
+            waits.append(seconds)
+            assert len(waits) < 99, "rk waits for ever"
+        else:
+            sleep(seconds)
+
+    def later() -> float:
+        """The first wait for git uses up its time, and nothing else does."""
+        return now() + 60 * len(waits)
+
+    L.GIT_MAX_S = 60.0
+    time.sleep, time.monotonic = waiting, later
     try:
         with tempfile.TemporaryDirectory() as d:
             repo, _ = two_computers(Path(d))
@@ -14603,21 +14635,21 @@ def test_wait_for_git_has_an_end() -> None:
             code, out, err = raw_err(repo, *add)
             assert code == 0 and out.startswith("logged T-1"), out
             assert err.count("\n") == 1 and "rk show T-1" in err, err
-            assert "x" in view(repo)
+            assert "x" in view(repo) and waits
             for name in ("GIT_INDEX_FILE", "GIT_DIR"):
-                start: float = time.monotonic()
+                waits.clear()
                 with env(**{name: "x"}):
                     code, out, err = raw_err(repo, *add)
-                assert (code, err) == (0, ""), (name, out, err)
-                assert time.monotonic() - start < L.GIT_MAX_S, name
+                assert (code, err, waits) == (0, "", []), (name, out, err, waits)
             ev: dict[str, object] = L.make_event("x", "set", "T-1", {"note": "n"})
             with git_spy() as calls:
                 L.append(repo, lambda _: [ev])
             assert calls == [] and L.load(repo)["T-1"].note == "n", calls
             (repo / "pm/config.json").write_text('{"pm": "local"}', encoding="utf-8")
-            assert raw_err(repo, *add)[2] == ""
+            waits.clear()
+            assert raw_err(repo, *add)[2] == "" and not waits, waits
     finally:
-        L.GIT_MAX_S = old
+        L.GIT_MAX_S, time.sleep, time.monotonic = old, sleep, now
 
 
 def test_read_while_git_writes_the_ledger() -> None:

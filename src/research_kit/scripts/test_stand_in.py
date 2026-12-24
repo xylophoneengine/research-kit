@@ -257,13 +257,14 @@ def test_a_stand_in_for_python_runs_the_file() -> None:
 
 def test_a_slow_stand_in_ends_with_its_caller() -> None:
     with tempfile.TemporaryDirectory() as d:
-        slow: Path = stand_in(Path(d) / "rk", "#!/bin/sh\nexec sleep 30\n")
+        # far apart, for a slow machine: about 2 s when it ends, 300 s when it does not
+        slow: Path = stand_in(Path(d) / "rk", "#!/bin/sh\nexec sleep 300\n")
         t0: float = time.monotonic()
         try:
             subprocess.run([str(slow)], env=bare_env(HOME=d), capture_output=True,
                            timeout=2, check=False)
         except subprocess.TimeoutExpired:
-            assert time.monotonic() - t0 < 10, "the wait went on after the kill"
+            assert time.monotonic() - t0 < 150, "the wait went on after the kill"
         else:
             raise AssertionError("it did not wait")
 

@@ -395,9 +395,10 @@ def test_same_as_earlier_step() -> None:
 
 def test_hung_step_is_killed_and_reported() -> None:
     with stub_plugin() as root:
-        res: Any = play([{"do": "rk", "argv": ["sleep", "30"], "timeout_s": 1}], root)
+        # far apart, for a slow machine: about 1 s when it is killed, else 300 s
+        res: Any = play([{"do": "rk", "argv": ["sleep", "300"], "timeout_s": 1}], root)
         assert res.status == "fail" and "hung" in res.report, res.report
-        assert res.elapsed < 15, res.elapsed
+        assert res.elapsed < 150, res.elapsed
 
 
 def test_max_s_budget() -> None:

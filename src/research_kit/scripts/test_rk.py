@@ -2771,11 +2771,12 @@ def test_hook_caps_fit_the_hooks_json_timeout() -> None:  # 0.3.2 W1, crit13 m2
             else:
                 os.environ[k] = v
     # the shared budget: a call is cut where the budget ends, and a call after its
-    # end starts nothing; a direct call (no main(), _START empty) has no budget
+    # end starts nothing; a direct call (no main(), _START empty) has no budget. Not
+    # cut by the budget, this call would end by itself with 0, long before its timeout
     h._START[:] = [time.monotonic() - h.HOOK_BUDGET + 0.5]
-    t0: float = time.monotonic()
-    rc, _ = h._run([sys.executable, "-c", "import time; time.sleep(5)"], ".", timeout=10)
-    assert rc == 124 and time.monotonic() - t0 < 3, (rc, time.monotonic() - t0)
+    slow: list[str] = [sys.executable, "-c", "import time; time.sleep(5)"]
+    rc, _ = h._run(slow, ".", timeout=60)
+    assert rc == 124, rc
     assert h._run([sys.executable, "-c", "pass"], ".")[0] == 124
     h._START[:] = []
     h._HUNG[0] = False

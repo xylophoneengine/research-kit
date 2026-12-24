@@ -11,6 +11,7 @@ import hashlib
 import http.client
 import importlib.util
 import io
+import itertools
 import json
 import os
 import random
@@ -848,6 +849,12 @@ def test_refusal_hears_the_request_out() -> None:
     Windows cuts the connection and the answer with it. A body that never comes is not
     waited for long."""
     body: bytes = b'{"text": "a", "links": []}'
+    limit: Callable[[socket.socket, float | None], None] = socket.socket.settimeout
+
+    def patient(s: socket.socket, seconds: float | None) -> None:
+        """The viewer's 1 s for a body is 60 s: this test may be slow to send it."""
+        limit(s, 60 if seconds == 1 else seconds)
+
     with running(TWO) as (_repo, _dist, base):
         u = urlsplit(base)
         for path, change, want in (
@@ -861,13 +868,16 @@ def test_refusal_hears_the_request_out() -> None:
             head: bytes = "\r\n".join(
                 [f"POST {path} HTTP/1.1", *lines, "", ""]
             ).encode()
-            for sent in (body, b""):
-                with socket.create_connection((u.hostname, u.port), timeout=5) as s:
+            with mock.patch.object(socket.socket, "settimeout", patient):
+                with socket.create_connection((u.hostname, u.port), timeout=30) as s:
                     s.sendall(head)
                     early: list[socket.socket] = select.select([s], [], [], 0.2)[0]
                     assert not early, (path, want, "answered before the body")
-                    s.sendall(sent)
-                    assert s.recv(100).split()[1] == want, (path, want, sent)
+                    s.sendall(body)
+                    assert s.recv(100).split()[1] == want, (path, want)
+            with socket.create_connection((u.hostname, u.port), timeout=30) as s:
+                s.sendall(head)  # and no body
+                assert s.recv(100).split()[1] == want, (path, want, "no body")
 
 
 def test_post_other_paths_and_methods_405() -> None:
@@ -1885,7 +1895,10 @@ def test_port_taken_by_viewer() -> None:
     with running(TWO) as (repo, dist, base):
         port: int | None = urlsplit(base).port
         ui.DIST = dist
-        rc, err = call_main(["--repo", str(repo), "--port", str(port), "--no-open"])
+        with patched(PROBE_SECONDS=20):  # a slow machine needs over 2 s for it
+            rc, err = call_main(
+                ["--repo", str(repo), "--port", str(port), "--no-open"]
+            )
     assert rc == 1, rc
     assert err == same_viewer_msg(port or 0), repr(err)
 
@@ -2090,7 +2103,7 @@ def test_default_port_held_by_viewer_of_same_repo() -> None:
         socks[1].close()  # free, but must not be used
         viewer: ThreadingHTTPServer = serve_on(ports[0], repo, dist)
         try:
-            with patched(DEFAULT_PORT=ports[0], PORT_TRIES=2):
+            with patched(DEFAULT_PORT=ports[0], PORT_TRIES=2, PROBE_SECONDS=20):
                 rc, out, err = call_main_io(["--repo", str(repo), "--no-open"])
         finally:
             viewer.shutdown()
@@ -2167,7 +2180,7 @@ def test_walk_sees_viewer_above_free_port() -> None:
             serve_on(ports[2], repo, dist),
         ]
         try:
-            with patched(DEFAULT_PORT=ports[0], PORT_TRIES=3):
+            with patched(DEFAULT_PORT=ports[0], PORT_TRIES=3, PROBE_SECONDS=20):
                 rc, out, err = call_main_io(["--repo", str(repo), "--no-open"])
         finally:
             for v in viewers:
@@ -2177,24 +2190,37 @@ def test_walk_sees_viewer_above_free_port() -> None:
     assert err == same_viewer_msg(ports[1]), repr(err)
 
 
+def side_by_side(name: str, calls: int) -> Callable[..., Any]:
+    """ui's function `name`, whose calls go on only once `calls` of them have begun.
+    Made one after the other, the first waits for the rest in vain: BrokenBarrierError
+    after 30 s, on a slow machine too."""
+    real: Callable[..., Any] = getattr(ui, name)
+    gate: threading.Barrier = threading.Barrier(calls, timeout=30)
+
+    def together(*args: Any) -> Any:
+        gate.wait()
+        return real(*args)
+
+    return together
+
+
 def test_walk_probes_taken_ports_in_parallel() -> None:
-    """Silent holders cost about one probe deadline together, not one each."""
+    """Silent holders cost about one probe deadline together, not one each: all
+    probes are under way at the same time."""
     holders: int = 6
-    deadline: float = 1.0
     with tmpdir() as tmp, port_run(holders + 1) as (socks, ports):
         repo: Path = mk_repo(tmp, TWO)
         ui.DIST = mk_dist(tmp)
         socks[holders].close()  # the last port is free
         with patched(
-            DEFAULT_PORT=ports[0], PORT_TRIES=holders + 1, PROBE_SECONDS=deadline
+            DEFAULT_PORT=ports[0],
+            PORT_TRIES=holders + 1,
+            PROBE_SECONDS=0.3,
+            _is_viewer_of=side_by_side("_is_viewer_of", holders),
         ):
-            t0: float = time.monotonic()
             rc, out, err = call_main_io(["--repo", str(repo), "--no-open"])
-            elapsed: float = time.monotonic() - t0
     assert rc == 0 and err == "", (rc, err)
     assert out == f"rk ui: {repo} at http://127.0.0.1:{ports[holders]}/\n", out
-    # one after the other it would take holders * deadline = 6 s
-    assert elapsed < 3.0, elapsed
 
 
 def test_walk_moves_on_after_lost_bind_race() -> None:
@@ -2213,19 +2239,20 @@ def test_walk_moves_on_after_lost_bind_race() -> None:
 def test_walk_taken_check_in_parallel() -> None:
     """The connect check runs through the pool too: ports that are bound but
     silent (a connect to them waits out its 0.5 s timeout on macOS) cost about
-    one timeout together, not one each (8 of them: 4 s one after the other)."""
+    one timeout together, not one each: all checks are under way at the same time."""
     holders: int = 8
     with tmpdir() as tmp, port_run(holders + 1, listening=False) as (socks, ports):
         repo: Path = mk_repo(tmp, TWO)
         ui.DIST = mk_dist(tmp)
         socks[holders].close()
-        with patched(DEFAULT_PORT=ports[0], PORT_TRIES=holders + 1):
-            t0: float = time.monotonic()
+        with patched(
+            DEFAULT_PORT=ports[0],
+            PORT_TRIES=holders + 1,
+            _taken=side_by_side("_taken", holders + 1),
+        ):
             rc, out, err = call_main_io(["--repo", str(repo), "--no-open"])
-            elapsed: float = time.monotonic() - t0
     assert rc == 0 and err == "", (rc, err)
     assert out == f"rk ui: {repo} at http://127.0.0.1:{ports[holders]}/\n", out
-    assert elapsed < 2.5, elapsed
 
 
 def put_state(state: Path, port: int, pid: int, repo: str) -> Path:
@@ -2359,16 +2386,17 @@ def state_file_removed_on_signal(sig: int) -> None:
             stderr=subprocess.PIPE,
         )
         try:
-            deadline: float = time.monotonic() + 20
+            # only so that a viewer that hangs does not hang the suite
+            deadline: float = time.monotonic() + 120
             while not f.is_file():
                 if proc.poll() is not None:
                     raise AssertionError(proc.stderr.read() if proc.stderr else b"")
-                assert time.monotonic() < deadline, "no state file after 20 s"
+                assert time.monotonic() < deadline, "no state file after 120 s"
                 time.sleep(0.05)
             got: dict[str, Any] = json.loads(f.read_text())
             assert got == {"pid": proc.pid, "port": ports[0], "repo": str(repo)}, got
             proc.send_signal(sig)  # SIGTERM: how a stopped task ends; SIGHUP: tty gone
-            assert proc.wait(timeout=15) == 0
+            assert proc.wait(timeout=120) == 0
             assert not f.exists(), f"state file left behind after signal {sig}"
             rk: Path = f.parent / "rk_path"  # stays: the next start rewrites it
             assert rk.read_text() == f"{RK_PY.resolve()}\n"
@@ -2386,10 +2414,13 @@ def test_status_lists_live_viewers_only() -> None:
         other: Path = mk_repo(tmp2, TWO)
         dist: Path = mk_dist(tmp)
         state: Path = tmp / "state"
-        socks[0].close()
-        socks[3].close()
+        for s in socks:
+            s.close()
+        # every holder answers at once, so the long limit below costs no time
+        stranger, asked = squatter(200, b"{}", port=ports[2])
         viewers: list[ThreadingHTTPServer] = [
             serve_on(ports[0], repo, dist),  # live: the one that must be listed
+            stranger,
             serve_on(ports[3], other, dist),  # live pid, but a viewer of another repo
         ]
         put_state(state, ports[0], os.getpid(), str(repo))
@@ -2400,13 +2431,13 @@ def test_status_lists_live_viewers_only() -> None:
         (state / "8.json").write_text(json.dumps({"pid": "1", "port": 8, "repo": "/r"}))
         (state / "9.json").write_text(json.dumps({"pid": 1, "port": 8, "repo": "/r"}))
         try:
-            with patched(STATE_DIR=state, PROBE_SECONDS=0.5):
+            with patched(STATE_DIR=state, PROBE_SECONDS=20):
                 rc, out, err = call_main_io(["--status"])
         finally:
             for v in viewers:
                 v.shutdown()
                 v.server_close()
-        assert rc == 0 and err == "", (rc, err)
+        assert rc == 0 and err == "" and asked, (rc, err, asked)
         assert out == f"{ports[0]}  {repo}\n", out
         if WINDOWS:  # the file stays
             print("left out: a dead viewer's file goes (rk cannot ask there who lives)")
@@ -2672,7 +2703,7 @@ def test_status_rejects_bad_repo_text() -> None:
             port: int = server.server_port
             try:
                 put_state(state, port, os.getpid(), text)
-                with patched(STATE_DIR=state):
+                with patched(STATE_DIR=state, PROBE_SECONDS=20):
                     rc, out, err = call_main_io(["--status"])
             finally:
                 server.shutdown()
@@ -2793,8 +2824,9 @@ def test_state_dir_must_be_there_and_no_symlink() -> None:
                 assert not ui._state_dir_ok(), bad
 
 
-def run_bounded(fn: Callable[[], Any], seconds: float) -> Any:
-    """fn() in a daemon thread; fails (instead of hanging) if it takes too long."""
+def run_bounded(fn: Callable[[], Any], seconds: float = 60) -> Any:
+    """fn() in a daemon thread; fails (instead of hanging) if it never ends. The limit
+    is no measure of speed: a call that is at fault here waits for ever."""
     box: list[Any] = []
 
     def target() -> None:
@@ -2810,6 +2842,12 @@ def run_bounded(fn: Callable[[], Any], seconds: float) -> Any:
 def test_stdin_dir_does_not_wait_for_eof() -> None:
     """A status line caller that keeps stdin open must not hang --statusline; also the
     way Windows takes, whose select knows no pipes."""
+    join: Callable[[threading.Thread, float | None], None] = threading.Thread.join
+
+    def patient(t: threading.Thread, timeout: float | None = None) -> None:
+        """The 0.5 s that rk gives its reading thread are 60 s: it may start late."""
+        join(t, 60 if timeout == 0.5 else timeout)
+
     for system in dict.fromkeys((sys.platform, "win32")):
         r, w = os.pipe()
         old_stdin: Any = sys.stdin
@@ -2818,9 +2856,10 @@ def test_stdin_dir_does_not_wait_for_eof() -> None:
         try:
             os.write(w, json.dumps({"cwd": "/some/dir"}).encode())  # w stays open
             with mock.patch.object(sys, "platform", system):
-                got: Path | None = run_bounded(ui._stdin_dir, 4)
+                with mock.patch.object(threading.Thread, "join", patient):
+                    got: Path | None = run_bounded(ui._stdin_dir)
                 assert got == Path("/some/dir"), (system, got)
-                assert run_bounded(ui._stdin_dir, 4) is None  # open, silent: gives up
+                assert run_bounded(ui._stdin_dir) is None  # open, silent: gives up
         finally:
             sys.stdin = old_stdin
             os.close(w)  # also unblocks a reader that is stuck
@@ -2828,9 +2867,9 @@ def test_stdin_dir_does_not_wait_for_eof() -> None:
 
 
 def squatter(
-    code: int, body: bytes, location: str | None = None
+    code: int, body: bytes, location: str | None = None, port: int = 0
 ) -> tuple[ThreadingHTTPServer, list[tuple[str, str, str | None]]]:
-    """HTTP server on a free port that answers everything with a canned reply and
+    """HTTP server on `port` (0: a free one) that answers everything with a canned reply and
     records (method, path, Host) of each request it gets."""
     seen: list[tuple[str, str, str | None]] = []
 
@@ -2847,7 +2886,7 @@ def squatter(
             self.end_headers()
             self.wfile.write(body)
 
-    server: ThreadingHTTPServer = ThreadingHTTPServer(("127.0.0.1", 0), H)
+    server: ThreadingHTTPServer = ThreadingHTTPServer(("127.0.0.1", port), H)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server, seen
 
@@ -2917,27 +2956,25 @@ def test_probe_status_exact() -> None:
     for code, want in ((200, True), (2000, False), (201, False)):
         server, _seen = squatter(code, body)
         try:
-            assert ui._is_viewer_of(server.server_port, repo) is want, code
+            with patched(PROBE_SECONDS=20):
+                assert ui._is_viewer_of(server.server_port, repo) is want, code
         finally:
             server.shutdown()
             server.server_close()
 
 
 def test_port_taken_by_dripping_holder() -> None:
-    """A holder that accepts and then drips one header byte every 0.3 s: the
-    probe stops at its one total deadline (2 s), well before the holder is done."""
+    """A holder that accepts and then drips one header byte every 0.3 s, without end:
+    only the probe's one total deadline ends it, no read of its own ever waits long."""
     stop: threading.Event = threading.Event()
     threads: list[threading.Thread] = []
 
     def drip(c: socket.socket) -> None:
-        # 20 bytes (~6 s), then close: a regressed deadline fails the elapsed
-        # assert below instead of hanging the suite
-        data: bytes = b"HTTP/1.0 200 OK\r\n" + b"X" * 3
         try:
-            for i in range(len(data)):
-                if i and stop.wait(0.3):
+            for byte in itertools.chain(b"HTTP/1.0 200 OK\r\n", itertools.repeat(88)):
+                c.sendall(bytes([byte]))
+                if stop.wait(0.3):
                     return
-                c.sendall(data[i : i + 1])
         except OSError:
             pass
         finally:
@@ -2970,10 +3007,8 @@ def test_port_taken_by_dripping_holder() -> None:
             str(port),
             "--no-open",
         ]
-        t0: float = time.monotonic()
         try:
-            rc, err = call_main(argv)
-            elapsed: float = time.monotonic() - t0
+            rc, err = run_bounded(lambda: call_main(argv))
         finally:
             stop.set()
             acceptor.join(timeout=2)
@@ -2981,7 +3016,6 @@ def test_port_taken_by_dripping_holder() -> None:
                 t.join(timeout=2)
     assert rc == 1, rc
     assert err == not_viewer_msg(port), repr(err)
-    assert elapsed < 3.0, elapsed
 
 
 class FakeConn:
