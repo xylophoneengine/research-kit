@@ -109,7 +109,7 @@ class Cmd:
     """A simple command as the line holds it."""
 
     def __init__(self) -> None:
-        """Empty; _Grouper fills it."""
+        """Empty; Grouper fills it."""
         self.ops: list[str] = []  # the operators right before it
         self.words: list[str] = []
         self.bodies: list[str] = []  # of its heredocs and here-strings
@@ -121,7 +121,18 @@ class Cmd:
         self.argv: list[str] = []  # filled in later
 
 
-class _Grouper:
+class _Chain:
+    """A pipeline that is not complete yet: of the line, or of a ( ) or { } in it."""
+
+    def __init__(self, end: str, at: int) -> None:
+        """`end` closes the group it stands in ("": the line); `at`: how many commands
+        come before it."""
+        self.end: str = end
+        self.marks: list[int] = [at]  # where each of its stages starts
+        self.grouped: bool = False  # one of its stages is a group
+
+
+class Grouper:
     """Puts the words and operators of a line, one after another, into commands and
     those into pipelines."""
 
@@ -134,6 +145,11 @@ class _Grouper:
         self.head: str = ""  # its first word that is no reserved word
         self.redir: str = ""  # the redirection that waits for its target
         self.fd: str = ""  # the descriptor before it: 3<<EOF, 2>&1
+        self.count: int = 0  # the commands so far
+        self.open: list[_Chain] = [_Chain("", 0)]  # the innermost last
+        # each pipeline with a group in it: where its stages start, counted in commands,
+        # and where the last one ends. `pipes` has the commands of a group on their own
+        self.chains: list[list[int]] = []
 
     def end_command(self) -> None:
         """The command so far, if there is one, is complete. `> f` alone is one: it
@@ -144,6 +160,7 @@ class _Grouper:
             alone: bool = not (self.cur.words or self.cur.bodies)
             writes: bool = alone and self.cur.writes
             self.pipe.append(self.cur)
+            self.count += 1
             self.cur, self.head = Cmd(), ""
             # stricter than the shell: what follows `> f` alone counts as a writer too
             self.cur.writes = writes
@@ -154,6 +171,29 @@ class _Grouper:
             self.pipes.append(self.pipe)
             self.pipe = []
 
+    def end_line(self) -> None:
+        """Nothing follows; a group that is still open ends here too."""
+        self.end_command()
+        self.end_pipeline()
+        while len(self.open) > 1:
+            self._close(self.open[-1].end)
+        self._end_chain()
+
+    def _end_chain(self) -> None:
+        """The innermost pipeline is complete; another one may follow."""
+        chain: _Chain = self.open[-1]
+        if chain.grouped and len(chain.marks) > 1:
+            self.chains.append([*chain.marks, self.count])
+        self.open[-1] = _Chain(chain.end, self.count)
+
+    def _close(self, end: str) -> None:
+        """The ) or } `end` closes the innermost group. One that closes none is a word,
+        or stands behind the pattern of a case."""
+        if self.open[-1].end == end:
+            self._end_chain()
+            self.open.pop()
+            self.open[-1].grouped = True
+
     def operator(self, op: str) -> None:
         """An operator between two commands."""
         piped: bool = op in ("|", "|&")
@@ -163,6 +203,14 @@ class _Grouper:
         self.cur.reads = self.cur.reads or piped
         if not piped:
             self.end_pipeline()
+        if op == "(":
+            self.open.append(_Chain(")", self.count))
+        elif op == ")":
+            self._close(op)
+        elif piped:
+            self.open[-1].marks.append(self.count)
+        else:
+            self._end_chain()
 
     def redirection(self, op: str) -> None:
         """An operator with < or >; the descriptor before it is no word."""
@@ -183,8 +231,16 @@ class _Grouper:
             self._target(t)
             self.redir = ""
         elif t == "{" and (self.cur.words or self.cur.bodies):
-            self.end_command()  # function f { / coproc n {: a command follows
+            # function f { / coproc n {: a command follows; the { of `echo {` opens none
+            opens: bool = self.head in ("", "function") or "coproc" in self.cur.words
+            self.end_command()
+            if opens:
+                self.open.append(_Chain("}", self.count))
         else:
+            if t == "{":
+                self.open.append(_Chain("}", self.count))
+            elif t == "}" and not self.head:
+                self._close(t)
             if self._head_ends(t):
                 self._end_head()
             self.cur.words.append(t)
@@ -230,9 +286,14 @@ class _Grouper:
 
 
 def pipelines(toks: list[tuple[bool, str]], docs: list[str]) -> list[list[Cmd]]:
+    """The pipelines of `grouped`."""
+    return grouped(toks, docs).pipes
+
+
+def grouped(toks: list[tuple[bool, str]], docs: list[str]) -> Grouper:
     """Simple commands grouped into pipelines; redirections are left out of the words,
     a heredoc or here-string becomes a body of its command."""
-    group: _Grouper = _Grouper(docs)
+    group: Grouper = Grouper(docs)
     for op, t in toks:
         if not op:
             group.word(t)
@@ -240,9 +301,8 @@ def pipelines(toks: list[tuple[bool, str]], docs: list[str]) -> list[list[Cmd]]:
             group.redirection(t)
         else:
             group.operator(t)
-    group.end_command()
-    group.end_pipeline()
-    return group.pipes
+    group.end_line()
+    return group
 
 
 # ---- the command word, behind its wrappers ------------------------------------------

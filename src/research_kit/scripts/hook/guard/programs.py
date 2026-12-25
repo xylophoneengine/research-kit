@@ -12,15 +12,39 @@ import re
 import shlex
 from collections.abc import Callable, Iterator
 from functools import partial
+from typing import NamedTuple
 
 from research_kit.scripts import hook
 from research_kit.scripts.hook import guard
 
 # ---- constants ----------------------------------------------------------------------
 
-# DB-135: node / perl code that deletes (also an argument of a script: every word)
-NODE_DEL: str = r"\b(rm|rmdir|unlink)(Sync)?\s*\("
-PERL_DEL: str = r"\b(unlink|rmdir|rmtree|remove_tree)\b"
+
+class Language(NamedTuple):
+    """What patterns find in code that rk has no parser for."""
+
+    deletes: str  # it deletes (DB-135; also an argument of a script: every word)
+    runs: tuple[str, ...]  # it starts a program: group 1 holds the texts it begins with
+    names: str = ""  # `runs` count only in code that names this
+
+
+# '...', "..." or `...`
+TEXT: str = r"""(?:'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|`(?:[^`\\]|\\.)*`)"""
+NODE: Language = Language(
+    r"\b(rm|rmdir|unlink)(Sync)?\s*\(",
+    (rf"\b(?:exec|execFile|spawn)(?:Sync)?\s*\(\s*((?:{TEXT}[\s,\[]*)+)",),
+    "child_process",  # /x/.exec("rm f") only searches a text
+)
+# a call and a `rm f` count only where a statement or a value starts: s/a/system("rm")/,
+# s/the `rm` of a text/x/ and s{`rm`}{x} change files
+PERL: Language = Language(
+    r"\b(unlink|rmdir|rmtree|remove_tree)\b",
+    (
+        r"(?:^|[;{}=(]|&&|\|\||\b(?:and|or|not|print|return)\b)\s*"
+        rf"(?:system|exec)\b\s*(?:\(\s*)?((?:{TEXT}[\s,]*)+)",
+        r"(?:^|[;=]|\b(?:print|return)\b)\s*(`[^`]*`)",
+    ),
+)
 # options that take the next word as their value (after_options)
 SSH_ARG: frozenset[str] = frozenset(f"-{c}" for c in "BbcDEeFIiJLlmOoPpQRSWw")
 WATCH_ARG: frozenset[str] = frozenset({"-n", "--interval"})
@@ -127,9 +151,24 @@ def rsync(judge: guard.delete.Judge, args: list[str]) -> None:
         judge.deny |= any(a == "--del" or a.startswith(RSYNC_DEL) for a in args)
 
 
-def script(judge: guard.delete.Judge, args: list[str], deletes: str) -> None:
-    """node or perl with code in one of its words that `deletes`, a pattern, finds."""
-    judge.deny |= any(re.search(deletes, a, re.A) for a in args)
+def script(judge: guard.delete.Judge, args: list[str], lang: Language) -> None:
+    """node or perl with code in one of its words that deletes, or behind -e, -E or -p
+    that starts a program."""
+    judge.deny |= any(re.search(lang.deletes, a, re.A) for a in args)
+    for letter in "eEp":
+        long: str = "--print" if letter == "p" else "--eval"
+        for code in guard.effects.option_values(args, letter, long):
+            judge.started(_started(code, lang))
+
+
+def _started(code: str, lang: Language) -> list[str]:
+    """The command lines that `code` starts: its one text, or its texts as words."""
+    lines: list[str] = []
+    for pattern in lang.runs if lang.names in code else ():
+        for call in re.finditer(pattern, code, re.S):
+            words: list[str] = [t[1:-1] for t in re.findall(TEXT, call[1], re.S)]
+            lines.append(words[0] if len(words) == 1 else shlex.join(words))
+    return lines
 
 
 # ---- programs that run another program by its name ----------------------------------
@@ -193,7 +232,7 @@ def pkg(judge: guard.delete.Judge, args: list[str], name: str) -> None:
     --eval / -p and yarn node (DB-200)."""
     _call_lines(judge, args)
     if name == "bun":  # bun runs node code from its command line, as node does
-        script(judge, args, NODE_DEL)
+        script(judge, args, NODE)
     sure: frozenset[str] = PKG_SURE[name]
     for k in guard.shell.pkg_verbs(args, sure, True, PKG_FLAGS[name]):
         judge.spend(len(args) - k)
@@ -405,9 +444,9 @@ PROGRAMS: dict[str, Callable[[guard.delete.Judge, list[str]], None]] = {
     "tar": tar,
     "ssh": ssh,
     "rsync": rsync,
-    "node": partial(script, deletes=NODE_DEL),
-    "nodejs": partial(script, deletes=NODE_DEL),
-    "perl": partial(script, deletes=PERL_DEL),
+    "node": partial(script, lang=NODE),
+    "nodejs": partial(script, lang=NODE),
+    "perl": partial(script, lang=PERL),
     "uv": uv,
     "uvx": uvx,
     **{name: partial(run_verb, name=name) for name in hook.constants.RUN_VERBS},

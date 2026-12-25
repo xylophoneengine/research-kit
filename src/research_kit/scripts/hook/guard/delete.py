@@ -16,6 +16,7 @@ import operator
 import os
 import re
 import shlex
+from collections.abc import Iterator
 from itertools import accumulate
 from typing import Literal, NamedTuple, get_args
 
@@ -52,10 +53,11 @@ from research_kit.scripts.hook import guard
 # ... and source x.sh; git ...: the guard still reads the old folder); git checkout -p /
 # restore -p without a path, --ours / --theirs of a file with a conflict, an untracked
 # file that a checkout overwrites, git reset --merge, git checkout-index -f, shred -u,
-# git update-ref -d, bash <(...), Python from-imports (from os import remove), node /
-# perl code in a script file, on stdin or under a computed or aliased name, bun's own
-# delete calls (Bun.$, Bun.file().delete()), and commands that overwrite (>, cp, mv)
-# pass.
+# git update-ref -d, bash <(...), node / perl code in a script file, on stdin or under a
+# computed or aliased name, bun's own delete calls (Bun.$, Bun.file().delete()), a
+# program that Python starts with a line built by % or .format() or under a name of its
+# own, what a loop prints into a shell (done | sh), and commands that overwrite (>, cp,
+# mv) pass.
 
 SHELL_C: re.Pattern[str] = re.compile(r"-[A-Za-z]*c[A-Za-z]*")  # -c, -lc, -xc
 PYDEL: re.Pattern[str] = re.compile(
@@ -113,10 +115,12 @@ class _Line:
         """`lx` has read the line, `skels` is its result: the top level, then each $( ).
         `nested`: another command runs the line."""
         self.win: bool = win
+        self.groups: list[guard.shell.Grouper] = [
+            guard.shell.grouped(self._tokens(skel, lx.ps), lx.docs) for skel in skels
+        ]
         # each pipeline, and whether it stands in a $( )
         self.pipes: list[tuple[bool, list[guard.shell.Cmd]]] = [
-            (k > 0, p) for k, skel in enumerate(skels)
-            for p in guard.shell.pipelines(self._tokens(skel, lx.ps), lx.docs)
+            (k > 0, p) for k, group in enumerate(self.groups) for p in group.pipes
         ]
         self.cmds: list[guard.shell.Cmd] = [c for _, pipe in self.pipes for c in pipe]
         for c in self.cmds:
@@ -162,6 +166,23 @@ class _Line:
             )
         )
 
+    def handed(self) -> Iterator[tuple[list[guard.shell.Cmd], bool]]:
+        """For each pipeline with a ( ) or { } in it: the commands before the last stage
+        that runs code, and whether a Python is among those that run it."""
+        for group in self.groups:
+            if not group.chains:
+                continue
+            cmds: list[guard.shell.Cmd] = [c for pipe in group.pipes for c in pipe]
+            runs: list[int] = _last(
+                [guard.shell.runs_code(c.argv, self.win) for c in cmds]
+            )
+            pys: list[int] = _last([guard.effects.runs_py(c, self.win) for c in cmds])
+            for start, second, *more in group.chains:
+                end: int = more[-1]
+                if runs[end] >= second:
+                    cut: int = max(m for m in (second, *more) if m <= runs[end])
+                    yield cmds[start:cut], pys[end] >= second
+
     def only_text(self, cwd: str) -> bool:
         """No command of the line, run in `cwd`, runs what the line writes or what a
         heredoc of it holds."""
@@ -173,6 +194,14 @@ def _from_here(flags: list[bool]) -> list[bool]:
     """For each place, whether it or a later one is true (one pass, not one per
     place)."""
     return list(accumulate(reversed(flags), operator.or_))[::-1]
+
+
+def _last(flags: list[bool]) -> list[int]:
+    """For each place, and for the end, where the last true one before it stands; -1
+    without one."""
+    return list(accumulate(
+        (k if flag else -1 for k, flag in enumerate(flags)), max, initial=-1
+    ))
 
 
 # ---- the walk -----------------------------------------------------------------------
@@ -253,6 +282,7 @@ class Judge:
             line.harmless = line.only_text(self.cwd)
         for insub, pipe in line.pipes:
             self._pipe(line, pipe, insub, live)
+        self._groups(line)
         self.cwd, self.fed, self.chdir = outer
 
     def nested(self, text: str, live: bool = False, dash: bool = False) -> None:
@@ -289,11 +319,10 @@ class Judge:
         that does not read, line by line; a line that does not read either makes the
         command ask. ponytail: a body for PowerShell is read with bash's quotes, so one
         that bash cannot read asks too (D-270, DB-100)."""
-        if PYDEL.search(text):
-            self.deny = True
+        # also without `py`: it is not set for uv run python - and cat <<E | python3
+        self._python(text)
+        if self.deny:
             return
-        for ln in guard.pycode.command_lines(text) if py else []:
-            self._ask_unread(ln, self._fault(ln))  # agent.run("it's done"): no command
         fault: str = self._fault(text, live=True)
         if not fault or py:  # Python code need not read as shell lines
             return
@@ -308,7 +337,31 @@ class Judge:
             fault = self._fault(ln, live=True)
             self.unread = self.unread or ("" if closed else fault)
 
+    def _python(self, text: str) -> None:
+        """Judges `text` as Python code: what it deletes and the programs it starts."""
+        if PYDEL.search(text):
+            self.deny = True
+            return
+        bare, lines = guard.pycode.deeds(text)
+        self.deny = self.deny or bare
+        self.started(lines)
+
+    def _printed(self, cmds: list[guard.shell.Cmd], py: bool) -> None:
+        """Judges what `cmds` may print, which a shell or (`py`) a Python runs."""
+        # each word (printf 'rm f'), and the arguments as one line (echo rm f)
+        words: list[str] = [ln for c in cmds for ln in [*c.argv, " ".join(c.argv[1:])]]
+        self._code("\n".join(words), py)
+
     # ---- the commands of a line ------------------------------------------------------
+
+    def _groups(self, line: _Line) -> None:
+        """Judge what a ( ) or { } of `line` hands to a shell or Python, or is handed
+        for one in it: as _pipe does it for single commands."""
+        for cmds, py in line.handed():
+            for c in cmds if not line.harmless else ():
+                for b in c.bodies:
+                    self._code(b, guard.effects.runs_py(c, self.win))
+            self._printed(cmds, py)
 
     def _pipe(
         self, line: _Line, pipe: list[guard.shell.Cmd], insub: bool, live: bool
@@ -340,11 +393,7 @@ class Judge:
                 self._cd(line, c, op, not insub and len(pipe) == 1)
         fed: list[int] = [k for k in range(1, len(pipe)) if runs[k]]
         if fed:  # piped into a shell or Python: what comes before is code
-            # each word (printf 'rm f'), and the arguments as one line (echo rm f)
-            words: list[str] = [
-                ln for c in pipe[:fed[-1]] for ln in [*c.argv, " ".join(c.argv[1:])]
-            ]
-            self._code("\n".join(words), any(
+            self._printed(pipe[:fed[-1]], any(
                 guard.effects.runs_py(pipe[k], self.win) for k in fed
             ))
 
@@ -429,10 +478,21 @@ class Judge:
             guard.programs.PROGRAMS[names[0]](self, argv[1:])
         if _tears_down(names, argv[1:], self.win):
             self.asks.append(TEARDOWN_ASK)
-        self.deny = self.deny or _py_deletes(names, argv, self.win)
+        for k, n in enumerate(names):
+            if guard.shell.is_py(n, self.win):
+                self._python_words(argv, guard.pycode.code_of(argv[k + 1:]))
         ln: str | None = _shell_line(names, argv)
         if ln is not None:
             self.nested(ln)
+
+    def _python_words(self, argv: list[str], code: list[str] | None) -> None:
+        """Judge `code`, which code_of gives for a Python among the words `argv`."""
+        # an option code_of does not know: every word, the 0.2.10 rule
+        texts: list[str] = argv if code is None else code
+        self.deny = self.deny or any(PYDEL.search(w) for w in texts)
+        # echo python3 -c '...' starts nothing
+        if code and not guard.shell.text_only(argv, self.win):
+            self._python(code[0])
 
     # ---- for the programs ------------------------------------------------------------
 
@@ -443,6 +503,12 @@ class Judge:
         self.work[0] += n
         if self.work[0] > hook.constants.WORK:
             raise guard.lexer.TooDeep(f"over {hook.constants.WORK} characters to scan")
+
+    def started(self, lines: list[str]) -> None:
+        """Judge the command lines that code of another language starts. One that does
+        not read asks only for a delete word in it: agent.run("it's done")."""
+        for ln in lines:
+            self._ask_unread(ln, self._fault(ln))
 
     def lose(self, ask: str) -> None:
         """Ask before a command that can lose work."""
@@ -467,17 +533,6 @@ def _tears_down(names: list[str], args: list[str], win: bool) -> bool:
         os.path.splitext(n) == ("rk", ".py") or n.rsplit(".", 1)[-1] == "rk"
         for n in names
     )
-
-
-def _py_deletes(names: list[str], argv: list[str], win: bool) -> bool:
-    """A Python anywhere in the words runs code from the command line that deletes."""
-    for k, n in enumerate(names):
-        if guard.shell.is_py(n, win):
-            code: list[str] | None = guard.pycode.code_of(argv[k + 1:])
-            # an option code_of does not know: every word, the 0.2.10 rule
-            if any(PYDEL.search(w) for w in (argv if code is None else code)):
-                return True
-    return False
 
 
 def _shell_line(names: list[str], argv: list[str]) -> str | None:

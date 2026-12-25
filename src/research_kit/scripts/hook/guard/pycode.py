@@ -53,6 +53,9 @@ PY_CALLS: frozenset[str] = frozenset({
     "system", "popen", "Popen", "run", "call", "check_call", "check_output",
     "getoutput", "getstatusoutput",
 })
+# the functions of os that delete; under their bare name only an import tells them from
+# somebody's own remove()
+PY_DELETES: frozenset[str] = frozenset({"remove", "unlink", "rmdir", "removedirs"})
 
 
 def code_of(args: list[str]) -> list[str] | None:
@@ -133,33 +136,65 @@ def _py_allowed(n: ast.AST) -> bool:
     return type(n).__name__ != "MatchClass"
 
 
-def command_lines(text: str) -> list[str]:
+def deeds(text: str) -> tuple[bool, list[str]]:
+    """(the Python code `text` uses a delete function of os under the bare name that it
+    imports, the command lines that it starts)."""
+    tree: ast.AST | None = tree_of(text) if "(" in text else None  # no call without (
+    nodes: list[ast.AST] = list(ast.walk(tree)) if tree is not None else []
+    return _bare_delete(nodes), _command_lines(nodes, "subprocess" in text)
+
+
+def _bare_delete(nodes: list[ast.AST]) -> bool:
+    """`from os import remove`, also with `as` or *, and that name is used."""
+    names: set[str] = set()
+    for n in nodes:
+        if isinstance(n, ast.ImportFrom) and n.module == "os" and not n.level:
+            for a in n.names:
+                if a.name == "*":
+                    names |= PY_DELETES
+                elif a.name in PY_DELETES:
+                    names.add(a.asname or a.name)
+    return any(
+        isinstance(n, ast.Name) and n.id in names and isinstance(n.ctx, ast.Load)
+        for n in nodes
+    )
+
+
+def _command_lines(nodes: list[ast.AST], named: bool) -> list[str]:
     """The command lines that Python code hands to os.system, subprocess.run and the
-    like (PY_CALLS, by the last name of the call): a literal string, or a list, where
-    a part that is no literal string becomes x. `run` and `call` are everyday names
-    (agent.run("...")): their string counts only where the code names subprocess."""
-    tree: ast.AST | None = tree_of(text)
+    like (PY_CALLS, by the last name of the call) as the first argument or as args=.
+    `run` and `call` are everyday names (agent.run("...")): their text, and their args=,
+    count only where the code names subprocess (`named`)."""
     out: list[str] = []
-    for n in ast.walk(tree) if tree is not None else ():
-        if not isinstance(n, ast.Call) or not n.args:
+    for n in nodes:
+        if not isinstance(n, ast.Call):
             continue
         name: str = getattr(n.func, "attr", getattr(n.func, "id", ""))
         if name not in PY_CALLS:
             continue
-        first: ast.expr = n.args[0]
-        line: str | None = _py_string(first)
-        if isinstance(first, (ast.List, ast.Tuple)):
-            parts: list[str | None] = [_py_string(e) for e in first.elts]
-            out.append(" ".join("x" if p is None else shlex.quote(p) for p in parts))
-        elif line is not None and (
-            name not in ("run", "call") or "subprocess" in text
-        ):
-            out.append(line)
+        sure: bool = named or name not in ("run", "call")
+        given: list[ast.expr] = n.args[:1] or [
+            k.value for k in n.keywords if k.arg == "args" and sure
+        ]
+        out += [
+            _py_line(e) for e in given if sure or isinstance(e, (ast.List, ast.Tuple))
+        ]
     return out
 
 
-def _py_string(e: ast.expr) -> str | None:
-    """The literal string that `e` is; None when it is something else."""
-    if isinstance(e, ast.Constant) and isinstance(e.value, str):
-        return e.value
-    return None
+def _py_line(e: ast.expr) -> str:
+    """The command line that `e` gives: a text, a list of words, an f-string, or a sum
+    that starts with one of them; x stands for each part that is not known."""
+    ends: list[ast.expr] = []
+    while isinstance(e, ast.BinOp) and isinstance(e.op, ast.Add):
+        ends.append(e.right)  # a loop: a sum may have thousands of parts
+        e = e.left
+    line: str = "x"
+    if isinstance(e, (ast.List, ast.Tuple)):
+        line = " ".join(shlex.quote(_py_line(p)) for p in e.elts)
+    elif isinstance(e, ast.JoinedStr):
+        line = "".join(_py_line(p) for p in e.values)
+    elif isinstance(e, ast.Constant) and isinstance(e.value, str):
+        line = e.value
+    between: str = " " if isinstance(e, (ast.List, ast.Tuple)) else ""
+    return between.join([line, *(_py_line(p) for p in reversed(ends))])
