@@ -203,12 +203,13 @@ def format_list(
     width: int = max(  # DB-111 F6: the status column fits `running <sid8>`
         [7, *(len(core.status.shown_with_claim(state, e)) for e in cap)]
     )
+    wide: int = max([5, *(len(e.id) for e in cap)])  # DB-373: DB-315 has six
     forecast: dict[str, str] = core.status.plan_forecast(state)
     for e in cap:
         age: str = core.status.age(core.status.since(e), now)
         lines.append(
             core.status.clip(
-                f"{e.id:<5} {_word(state, e, own):<{width}} {e.owner[:8]:<8} "
+                f"{e.id:<{wide}} {_word(state, e, own):<{width}} {e.owner[:8]:<8} "
                 f"{age:>4}  {_list_title(state, e, forecast)}"
             )
         )

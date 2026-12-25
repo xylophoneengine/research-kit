@@ -15,6 +15,7 @@ import json
 import math
 import os
 import random
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -2093,6 +2094,21 @@ def test_show_counts_a_list_of_old_commits() -> None:
 
         assert "old_commits: 8 commits" in said() and text not in said()
         assert text in said("--json") and text in said("--field", "old_commits")
+
+
+def test_a_long_id_does_not_push_its_row_in_the_list() -> None:
+    """The column after the id starts at one place in every row of rk list."""
+    with repo_dir() as repo:
+        fixture(repo)
+        put(repo, [add(30, "DB-315", "debt", "a leak", "open")])
+        out: io.StringIO = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            assert ledger_cli.main(["list", "--all", "--repo", str(repo)]) == 0
+        rows: list[re.Match[str]] = [
+            m for line in out.getvalue().splitlines()
+            if (m := re.match(r"[A-Z]+-\d+ +", line))
+        ]
+        assert len(rows) > 2 and len({m.end() for m in rows}) == 1, out.getvalue()
 
 
 def test_doctor_names_what_the_index_says_otherwise() -> None:
