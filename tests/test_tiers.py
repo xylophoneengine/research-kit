@@ -20,11 +20,11 @@ RK_PY: Path = stand.SCRIPTS / "rk.py"
 CAP: int = 24576  # the size cap of the core AGENTS.md of each setup (bytes)
 ROLES: tuple[str, ...] = ("junior", "senior", "expert", "architect", "critic")
 DEFAULTS: dict[str, str] = {
-    "junior": "Tier junior: claude, haiku, effort high",
-    "senior": "Tier senior: claude, sonnet, effort high",
+    "junior": "Tier junior: claude, sonnet, effort medium",
+    "senior": "Tier senior: claude, opus, effort medium",
     "expert": "Tier expert: claude, opus, effort high",
-    "architect": "Tier architect: claude, fable, effort high",
-    "critic": "Tier critic: claude, opus, effort high",
+    "architect": "Tier architect: claude, opus, effort xhigh",
+    "critic": "Tier critic: claude, opus, effort xhigh",
 }
 
 spec = importlib.util.spec_from_file_location("rk_under_test", RK_PY)
@@ -72,7 +72,7 @@ def test_the_tier_follows_the_harness_cli() -> None:
     )  # none: first
     assert kit_tiers.tier_of(APPENDIX, "senior", "codex") == (("codex", "", ""), "")
     assert kit_tiers.tier_of(APPENDIX, "senior", "claude-code") == (
-        ("claude", "sonnet", "high"), "")
+        ("claude", "opus", "medium"), "")
     # a malformed line before the harness's own is skipped; one alone still warns
     both: str = APPENDIX + "Tier senior: junk\nTier senior: claude, opus, effort low\n"
     assert kit_tiers.tier_of(both, "senior", "claude-code") == (
@@ -83,7 +83,7 @@ def test_the_tier_follows_the_harness_cli() -> None:
     got, warn = kit_tiers.tier_of(
         only_codex + "Tier senior: junk\n", "senior", "claude-code"
     )
-    assert got == ("claude", "sonnet", "high") and warn.startswith("warning: "), warn
+    assert got == ("claude", "opus", "medium") and warn.startswith("warning: "), warn
     # #24: under codex a malformed line alone warns too, and Codex picks the model
     bad: str = APPENDIX + "Tier senior: codex, gpt-5.1, effort max\n"
     got, warn = kit_tiers.tier_of(bad, "senior", "codex")
@@ -157,12 +157,12 @@ def test_unknown_tier_cli_warns_once() -> None:  # DB-243
     app: str = APPENDIX + ("Tier senior: claude-code, opus, effort high\n"
                            "Tier senior: claudee, opus, effort high\n")
     tier, warn = kit_tiers.tier_of(app, "senior", "claude-code")
-    assert tier == ("claude", "sonnet", "high") and warn.count("\n") == 0
+    assert tier == ("claude", "opus", "medium") and warn.count("\n") == 0
     assert warn.startswith(
         'warning: appendix line "Tier senior: claude-code, opus, effort high" '
         'names the CLI "claude-code", which rk does not know '
         "(claude, codex, opencode, vibe)"), warn
-    assert warn.endswith("; the default (claude, sonnet, effort high) is used"), warn
+    assert warn.endswith("; the default (claude, opus, effort medium) is used"), warn
     other: str = APPENDIX + "Tier senior: codex, gpt-5.1, effort high\n"
     assert (
         kit_tiers.tier_of(other, "senior", "claude-code")[1] == ""
@@ -189,7 +189,7 @@ def test_unknown_tier_cli_warns_once() -> None:  # DB-243
     both: str = (APPENDIX + "Tier senior: claudee, opus, effort high\n"
                  "Tier senior: junk\n")
     got, warn = kit_tiers.tier_of(both, "senior", "claude-code")
-    assert got == ("claude", "sonnet", "high") and warn.count("\n") == 0, warn
+    assert got == ("claude", "opus", "medium") and warn.count("\n") == 0, warn
     assert warn.startswith('warning: appendix line "Tier senior: junk" is not '), warn
     # no harness (none) takes the first line: nothing is skipped, nothing warns
     assert kit_tiers.tier_of(unk, "senior") == (("claudee", "opus", "high"), "")
@@ -209,7 +209,7 @@ def test_a_malformed_line_falls_back_and_warns_once() -> None:
     for bad in ("claude sonnet high", "claude, sonnet", "claude, sonnet, effort max",
                 "Claude, sonnet, effort high", "claude, so net, effort high", ""):
         got, warn = kit_tiers.tier_of(APPENDIX + f"Tier senior: {bad}\n", "senior")
-        assert got == ("claude", "sonnet", "high"), (bad, got)
+        assert got == ("claude", "opus", "medium"), (bad, got)
         assert warn.startswith("warning: ") and "Tier senior" in warn, (bad, warn)
         assert "\n" not in warn, warn
 
@@ -220,7 +220,8 @@ def test_set_tiers_adds_the_five_lines_after_git_policy_once() -> None:
     lines: list[str] = out.splitlines()
     assert lines[:2] == APPENDIX.splitlines() and lines[2].startswith("Tier "), lines
     assert kit_tiers.set_tiers(out) == out  # a second call adds nothing
-    edited: str = out.replace("Tier senior: claude, sonnet", "Tier senior: codex, gpt")
+    edited: str = out.replace("Tier senior: claude, opus", "Tier senior: codex, gpt")
+    assert edited != out  # else the next line proves nothing
     assert kit_tiers.set_tiers(edited) == edited  # an edited line stays
     part: str = APPENDIX + "Tier critic: claude, sonnet, effort low\n"
     got: list[str] = tier_lines(kit_tiers.set_tiers(part))

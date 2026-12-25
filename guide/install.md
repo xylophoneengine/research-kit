@@ -217,7 +217,7 @@ opencode and Vibe).
 | Hand edits of the ledger | refused | refused | refused | refused |
 | Teams | yes, after a switch | yes | yes | yes |
 | Teammates run as | named agents, in your session or in panes | spawned agents | agent workers | subagents |
-| Model per role by default | Haiku, Sonnet, Opus, Fable | Codex picks | the session's | the session's |
+| Model per role by default | Sonnet, Opus | Codex picks | the session's | the session's |
 | Handoff around a compact, the line you type | `/compact Read <path> first.` | `/compact` | `/compact` | `/compact` |
 | Viewer | yes | yes; Codex asks before the agent starts it | yes | yes; may go on after the session |
 | A command by name ([more](../README.md#commands)) | `/rk-sync` | `$`, pick it from the list | `/research-kit:rk-sync` | `@rk-sync` |

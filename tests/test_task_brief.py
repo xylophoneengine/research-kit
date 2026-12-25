@@ -301,7 +301,7 @@ def test_stdout_lines_and_the_task_is_marked_running() -> None:
     p: subprocess.CompletedProcess[str] = run(["task-brief", "T-1", "--to", "sr2"], r)
     lines: list[str] = p.stdout.splitlines()
     assert lines[0] == "started T-1: build the demo", lines
-    assert lines[1] == "tier senior: claude, sonnet, effort high", lines
+    assert lines[1] == "tier senior: claude, opus, effort medium", lines
     # T-422: the path alone is the last line (no `brief: ` to cut off)
     assert lines[2] == str(team_dir(r).resolve() / "sr2-brief-T-1-r1.md"), lines
     assert len(lines) == 3 and status_of(r, "T-1") == "running"
@@ -746,7 +746,7 @@ def test_the_tier_comes_from_the_appendix_else_the_default() -> None:
     r2: Path = repo("tier-bad", agents=APPENDIX + "Tier senior: claude sonnet high\n")
     p = run(["task-brief", "T-1", "--to", "sr1"], r2)
     assert p.returncode == 0, p.stdout
-    assert p.stdout.splitlines()[-2] == "tier senior: claude, sonnet, effort high"
+    assert p.stdout.splitlines()[-2] == "tier senior: claude, opus, effort medium"
     assert p.stderr.count("\n") == 1 and "Tier senior" in p.stderr, p.stderr
     # opencode (I7): provider/model is printed as written; no line: the session's model
     r3: Path = repo(
@@ -779,7 +779,7 @@ def test_the_tier_comes_from_the_appendix_else_the_default() -> None:
     r4: Path = repo(
         "tier-unk", agents=APPENDIX + "Tier senior: claudee, x, effort low\n")
     p = run(["task-brief", "T-1", "--to", "sr1"], r4)
-    assert p.stdout.splitlines()[-2] == "tier senior: claude, sonnet, effort high"
+    assert p.stdout.splitlines()[-2] == "tier senior: claude, opus, effort medium"
     assert p.stderr.count("\n") == 1 and '"claudee"' in p.stderr, p.stderr
 
 

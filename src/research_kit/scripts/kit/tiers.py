@@ -14,17 +14,19 @@ from research_kit.scripts import constants, kit
 
 # W7 (D-415): one appendix line per team role, `Tier <role>: <cli>, <model>, effort
 # <effort>` (arch4 I6). A role without a valid line takes its default, so a repo
-# synced from 0.3.1 works as before; `rk sync` keeps the repo's lines and adds none,
+# synced from 0.3.1 needs no lines; `rk sync` keeps the repo's lines and adds none,
 # `rk init` writes the defaults (set_tiers).
-TIER_DEFAULT_MODEL: dict[str, str] = {
-    "junior": "haiku", "senior": "sonnet", "expert": "opus", "architect": "fable",
-    "critic": "opus",
+TIER_DEFAULTS: dict[str, tuple[str, str]] = {  # role: (model, effort), D-724
+    "junior": ("sonnet", "medium"),
+    "senior": ("opus", "medium"),
+    "expert": ("opus", "high"),
+    "architect": ("opus", "xhigh"),
+    "critic": ("opus", "xhigh"),
 }
 TIER_CLI: str = "claude"
 TIER_CLI_OF: dict[str, str] = {
     "claude-code": "claude", "codex": "codex", "opencode": "opencode", "vibe": "vibe",
 }
-TIER_EFFORT: str = "high"
 # the model class holds what opencode provider ids use: `/` (provider/model), `:`
 # (OpenRouter `...:free`, Ollama `qwen3:8b`, Bedrock `...-v1:0`), `@` (Vertex)
 TIER_RE: re.Pattern[str] = re.compile(
@@ -42,9 +44,9 @@ def _default_tier(role: str, harness: str) -> tuple[tuple[str, str, str], str]:
     """What a role gets without a line of its own, and the words that say so."""
     if harness in constants.NO_TIER:  # one source of the two texts
         return (TIER_CLI_OF[harness], "", ""), constants.NO_TIER[harness]
-    model: str = TIER_DEFAULT_MODEL[role]
-    return (TIER_CLI, model, TIER_EFFORT), (
-        f"the default ({TIER_CLI}, {model}, effort {TIER_EFFORT}) is used"
+    model, effort = TIER_DEFAULTS[role]
+    return (TIER_CLI, model, effort), (
+        f"the default ({TIER_CLI}, {model}, effort {effort}) is used"
     )
 
 
@@ -86,8 +88,8 @@ def set_tiers(appendix: str) -> str:
     `Git policy:` block (below `Integrator:` when there is one); the end when there
     is no such line. A line that is there stays, as written."""
     new: str = "\n".join(
-        tier_line(r, TIER_CLI, m, TIER_EFFORT)
-        for r, m in TIER_DEFAULT_MODEL.items()
+        tier_line(r, TIER_CLI, *default)
+        for r, default in TIER_DEFAULTS.items()
         if kit.files.get_field(appendix, f"Tier {r}") is None
     )
     if not new:

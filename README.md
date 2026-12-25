@@ -152,8 +152,8 @@ alone. Say "get a team for <task>" (command `team <task>`), or set the size your
 ```mermaid
 flowchart TD
   U["You: ask for a team"] --> L["Lead: goal, work items,<br/>team size (you confirm)"]
-  L -.-> A["Architect (Fable, optional):<br/>one design file"]
-  L --> W["Workers: juniors (Haiku),<br/>seniors (Sonnet), experts (Opus)"]
+  L -.-> A["Architect (Opus, optional):<br/>one design file"]
+  L --> W["Workers: juniors (Sonnet),<br/>seniors (Opus), experts (Opus)"]
   A -.-> W
   W --> R["Report files +<br/>short message to the lead"]
   R --> C["Critics (Opus)<br/>review the result"]
@@ -172,7 +172,7 @@ teammate is its own session: call one for big or risky jobs.
 
 The models in the diagram are the Claude Code defaults. The `Tier` lines in the
 `AGENTS.md` appendix set the CLI, model and effort per role, for example
-`Tier senior: claude, sonnet, effort high`; `rk init` writes these, and
+`Tier senior: claude, opus, effort medium`; `rk init` writes these, and
 `rk task-brief` prints the tier it uses. Codex, opencode and Mistral Vibe have no
 defaults: add your own lines, which `rk guide setup --for <tool>` shows (`codex`,
 `opencode` or `vibe`), or Codex picks the model and the other two use the session's.

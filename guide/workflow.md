@@ -65,17 +65,17 @@ confirm. It picks junior or senior where a test, a run or a look shows a mistake
 at once, and expert where nothing would show it. What a team needs differs per
 tool: see your tool in [install.md](install.md#2-the-plugin-in-your-tool).
 
-| Role | Names | Default model | Gets |
-|---|---|---|---|
-| Junior | `jr1`, `jr2`, ... | Haiku | fully defined, checkable work |
-| Senior | `sr1`, ... | Sonnet | a clear goal, some judgment |
-| Expert | `exp1`, ... | Opus | open-ended or subtle work |
-| Architect | `arch1` (optional) | Fable | one design file before the workers start; never code |
-| Critic | `crit1`, `blind1`, ... | Opus | review only |
+| Role | Names | Default model | Default effort | Gets |
+|---|---|---|---|---|
+| Junior | `jr1`, `jr2`, ... | Sonnet | medium | fully defined, checkable work |
+| Senior | `sr1`, ... | Opus | medium | a clear goal, some judgment |
+| Expert | `exp1`, ... | Opus | high | open-ended or subtle work |
+| Architect | `arch1` (optional) | Opus | xhigh | one design file before the workers start; never code |
+| Critic | `crit1`, `blind1`, ... | Opus | xhigh | review only |
 
-- The models above are the Claude Code defaults, all at effort high. The `Tier`
+- The models and efforts above are the Claude Code defaults. The `Tier`
   lines in the `AGENTS.md` appendix override them, one line per role, for example
-  `Tier senior: claude, sonnet, effort high` (CLI, model, effort). `rk init`
+  `Tier senior: claude, opus, effort medium` (CLI, model, effort). `rk init`
   writes the five lines and `rk sync` keeps the repo's own. A missing or
   malformed line falls back to the default.
 - Codex, opencode and Mistral Vibe count only `Tier` lines of their own and have no
