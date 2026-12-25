@@ -2652,7 +2652,9 @@ def test_a_change_that_git_cannot_read_is_said() -> None:
     git(repo, "commit", "-q", "--amend", "-m", "b")
     assert "warning" not in rk_out(repo, "trail") and "0 gaps" in rk_out(repo, "trail")
     blob: str = git(repo, "rev-parse", "HEAD:a.txt").stdout.decode().strip()
-    (repo / ".git/objects" / blob[:2] / blob[2:]).unlink()
+    content: Path = repo / ".git/objects" / blob[:2] / blob[2:]
+    content.chmod(0o644)  # git writes it read-only, Windows deletes no such file
+    content.unlink()
     out: str = rk_out(repo, "trail")
     assert "1 gap" in out, out
     assert "warning: git cannot read what 1 commit changed (" in out, out

@@ -2583,11 +2583,12 @@ WIN_START: str = '''\
 """rk.py with no fcntl at all (as on Windows, DB-81) and a no-op msvcrt:
 argv[1] = rk.py, argv[2] = an empty repo dir. Prints "<command> -> <rc>"."""
 import importlib.util, sys, types
+import subprocess  # before the fake msvcrt: with one it takes this for Windows
 sys.modules["fcntl"] = None  # any "import fcntl" now raises ImportError
 rk_py, repo = sys.argv[1], sys.argv[2]
 spec = importlib.util.spec_from_file_location("rk", rk_py)
 rk = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(rk)  # first: subprocess takes a msvcrt for Windows
+spec.loader.exec_module(rk)
 m = types.ModuleType("msvcrt")
 m.LK_UNLCK, m.LK_LOCK, m.LK_NBLCK = 0, 1, 2
 m.locking = lambda fd, mode, n: None
@@ -3734,7 +3735,8 @@ def test_a_hung_session_start_leaves_the_handoff_lines() -> None:  # T-716
             "rk", 1, output=written.encode() or None
         )
         call: rk.hook.base.Call = rk.hook.base.Call()
-        with mock.patch.object(rk.hook.base, "rk_bin", lambda: "rk"), \
+        # a full path: a bare name is looked up on Windows before it is started
+        with mock.patch.object(rk.hook.base, "rk_bin", lambda: sys.executable), \
                 mock.patch.object(subprocess, "run", side_effect=late):
             got: str = rk.hook.compact._rk_start(call, "start", ".", "s", False, 900)
         assert got == kept and call.hung, (written, got)

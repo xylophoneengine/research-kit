@@ -48,7 +48,7 @@ PDF: bytes = b"%PDF-1.7 a paper"
 FAKE: str = '''\
 import json, sys
 from pathlib import Path
-here = Path(__file__).resolve().parent
+here = Path(sys.argv[0]).resolve().parent  # on Windows __file__ is inside orca.exe
 args = sys.argv[1:]
 with open(here / "calls.jsonl", "a", encoding="utf-8") as fh:
     fh.write(json.dumps(args) + "\\n")
