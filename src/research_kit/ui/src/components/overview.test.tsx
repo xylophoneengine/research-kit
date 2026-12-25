@@ -238,7 +238,7 @@ describe("the strip", () => {
     expect(s).toContain("The last seven days");
     expect(s).toContain("no earlier visit is known");
     expect(s).not.toContain("Since your last visit");
-    expect(s).toContain("nothing is in work");
+    expect(s).toContain("no task or debt is in work");
     expect(s).toContain("no task is open");
     expect(s).toContain("nothing waits for you");
     expect(s).toContain("nothing");
@@ -275,6 +275,16 @@ describe("the strip", () => {
     expect(links(next.el)).toEqual(["T-2", "E-1"]);
   });
 
+  test("of what comes next the first three; `show more` has exactly the others", async () => {
+    const all = ["T-1", "T-2", "E-1", "D-1", "D-2"];
+    server.story = story({ strip: strip({ coming: { items: all.map((id) => step(id, "open")), total: all.length } }) });
+    const v = await open();
+    const ids = (): (string | null)[] => part(v, "Next").of.map((r) => r[0]);
+    expect(ids()).toEqual(all.slice(0, 3));
+    await click(within(part(v, "Next").el).getByRole("button", { name: "show 2 more" }));
+    expect(ids()).toEqual(all);
+  });
+
   test("nothing runs: what was finished last, and the line says so", async () => {
     server.story = story({ strip: strip({ work: { items: [step("T-1", "done")], total: 1 } }) });
     const on = part(await open(), "You were on");
@@ -292,6 +302,15 @@ describe("the strip", () => {
     const v = await open();
     expect(part(v, "You were on").el.textContent).toMatch(/stopped here.*2026-12-21 18:00.*title T-1/);
     expect(part(v, "Next").el.textContent).toMatch(/ask first.*title T-2/);
+  });
+
+  test("beside an agent's note no line says that there is nothing", async () => {
+    server.story = story({
+      strip: strip({ on: { id: "E-1", title: "stopped here", stage: "", ts: "2026-12-21T18:00:00+01:00" }, next: "ask first" }),
+    });
+    const v = await open();
+    expect(part(v, "You were on").el.textContent).toBe("stopped here E-1, 2026-12-21 18:00");
+    expect(part(v, "Next").el.textContent).toBe("ask first");
   });
 
   test("the filter stands in the strip's box, right before the list it filters", async () => {

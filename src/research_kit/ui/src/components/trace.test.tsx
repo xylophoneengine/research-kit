@@ -241,7 +241,7 @@ describe("relations told apart by looks, builder and check (T-561)", () => {
         ],
         pending: [{ id: "T-4", owner: "crit36", status: "running", by: "crit36" }],
       }),
-      tnode("T-480", "down", "T-481", "CHECKED BY?",{
+      tnode("T-480", "down", "T-481", "CHECKED BY?", {
         owner: "crit38", built: "crit38", checks: [], checked: "", review: true, by: "crit38",
       }),
       tnode("D-614", "down", "T-481", "DECIDED AFTER", { type: "decision", owner: "user" }),
@@ -261,8 +261,8 @@ describe("relations told apart by looks, builder and check (T-561)", () => {
     const two = box(v, "T-478");
     expect(two.textContent).toContain("built by exp33");
     // a critic is named, another keeper of a review is not; one that runs is no check yet
-    expect(two.textContent).toContain("checked by crit38 (T-480), in D-614");
-    expect(two.textContent).toContain("review running: crit36 (T-4"); // T-4 is not in this ledger
+    expect(two.textContent).toContain("checked by crit38? (T-480), in D-614?");
+    expect(two.textContent).toContain("review running: crit36? (T-4"); // T-4 is not in this ledger
     expect(two.textContent).not.toContain("not shown");
     expect(within(two).getByRole("link", { name: "T-480" }).getAttribute("href")).toBe("#/trace?root=T-481&e=T-480");
     expect(card(v, "T-478").querySelector("a, button")).toBeNull(); // no link in a link
@@ -270,7 +270,7 @@ describe("relations told apart by looks, builder and check (T-561)", () => {
     const said = within(own).getByTitle(/the user/);
     expect(said.textContent).toBe("checked: the user looked at it"); // the open review leaves it
     expect(said.className).toContain("truncate");
-    expect(own.textContent).toContain("review open: T-478");
+    expect(own.textContent).toContain("review open: T-478?");
     expect(box(v, "T-481").textContent).toContain("no check recorded");
     const review = box(v, "T-480").textContent ?? "";
     expect(review).toContain("checked by crit38");
@@ -307,12 +307,12 @@ describe("relations told apart by looks, builder and check (T-561)", () => {
       nodes: [
         tnode("T-478", "up", "T-481", "FOLLOWS", of),
         tnode("T-480", "up", "T-481", "FOLLOWS", { ...of, owner: "lead", by: "" }),
-        tnode("D-622", "down", "T-481", "CHECKED BY?",{ ...of, owner: "lead", by: "" }),
+        tnode("D-622", "down", "T-481", "CHECKED BY?", { ...of, owner: "lead", by: "" }),
       ],
     });
     const v = await open("#/trace?root=T-481");
     const foot = (id: string): string | null | undefined => box(v, id).querySelector("[data-foot]")?.textContent;
-    expect(["T-481", "T-478", "T-480"].map(foot)).toEqual(["reviewed by crit1", "reviewed by crit1", "a review"]);
+    expect(["T-481", "T-478", "T-480"].map(foot)).toEqual(["reviewed by crit1?", "reviewed by crit1?", "a review?"]);
     for (const id of ["T-481", "T-478", "T-480"]) expect(box(v, id).textContent).not.toMatch(/built|check/);
     // under "checked by?": the lead keeps it, who looked is not said
     expect(box(v, "D-622").querySelector("[data-label]")?.textContent).toBe("checked in D-622?");
@@ -665,7 +665,7 @@ describe("a label says built or checked only of what is finished (A8)", () => {
     traced("T-481", {
       nodes: [
         tnode("T-478", "down", "T-481", "BUILT BY", { ...built, status }),
-        tnode("T-480", "down", "T-481", "CHECKED BY?",{ ...reviewed, status }),
+        tnode("T-480", "down", "T-481", "CHECKED BY?", { ...reviewed, status }),
       ],
     });
   const serve = (status: string): void => {
@@ -699,8 +699,8 @@ describe("a label says built or checked only of what is finished (A8)", () => {
       nodes: [
         tnode("T-478", "down", "T-481", "BUILT BY", built),
         tnode("T-480", "down", "T-481", "BUILT BY", { ...built, status: "open" }),
-        tnode("D-614", "down", "T-481", "CHECKED BY?",reviewed),
-        tnode("D-622", "down", "T-481", "CHECKED BY?",{ ...reviewed, status: "running" }),
+        tnode("D-614", "down", "T-481", "CHECKED BY?", reviewed),
+        tnode("D-622", "down", "T-481", "CHECKED BY?", { ...reviewed, status: "running" }),
       ],
     });
     const v = await open("#/trace?root=T-481");

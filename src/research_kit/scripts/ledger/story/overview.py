@@ -271,12 +271,10 @@ def _noted(
          and e.status != "dropped" and e.extra.get("next")),
         key=lambda e: (story.data.when(e.created) or start, e.lines[0]), default=None,
     )
-    if note is None or any(  # the index numbers the lines by their time
-        v["line"] > note.lines[0] and led.state[v["id"]].type in IN_WORK
-        and not led.imports(v) for v in led.rows
-    ):
-        return None
-    return note
+    changed: int = max(  # the index numbers the lines by their time
+        (v["line"] for v in led.rows
+         if led.state[v["id"]].type in IN_WORK and not led.imports(v)), default=0)
+    return note if note and note.lines[0] > changed else None
 
 
 def _step(e: core.model.Entry, ts: str) -> story.shapes.Step:
@@ -305,17 +303,17 @@ def _in_work(led: story.data.Ledger) -> story.shapes.Steps:
 
 
 def _coming(led: story.data.Ledger) -> story.shapes.Steps:
-    """What is built and waits to land, then the open tasks of the open stages (of none:
-    those outside a stage), each in the order of rk list; what is the user's stands in
-    `_needs`."""
+    """What is built and waits to land, then the open tasks; of both first those of the
+    open stages (of none: those outside a stage), in the order of rk list. What is the
+    user's stands in `_needs`. All of them: no filter of the list names the same
+    entries, so text and page cut it and show the rest themselves."""
     stages: set[str] = {s.id for s in led.stages if s.status == "open"} or {""}
     found: list[core.model.Entry] = sorted(
         (e for e in led.state.values() if e.owner != "user" and (
-            e.status == "staged"
-            or e.type == "task" and e.status == "open" and e.stage in stages)),
-        key=lambda e: (e.status != "staged", core.status.sort_key(e)))
-    return {
-        "items": [_step(e, e.updated) for e in found[:STEPS_MAX]], "total": len(found)}
+            e.status == "staged" or e.type == "task" and e.status == "open")),
+        key=lambda e: (
+            e.status != "staged", e.stage not in stages, core.status.sort_key(e)))
+    return {"items": [_step(e, e.updated) for e in found], "total": len(found)}
 
 
 def _needs(

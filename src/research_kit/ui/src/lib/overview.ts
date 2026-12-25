@@ -10,7 +10,7 @@ export type Ref = { id: string; title: string; about?: string[] };
 export type Item = Ref & { ts: string; kind: string; what: string; stage: string; shown: boolean };
 // an entry in work or coming next; `ts`: its last change, of a finished one when it was finished
 export type Step = Ref & { status: string; stage: string; ts: string };
-export type Steps = { items: Step[]; total: number }; // the first ones; all of them
+export type Steps = { items: Step[]; total: number }; // in work: the first ones, coming next: all
 export type Strip = {
   since: string; known: boolean; // known false: no earlier visit, `since` is seven days ago
   // what whoever stopped last wrote down, empty once a task or a debt has changed after it

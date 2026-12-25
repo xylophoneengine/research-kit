@@ -554,21 +554,30 @@ def _tline(n: story.shapes.Node) -> str:
 
 
 def _who(n: story.shapes.Traced) -> str:
-    """` | built by exp33, checked by crit38 (T-539)`, of an unfinished task
-    ` | owner: exp33`, of a review ` | reviewed by crit38`; "" for what is no task."""
+    """` | built by exp33, checked by crit38? (T-539)`, of an unfinished task
+    ` | owner: exp33`, of a review ` | reviewed by crit38?`; "" for what is no task. A
+    review is known by its title or owner only: GUESSED, unlike the --checked text."""
     if "checks" not in n:
         return ""
     if n["status"] not in FINISHED:
         return f" | owner: {n['owner']}" if n["owner"] else ""
     if n["review"]:
-        return f" | reviewed by {n['by']}" if n["by"] else " | a review"
+        return (f" | reviewed by {n['by']}" if n["by"] else " | a review") + GUESSED
     bits: list[str] = [f"built by {n['built']}"] if n["built"] else []
     bits.append(_checks(n))
-    bits += [
-        f"review {c['status']}: " + (f"{c['by']} ({c['id']})" if c["by"] else c["id"])
-        for c in n["pending"]
-    ]
+    bits += [f"review {c['status']}: {_review(c)}" for c in n["pending"]]
     return " | " + ", ".join(bits)
+
+
+def _review(c: story.shapes.Check) -> str:
+    """`crit2? (T-9)`; of a review that no critic owns only the id, `T-3?`."""
+    return f"{c['by']}{GUESSED} ({c['id']})" if c["by"] else c["id"] + GUESSED
+
+
+def _says_review(n: story.shapes.Traced) -> bool:
+    """Whether `_who` names a review of `n`, or `n` as one."""
+    return "checks" in n and n["status"] in FINISHED and bool(
+        n["review"] or n["checks"] or n["pending"])
 
 
 def _checks(n: story.shapes.Traced) -> str:
@@ -580,10 +589,9 @@ def _checks(n: story.shapes.Traced) -> str:
                 else "no check recorded")
     said: list[str] = []
     last: str = ""
-    for c in n["checks"]:  # "by crit2 (T-9), crit1 (T-8), in T-3"
+    for c in n["checks"]:  # "by crit2? (T-9), crit1? (T-8), in T-3?"
         word: str = "by " if c["by"] else "in "
-        who: str = f"{c['by']} ({c['id']})" if c["by"] else c["id"]
-        said.append(who if word == last else word + who)
+        said.append(_review(c) if word == last else word + _review(c))
         last = word
     more: str = f", + {n['checks_more']} more" if n["checks_more"] else ""
     return "checked " + ", ".join(said) + more
@@ -709,13 +717,16 @@ def _side_lines(tree: _Tree, side: str, title: str) -> list[str]:
 
 def _foot(tr: story.shapes.Trace) -> list[str]:
     """What is still open and what was not walked through, the first few of each; before
-    them what GUESSED means, if a label ends in it."""
+    them what GUESSED means, if a label or a review has the mark."""
     ends: list[str] = tr["open_ends"]
     cut: list[str] = [f"{c['id']} ({c['why']})" for c in tr["cut"]]
     parts: list[story.shapes.EntryTrace] = (
-        tr["entries"] if tr["kind"] == "commit" else [])
+        tr["entries"] if tr["kind"] == "commit" else
+        [tr] if tr["kind"] == "entry" else [])
     guessed: bool = any(
-        n["label"].endswith(GUESSED) for x in (tr, *parts) for n in x["nodes"])
+        n["label"].endswith(GUESSED) or _says_review(n)
+        for x in (tr, *parts) for n in x["nodes"]
+    ) or any(_says_review(x["head"]) for x in parts)
     return [GUESS_NOTE] * guessed + [
         f"{word}: {', '.join(items[:most])}"
         + (f" +{len(items) - most}" if len(items) > most else "")

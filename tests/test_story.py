@@ -1254,9 +1254,9 @@ def test_trace_names_builder_and_check() -> None:  # T-561
     }
     rows: list[str] = [ln.strip() for ln in text.splitlines()]
     for want in (
-        "| built by exp33, checked by crit38 (T-10), review running: T-11",
-        "| built by exp34, checked: user looked at the plot",
-        "| built by exp35, checked by crit42 (T-14)",
+        "| built by exp33, checked by crit38? (T-10), review running: T-11?",
+        "| built by exp34, checked: user looked at the plot",  # recorded: no guess
+        "| built by exp35, checked by crit42? (T-14)",
         "| built by exp37, no check recorded",
     ):
         assert any(r.endswith(want) for r in rows), (want, text, lines)
@@ -1267,7 +1267,7 @@ def test_trace_names_builder_and_check() -> None:  # T-561
     with fixture(check_lines()) as (_repo, con):
         own: str = trace_mod.render_trace(trace_mod.trace(con, "T-1"))
     assert own.splitlines()[0].endswith(
-        "| built by exp33, checked by crit38 (T-10), review running: T-11"), own
+        "| built by exp33, checked by crit38? (T-10), review running: T-11?"), own
     assert "  CHECKED BY?" in own.splitlines(), own
 
 
@@ -1290,7 +1290,8 @@ def test_trace_says_a_review_reviewed() -> None:  # T-561
     for tr in (root, left):
         text: str = trace_mod.render_trace(tr)
         (own,) = [x for x in text.splitlines() if "T-1 task" in x]
-        assert own.endswith(" | reviewed by crit1"), text
+        assert own.endswith(" | reviewed by crit1?"), text
+        assert trace_mod.GUESS_NOTE in text, text  # also where no label is a guess
         assert "built by" not in own and "check" not in own.split("|")[1], own
 
 
@@ -1309,7 +1310,7 @@ def test_trace_names_the_three_newest_checks() -> None:  # T-561
     assert h["checks_more"] == 2, h
     first: str = trace_mod.render_trace(tr).splitlines()[0]
     assert first.endswith(
-        "| built by lead, checked in T-6, T-5, T-4, + 2 more"), first
+        "| built by lead, checked in T-6?, T-5?, T-4?, + 2 more"), first
 
 
 def test_trace_counts_a_review_that_names_the_task() -> None:  # T-561
@@ -1377,7 +1378,7 @@ def test_trace_says_built_and_checked_only_of_what_is_finished() -> None:  # A8
         assert {n["label"] for n in tr["nodes"] if n["id"] != "T-1"
                 and n["id"].startswith(f"T-{base // 10}")} == {done}, tr["nodes"]
     for status, first in roots.items():
-        want: str = "reviewed by crit1" if status in ("done", "staged") else (
+        want: str = "reviewed by crit1?" if status in ("done", "staged") else (
             "owner: crit1")
         assert first.endswith(f" | {want}"), (status, first)
 
@@ -1413,7 +1414,7 @@ def test_trace_names_a_checker_only_if_a_critic() -> None:  # T-561
         tr: dict[str, Any] = trace_mod.trace(con, "T-2")
         of: dict[str, Any] = trace_mod.trace(con, "T-1")
     assert tr["head"]["by"] == "" and of["head"]["checks"][0]["by"] == ""
-    assert trace_mod.render_trace(tr).splitlines()[0].endswith(" | a review")
+    assert trace_mod.render_trace(tr).splitlines()[0].endswith(" | a review?")
     assert trace_mod.render_trace(of).splitlines()[0].endswith(" | owner: exp1")
 
 
@@ -1825,9 +1826,13 @@ def test_trace_says_the_same_certainty_from_both_ends() -> None:  # DB-369
         add(at(7), "T-3", "task", "Review: both", "done", "S-1",
             links=["D-1", "D-2", "DB-1", "T-1"]),
         add(at(8), "D-3", "decision", "after it", "done", "S-1", links=["D-1", "T-1"]),
+        add(at(9), "E-1", "event", "it happened", "done", "S-1", links=["D-1"]),
+        add(at(10), "DF-2", "deferred", "put off", "open", "S-1",
+            links=["D-1", "DB-1"]),
+        add(at(11), "T-4", "task", "after the event", "done", "S-1", links=["E-1"]),
     ]
     with fixture(lines) as (_repo, con):
-        for old, new, down, up in (
+        for old, new, down, up in (  # the same pairs as in ui/src/lib/trace.test.ts
             ("D-2", "T-2", "BUILT BY", "RULED BY"),
             ("DB-1", "T-2", "BUILT BY", "REPAIRS"),
             ("D-1", "T-1", "BUILT BY?", "RULED BY?"),
@@ -1840,6 +1845,10 @@ def test_trace_says_the_same_certainty_from_both_ends() -> None:  # DB-369
             ("T-1", "T-3", "CHECKED BY?", "FOLLOWS"),
             ("T-1", "D-3", "DECIDED AFTER", "FOLLOWS"),
             ("D-1", "D-3", "DECIDED AFTER", "RULED BY"),
+            ("D-1", "E-1", "LATER", "RULED BY"),
+            ("D-1", "DF-2", "RAISED", "RULED BY"),
+            ("DB-1", "DF-2", "RAISED", "BECAUSE OF"),
+            ("E-1", "T-4", "BUILT BY?", "EARLIER"),
         ):
             got: tuple[str, str] = (
                 node_of(trace_mod.trace(con, old, depth=1), new)["label"],
@@ -2453,14 +2462,15 @@ def test_on_without_running_is_what_finished_last() -> None:
         ev(t + "02", "set", "T-1", status="done"),
         ev(t + "03", "set", "T-2", note="more on it"),
         add(t + "04", "T-3", "task", "elsewhere", "done", "", imported=True),
+        add(t + "05", "T-4", "task", "not needed", "dropped", ""),
     ], "work")
     assert (ids, total) == ([("T-1", "01-06T13:02"), ("T-2", "01-06T13:01")], 2)
     assert "last finished" in text, text
 
 
 def test_next_is_staged_then_open() -> None:
-    """What waits to land, then the open tasks of every open stage, in the order of rk
-    list; not the user's, not those of a planned stage. No stage: those outside one."""
+    """What waits to land, then the open tasks; of both first those of every open stage,
+    in the order of rk list; not the user's."""
     t: str = "2026-01-06T13:"
     loose: list[str] = [add(t + "00", "T-1", "task", "loose", "open", "")]
     assert steps(loose, "coming")[:2] == ([("T-1", "01-06T13:00")], 1)
@@ -2477,12 +2487,19 @@ def test_next_is_staged_then_open() -> None:
         add(t + "07", "DB-1", "debt", "open debt", "open", "S-1"),
     ]
     ids, total, text = steps(lines, "coming")
-    assert ([x for x, _ in ids], total) == (["T-6", "T-2", "T-3"], 3)
-    assert "more" not in text, text
-    ids, total, text = steps(
-        [*lines, add(t + "08", "T-7", "task", "one more", "open", "S-1")], "coming")
-    assert ([x for x, _ in ids], total) == (["T-6", "T-2", "T-3"], 4)
-    assert "+1 more" in text, text
+    assert ([x for x, _ in ids], total) == (["T-6", "T-2", "T-3", "T-1", "T-5"], 5)
+    assert "T-6 waits to land" in text and "+2 more" in text, text
+    assert "T-3" in text and "T-1" not in text, text
+    whole: str = story_text.render_text(make(lines), full=True)
+    assert "T-1: loose" in whole.split("\n  Next ")[1].split("\n  Needs you")[0], whole
+    ids, total, _ = steps([
+        *lines,
+        add(t + "08", "DB-2", "debt", "repaired", "staged", "S-1"),
+        add(t + "08", "T-7", "task", "built outside", "staged", "S-3"),
+        add(t + "08", "T-8", "task", "yours, built", "staged", "S-1", owner="user"),
+    ], "coming")
+    assert [x for x, _ in ids] == ["T-6", "DB-2", "T-7", "T-2", "T-3", "T-1", "T-5"]
+    assert total == 7
 
 
 def test_note_stands_until_work_changes() -> None:
@@ -2493,7 +2510,10 @@ def test_note_stands_until_work_changes() -> None:
         add(t + "00", "T-2", "task", "the rest", "open", ""),
         add(t + "01", "E-1", "event", "stopped here", "done", "", next="ask first"),
         add(t + "02", "D-1", "decision", "a decision", "done", ""),
+        add(t + "02", "T-3", "task", "brought in", "done", "", imported=True),
     ]
+    debt: str = add(t + "03", "DB-1", "debt", "a new one", "open", "")
+    assert make([*lines, debt])["strip"]["on"] == {}
     text: str = steps(lines, "work")[2]
     assert text.index("stopped here") < text.index("the work"), text
     assert "6 Jan 13:01" in text, text

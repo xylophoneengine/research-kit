@@ -111,11 +111,12 @@ function Foot({ n, main }: { n: Brief; main: boolean }) {
   }
   if (n.built === undefined && !n.review) return null;
   if (!FINISHED.has(n.status)) return n.owner ? said(`owner: ${n.owner}`) : null;
-  if (n.review) return said(n.by ? `reviewed by ${n.by}` : "a review");
+  // a review is known by its title or owner only: a guess, unlike the --checked text
+  if (n.review) return said(n.by ? `reviewed by ${n.by}?` : "a review?");
   // a critic is named with the review's id; of another owner's review only the id
   const review = (c: Check): ReactNode => {
     const id = <IdLink id={c.id} ledgerIds={new Set(entries.has(c.id) ? [c.id] : [])} />;
-    return c.by ? <>{c.by} ({id})</> : id;
+    return c.by ? <>{c.by}? ({id})</> : <>{id}?</>;
   };
   const text = n.checked?.replace(/\s+/g, " ");
   const more = n.checks_more ? `+ ${n.checks_more} more` : "";

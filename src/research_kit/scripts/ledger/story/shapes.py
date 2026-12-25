@@ -297,9 +297,9 @@ class Step(Ref):
 
 
 class Steps(TypedDict):
-    """The first of what is in work or comes next."""
+    """What is in work or comes next."""
 
-    items: list[Step]  # at most overview.STEPS_MAX
+    items: list[Step]  # in work: at most overview.STEPS_MAX; coming next: all
     total: int  # with those that are left out
 
 
@@ -328,7 +328,7 @@ class Strip(TypedDict):
     on: StoppedOn
     next: str  # as `on` says it, "" without that
     work: Steps  # running tasks and debts, else those finished last
-    coming: Steps  # what waits to land, then open tasks; none of the user's
+    coming: Steps  # what waits to land, then all open tasks; none of the user's
     items: list[Item]  # oldest first, at most overview.ITEMS_MAX
     items_total: int
     counts: dict[str, int]  # by kind, of all items

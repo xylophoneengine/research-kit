@@ -149,7 +149,7 @@ def strip_rows(told: story.shapes.Story, full: bool = False) -> tuple[str, Rows]
     return _strip_head(st, year), [
         ("You were on", _on_lines(st, year)),
         ("Then", _then_lines(st, year, full)),
-        ("Next", _next_lines(st, year)),
+        ("Next", _next_lines(st, year, full)),
         ("Needs you", _needs_lines(st, full)),
     ]
 
@@ -165,13 +165,18 @@ def _dated(ts: str, year: str, text: str) -> str:
     return at + textwrap.shorten(text, TEXT_WIDTH - 15 - len(at), placeholder="...")
 
 
-def _step_lines(steps: story.shapes.Steps, year: str, more: str) -> list[str]:
-    """A line for each of `steps`, and how many more there are, which `more` lists."""
-    left: int = steps["total"] - len(steps["items"])
+def _step_lines(
+    steps: story.shapes.Steps, year: str, more: str, full: bool = False
+) -> list[str]:
+    """A line for each of the first STEPS_MAX of `steps` (`full`: of all it holds), and
+    how many more there are, which `more` lists."""
+    shown: list[story.shapes.Step] = (
+        steps["items"] if full else steps["items"][:story.overview.STEPS_MAX])
+    left: int = steps["total"] - len(shown)
     return [
         _dated(x["ts"], year, f"{x['id']}"
                f"{' waits to land' if x['status'] == 'staged' else ''}: {x['title']}")
-        for x in steps["items"]
+        for x in shown
     ] + ([f"(+{left} more: {more})"] if left else [])
 
 
@@ -181,15 +186,15 @@ def _on_lines(st: story.shapes.Strip, year: str) -> list[str]:
     lines: list[str] = [
         f"{on['title']} ({on['id']}), noted {_at(on['ts'], year)}"] if on else []
     if any(x["status"] == "done" for x in st["work"]["items"]):
-        lines.append("nothing is in work; last finished:")
+        lines.append("no task or debt is in work; last finished:")
     lines += _step_lines(st["work"], year, "rk list --status running")
-    return lines or ["nothing is in work, nothing was finished yet"]
+    return lines or ["no task or debt is in work, none was finished yet"]
 
 
-def _next_lines(st: story.shapes.Strip, year: str) -> list[str]:
+def _next_lines(st: story.shapes.Strip, year: str, full: bool) -> list[str]:
     """The next step of that note, then what waits to land and the open tasks."""
     lines: list[str] = [st["next"]] if st["next"] else []
-    lines += _step_lines(st["coming"], year, "rk list")
+    lines += _step_lines(st["coming"], year, "rk story --full", full)
     return lines or ["nothing waits to land, no task is open but yours"]
 
 

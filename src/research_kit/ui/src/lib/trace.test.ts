@@ -198,6 +198,40 @@ test("who built it is what the ledger records, whatever its age; the side goes w
   expect(drawn(named, "D-1", "DB-1", "T-1", "T-2")).toEqual(["DB-1 up BECAUSE OF", "T-1 down BUILT BY", "T-2 down LINKED"]);
 });
 
+// the ledger and the pairs of test_trace_says_the_same_certainty_from_both_ends (tests/test_story.py)
+test("a link reads as recorded, as guessed or as a mere link from both of its entries, like the kit's (DB-369)", () => {
+  const es = book(
+    "D-1", "D-2", "DB-1", "DF-1", "T-1 D-1 D-2 DB-1 DF-1", "T-2 D-2", "T-3 D-1 D-2 DB-1 T-1", "D-3 D-1 T-1",
+    "E-1 D-1", "DF-2 D-1 DB-1", "T-4 E-1",
+  );
+  const by = (id: string): Entry => es.find((e) => e.id === id) ?? expect.fail(id);
+  by("D-2").extra = { then: "T-2" };
+  by("T-2").extra = { fixes: "DB-1" };
+  by("T-3").title = "Review: both";
+  by("DF-1").type = by("DF-2").type = "deferred";
+  by("E-1").type = "event";
+  const label = (root: string, id: string): string => extend(traced(root), es, [[id]]).nodes[0].label;
+  const pairs = [
+    ["D-2", "T-2", "BUILT BY", "RULED BY"],
+    ["DB-1", "T-2", "BUILT BY", "REPAIRS"],
+    ["D-1", "T-1", "BUILT BY?", "RULED BY?"],
+    ["DF-1", "T-1", "BUILT BY?", "BECAUSE OF?"],
+    ["D-2", "T-1", "LINKED", "LINKED"],
+    ["DB-1", "T-1", "LINKED", "LINKED"],
+    ["D-1", "T-3", "CHECKED BY?", "RULED BY?"],
+    ["D-2", "T-3", "CHECKED BY?", "RULED BY?"],
+    ["DB-1", "T-3", "CHECKED BY?", "BECAUSE OF?"],
+    ["T-1", "T-3", "CHECKED BY?", "FOLLOWS"],
+    ["T-1", "D-3", "DECIDED AFTER", "FOLLOWS"],
+    ["D-1", "D-3", "DECIDED AFTER", "RULED BY"],
+    ["D-1", "E-1", "LATER", "RULED BY"],
+    ["D-1", "DF-2", "RAISED", "RULED BY"],
+    ["DB-1", "DF-2", "RAISED", "BECAUSE OF"],
+    ["E-1", "T-4", "BUILT BY?", "EARLIER"],
+  ];
+  expect(pairs.map(([old, late]) => [old, late, label(old, late), label(late, old)])).toEqual(pairs);
+});
+
 test("a deferred that led to the origin is its BECAUSE OF, for a task a guess", () => {
   const es = book("F-1", "T-1 F-1");
   es[0].type = "deferred";

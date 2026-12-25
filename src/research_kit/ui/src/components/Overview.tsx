@@ -29,7 +29,7 @@ const ROWS = 30; // decisions of a thread shown before "show more"
 const VIEW_KEY = "rk-ui-overview-stages"; // {"newest": bool, "open": ["S-n"]}
 const MINE = "#/list?owner=user"; // all open entries of the user, of every type (D-704)
 const RUNNING = "#/list?status=running&type=task,debt";
-const COMING = "#/list?status=staged,open";
+const STEPS = 3; // entries that come next shown before "show more"
 const NO_STEPS: Steps = { items: [], total: 0 };
 
 // the switches set by hand; anything but an object of booleans counts as none
@@ -109,14 +109,16 @@ const pill = (on: boolean): string =>
   "rounded-full border px-2.5 py-0.5 text-xs " +
   (on ? "bg-secondary font-medium text-secondary-foreground" : "text-muted-foreground hover:bg-muted");
 
-// what is in work or comes next; `all`: the list that has those left out here
-function StepRows({ of, ids, all }: { of: Steps; ids: Set<string>; all: string }) {
+// what is in work or comes next, the first of it; the server left out some of what is in work: the
+// list has them. What comes next is here in full, since no filter of the list names the same entries
+function StepRows({ of, ids }: { of: Steps; ids: Set<string> }) {
   const left = of.total - of.items.length;
   return (
     <>
       {of.items.length > 0 && (
         <Rows
           rows={of.items}
+          n={STEPS}
           first={idCol(ids)}
           main={TITLE}
           side={[
@@ -126,7 +128,7 @@ function StepRows({ of, ids, all }: { of: Steps; ids: Set<string>; all: string }
         />
       )}
       {left > 0 && (
-        <a href={all} className={MORE}>
+        <a href={RUNNING} className={MORE}>
           +{left} more
         </a>
       )}
@@ -201,11 +203,11 @@ function StripView({ s, ids, now }: { s: Strip; ids: Set<string>; now: Date }) {
           )}
           {work.items.some((x) => x.status === "done") && (
             <p className="mb-1.5">
-              <Muted>nothing is in work; last finished:</Muted>
+              <Muted>no task or debt is in work; last finished:</Muted>
             </p>
           )}
-          <StepRows of={work} ids={ids} all={RUNNING} />
-          {!s.on.id && work.items.length === 0 && <Muted>nothing is in work, nothing was finished yet</Muted>}
+          <StepRows of={work} ids={ids} />
+          {!s.on.id && work.items.length === 0 && <Muted>no task or debt is in work, none was finished yet</Muted>}
         </Line>
         <Line name="What happened">
           <div className="flex flex-wrap items-center gap-1.5" role="group" aria-labelledby="strip-filter">
@@ -265,7 +267,7 @@ function StripView({ s, ids, now }: { s: Strip; ids: Set<string>; now: Date }) {
               <Linked text={s.next} ledgerIds={ids} />
             </p>
           )}
-          <StepRows of={coming} ids={ids} all={COMING} />
+          <StepRows of={coming} ids={ids} />
           {!s.next && coming.items.length === 0 && <Muted>nothing waits to land, no task is open but yours</Muted>}
         </Line>
       </dl>
