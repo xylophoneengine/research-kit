@@ -841,6 +841,9 @@ def test_find_same_with_scan_backend_and_after_drop() -> None:
         assert ok(repo, "index", "drop") == "index: dropped\n"
         assert ok(repo, "index", "drop") == "index: nothing to drop\n"
         assert ok(repo, "find", "splitting", "the", "ledgers") == first
+        older: Path = rkindex.index_dir(repo) / "index.sqlite"  # what rk 0.3.9 uses
+        older.write_bytes(b"")
+        assert ok(repo, "index", "drop") == "index: dropped\n" and older.is_file()
         with env(RK_INDEX_FTS="0"):
             ok(repo, "index", "rebuild")
             scan: str = ok(repo, "find", "splitting", "the", "ledgers")
@@ -1453,7 +1456,7 @@ def test_a_busy_index_is_one_line() -> None:
         seeded(repo)
         ok(repo, "index", "rebuild")
         folder: Path = Path(ok(repo, "index", "path").strip())
-        other: sqlite3.Connection = sqlite3.connect(folder / "index.sqlite")
+        other: sqlite3.Connection = sqlite3.connect(folder / rkindex.INDEX_FILE)
         try:
             other.execute("BEGIN EXCLUSIVE")
             code, out = rc(repo, "index", "rebuild")

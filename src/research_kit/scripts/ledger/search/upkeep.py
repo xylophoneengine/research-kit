@@ -49,8 +49,8 @@ def index_options(
 
 def _drop_index(folder: Path) -> int:
     """rk index drop: deletes the index files; it is derived, the next read rebuilds
-    it. Refuses when a file cannot be deleted."""
-    files: list[Path] = sorted(folder.glob("index.sqlite*")) if folder.is_dir() else []
+    it. Leaves the index of an older rk. Refuses when a file cannot be deleted."""
+    files: list[Path] = sorted(folder.glob(f"{search.index.INDEX_FILE}*"))
     for f in files:
         try:
             f.unlink()

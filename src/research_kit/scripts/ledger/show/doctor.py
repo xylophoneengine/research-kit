@@ -21,7 +21,7 @@ from functools import cached_property
 from pathlib import Path
 
 from research_kit.scripts import harness, ledger
-from research_kit.scripts.ledger import core, git, stage_ops
+from research_kit.scripts.ledger import core, git, search, stage_ops
 
 # refs the kit prescribes into a folder its .gitignore block ignores on purpose
 # (stage chat archive, research-kit skill mode close, checklist step 6:
@@ -101,6 +101,10 @@ G_GONE: str = (
 G_HALF: str = (
     "text with a character that is not valid UTF-8, shown as ? (an older kit took it; "
     "give the text again)"
+)
+G_INDEX: str = (
+    "entry that the index has otherwise than the ledger (rk list and others show what "
+    "the index has; the ledger is right)"
 )
 G_WASTE_GONE: str = (
     "ref into the waste folder, file gone (rk set ID --ref-drop PATH)"
@@ -614,7 +618,7 @@ def _agent_decisions(look: Look) -> Iterator[Line]:
 def _ignored_claims(events: Events) -> list[tuple[int, str]]:
     """(ledger line, stage id) of each claim line the fold ignores (the stage is
     not open when the line comes). `events` must fold."""
-    state: core.model.State = {}
+    state: core.model.Folding = {}
     out: list[tuple[int, str]] = []
     for n, ev in core.model.by_time(events):
         e: core.model.Entry | None = state.get(str(ev.get("id")))
@@ -696,6 +700,39 @@ def _vanished(look: Look) -> Iterator[Line]:
         )
 
 
+def _wrong_index(look: Look) -> Iterator[Line]:
+    """Entries that the index gives otherwise than the lines of the ledger do. Doctor
+    itself folds the lines, so that it can tell."""
+    book: core.book.Book | None = core.book.opened(look.repo)
+    if book is None or book == look.state:
+        return
+    if core.store.read_events(look.repo) != look.events:
+        return  # another rk wrote meanwhile, and the book has its line
+    path: Path = search.index.index_dir(look.repo) / search.index.INDEX_FILE
+    top: Path = look.repo.resolve()
+    shown: str = (path.relative_to(top) if top in path.parents else path).as_posix()
+    for eid in dict.fromkeys([*look.state, *book]):
+        said: str = _said_otherwise(look.state.get(eid), book.get(eid))
+        if said:
+            yield G_INDEX, (
+                f"the index says {said} of {eid}: delete {shown} and tell the kit's "
+                "author"
+            )
+
+
+def _said_otherwise(
+    right: core.model.Entry | None, given: core.model.Entry | None
+) -> str:
+    """What is wrong with the entry `given` of the index, "" when nothing is."""
+    if given is None:
+        return "nothing"
+    if right is None:
+        return "something, and the ledger nothing,"
+    was, now = vars(right), vars(given)
+    fields: list[str] = [k for k in was if was[k] != now[k]]
+    return f"another {', '.join(fields)}" if fields else ""
+
+
 # ---- all checks ---------------------------------------------------------------------
 
 
@@ -724,6 +761,7 @@ CHECKS: tuple[tuple[Callable[[Look], Iterator[Line]], bool], ...] = (
     (_half_texts, True),
     (_copies, True),
     (_vanished, True),
+    (_wrong_index, True),
     (_agent_decisions, False),
 )
 

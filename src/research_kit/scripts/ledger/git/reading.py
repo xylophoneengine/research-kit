@@ -367,9 +367,7 @@ def _commit_files(repo: Path, sh: str, name: str) -> list[dict[str, object]]:
     return files
 
 
-def _task_branch(
-    repo: Path, state: dict[str, core.model.Entry], e: core.model.Entry
-) -> str:
+def _task_branch(repo: Path, state: core.model.State, e: core.model.Entry) -> str:
     """The branch of `e`: the recorded one, else t/<id> or t/<a number it had before>
     that exists and is not another entry's (git/commits.py `branch_of`); "" for none.
     One that may be of another entry too is not taken: a stderr warning says what to
@@ -394,9 +392,7 @@ def _task_branch(
     return ""
 
 
-def warn_unmerged(
-    repo: Path, state: dict[str, core.model.Entry], e: core.model.Entry
-) -> None:
+def warn_unmerged(repo: Path, state: core.model.State, e: core.model.Entry) -> None:
     """close without --commit, after the write: a stderr warning when the
     entry's branch (the recorded one, else t/<id>) exists and has commits that
     are not on the base, since close reads no branch: rk staged does; a note
@@ -479,7 +475,7 @@ def _branch_diff(
 
 
 def _warn_reused(
-    state: dict[str, core.model.Entry],
+    state: core.model.State,
     e: core.model.Entry,
     trace: dict[str, object],
 ) -> None:

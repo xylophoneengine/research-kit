@@ -79,7 +79,8 @@ def default_stage(state: core.model.State, typ: str, imported: bool) -> str:
     if mine is not None:
         return mine.id
     open_: list[str] = [
-        e.id for e in state.values() if e.type == "stage" and e.status == "open"
+        e.id for e in core.book.some(state, core.book.STAGES).values()
+        if e.type == "stage" and e.status == "open"
     ]
     return open_[0] if len(open_) == 1 else ""
 

@@ -132,8 +132,11 @@ def read_events(repo: Path) -> list[core.model.Line]:
 
 
 def load(repo: Path) -> core.model.State:
-    """Every entry of the ledger by its id."""
-    return core.model.fold(read_events(repo))
+    """Every entry of the ledger by its id, to read only: fetched from the index one by
+    one, or folded from the lines while the index does not hold the ledger as it is. The
+    second way refuses a broken ledger and repairs double numbers."""
+    book: core.book.Book | None = core.book.opened(repo)
+    return core.model.fold(read_events(repo)) if book is None else book
 
 
 # ---- repairing a number that two entries have ---------------------------------------

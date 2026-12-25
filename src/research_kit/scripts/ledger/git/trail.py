@@ -195,7 +195,7 @@ def _no_repair(
     closed: dict[str, str] = _closed(events)
     repaired: dict[str, list[core.model.Entry]] = core.status.repairers(state)
     return [
-        {"id": e.id, "title": e.title} for e in reversed(state.values())
+        {"id": e.id, "title": e.title} for e in reversed([*state.values()])
         if (e.type, e.status) == ("debt", "done") and stage in ("", e.stage)
         and e.id not in repaired
         and e.id in closed and _on_trail(closed[e.id], since, older)

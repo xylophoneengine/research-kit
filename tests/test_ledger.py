@@ -21,7 +21,7 @@ import tempfile
 import threading
 import time
 import traceback
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from datetime import datetime, timedelta
 from importlib.machinery import ModuleSpec
 from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
@@ -3606,6 +3606,31 @@ def test_import_dry_run() -> None:
         assert code == 0 and "dry run, nothing written" in out, out
         assert "task: 2 (done 1, dropped 1) T-1..T-2" in out, out
         assert snapshot(root) == before
+
+
+def test_import_dry_run_leaves_the_loaded_state() -> None:
+    """The rows number on from the ledger and see each other, but are not in the state
+    that load gave."""
+    with tempfile.TemporaryDirectory() as d:
+        root: Path = Path(d)
+        repo: Path = new_repo(root)
+        assert lrun(repo, "add", "task", "there", "--note", "n")[0] == 0
+        rows: Path = write_rows(root, [
+            {"type": "stage", "title": "Old stage", "source": "A.md:1"},
+            {"type": "task", "title": "new", "source": "A.md:2",
+             "stage": "Old stage", "link": ["T-1"]},
+        ])
+        state: Mapping[str, object] = STORE.load(repo)
+        before: dict[str, object] = dict(state)
+        with mock.patch.object(STORE, "load", return_value=state) as load:
+            code, out = lrun(repo, "import", str(rows), "--dry-run")
+        assert load.called and code == 0, out
+        assert out.splitlines() == [
+            "S-1 open Old stage", "T-2 open new", "stage: 1 (open 1) S-1..S-1",
+            "task: 1 (open 1) T-2..T-2",
+            "total 2 would be imported (dry run, nothing written)",
+        ], out
+        assert list(before) == ["T-1"] and dict(state) == before
 
 
 def test_import_rerun_guard() -> None:

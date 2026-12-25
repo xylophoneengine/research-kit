@@ -65,7 +65,7 @@ def _asked(
 
 def _some(con: sqlite3.Connection, ids: Iterable[str]) -> core.model.State:
     """Those of the entries `ids` that are there."""
-    out: core.model.State = {}
+    out: core.model.Folding = {}
     for eid in dict.fromkeys(ids):
         for r in con.execute("SELECT json FROM entries WHERE id = ?", (eid,)):
             out[eid] = core.model.Entry(**json.loads(r["json"]))

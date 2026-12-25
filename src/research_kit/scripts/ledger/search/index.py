@@ -27,7 +27,7 @@ from collections.abc import Iterable
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import cast
+from typing import NamedTuple, cast
 
 from research_kit.scripts.ledger import core, entry_ops
 
@@ -51,11 +51,14 @@ from research_kit.scripts.ledger import core, entry_ops
 # 12: fts.note also holds `because` and `rejected` of a decision (D-636)
 # 13: events.line, first_line and last_line go by the times of the lines (`_by_time`)
 # 14: files.path of a ref keeps a "#" in a folder name: other rows
+# 15: entries.uid, prefix, num and born; links of the kinds fixes and superseded_by;
+#     `guard` is about all indexed bytes. In a file of its own, INDEX_FILE: rk 0.3.9
+#     drops the tables of every other version in its index.sqlite
 # It goes up with each field that core.model.Entry gets or loses too: entries.json holds
 # them all, and two states of rk with one version number would read each other's rows.
-SCHEMA: int = 14
+SCHEMA: int = 15
 LEDGER_REL: str = "pm/ledger.jsonl"
-INDEX_FILE: str = "index.sqlite"
+INDEX_FILE: str = "ledger-2.sqlite"
 DIR_ENV: str = "RK_INDEX_DIR"
 LOCAL_DIR: str = ".index"  # next to the ledger when $RK_INDEX_DIR is unset
 MEND_FILE: str = "mend.lock"  # empty; locked by who deletes a damaged index
@@ -65,7 +68,7 @@ SCRIPT: Path = Path(__file__).resolve()
 KIT_VERSION: Path = SCRIPT.parents[3] / "VERSION"
 LOCK_TIMEOUT_S: float = 0.25  # wait for another session's sync, then go stale
 SHOWN_DAYS: int = 30  # `shown` rows older than this go on a full rebuild
-GUARD_BYTES: int = 256
+MAX_NUM: int = 2**63 - 1  # the highest number a column holds
 DERIVED: tuple[str, ...] = ("entries", "events", "links", "files")
 # replaced only in words (reported by suspects() and chains(), never changed);
 # the wording itself: entry_ops.decisions.says_replaces
@@ -80,8 +83,18 @@ _DDL: tuple[str, ...] = (
     "stage TEXT NOT NULL, label TEXT NOT NULL, created TEXT NOT NULL, "
     "updated TEXT NOT NULL, pin INTEGER NOT NULL, inforce INTEGER NOT NULL, "
     "milestone TEXT NOT NULL, cited INTEGER NOT NULL, "
-    "first_line INTEGER NOT NULL, last_line INTEGER NOT NULL, json TEXT NOT NULL)",
+    "first_line INTEGER NOT NULL, last_line INTEGER NOT NULL, json TEXT NOT NULL, "
+    # the fixed id (core.book.uids), the two parts of `id`, and `created` in seconds
+    "uid TEXT NOT NULL UNIQUE, prefix TEXT NOT NULL, num INTEGER NOT NULL, "
+    "born REAL NOT NULL)",
     "CREATE INDEX IF NOT EXISTS entries_type ON entries(type, status)",
+    "CREATE INDEX IF NOT EXISTS entries_status ON entries(status, type)",
+    "CREATE INDEX IF NOT EXISTS entries_num ON entries(prefix, num)",
+    "CREATE INDEX IF NOT EXISTS entries_label ON entries(label)",
+    "CREATE INDEX IF NOT EXISTS entries_force ON entries(first_line) "
+    "WHERE inforce = 1",
+    "CREATE INDEX IF NOT EXISTS entries_pin ON entries(pin) WHERE pin = 1",
+    "CREATE INDEX IF NOT EXISTS entries_stage ON entries(stage, status)",
     "CREATE TABLE IF NOT EXISTS events("
     "line INTEGER PRIMARY KEY, ts TEXT NOT NULL, who TEXT NOT NULL, "
     "ev TEXT NOT NULL, id TEXT NOT NULL, sid TEXT NOT NULL, status TEXT NOT NULL, "
@@ -331,6 +344,28 @@ def open_index(repo: Path, sync: bool = True) -> sqlite3.Connection:
     return _memory(repo)
 
 
+def up_to_date(repo: Path) -> sqlite3.Connection | None:
+    """The index file of `repo`, synced, when it holds every byte of the ledger; what is
+    read from it stays as it is at this moment, whatever others write. None when it does
+    not: no file can be had, another session writes it, or the ledger is refused or ends
+    in half a line."""
+    try:
+        con: sqlite3.Connection = open_file(repo)
+    except (sqlite3.Error, OSError):
+        return None
+    good: bool = False
+    try:
+        _sync(con, repo)
+        con.execute("BEGIN")  # the first read after it fixes the rows
+        good = _fresh(_meta(con), _ledger_path(repo))
+    except (sqlite3.Error, OSError, core.model.LedgerError):
+        pass
+    finally:
+        if not good:
+            con.close()
+    return con if good else None
+
+
 # ---- sync ---------------------------------------------------------------------------
 
 
@@ -395,6 +430,14 @@ def sync(con: sqlite3.Connection, repo: Path) -> str:
 # ---- the rows of an entry -----------------------------------------------------------
 
 
+class _Key(NamedTuple):
+    """What an entry has in the index and not in its fold: its row number, which goes by
+    the order the entries were added, and its fixed id."""
+
+    rid: int
+    uid: str
+
+
 def norm_path(path: str, ref: bool = False) -> str:
     """A stored path in the one form the `files` table keeps: posix, normalised;
     a ref's `:line` or `#anchor` suffix cut."""
@@ -429,24 +472,28 @@ def _text(x: object) -> str:
     return x if isinstance(x, str) else ""
 
 
-def _entry_row(rid: int, e: core.model.Entry) -> tuple[object, ...]:
-    """The row of `entries` for a folded entry."""
+def _entry_row(rid: int, uid: str, e: core.model.Entry) -> tuple[object, ...]:
+    """The row of `entries` for a folded entry with the fixed id `uid`."""
+    prefix, _, num = e.id.partition("-")
     return (
         rid, str(e.id), e.type, e.title, e.status, e.owner, e.stage,
         _text(e.extra.get("legacy_id")), e.created, e.updated,
         int(e.extra.get("pin") is True),
         int(e.type == "decision" and e.status == "done"),
         _text(e.extra.get("milestone")), 0,  # cited: _recount fills it
-        e.lines[0], e.lines[-1], json.dumps(asdict(e), sort_keys=True),
+        e.lines[0], e.lines[-1],
+        json.dumps(asdict(e)),  # keys in the order of the fold: commands print them so
+        uid, prefix, min(int(num), MAX_NUM), instant(e.created),
     )
 
 
 def _link_rows(eid: str, e: core.model.Entry) -> list[tuple[str, str, str]]:
     """The rows of `links` that a folded entry gives, chains aside (`_rechain`)."""
     links: list[tuple[str, str, str]] = [(eid, str(x), "link") for x in e.links]
-    old: str = _text(e.extra.get("supersedes"))
-    if old:
-        links.append((eid, old, "supersedes"))
+    for kind in ("supersedes", "superseded_by"):
+        if other := _text(e.extra.get(kind)):
+            links.append((eid, other, kind))
+    links += [(eid, x, "fixes") for x in core.status.fixes(e)]
     if e.type == "decision":  # whether both are in force: suspects()
         links += [  # one field at a time, as the add-time note (DB-145)
             (eid, x, "says-replaces")
@@ -481,20 +528,21 @@ def _event_row(n: int, ev: core.model.Event) -> tuple[object, ...]:
 
 
 def _write(
-    con: sqlite3.Connection, pairs: Iterable[tuple[int, core.model.Entry]],
+    con: sqlite3.Connection, state: core.model.State, keys: dict[str, _Key],
     events: list[core.model.Line], with_fts: bool,
 ) -> set[str]:
-    """Insert the rows of (rid, Entry) pairs and of `events` (inside the
-    caller's transaction; rows they replace are already deleted). Returns
-    the ids the pairs link to: their `cited` is to be recounted."""
-    folded: list[tuple[int, core.model.Entry]] = list(pairs)
+    """Insert the rows of the entries `state`, each under its key, and of `events`
+    (inside the caller's transaction; rows they replace are already deleted). Returns
+    the ids the entries link to: their `cited` is to be recounted."""
+    folded: list[tuple[int, core.model.Entry]] = [
+        (keys[eid].rid, e) for eid, e in state.items()
+    ]
     links: list[tuple[str, str, str]] = [
         x for _, e in folded for x in _link_rows(str(e.id), e)
     ]
     con.executemany(
-        "INSERT OR REPLACE INTO entries "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        [_entry_row(rid, e) for rid, e in folded],
+        f"INSERT OR REPLACE INTO entries VALUES ({', '.join('?' * 21)})",
+        [_entry_row(rid, keys[e.id].uid, e) for rid, e in folded],
     )
     con.executemany(
         "INSERT INTO events VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -545,20 +593,42 @@ def _recount(con: sqlite3.Connection, ids: Iterable[str] | None = None) -> None:
 
 
 def _set_meta(
-    con: sqlite3.Connection, path: Path, size: int, mtime: int, lines: int,
-    last: bytes, with_fts: bool,
+    con: sqlite3.Connection, path: Path, raw: bytes, mtime: int, with_fts: bool
 ) -> None:
-    """`size` bytes and `lines` newlines of the ledger are indexed, read when
-    its mtime was `mtime`; `last` = the indexed bytes' end, the guard a later
-    tail fold checks."""
+    """The bytes `raw` of the ledger are indexed, read when its mtime was `mtime`. Their
+    hash is the guard that a later tail fold checks: of all of them, since a line may be
+    changed by hand in the middle before another one is written at the end."""
     now: datetime = datetime.now(timezone.utc)
     con.executemany("INSERT OR REPLACE INTO meta VALUES (?, ?)", [
-        ("ledger_path", str(path)), ("size", str(size)), ("mtime", str(mtime)),
-        ("lines", str(lines)),
-        ("guard", hashlib.sha256(last[-GUARD_BYTES:]).hexdigest()),
+        ("ledger_path", str(path)), ("size", str(len(raw))), ("mtime", str(mtime)),
+        ("lines", str(raw.count(b"\n"))), ("guard", hashlib.sha256(raw).hexdigest()),
         ("kit", _kit()), ("built", now.isoformat(timespec="seconds")),
         ("fts", "1" if with_fts else "0"),
     ])
+
+
+def _set_places(con: sqlite3.Connection, line: dict[int, int], before: int = 0) -> None:
+    """Keeps which lines stand elsewhere in the file than their number in the index
+    says. `line`: as `_by_time` gives it, for lines behind the first `before` ones."""
+    moved: dict[int, int] = {
+        before + now: before + n for n, now in line.items() if now != n
+    }
+    if moved:
+        con.execute(
+            "INSERT OR REPLACE INTO meta VALUES ('places', ?)",
+            (json.dumps({**places(con), **moved}),),
+        )
+
+
+def places(con: sqlite3.Connection) -> dict[int, int]:
+    """Number in the index -> line in the file, for the lines where the two differ
+    (`_by_time`)."""
+    row: sqlite3.Row | None = con.execute(
+        "SELECT value FROM meta WHERE key = 'places'"
+    ).fetchone()
+    if row is None:
+        return {}
+    return {int(now): n for now, n in json.loads(row["value"]).items()}
 
 
 def _same_subject(
@@ -652,6 +722,8 @@ def _refill(con: sqlite3.Connection, repo: Path) -> None:
     if core.store.mended(repo, events):  # two entries had one number: read it again
         return _refill(con, repo)
     state: core.model.State = core.model.fold(events)
+    uids: dict[str, str] = core.book.uids(raw, events)
+    keys: dict[str, _Key] = {x: _Key(k, uids[x]) for k, x in enumerate(state, 1)}
     line: dict[int, int] = _by_time(events)
     events = [(line[n], ev) for n, ev in events]
     for x in state.values():
@@ -659,14 +731,15 @@ def _refill(con: sqlite3.Connection, repo: Path) -> None:
     for t in (*DERIVED, "meta"):
         con.execute(f"DELETE FROM {t}")
     with_fts: bool = _has_fts(con) and _clear_fts(con)
-    _write(con, enumerate(state.values(), 1), events, with_fts)
+    _write(con, state, keys, events, with_fts)
     _recount(con)
     _rechain(con)
     cutoff: datetime = datetime.now(timezone.utc) - timedelta(days=SHOWN_DAYS)
     con.execute(
         "DELETE FROM shown WHERE ts < ?", (cutoff.isoformat(timespec="seconds"),)
     )
-    _set_meta(con, path, len(raw), mtime, raw.count(b"\n"), raw, with_fts)
+    _set_meta(con, path, raw, mtime, with_fts)
+    _set_places(con, line)
     moved: dict[str, str] = {  # entry (start of its add's line key) -> its number
         entry: eid
         for _, ev in events if ev["ev"] == "renumber"
@@ -685,14 +758,11 @@ class _Rebuild(Exception):
 
 @dataclass
 class _Grown:
-    """A ledger that has grown since it was indexed: where its new lines begin, and
-    what they are."""
+    """A ledger that has grown since it was indexed."""
 
-    path: Path
-    size: int  # of the indexed part, in bytes
-    lines: int  # of the indexed part
     mtime: int
-    head: bytes  # the end of the indexed part
+    lines: int  # of the indexed part
+    head: bytes  # the indexed part
     tail: bytes  # the whole lines after it; none while the first is being written
 
     @classmethod
@@ -707,34 +777,29 @@ class _Grown:
             raise _Rebuild from None
         if not _same_ledger(meta, path):
             raise _Rebuild
-        keep: int = min(GUARD_BYTES, size)
         with path.open("rb") as fh:
             mtime: int = os.fstat(fh.fileno()).st_mtime_ns
-            fh.seek(size - keep)
             data: bytes = fh.read()
-        head: bytes = data[:keep]
-        if len(head) < keep or hashlib.sha256(head).hexdigest() != guard:
+        head, tail = data[:size], data[size:]
+        if hashlib.sha256(head).hexdigest() != guard:
             raise _Rebuild  # shrunk, or the indexed part was edited (a union merge)
-        if len(data) == keep:
-            raise _Rebuild  # not grown, yet not fresh: touched, or edited in its length
-        tail: bytes = data[keep:]
-        return cls(path, size, lines, mtime, head, tail[: _whole(tail)])
+        if not tail:
+            raise _Rebuild  # not grown, yet not fresh: touched
+        return cls(mtime, lines, head, tail[: _whole(tail)])
 
     def repeats(self) -> bool:
         """One of the new lines stands in the indexed part too."""
-        with self.path.open("rb") as fh:
-            known: bytes = fh.read(self.size)
-        return any(x.strip() in known for x in self.tail.split(b"\n") if x.strip())
+        return any(
+            x.strip() in self.head for x in self.tail.split(b"\n") if x.strip()
+        )
 
 
-def _new_events(
-    con: sqlite3.Connection, new: _Grown, moved: dict[str, str]
-) -> list[core.model.Line]:
-    """The new lines, each with its number in the index. `_Rebuild` when one of them
-    changes what is indexed or does not come after all of it. `moved`: as `_refill`
-    stored it."""
-    events: list[core.model.Line] = core.store.parse(new.tail)
-    line: dict[int, int] = _by_time(events)
+def _refuse_older(
+    con: sqlite3.Connection, new: _Grown, events: list[core.model.Line],
+    moved: dict[str, str],
+) -> None:
+    """`_Rebuild` when one of the new lines `events` changes what is indexed or does not
+    come after all of it. `moved`: as `_refill` stored it."""
     for _, ev in events:
         if ev.get("ev") == "renumber":
             raise _Rebuild  # it changes lines that are indexed
@@ -749,27 +814,26 @@ def _new_events(
         raise _Rebuild
     if last in times and new.repeats():  # of the same second: maybe one line twice
         raise _Rebuild
-    return [(new.lines + line[n], ev) for n, ev in events]
 
 
 def _folded(
     con: sqlite3.Connection, events: list[core.model.Line]
-) -> tuple[core.model.State, dict[str, int]]:
+) -> tuple[core.model.State, dict[str, _Key]]:
     """The entries that `events` name as they are after them, plus every stage (a
-    claim line ends claims on other stages); and the rids of those that are indexed."""
+    claim line ends claims on other stages); and the keys of those that are indexed."""
     rows: list[sqlite3.Row] = con.execute(
-        "SELECT rid, id, json FROM entries WHERE type = 'stage'"
+        "SELECT rid, uid, id, json FROM entries WHERE type = 'stage'"
     ).fetchall()
     for eid in sorted({str(ev.get("id")) for _, ev in events}):
         rows += con.execute(
-            "SELECT rid, id, json FROM entries WHERE id = ? AND type != 'stage'",
+            "SELECT rid, uid, id, json FROM entries WHERE id = ? AND type != 'stage'",
             (eid,),
         ).fetchall()
-    state: core.model.State = {
+    state: core.model.Folding = {
         r["id"]: core.model.Entry(**json.loads(r["json"])) for r in rows
     }
     core.model.fold(events, state)
-    return state, {r["id"]: r["rid"] for r in rows}
+    return state, {r["id"]: _Key(r["rid"], r["uid"]) for r in rows}
 
 
 def _tail(con: sqlite3.Connection, path: Path, meta: dict[str, str]) -> str:
@@ -780,37 +844,33 @@ def _tail(con: sqlite3.Connection, path: Path, meta: dict[str, str]) -> str:
         new: _Grown = _Grown.read(path, meta)
         if not new.tail:
             return "fresh"
-        events: list[core.model.Line] = _new_events(
-            con, new, json.loads(meta.get("moved", "{}"))
-        )
-        state, rids = _folded(con, events)
+        rows: list[core.model.Line] = core.store.parse(new.tail)
+        _refuse_older(con, new, rows, json.loads(meta.get("moved", "{}")))
+        line: dict[int, int] = _by_time(rows)
+        events: list[core.model.Line] = [(new.lines + line[n], ev) for n, ev in rows]
+        state, keys = _folded(con, events)
     except (_Rebuild, core.model.LedgerError, OSError, TypeError, ValueError):
         return ""  # the rebuild raises the ledger's error with its real line
     with_fts: bool = meta.get("fts") == "1"
-    if with_fts and not _clear_fts(con, rids.values()):
+    if with_fts and not _clear_fts(con, [k.rid for k in keys.values()]):
         return ""
     recount: set[str] = set(state)  # their rows are rewritten with cited 0
-    for eid in rids:  # and what they linked to before may lose a citation
+    for eid in keys:  # and what they linked to before may lose a citation
         recount.update(
             r["dst"]
             for r in con.execute("SELECT dst FROM links WHERE src = ?", (eid,))
         )
-    con.executemany("DELETE FROM links WHERE src = ?", [(eid,) for eid in rids])
-    con.executemany("DELETE FROM files WHERE id = ?", [(eid,) for eid in rids])
+    con.executemany("DELETE FROM links WHERE src = ?", [(eid,) for eid in keys])
+    con.executemany("DELETE FROM files WHERE id = ?", [(eid,) for eid in keys])
     top: int = con.execute("SELECT coalesce(max(rid), 0) FROM entries").fetchone()[0]
-    for eid in state:
-        if eid not in rids:  # new entries follow in fold order, as in a rebuild
-            top += 1
-            rids[eid] = top
-    recount |= _write(
-        con, [(rids[eid], e) for eid, e in state.items()], events, with_fts
-    )
+    # new entries follow in the order they were added, as in a rebuild
+    for rid, (eid, uid) in enumerate(core.book.uids(new.tail, rows).items(), top + 1):
+        keys[eid] = _Key(rid, uid)
+    recount |= _write(con, state, keys, events, with_fts)
     _recount(con, sorted(recount))
     _rechain(con)
-    _set_meta(
-        con, path, new.size + len(new.tail), new.mtime,
-        new.lines + new.tail.count(b"\n"), new.head + new.tail, with_fts,
-    )
+    _set_meta(con, path, new.head + new.tail, new.mtime, with_fts)
+    _set_places(con, line, new.lines)
     return "tail"
 
 

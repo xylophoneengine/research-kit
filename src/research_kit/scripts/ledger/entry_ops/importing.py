@@ -209,20 +209,21 @@ class Batch:
         self.lines += lines
 
     def events(self, state: core.model.State) -> list[core.model.Event]:
-        """The events that add all rows to `state`; refuses the batch when `errors` has
-        any."""
+        """The events that add all rows to `state`, which itself stays as it is;
+        refuses the batch when `errors` has any."""
+        now: core.model.Folding = dict(state.items())
         self.seen = {
             _same(e.extra.get("source"), e.extra.get("legacy_id"), e.title): e.id
-            for e in state.values()
+            for e in now.values()
             if e.extra.get("imported")
         }
         events: list[core.model.Event] = []
         for i, (where, line) in enumerate(self.lines):
             try:
                 row: Row = _row(where, line)
-                event: core.model.Event = self._add(row, state)
+                event: core.model.Event = self._add(row, now)
                 # the next row sees this one, and gets the next number
-                core.model.fold([(i + 1, event)], state)
+                core.model.fold([(i + 1, event)], now)
             except core.model.LedgerError as e:
                 self.errors.append((i, f"{where}: {e}"))
                 continue

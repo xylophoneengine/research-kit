@@ -19,13 +19,14 @@ import re
 import string
 import subprocess
 import time
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping, MutableMapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from fractions import Fraction
 from pathlib import Path, PurePath
 
 from research_kit.scripts import constants, harness, ledger, windows
+from research_kit.scripts.ledger import core
 
 WIN_REPLACE_TRIES: int = 40  # about 2 s for an editor or scanner to let go
 # the `ev` values fold knows
@@ -91,7 +92,8 @@ class Entry:
     unclaimed: str = ""  # an open stage rk stage-unclaim freed: the old holder
 
 
-State = dict[str, Entry]  # the ledger folded: every entry by its id
+State = Mapping[str, Entry]  # every entry by its id; core.store.load gives one to read
+Folding = MutableMapping[str, Entry]  # a state that lines are being put into
 Event = dict[str, object]  # what one line of the ledger holds
 Line = tuple[int, Event]  # an event and its line number in the file
 
@@ -467,7 +469,7 @@ def numbers_before(e: Entry, at: float = 0.0) -> list[str]:
 # ---- folding: the lines become entries ----------------------------------------------
 
 
-def fold(events: list[Line], state: State | None = None) -> State:
+def fold(events: list[Line], state: Folding | None = None) -> Folding:
     """Fold events into a new state, or into `state` in place when given: in the
     order of their times (`by_time`). A line that fails and was written by a newer
     kit says so (`_newer_kit`)."""
@@ -478,7 +480,7 @@ def fold(events: list[Line], state: State | None = None) -> State:
         raise
 
 
-def fold_as_given(events: list[Line], state: State) -> State:
+def fold_as_given(events: list[Line], state: Folding) -> Folding:
     """`state` with `events` put into it in the order given; refuses a line that is
     broken or does not fit the lines before it."""
     for n, ev in events:
@@ -527,7 +529,7 @@ def _checked_line(n: int, ev: Event) -> tuple[str, str, dict[str, object]]:
 
 
 def _entry_of(
-    state: State, n: int, ev: Event, ts: str, eid: str, f: dict[str, object]
+    state: Folding, n: int, ev: Event, ts: str, eid: str, f: dict[str, object]
 ) -> Entry | None:
     """The entry that a line is about, a new one for an add; None for a line without
     effect. Refuses a change of an entry that is not there."""
@@ -541,7 +543,7 @@ def _entry_of(
     return e
 
 
-def _added(state: State, n: int, ts: str, eid: str, f: dict[str, object]) -> Entry:
+def _added(state: Folding, n: int, ts: str, eid: str, f: dict[str, object]) -> Entry:
     """A new, empty entry in `state`; refuses a number that is taken and an add
     without what every entry has."""
     if eid in state:
@@ -663,6 +665,8 @@ def _later(ts: str, than: str) -> bool:
 
 def next_id(state: Iterable[str], prefix: str) -> str:
     """The number after the highest one that an id in `state` has with `prefix`."""
+    if isinstance(state, core.book.Book):
+        return f"{prefix}-{state.top_number(prefix) + 1}"
     nums: list[int] = [
         int(m.group(2))
         for eid in state
@@ -754,7 +758,8 @@ def sid_token(sid: str) -> str:
 
 def claimed_stage(state: State, sess: str) -> Entry | None:
     """The stage session `sess` claims (none for '')."""
-    return next((x for x in state.values() if sess and x.claim == sess), None)
+    stages: State = core.book.some(state, core.book.STAGES)  # only those hold a claim
+    return next((x for x in stages.values() if sess and x.claim == sess), None)
 
 
 def no_sid(run_from: str = "") -> str:
@@ -812,7 +817,13 @@ def _is_called(e: Entry, ref: str) -> bool:
 
 def matches(state: State, ref: str) -> list[Entry]:
     """The entries that `ref` names other than by id (`_is_called`)."""
-    return [x for x in state.values() if _is_called(x, ref)]
+    name, code = core.book.text(ref), core.book.text(f"{ref}-")
+    near: State = core.book.some(
+        state,
+        f"label = {name} OR (type = 'stage' AND "
+        f"(title = {name} OR substr(title, 1, {len(ref) + 1}) = {code}))",
+    )
+    return [x for x in near.values() if _is_called(x, ref)]
 
 
 def ambiguous(ref: str, hits: list[Entry]) -> LedgerError:
@@ -886,7 +897,7 @@ def _max_nn(state: State) -> int:
     return max(
         (
             int(_nn(x.title))
-            for x in state.values()
+            for x in core.book.some(state, "type = 'stage'").values()
             if x.type == "stage" and ledger.constants.STAGE_RE.match(x.title)
         ),
         default=0,

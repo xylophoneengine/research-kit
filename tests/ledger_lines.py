@@ -6,13 +6,18 @@ A line goes in as it is given, without ids or sum unless the test puts them ther
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
+import sqlite3
 import sys
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))  # not an installed
-from research_kit.scripts.ledger.core import parts  # noqa: E402
+from research_kit.scripts import rk  # noqa: E402
+from research_kit.scripts.ledger.core import book, model, parts  # noqa: E402
 
 LEDGER: str = "pm/ledger.jsonl"
 
@@ -80,3 +85,24 @@ def read(repo: Path) -> list[str]:
         for line in _lines(repo / parts.DIR_REL / name)
         if not parts.projects(line.encode("utf-8"))
     ]
+
+
+def fetched(repo: Path, *command: str) -> int:
+    """Runs one rk command in this process, its output thrown away, and counts the
+    entries it read out of the index, each once: a test compares two sizes of ledger, so
+    it needs no clock."""
+    count: int = 0
+    real: Callable[[book.Source, sqlite3.Row], model.Entry] = book.Source.entry
+
+    def counted(source: book.Source, row: sqlite3.Row) -> model.Entry:
+        """`Source.entry`; an entry that the book has already does not count."""
+        nonlocal count
+        count += row["id"] not in source.seen
+        return real(source, row)
+
+    argv: list[str] = ["rk", *command, "--repo", str(repo)]
+    with mock.patch.object(book.Source, "entry", counted):
+        with mock.patch.object(sys, "argv", argv):
+            with contextlib.redirect_stdout(io.StringIO()):
+                assert rk.main() == 0, command
+    return count

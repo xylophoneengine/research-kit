@@ -96,7 +96,7 @@ def _after(
 ) -> core.model.State:
     """The entries as they are once `events` are written; `state` stays as it is. Not
     the claims: they change no task and no debt."""
-    now: core.model.State = dict(state)
+    now: core.model.Folding = core.book.layer(state)
     for ev in events:
         if ev["ev"] == "claim":
             continue

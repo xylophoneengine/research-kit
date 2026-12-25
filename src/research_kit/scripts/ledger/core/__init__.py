@@ -1,4 +1,5 @@
 """What the ledger holds and how it is read and written.
+  book: the entries of the ledger, fetched from the index one by one
   clashes: one number that two computers gave to two entries
   config: config, and the stamps of the rule files
   corrections: the list of the user's corrections that a session starts with
@@ -18,6 +19,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:  # for the type checker and the editor; Python itself skips it
     from research_kit.scripts.ledger.core import (
+        book,
         clashes,
         config,
         corrections,

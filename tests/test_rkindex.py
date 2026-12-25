@@ -10,9 +10,11 @@ import contextlib
 import dataclasses
 import hashlib
 import importlib.util
+import io
 import json
 import math
 import os
+import random
 import shutil
 import sqlite3
 import subprocess
@@ -27,6 +29,7 @@ from types import ModuleType
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # -I drops it
+import ledger_lines  # noqa: E402
 import test_stand_in as stand  # noqa: E402
 
 SID_ENV: str = "CLAUDE_CODE_SESSION_ID"
@@ -63,6 +66,10 @@ model: ModuleType = importlib.import_module("research_kit.scripts.ledger.core.mo
 ledger_store: ModuleType = importlib.import_module(
     "research_kit.scripts.ledger.core.store"
 )
+ledger_book: ModuleType = importlib.import_module(
+    "research_kit.scripts.ledger.core.book"
+)
+ledger_cli: ModuleType = importlib.import_module("research_kit.scripts.ledger.cli")
 rkindex: ModuleType = importlib.import_module(
     "research_kit.scripts.ledger.search.index"
 )
@@ -236,8 +243,8 @@ def test_index_dir_rule() -> None:
         fixture(repo)
         con: sqlite3.Connection = rkindex.open_index(repo)
         try:
-            assert Path(db_file(con)).resolve() == (base / key / "index.sqlite")
-            assert con.execute("PRAGMA user_version").fetchone()[0] == 14
+            assert Path(db_file(con)).resolve() == (base / key / "ledger-2.sqlite")
+            assert con.execute("PRAGMA user_version").fetchone()[0] == 15
             # 3: denied wordings are no link (crit1 N1); 4: a denial anywhere in
             # the clause, narrower "no longer" and "was D-n" (DB-138); 5: "instead
             # of", e.g., questions, conditions, quotes (DB-139..DB-143); 6: one
@@ -250,7 +257,8 @@ def test_index_dir_rule() -> None:
             # 12: because and rejected of a decision are searched
             # 13: the line numbers go by the times of the lines (D-655)
             # 14: a # in a folder name stays in the path of a ref
-            assert rkindex.SCHEMA == 14
+            # 15: the fixed id of an entry, two more kinds of links
+            assert rkindex.SCHEMA == 15
             if os.name == "posix":
                 assert (base / key).stat().st_mode & 0o777 == 0o700
         finally:
@@ -260,13 +268,13 @@ def test_index_dir_rule() -> None:
 
 
 SIDE_FILES: frozenset[str] = frozenset({
-    ".gitignore", "index.sqlite", "index.sqlite-wal", "index.sqlite-shm",
-    "index.sqlite-journal",
+    ".gitignore", "ledger-2.sqlite", "ledger-2.sqlite-wal", "ledger-2.sqlite-shm",
+    "ledger-2.sqlite-journal",
 })
 
 
 def test_default_index_is_in_the_project() -> None:  # D-245
-    """Without RK_INDEX_DIR the index is <ledger folder>/.index/index.sqlite, no
+    """Without RK_INDEX_DIR the index is <ledger folder>/.index/ledger-2.sqlite, no
     key folder; the folder ignores itself for git (a `.gitignore` holding `*`,
     written once); SQLite's side files stay in it; nothing else in pm/ changes."""
     with repo_dir() as repo:
@@ -277,11 +285,11 @@ def test_default_index_is_in_the_project() -> None:  # D-245
         assert rkindex.index_dir(repo) == home, rkindex.index_dir(repo)
         con: sqlite3.Connection = rkindex.open_index(repo)
         try:
-            assert Path(db_file(con)).resolve() == home / "index.sqlite"
+            assert Path(db_file(con)).resolve() == home / "ledger-2.sqlite"
             assert not rkindex.is_memory(con)
             rkindex.mark_shown(con, S1, ["e:D-1"])  # a write: side files appear
             names: set[str] = {p.name for p in home.iterdir()}
-            assert {".gitignore", "index.sqlite"} <= names <= SIDE_FILES, names
+            assert {".gitignore", "ledger-2.sqlite"} <= names <= SIDE_FILES, names
         finally:
             con.close()
         assert (home / ".gitignore").read_text(encoding="utf-8") == "*\n"
@@ -301,7 +309,7 @@ def test_default_index_is_in_the_project() -> None:  # D-245
         ).hexdigest()[:16]
         assert rkindex.index_dir(repo) == base / key
         rkindex.open_index(repo).close()
-        assert (base / key / "index.sqlite").is_file()
+        assert (base / key / "ledger-2.sqlite").is_file()
         assert not (base / key / ".gitignore").exists()
 
 
@@ -330,7 +338,7 @@ def test_default_index_is_invisible_to_git() -> None:  # D-245
         before: str = status()
         assert "A  pm/ledger.jsonl" in before.splitlines(), before
         rkindex.open_index(repo).close()
-        assert (repo / "pm" / ".index" / "index.sqlite").is_file()
+        assert (repo / "pm" / ".index" / "ledger-2.sqlite").is_file()
         assert status() == before, status()
         assert not (repo / ".gitignore").exists(), "no tracked ignore file written"
 
@@ -350,7 +358,7 @@ def test_default_index_follows_the_ledger_of_a_worktree() -> None:  # D-245
         assert found == repo, found
         assert rkindex.index_dir(found) == repo / "pm" / ".index"
         rkindex.open_index(found).close()
-        assert (repo / "pm" / ".index" / "index.sqlite").is_file()
+        assert (repo / "pm" / ".index" / "ledger-2.sqlite").is_file()
         assert [p.name for p in tree.iterdir()] == [".git"]
 
 
@@ -389,6 +397,9 @@ def test_rebuild_tables() -> None:
             )
             assert t1["label"] == "01/W1" and by["D-1"]["label"] == ""
             assert (t1["first_line"], t1["last_line"]) == (5, 7), tuple(t1)
+            assert (t1["prefix"], t1["num"]) == ("T", 1)
+            assert t1["uid"] == model.line_key(fixture_events()[4])
+            assert t1["born"] == model.time_of({"ts": t1["created"]})
             assert t1["created"].startswith("2026-01-01T10:04")
             assert t1["updated"].startswith("2026-01-01T10:06")
             assert [r["id"] for r in rows if r["pin"]] == ["D-2"]
@@ -427,7 +438,7 @@ def test_rebuild_tables() -> None:
             assert links == {
                 ("T-1", "D-2", "link"), ("D-4", "D-3", "link"),
                 ("D-4", "D-3", "supersedes"), ("DB-1", "T-1", "link"),
-                ("T-2", "D-1", "link"),
+                ("T-2", "D-1", "link"), ("D-3", "D-4", "superseded_by"),
             }, links
             files: set[tuple[object, ...]] = {
                 tuple(r) for r in con.execute("SELECT id, path, kind FROM files")
@@ -449,9 +460,7 @@ def test_rebuild_tables() -> None:
             assert meta["ledger_path"] == str(path.resolve())
             assert int(meta["size"]) == path.stat().st_size
             assert meta["lines"] == "15"
-            assert meta["guard"] == hashlib.sha256(
-                path.read_bytes()[-256:]
-            ).hexdigest()
+            assert meta["guard"] == hashlib.sha256(path.read_bytes()).hexdigest()
             assert meta["fts"] in ("0", "1")
             if meta["fts"] == "1":
                 n: int = con.execute("SELECT count(*) FROM fts").fetchone()[0]
@@ -859,7 +868,7 @@ def test_corrupt_index_rebuilds() -> None:
         want: dict[str, list[tuple[object, ...]]] = fresh_dump(repo)
         folder: Path = rkindex.index_dir(repo)
         folder.mkdir(parents=True)
-        (folder / "index.sqlite").write_bytes(b"this is not a database" * 100)
+        (folder / "ledger-2.sqlite").write_bytes(b"this is not a database" * 100)
         con: sqlite3.Connection = rkindex.open_index(repo)
         try:
             assert dump(con) == want
@@ -1168,7 +1177,7 @@ def test_search_reads_because_and_rejected() -> None:
             con = rkindex.open_index(repo)
             try:
                 assert ids(search_query.search(con, "harbour")) == ["D-6"], fts
-                assert con.execute("PRAGMA user_version").fetchone()[0] == 14
+                assert con.execute("PRAGMA user_version").fetchone()[0] == 15
             finally:
                 con.close()
 
@@ -1756,10 +1765,285 @@ def test_another_field_of_an_entry_needs_another_schema() -> None:  # T-748
     alone: who changes the fields raises it, and then both values here."""
     names: str = " ".join(f.name for f in dataclasses.fields(model.Entry))
     assert (rkindex.SCHEMA, names) == (
-        14,
+        15,
         "id type title status owner stage note links refs created updated extra lines "
         "started desc files branch commits claim unclaimed",
     )
+
+
+# ---- entries one by one: core/book.py ----------------------------------------
+
+
+def _later(n: int, kind: str, eid: str, f: dict[str, object]) -> dict[str, object]:
+    """A line of rk 0.3.9 at minute `n` of a day after every repair, which has the time
+    of today."""
+    ts: str = f"2099-01-01T{n // 60:02d}:{n % 60:02d}:00+00:00"
+    return {**ev(n, kind, eid, f), "ts": ts, "kit": "0.3.9"}
+
+
+def _new_entry(rng: random.Random, state: Any, n: int) -> dict[str, object]:
+    """An add line; one in four takes a number that is in use, as another computer
+    does."""
+    prefix, typ = rng.choice(
+        [("T", "task"), ("D", "decision"), ("DB", "debt"), ("S", "stage")]
+    )
+    eid: str = model.next_id(dict(state), prefix)
+    if rng.random() < 0.25:
+        eid = rng.choice([x for x in state if x.startswith(f"{prefix}-")] or [eid])
+    title: str = f"{n:02d}-software-x{n}" if typ == "stage" else f"it's number {n}"
+    f: dict[str, object] = {
+        "type": typ, "title": title, "note": "", "refs": [f"docs/{n}.md"],
+        "status": "done" if typ == "decision" else "open", "owner": "lead",
+        "stage": "S-1", "links": rng.sample(list(state), 1),
+    }
+    if rng.random() < 0.3:
+        f["legacy_id"] = f"it's {n}"
+    return _later(n, "add", eid, f)
+
+
+def _change(rng: random.Random, state: Any, n: int) -> dict[str, object]:
+    """A line that changes an entry or claims a stage; half of them say in `on` which
+    entry they mean."""
+    stages: list[str] = [x.id for x in state.values() if x.type == "stage"]
+    if rng.random() < 0.25:
+        return _later(n, "claim", rng.choice(stages),
+                      {"session": rng.choice([S1, S2, ""])})
+    eid: str = rng.choice(list(state))
+    f: dict[str, object] = rng.choice([
+        {"status": rng.choice(["open", "running", "done", "shelved"])},
+        {"note": f"note {n}"}, {"links": rng.sample(list(state), 1)},
+        {"fixes": "DB-1"}, {"pin": True}, {"superseded_by": "D-1"},
+    ])
+    line: dict[str, object] = _later(n, "set", eid, f)
+    if rng.random() < 0.5:
+        line["on"] = {eid: state.uid(eid)[:8]}
+    return line
+
+
+def _with_piece(rng: random.Random, state: Any, lines: list[str], n: int) -> str:
+    """The ledger with one more line, not by this rk: mostly at its end, else where git
+    may put it, late by its time, or a second time."""
+    make: Callable[..., dict[str, object]] = rng.choice([_new_entry, _change])
+    late: int = rng.randint(1, 30) if rng.random() < 0.15 else 0
+    line: str = json.dumps(make(rng, state, max(0, n - late)))
+    if rng.random() < 0.05:
+        line = rng.choice(lines)
+    at: int = rng.randint(1, len(lines)) if rng.random() < 0.15 else len(lines)
+    return "\n".join([*lines[:at], line, *lines[at:]]) + "\n"
+
+
+def _put_piece(rng: random.Random, repo: Path, n: int) -> None:
+    """Writes the next `_with_piece` that the reader of the lines does not refuse, as it
+    does a change above the add of its entry."""
+    path: Path = repo / "pm" / "ledger.jsonl"
+    state: Any = ledger_store.load(repo)
+    while True:
+        text: str = _with_piece(rng, state, path.read_text().splitlines(), n)
+        try:
+            ledger_store.repaired(text.encode("ascii"))
+        except model.LedgerError:
+            continue
+        path.write_text(text)
+        return
+
+
+def _same_as_the_fold(repo: Path) -> None:
+    """What `load` gives is a Book, and it says of every entry, in the same order, and
+    to each question of core/model.py, what the folded lines say."""
+    all_at_once: Any = ledger_store.load(repo)
+    one_by_one: Any = ledger_store.load(repo)
+    want: dict[str, Any] = dict(model.fold(ledger_store.read_events(repo)))
+    assert isinstance(one_by_one, ledger_book.Book), type(one_by_one)
+    assert list(all_at_once.items()) == list(want.items())
+    # the order of the keys too: rk list --json prints them as they come
+    assert [str(x) for x in all_at_once.values()] == [str(x) for x in want.values()]
+    assert (list(one_by_one), len(one_by_one)) == (list(want), len(want))
+    assert all(one_by_one[x] == want[x] for x in reversed(want))
+    for prefix in ("T", "D", "DB", "S", "X"):
+        assert model.next_id(one_by_one, prefix) == model.next_id(want, prefix), prefix
+    for sid in (S1, S2, ""):
+        assert model.claimed_stage(one_by_one, sid) == model.claimed_stage(want, sid)
+    assert model._max_nn(one_by_one) == model._max_nn(want)
+    names: set[str] = {str(x.extra.get("legacy_id", "")) for x in want.values()}
+    for x in want.values():
+        names |= {x.title, x.title.split("-")[0]}
+    for name in names:
+        got: list[Any] = model.matches(one_by_one, name)
+        assert got == model.matches(want, name), name
+    in_force: list[str] = [
+        x.id for x in want.values() if (x.type, x.status) == ("decision", "done")
+    ]
+    last: Any = ledger_book.some(one_by_one, ledger_book.LAST_DECISIONS)
+    assert list(last) == in_force[-5:]
+    for eid, uid in ledger_book._uids_of(repo).items():
+        assert ledger_book.uid_of(repo, one_by_one, eid) == uid, eid
+        assert ledger_book.entry_of(repo, one_by_one, uid) == eid
+
+
+def test_a_book_equals_the_fold() -> None:
+    """After a build and after each of 40 random pieces of a ledger, with double numbers
+    and lines of rk 0.3.9 between them."""
+    how: set[str] = set()
+    for seed in range(3):
+        rng: random.Random = random.Random(seed)
+        with repo_dir() as repo:
+            fixture(repo)
+            _same_as_the_fold(repo)
+            ledger_store.REPAIRS.start()
+            try:
+                for n in range(1, 41):
+                    _put_piece(rng, repo, n)
+                    con: sqlite3.Connection = rkindex.open_index(repo, sync=False)
+                    how.add(rkindex.sync(con, repo))
+                    con.close()
+                    _same_as_the_fold(repo)
+            finally:
+                ledger_store.REPAIRS.stop()
+                said: list[str] = ledger_store.REPAIRS.take()
+            assert said, "no number was double"
+    assert {"tail", "rebuild"} <= how, how
+
+
+def test_a_moved_entry_keeps_its_fixed_id() -> None:
+    """The id is made of the add line as it stands in the file, where the entry has its
+    old number; a folded state answers the same as a Book."""
+    with repo_dir() as repo:
+        fixture(repo)
+        other: dict[str, object] = add(20, "T-1", "task", "from B", "open")
+        with (repo / "pm" / "ledger.jsonl").open("a") as fh:
+            fh.write(json.dumps(other) + "\n")
+        ledger_store.REPAIRS.start()
+        try:
+            state: Any = ledger_store.load(repo)
+        finally:
+            ledger_store.REPAIRS.stop()
+            ledger_store.REPAIRS.take()
+        assert state["T-3"].title == "from B"
+        for given in (state, dict(state)):
+            uid: str = ledger_book.uid_of(repo, given, "T-3")
+            assert uid == model.line_key(other)
+            assert ledger_book.entry_of(repo, given, uid) == "T-3"
+            assert ledger_book.entry_of(repo, given, "0" * 16) == ""
+        about: list[Any] = ledger_book.lines_of(repo, "T-3")
+        assert [ev["ev"] for _, ev in about] == ["add", "renumber"], about
+
+
+def test_load_while_the_index_is_held() -> None:
+    """Another program writes the index, which lacks the newest line: the entries come
+    from the lines, all of them; afterwards from the index again."""
+    with repo_dir() as repo:
+        fixture(repo)
+        con: sqlite3.Connection = rkindex.open_index(repo)
+        other: sqlite3.Connection = sqlite3.connect(db_file(con), isolation_level=None)
+        con.close()
+        try:
+            put(repo, [add(20, "D-6", "decision", "one more ruling", "done")])
+            for lock in ("BEGIN IMMEDIATE", "BEGIN EXCLUSIVE"):
+                other.execute(lock)
+                state: Any = ledger_store.load(repo)
+                assert not isinstance(state, ledger_book.Book)
+                assert list(state)[-1] == "D-6" and len(state) == 10
+                other.execute("ROLLBACK")
+        finally:
+            other.close()
+        _same_as_the_fold(repo)
+
+
+def test_load_refuses_a_broken_ledger() -> None:
+    """A line that is not whole, at the end or in the middle, is refused as ever: the
+    index, which waits for the rest of a last line, does not answer in its place."""
+    with repo_dir() as repo:
+        fixture(repo)
+        path: Path = repo / "pm" / "ledger.jsonl"
+        ledger_store.load(repo)
+        whole: str = path.read_text()
+        for text, line in ((whole + '{"ts": "2026', 16), ('{"ts"\n' + whole, 1)):
+            path.write_text(text)
+            try:
+                ledger_store.load(repo)
+            except model.LedgerError as err:
+                assert f"ledger.jsonl:{line}:" in str(err), err
+            else:
+                raise AssertionError(f"line {line} is broken")
+
+
+def test_an_edit_in_the_middle_is_seen_behind_a_new_line() -> None:
+    """A line changed by hand in its length, then a line at the end, and only then the
+    index is read."""
+    with repo_dir() as repo:
+        fixture(repo)
+        ledger_store.load(repo)
+        path: Path = repo / "pm" / "ledger.jsonl"
+        path.write_text(path.read_text().replace("use tabs for", "use dots for"))
+        put(repo, [add(20, "D-6", "decision", "one more ruling", "done")])
+        assert ledger_store.load(repo)["D-1"].title.startswith("use dots for")
+        _same_as_the_fold(repo)
+
+
+def test_a_book_stays_as_it_was_opened() -> None:
+    """What another rk writes meanwhile is not in it, in entries read before and after."""
+    with repo_dir() as repo:
+        fixture(repo)
+        state: Any = ledger_store.load(repo)
+        put(repo, [
+            ev(20, "set", "D-1", {"title": "changed"}),
+            add(21, "T-3", "task", "new", "open"),
+        ])
+        assert ledger_store.load(repo)["D-1"].title == "changed"
+        assert state["D-1"].title.startswith("use tabs")
+        assert "T-3" not in state and len(state) == 9
+        assert model.next_id(state, "T") == "T-3"
+
+
+def test_changes_on_top_of_a_book() -> None:
+    """A layer has them, also in a part whose condition they do not meet; the book does
+    not."""
+    with repo_dir() as repo:
+        fixture(repo)
+        state: Any = ledger_store.load(repo)
+        now: Any = ledger_book.layer(state)
+        now["T-1"] = dataclasses.replace(state["T-1"], title="changed")
+        now["T-7"] = dataclasses.replace(state["T-1"], id="T-7")
+        assert state["T-1"].title == "build the splitter" and "T-7" not in state
+        assert list(now) == [*state, "T-7"] == [x.id for x in now.values()]
+        assert now["T-1"].title == "changed" and now["D-1"] is state["D-1"]
+        assert model.next_id(now, "T") == "T-8"
+        stages: Any = ledger_book.some(now, ledger_book.STAGES)
+        assert list(stages) == ["S-1", "T-1", "T-7"] and "D-1" in stages
+
+
+def test_a_command_says_how_many_entries_it_fetched() -> None:
+    """`fetched` counts each entry once, however often a command asks for it."""
+    with repo_dir() as repo:
+        fixture(repo)
+        assert ledger_lines.fetched(repo, "list") == 9
+        assert ledger_lines.fetched(repo, "index", "status") == 0
+
+
+def test_doctor_names_what_the_index_says_otherwise() -> None:
+    """rk doctor reads the lines, so it sees a row that does not fit them."""
+    with repo_dir() as repo:
+        fixture(repo)
+
+        def said() -> str:
+            """What rk doctor prints."""
+            out: io.StringIO = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                ledger_cli.main(["doctor", "--limit", "0", "--repo", str(repo)])
+            return out.getvalue()
+
+        assert "the index says" not in said()
+        con: sqlite3.Connection = rkindex.open_index(repo)
+        con.execute(
+            "UPDATE entries SET json = replace(json, 'build the', 'break the') "
+            "WHERE id = 'T-1'"
+        )
+        con.execute("DELETE FROM entries WHERE id = 'D-5'")
+        con.close()
+        lines: list[str] = [x for x in said().splitlines() if "the index says" in x]
+        assert len(lines) == 2, lines
+        assert "title of T-1" in lines[0] and "nothing of D-5" in lines[1], lines
+        assert all("ledger-2.sqlite" in x for x in lines), lines
 
 
 WORKERS: int = 4
@@ -1879,7 +2163,7 @@ def test_damaged_table_is_built_anew() -> None:
     with repo_dir() as repo:
         fixture(repo)
         want: dict[str, list[tuple[object, ...]]] = fresh_dump(repo)
-        file: Path = rkindex.index_dir(repo) / "index.sqlite"
+        file: Path = rkindex.index_dir(repo) / "ledger-2.sqlite"
         rkindex.open_index(repo).close()
         tables: list[str] = ["entries", "links", "files", "events", "shown", "vectors"]
         con: sqlite3.Connection = rkindex.open_index(repo)
@@ -1948,7 +2232,7 @@ def test_index_mended_by_another_session() -> None:
         fixture(repo)
         want: dict[str, list[tuple[object, ...]]] = fresh_dump(repo)
         rkindex.open_index(repo).close()
-        file: Path = rkindex.index_dir(repo) / "index.sqlite"
+        file: Path = rkindex.index_dir(repo) / "ledger-2.sqlite"
         damage(file, "entries")
         real: Callable[[sqlite3.Connection], None] = rkindex._check
         built: list[int] = []
