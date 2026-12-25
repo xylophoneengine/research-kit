@@ -10,7 +10,7 @@ import json
 import os
 from pathlib import Path
 
-from research_kit.scripts import kit
+from research_kit.scripts import harness, kit
 from research_kit.scripts.ledger import core, git
 
 PM_DIRS: tuple[str, ...] = (
@@ -175,9 +175,9 @@ def check_untracked(repo_dir: Path, pm: str | None) -> None:
 
 
 def in_claude_code() -> bool:
-    """Whether rk runs in Claude Code (the ledger's one detection). CLAUDE.md is its
+    """Whether rk runs in Claude Code (harness.py's one detection). CLAUDE.md is its
     file: for no other tool one is made."""
-    return core.model.detected_harness() == "claude-code"
+    return harness.usable() == "claude-code"
 
 
 def install_hook(repo_dir: Path) -> None:

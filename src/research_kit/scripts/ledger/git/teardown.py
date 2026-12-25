@@ -498,7 +498,7 @@ def _run_suffix() -> str:
     (the guard on removing things) stands for it. A capability file that
     `harness.load` refuses (ValueError) gets the advisory text: no ask is proven; a
     harness.py that fails to import is an install fault and raises."""
-    tool: str = core.model.detected_harness()
+    tool: str = harness.usable()
     if tool in RUN_USER:
         return RUN_USER[tool]
     if not tool:

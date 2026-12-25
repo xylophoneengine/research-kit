@@ -20,7 +20,7 @@ from datetime import datetime
 from functools import cached_property
 from pathlib import Path
 
-from research_kit.scripts import ledger
+from research_kit.scripts import harness, ledger
 from research_kit.scripts.ledger import core, git, stage_ops
 
 # refs the kit prescribes into a folder its .gitignore block ignores on purpose
@@ -141,7 +141,7 @@ def _g_stamps() -> str:
 def _sync_hint() -> str:
     """What the doctor tells the user to run for a rule file behind the kit
     (DB-227): the /rk-sync skill under Claude Code, else the plain command."""
-    return "/rk-sync" if core.model.detected_harness() == "claude-code" else "rk sync"
+    return "/rk-sync" if harness.usable() == "claude-code" else "rk sync"
 
 
 # ---- asking git ---------------------------------------------------------------------

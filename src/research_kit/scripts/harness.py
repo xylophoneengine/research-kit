@@ -155,6 +155,28 @@ def load(harness: str) -> dict[str, object]:
     return data
 
 
+# ---- which program runs rk now ------------------------------------------------------
+
+
+def usable() -> str:
+    """The detected harness (`detect`); '' when `load` refuses its capability file
+    (ValueError). Callers read '' as unknown: the advisory teardown tail, the plain
+    `rk sync` hint, no CLAUDE.md made by rk init or rk sync."""
+    tool: str = detect()
+    try:
+        load(tool)
+    except ValueError:
+        return ""
+    return tool
+
+
+def stamp() -> str:
+    """The harness a new event is written under (D-535): `detect`; '' when it detects
+    none. The capability file is not looked at."""
+    tool: str = detect()
+    return "" if tool == constants.FALLBACK else tool
+
+
 # ---- what is printed ----------------------------------------------------------------
 
 

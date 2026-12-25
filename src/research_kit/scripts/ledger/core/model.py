@@ -290,23 +290,10 @@ def _is_newer(kit: object) -> bool:
     return isinstance(kit, str) and bool(mine) and _version(kit) > mine
 
 
-def detected_harness() -> str:
-    """The detected harness (harness.detect); '' when `harness.load` refuses its
-    capability file (ValueError). Callers read '' as unknown: the advisory teardown
-    tail, the plain `rk sync` hint, no CLAUDE.md made by rk init or rk sync. A
-    harness.py that fails to import is an install fault and raises."""
-    tool: str = harness.detect()
-    try:
-        harness.load(tool)
-    except ValueError:
-        return ""
-    return tool
-
-
 def fix_hint() -> str:
     """The hand-fix hint of a bad ledger line: HINT (it names Claude) under Claude
     Code only, else HINT_AGENT (DB-251; D-489: none too)."""
-    return HINT if detected_harness() == "claude-code" else HINT_AGENT
+    return HINT if harness.usable() == "claude-code" else HINT_AGENT
 
 
 def hint_for(kit: object) -> str:
@@ -693,15 +680,8 @@ def make_event(who: str, ev: str, eid: str, fields: dict[str, object]) -> Event:
     sid: str = session_id()
     if sid:
         out["sid"] = sid
-    out["harness"] = event_harness()
+    out["harness"] = harness.stamp()
     return out
-
-
-def event_harness() -> str:
-    """The harness a new event is written under (D-535): harness.detect; '' when it
-    detects none."""
-    tool: str = harness.detect()
-    return "" if tool == constants.FALLBACK else tool
 
 
 def session_id() -> str:

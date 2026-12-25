@@ -34,7 +34,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -43,12 +43,6 @@ from research_kit.scripts.hook import guard
 from research_kit.scripts.ledger import core
 
 TIMEOUT: int = 60  # seconds for one call of Orca
-VERBS: dict[str, str] = {
-    "open": "URL [--show]", "goto": "TAB URL", "look": "TAB", "read": "TAB",
-    "click": "TAB REF", "fill": "TAB REF TEXT", "type": "TAB TEXT", "key": "TAB KEY",
-    "scroll": "TAB up|down", "wait": "TAB TEXT", "back": "TAB", "shot": "TAB",
-    "save": "TAB [REF] PATH", "tabs": "", "close": "TAB",
-}
 # With their subdomains. The last two are web editors that commit and push to GitHub
 READ_ONLY: tuple[str, ...] = ("github.com", "github.dev", "vscode.dev")
 # No combinations: Meta+v would put the user's clipboard into the page
@@ -376,9 +370,17 @@ def _snapshot(tab: str) -> dict[str, object]:
     return _orca("snapshot", f"--page={tab}", "--interactive")
 
 
-def _open(repo: Path, who: str, url: str, show: bool) -> None:
-    """Opens a tab, records it for `who` and prints its name. `show`: in front of the
-    user."""
+def _tabs(repo: Path, who: str) -> None:
+    """The tabs of `who`, each with its first address."""
+    _say(*(
+        [f"{k}  {v['url']}" for k, v in _read_tabs(repo).items() if v["who"] == who]
+        or ["no tabs"]
+    ))
+
+
+def _open(repo: Path, who: str, url: str, show: str = "") -> None:
+    """Opens a tab, records it for `who` and prints its name. `show` (--show): in front
+    of the user."""
     result: dict[str, object] = _orca(
         "tab", "create", f"--url={_web(url)}", *(["--focus"] if show else [])
     )
@@ -403,8 +405,8 @@ def _open(repo: Path, who: str, url: str, show: bool) -> None:
 
 
 class OwnTab:
-    """A tab of the caller. Each verb of VERBS that takes a TAB is the method of its
-    name: it gets the words after TAB and prints what came of it."""
+    """A tab of the caller. Each verb of VERBS that takes a TAB is a method here: it
+    gets the words after TAB and prints what came of it."""
 
     def __init__(self, repo: Path, who: str, name: str) -> None:
         """`name` is recorded for `who`: `_run` has seen to it."""
@@ -554,6 +556,27 @@ def _control(ref: str) -> str:
 
 # ---- rk browser ---------------------------------------------------------------------
 
+# verb -> the words it takes and what does it. One that takes a TAB is called with the
+# OwnTab and the words after TAB, any other with the repo, the caller and its words;
+# `_check_words` has counted them by then
+VERBS: dict[str, tuple[str, Callable[..., None]]] = {
+    "open": ("URL [--show]", _open),
+    "goto": ("TAB URL", OwnTab.goto),
+    "look": ("TAB", OwnTab.look),
+    "read": ("TAB", OwnTab.read),
+    "click": ("TAB REF", OwnTab.click),
+    "fill": ("TAB REF TEXT", OwnTab.fill),
+    "type": ("TAB TEXT", OwnTab.type),
+    "key": ("TAB KEY", OwnTab.key),
+    "scroll": ("TAB up|down", OwnTab.scroll),
+    "wait": ("TAB TEXT", OwnTab.wait),
+    "back": ("TAB", OwnTab.back),
+    "shot": ("TAB", OwnTab.shot),
+    "save": ("TAB [REF] PATH", OwnTab.save),
+    "tabs": ("", _tabs),
+    "close": ("TAB", OwnTab.close),
+}
+
 
 def _check_words(words: list[str]) -> None:
     """Refuses all but a verb of VERBS with as many words as it takes."""
@@ -562,12 +585,13 @@ def _check_words(words: list[str]) -> None:
             f"the verbs are {', '.join(VERBS)} (rk guide browser)"
         )
     verb, *rest = words
-    most: int = len(VERBS[verb].split())
-    least: int = most - VERBS[verb].count("[")
+    takes: str = VERBS[verb][0]
+    most: int = len(takes.split())
+    least: int = most - takes.count("[")
     empty: bool = verb in ("click", "fill", "save") and "" in rest[1:2]
     show: bool = verb == "open" and len(rest) == 2 and rest[1] != "--show"
     if not least <= len(rest) <= most or empty or show:
-        raise agents.sandbox.Refused(f"usage: rk browser {verb} {VERBS[verb]}".rstrip())
+        raise agents.sandbox.Refused(f"usage: rk browser {verb} {takes}".rstrip())
 
 
 def _run(words: list[str], names: list[str]) -> None:
@@ -580,24 +604,18 @@ def _run(words: list[str], names: list[str]) -> None:
     repo: Path = core.model.find_repo(Path.cwd())
     _check_who(repo, who)
     verb, *rest = words
-    if verb == "open":
-        _open(repo, who, rest[0], len(rest) == 2)
-        return
-    tabs: Tabs = _read_tabs(repo)
-    if verb == "tabs":
-        _say(*(
-            [f"{k}  {v['url']}" for k, v in tabs.items() if v["who"] == who]
-            or ["no tabs"]
-        ))
+    takes, do = VERBS[verb]
+    if not takes.startswith("TAB"):
+        do(repo, who, *rest)
         return
     tab, *rest = rest
+    tabs: Tabs = _read_tabs(repo)
     if tab not in tabs or tabs[tab]["who"] != who:
         raise agents.sandbox.Refused(
             f"{_line(tab)[:80]} is not a tab of {who} (rk browser tabs)"
         )
     try:
-        # a verb of VERBS, so no other name reaches getattr
-        getattr(OwnTab(repo, who, tab), verb)(*rest)
+        do(OwnTab(repo, who, tab), *rest)
     except OrcaError as e:
         if e.code == "browser_tab_not_found":
             with _change_tabs(repo) as now:
@@ -610,7 +628,7 @@ def main(argv: list[str]) -> int:
     names, words = guard.team.split_who(argv)
     if words in (["-h"], ["--help"]):
         print("usage: rk browser VERB ... [--who NAME]   (rk guide browser)")
-        print("\n".join(f"  {v} {args}".rstrip() for v, args in VERBS.items()))
+        print("\n".join(f"  {v} {args}".rstrip() for v, (args, _) in VERBS.items()))
         return 0
     try:
         _run(words, names)
