@@ -168,7 +168,7 @@ Every claim in a report, note, README or brief carries one tag and a cite. Why: 
 
 ### 5.4 Deferred items and the stop rule
 
-- Anything that needs approval, hardware, money, a hand fetch or an unanswered question is parked: `rk add deferred "<item>" --note "needs: ...; blocks: ..." --desc "<for a human>"` (a question: `--owner user`). Other work continues. Why: one waiting item must not stall a team. Items leave only via `rk close` (with pointer), `rk shelve` (with its reason) or `rk drop` (given up, `--link D-<m>` to the user's decision), never silently. Why: absence looks like a result.
+- Anything that needs approval, hardware, money, a hand fetch or an unanswered question is parked: `rk add deferred "<item>" --note "needs: ...; blocks: ..." --desc "<for a human>"` (needs the user: `--owner user`). Other work continues. Why: one waiting item must not stall a team. Items leave only via `rk close` (with pointer), `rk shelve` (with its reason) or `rk drop` (given up, `--link D-<m>` to the user's decision), never silently. Why: absence looks like a result.
 - Stop rule: a session or teammate stops or refuses mid-task -> lead logs it as a deferred entry (what, exact refusal text, state left) and asks the user. No rephrase/retry loop. Why: rephrasing around a refusal hides the problem and burns budget.
 
 ## 6. Code and computation
