@@ -39,11 +39,13 @@ const WHEN: Record<string, string> = { FOLLOWS: "earlier", EARLIER: "earlier", T
 export const LOOKS: Record<string, Look> = {
   "BUILT BY": { word: "built by", color: "text-blue-600 dark:text-blue-400", width: 4 },
   "BUILT BY?": { word: "built by? (guess)", color: "text-blue-600 dark:text-blue-400", width: 2, dash: "6 4" },
-  "CHECKED BY": { word: "checked by", color: "text-green-700 dark:text-green-300", width: 2, twin: true },
+  "CHECKED BY?": { word: "checked by? (guess)", color: "text-green-700 dark:text-green-300", width: 2, dash: "3 3", twin: true },
   RAISED: { word: "raised", color: "text-red-600 dark:text-red-500", width: 4, dash: "7 4" },
   "BECAUSE OF": { word: "because of", color: "text-amber-900 dark:text-amber-500", width: 4, dash: "12 3 4 3" },
+  "BECAUSE OF?": { word: "because of? (guess)", color: "text-amber-900 dark:text-amber-500", width: 2, dash: "12 3 4 3" },
   "DECIDED AFTER": { word: "decided after", color: "text-violet-900 dark:text-[#b355fb]", width: 4, dash: "0.1 7", round: true },
   "RULED BY": { word: "ruled by", color: "text-fuchsia-700 dark:text-fuchsia-200", width: 4, dash: "18 5" },
+  "RULED BY?": { word: "ruled by? (guess)", color: "text-fuchsia-700 dark:text-fuchsia-200", width: 2, dash: "18 5" },
   REPAIRS: { word: "repairs", color: "text-cyan-900 dark:text-teal-600", width: 2, dash: "7 4", twin: true },
   LINKED: { word: "linked", color: "text-neutral-600 dark:text-neutral-300", width: 2, dash: "2 4" },
   THEN: ORDER,
@@ -83,7 +85,7 @@ function Stroke({ look: { width, dash, round, twin }, down }: { look: Look; down
 const WIRE = "bg-muted-foreground";
 // a task is built or checked by what is finished; else its box says the plain word (A8)
 const FINISHED = new Set(["done", "staged"]);
-const UNFINISHED: Record<string, string> = { "BUILT BY": "work", "BUILT BY?": "work?", "CHECKED BY": "review" };
+const UNFINISHED: Record<string, string> = { "BUILT BY": "work", "BUILT BY?": "work?", "CHECKED BY?": "review?" };
 // the row of headings stays on top while the chart scrolls under it; the area that scrolls has
 // no padding of its own, else the cards would show above the row
 const HEAD = "sticky top-0 z-10 bg-background pt-3 pb-1 text-xs font-semibold uppercase text-muted-foreground";
@@ -181,10 +183,10 @@ function Card({
   const over = useContext(InOverlay);
   const look = rel === undefined ? undefined : lookOf(rel);
   // a finished review is named in its label, not again below it
-  const review = rel === "CHECKED BY" && FINISHED.has(n.status);
+  const review = rel === "CHECKED BY?" && FINISHED.has(n.status);
   const plain = rel !== undefined && !FINISHED.has(n.status) ? UNFINISHED[rel] : undefined;
   const word = review
-    ? n.by ? `checked by ${n.by}` : `checked in ${n.id}`
+    ? n.by ? `checked by ${n.by}?` : `checked in ${n.id}?`
     : plain ?? (rel && (WHEN[rel] ?? rel.toLowerCase()));
   return (
     <div

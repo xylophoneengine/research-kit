@@ -53,7 +53,7 @@ export const selectHref = (id: string, over: boolean): string =>
 export type Twig = { n: TraceNode; kids: Twig[]; rest: string };
 
 // as `rk trace` prints them
-const DOWN_ORDER = ["BUILT BY", "BUILT BY?", "CHECKED BY", "LINKED", "THEN", "RAISED", "DECIDED AFTER"];
+const DOWN_ORDER = ["BUILT BY", "BUILT BY?", "CHECKED BY?", "LINKED", "THEN", "RAISED", "DECIDED AFTER"];
 const rank = (n: TraceNode): number => {
   const i = DOWN_ORDER.indexOf(n.label);
   return n.side === "up" ? -1 : i < 0 ? DOWN_ORDER.length : i;
@@ -87,8 +87,9 @@ const UP_LABELS: Record<string, string> = {
   deferred: "BECAUSE OF", debt: "BECAUSE OF", decision: "RULED BY", task: "FOLLOWS",
 };
 const DOWN_LABELS: Record<string, string> = {
-  task: "BUILT BY?", debt: "RAISED", deferred: "RAISED", decision: "DECIDED AFTER",
+  task: "BUILT BY", debt: "RAISED", deferred: "RAISED", decision: "DECIDED AFTER",
 };
+const ORDER_LABELS = ["FOLLOWS", "EARLIER", "THEN", "LATER"]; // the order in time: never a guess
 
 // the ids in `fixes` or `then` ("T-1, T-2"); none in "later: ..." and "nothing: ..."
 const idsIn = (v: string | boolean | undefined): string[] => {
@@ -103,16 +104,28 @@ const carriesOut = (task: Entry, e: Entry): boolean => {
   return debts.includes(e.id) || (task.type === "task" && idsIn(e.extra.then).some((id) => id === task.id || debts.includes(id)));
 };
 
-// story/trace.py `_label`; it knows a review by the title as written
+// a review is known by the title as written, or by its owner
+const isReview = (e: Entry): boolean =>
+  e.type === "task" && ((e.written ?? e.title).toLowerCase().startsWith("review") || CHECKER.test(e.owner));
+
+// story/trace.py `_certainty`: how sure a link is that the ledger does not record as work
+function certainty(first: Entry, later: Entry): "" | "?" | "LINKED" {
+  if (later.type !== "task") return "";
+  if (isReview(later)) return "?";
+  return first.type === "debt" || first.extra.then ? "LINKED" : "?";
+}
+
+// story/trace.py `_label`
 function labelFor(older: boolean, parent: Entry, e: Entry): string {
   if (carriesOut(parent, e)) return e.type === "debt" ? "REPAIRS" : (UP_LABELS[e.type] ?? "EARLIER");
   if (carriesOut(e, parent)) return "BUILT BY";
-  if (older) return UP_LABELS[e.type] ?? "EARLIER";
-  const review = (e.written ?? e.title).toLowerCase().startsWith("review") || CHECKER.test(e.owner);
-  if (e.type === "task" && review) return "CHECKED BY";
-  if (e.type === "task" && parent.type === "task") return "THEN";
-  if (e.type === "task" && (parent.type === "debt" || parent.extra.then)) return "LINKED";
-  return DOWN_LABELS[e.type] ?? "LATER";
+  const sure = older ? certainty(e, parent) : certainty(parent, e);
+  if (sure === "LINKED") return sure;
+  const word = older ? (UP_LABELS[e.type] ?? "EARLIER")
+    : isReview(e) ? "CHECKED BY"
+    : e.type === "task" && parent.type === "task" ? "THEN"
+    : (DOWN_LABELS[e.type] ?? "LATER");
+  return ORDER_LABELS.includes(word) ? word : word + sure;
 }
 
 // story/trace.py `_side`: where a neighbour of the root stands

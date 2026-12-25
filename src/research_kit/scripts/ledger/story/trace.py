@@ -31,21 +31,24 @@ UP_LABELS: dict[str, str] = {
     "task": "FOLLOWS",
 }
 DOWN_LABELS: dict[str, str] = {
-    "task": "BUILT BY?", "debt": "RAISED", "deferred": "RAISED",
+    "task": "BUILT BY", "debt": "RAISED", "deferred": "RAISED",
     "decision": "DECIDED AFTER",
 }
 GUESSED: str = "?"  # ends a label that no record confirms
 GUESS_NOTE: str = (
-    '"?": guessed from the link and the date; the ledger does not record it')
+    '"?": guessed from the link, the date, a title or an owner; the ledger does not '
+    "record it")
+# they tell the order in time, which is recorded: never a guess
+ORDER_LABELS: tuple[str, ...] = ("FOLLOWS", "EARLIER", "THEN", "LATER")
 DOWN_ORDER: tuple[str, ...] = (
-    "BUILT BY", "WORK", "BUILT BY?", "WORK?", "CHECKED BY", "REVIEW", "LINKED", "THEN",
-    "RAISED", "DECIDED AFTER")
+    "BUILT BY", "WORK", "BUILT BY?", "WORK?", "CHECKED BY?", "REVIEW?", "LINKED",
+    "THEN", "RAISED", "DECIDED AFTER")
 # how an entry names a path, by the kind of its row in the index
 PATH_LABELS: dict[str, str] = {
     "file": "CHANGED BY", "old": "RENAMED BY", "ref": "NAMED BY"}
 # nothing is built or checked by a task that is not finished: its heading in the text
 UNFINISHED_HEADS: dict[str, str] = {
-    "BUILT BY": "WORK", "BUILT BY?": "WORK?", "CHECKED BY": "REVIEW"}
+    "BUILT BY": "WORK", "BUILT BY?": "WORK?", "CHECKED BY?": "REVIEW?"}
 CHECKS_MAX: int = 3  # reviews named for a task, newest first
 FINISHED: tuple[str, ...] = ("done", "staged")  # built; a missing check is said
 # the tasks a title names: "T-6", "T-2..T-4", "T-120 to T-126", "T-309-T-316"
@@ -206,21 +209,37 @@ def _carries_out(task: core.model.Entry, e: core.model.Entry) -> bool:
 
 def _label(parent: core.model.Entry, n: core.model.Entry, older: bool) -> str:
     """What `n` is to `parent`; `older`: it was logged before it. Where the ledger
-    records who did the work, that counts, whichever of the two is older; any other task
-    is linked. Without such a record the label of a later task ends in GUESSED."""
+    records who did the work, that counts, whichever of the two is older; how sure any
+    other label is says `_certainty`, the same from both ends."""
     if _carries_out(parent, n):
         return "REPAIRS" if n.type == "debt" else UP_LABELS.get(n.type, "EARLIER")
     if _carries_out(n, parent):
         return "BUILT BY"
+    certainty: str = _certainty(n, parent) if older else _certainty(parent, n)
+    if certainty == "LINKED":
+        return certainty
     if older:
-        return UP_LABELS.get(n.type, "EARLIER")
-    if core.status.is_review(n):
-        return "CHECKED BY"
-    if n.type == "task" and parent.type == "task":
-        return "THEN"
-    if n.type == "task" and (parent.type == "debt" or parent.extra.get("then")):
-        return "LINKED"
-    return DOWN_LABELS.get(n.type, "LATER")
+        word: str = UP_LABELS.get(n.type, "EARLIER")
+    elif core.status.is_review(n):
+        word = "CHECKED BY"
+    elif n.type == "task" and parent.type == "task":
+        word = "THEN"
+    else:
+        word = DOWN_LABELS.get(n.type, "LATER")
+    return word if word in ORDER_LABELS else word + certainty
+
+
+def _certainty(first: core.model.Entry, later: core.model.Entry) -> str:
+    """How sure the link of two entries is, neither of which the ledger records as the
+    work on the other: "LINKED", a mere link, for a task beside a debt or a decision
+    that says what carries it out; GUESSED for any other later task, a review among
+    them; "" where rk has no field that could say more than the link."""
+    if later.type != "task":
+        return ""
+    if core.status.is_review(later):  # known by its title or owner only
+        return GUESSED
+    beside: bool = first.type == "debt" or bool(first.extra.get("then"))
+    return "LINKED" if beside else GUESSED
 
 
 def _tnode(
@@ -528,8 +547,8 @@ def _tline(n: story.shapes.Node) -> str:
         ]
         tail = f" [{', '.join(bits)}]"
     pin: str = " [pin]" if n["pin"] else ""
-    # the heading CHECKED BY names the review already
-    who: str = "" if n["label"] == "CHECKED BY" else _who(n)
+    # the heading CHECKED BY? names the review already
+    who: str = "" if n["label"] == "CHECKED BY?" else _who(n)
     return (f"{n['id']} {n['type']} {n['status']} ({n['owner'] or '-'}) "
             f"{story.data.clip(n['title'], 70)}{pin}{tail}{who}")
 

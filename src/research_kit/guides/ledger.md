@@ -93,9 +93,10 @@ few rules on how agents work here that the user had to say themselves. `rk brief
 - Settle a commit with `rk trail --settle <hash>=T-<n>` or `<hash>=none`; the history is not
   touched. `git revert` runs no such hook: settle that commit so.
 - `rk trace <ID | path | commit>` leads from an entry, a file or a commit to its reason and to what
-  came of it. A debt has `BUILT BY` for a task that `--fixes` it, `LINKED` for one that only links
-  it; the task has `REPAIRS`. A decision has `BUILT BY` for a task that its `--then` names, `LINKED`
-  for the others, and `BUILT BY?` (a guess) when nothing is recorded: `rk set D-<n> --then T-<n>`.
+  came of it. A debt has `BUILT BY` for a task that `--fixes` it; the task has `REPAIRS`. A decision
+  has `BUILT BY` for a task that its `--then` names; the task has `RULED BY`. Other tasks of such a
+  decision or of a debt are `LINKED`, from both ends. `?` marks a guess: `BUILT BY?` and `RULED BY?`
+  when no `then` is recorded (`rk set D-<n> --then T-<n>`), `CHECKED BY?` for every review.
 - `rk story [--stage S-<n>]` tells the project stage by stage.
 
 ## Search before a question, a task or a plan

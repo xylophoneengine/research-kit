@@ -30,7 +30,7 @@ test("what came of it: built, then, raised, decided, the rest; in each the oldes
       tnode("F-1", "down", "D-1", "LATER"), tnode("D-2", "down", "D-1", "DECIDED AFTER"),
       tnode("DB-2", "down", "D-1", "RAISED"), tnode("T-2", "down", "D-1", "BUILT BY"),
       tnode("T-3", "down", "D-1", "BUILT BY"), tnode("T-4", "down", "D-1", "THEN"),
-      tnode("T-5", "down", "D-1", "CHECKED BY"),
+      tnode("T-5", "down", "D-1", "CHECKED BY?"),
     ],
   }));
   expect(show(t.up)).toBe("T-9 DB-8");
@@ -136,7 +136,7 @@ test("a chart grows by what is missing of a path, from its last card that is dra
   const more = extend(t, es, [path]);
   expect(show(trees(more).up)).toBe("T-2(T-1(DB-1(D-1)))");
   expect(more.nodes.find((n) => n.id === "DB-1")).toMatchObject(
-    { parent: "T-1", side: "up", depth: 3, label: "BECAUSE OF", date: "2026-11-13" },
+    { parent: "T-1", side: "up", depth: 3, label: "LINKED", date: "2026-11-13" },
   );
   expect(more.nodes.find((n) => n.id === "D-1")).toMatchObject({ parent: "DB-1", side: "up", depth: 4, label: "RULED BY" });
   expect(extend(more, es, [path])).toBe(more); // each once
@@ -168,8 +168,8 @@ test("the labels of what came of it are the kit's (story/trace.py `_label`)", ()
   const kids = ["T-2", "T-3", "T-4", "DB-1", "D-2", "F-1", "T-6", "T-7", "T-8", "F-2"].map((id) => ["T-1", id]);
   const t = extend(traced("D-1"), es, [["T-1"], ["T-5"], ...kids]);
   expect(Object.fromEntries(t.nodes.map((n) => [n.id, n.label]))).toEqual({
-    "T-1": "BUILT BY?", "T-2": "THEN", "T-3": "CHECKED BY", "T-4": "CHECKED BY", "DB-1": "RAISED",
-    "D-2": "DECIDED AFTER", "F-1": "LATER", "T-5": "CHECKED BY", "T-6": "CHECKED BY", "T-7": "THEN",
+    "T-1": "BUILT BY?", "T-2": "THEN", "T-3": "CHECKED BY?", "T-4": "CHECKED BY?", "DB-1": "RAISED",
+    "D-2": "DECIDED AFTER", "F-1": "LATER", "T-5": "CHECKED BY?", "T-6": "CHECKED BY?", "T-7": "THEN",
     "T-8": "THEN", "F-2": "RAISED",
   });
   expect(t.nodes.every((n) => n.side === "down")).toBe(true);
@@ -186,19 +186,23 @@ test("who built it is what the ledger records, whatever its age; the side goes w
   expect(drawn(es, "D-1", "T-1", "T-2")).toEqual(["T-1 up FOLLOWS", "T-2 down LINKED"]);
   es[1].extra = {};
   expect(drawn(es, "D-1", "T-2")).toEqual(["T-2 down BUILT BY?"]);
+  expect(drawn(es, "T-2", "D-1")).toEqual(["D-1 up RULED BY?"]); // the same from the other end (DB-369)
   const debt = book("T-1", "DB-1", "T-2 DB-1");
   debt[0].extra = { fixes: "DB-1" }; // the older task found the debt and repairs it; no link says so
   expect(drawn(debt, "DB-1", "T-1", "T-2")).toEqual(["T-1 down BUILT BY", "T-2 down LINKED"]);
   expect(drawn(debt, "T-1", "DB-1")).toEqual(["DB-1 up REPAIRS"]);
+  expect(drawn(debt, "T-2", "DB-1")).toEqual(["DB-1 up LINKED"]);
   const named = book("DB-1", "D-1 DB-1", "T-1 D-1", "T-2 D-1"); // the decision names the debt
   named[1].extra = { then: "DB-1" };
   named[2].extra = { fixes: "DB-1" };
   expect(drawn(named, "D-1", "DB-1", "T-1", "T-2")).toEqual(["DB-1 up BECAUSE OF", "T-1 down BUILT BY", "T-2 down LINKED"]);
 });
 
-test("a deferred that led to the origin is its BECAUSE OF", () => {
+test("a deferred that led to the origin is its BECAUSE OF, for a task a guess", () => {
   const es = book("F-1", "T-1 F-1");
   es[0].type = "deferred";
+  expect(extend(traced("T-1"), es, [["F-1"]]).nodes[0].label).toBe("BECAUSE OF?");
+  es[1].type = "decision";
   expect(extend(traced("T-1"), es, [["F-1"]]).nodes[0].label).toBe("BECAUSE OF");
 });
 

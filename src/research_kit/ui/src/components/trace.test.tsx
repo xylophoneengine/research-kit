@@ -241,7 +241,7 @@ describe("relations told apart by looks, builder and check (T-561)", () => {
         ],
         pending: [{ id: "T-4", owner: "crit36", status: "running", by: "crit36" }],
       }),
-      tnode("T-480", "down", "T-481", "CHECKED BY", {
+      tnode("T-480", "down", "T-481", "CHECKED BY?",{
         owner: "crit38", built: "crit38", checks: [], checked: "", review: true, by: "crit38",
       }),
       tnode("D-614", "down", "T-481", "DECIDED AFTER", { type: "decision", owner: "user" }),
@@ -307,15 +307,15 @@ describe("relations told apart by looks, builder and check (T-561)", () => {
       nodes: [
         tnode("T-478", "up", "T-481", "FOLLOWS", of),
         tnode("T-480", "up", "T-481", "FOLLOWS", { ...of, owner: "lead", by: "" }),
-        tnode("D-622", "down", "T-481", "CHECKED BY", { ...of, owner: "lead", by: "" }),
+        tnode("D-622", "down", "T-481", "CHECKED BY?",{ ...of, owner: "lead", by: "" }),
       ],
     });
     const v = await open("#/trace?root=T-481");
     const foot = (id: string): string | null | undefined => box(v, id).querySelector("[data-foot]")?.textContent;
     expect(["T-481", "T-478", "T-480"].map(foot)).toEqual(["reviewed by crit1", "reviewed by crit1", "a review"]);
     for (const id of ["T-481", "T-478", "T-480"]) expect(box(v, id).textContent).not.toMatch(/built|check/);
-    // under "checked by": the lead keeps it, who looked is not said
-    expect(box(v, "D-622").querySelector("[data-label]")?.textContent).toBe("checked in D-622");
+    // under "checked by?": the lead keeps it, who looked is not said
+    expect(box(v, "D-622").querySelector("[data-label]")?.textContent).toBe("checked in D-622?");
   });
 
   test("more than three reviews: the rest is counted and selects the task", async () => {
@@ -342,7 +342,7 @@ describe("relations told apart by looks, builder and check (T-561)", () => {
     const looks: Record<string, [string, string, string]> = {
       "DB-291": ["because of", "text-amber-900", "4 12 3 4 3 x1"],
       "T-4": ["built by", "text-blue-600", "4 solid x1"],
-      "T-480": ["checked by crit38", "text-green-700", "2 solid x2"],
+      "T-480": ["checked by crit38?", "text-green-700", "2 3 3 x2"],
       "T-478": ["later", "text-muted-foreground", "2 solid x1"],
       "D-622": ["raised", "text-red-600", "4 7 4 x1"],
       "D-614": ["decided after", "text-violet-900", "4 0.1 7 x1"],
@@ -369,8 +369,10 @@ describe("relations told apart by looks, builder and check (T-561)", () => {
     const entries = [...new Set(Object.values(LOOKS))];
     expect(entries.map((l) => l.word)).toEqual([...new Set(Object.values(LOOKS).map((l) => l.word))]);
     // but a guess, which has the colour of what it guesses and a line of its own (DB-364)
-    const sure = entries.filter((l) => l !== LOOKS["BUILT BY?"]);
-    expect(sure).toHaveLength(entries.length - 1);
+    const guesses = Object.keys(LOOKS).filter((r) => r.endsWith("?")).map((r) => LOOKS[r]);
+    const sure = entries.filter((l) => !guesses.includes(l));
+    expect(sure).toHaveLength(entries.length - guesses.length);
+    expect(guesses.every((l) => l.width === 2 && l.dash)).toBe(true); // never like a record
     for (const shade of [0, 1]) {
       const colours = sure.map((l) => l.color.split(" ")[shade] ?? l.color); // light, dark
       expect(new Set(colours).size).toBe(sure.length);
@@ -400,14 +402,18 @@ describe("relations told apart by looks, builder and check (T-561)", () => {
         tnode("D-622", "down", "T-481", "LINKED"),
         // behind a task that is drawn right of the root though it is older
         tnode("D-614", "down", "T-478", "FOLLOWS", { depth: 2 }),
+        tnode("T-4", "up", "T-481", "RULED BY?", { type: "decision" }),
+        tnode("DB-293", "up", "T-481", "BECAUSE OF?", { type: "deferred" }),
       ],
     });
     const v = await open("#/trace?root=T-481");
     const word = (id: string): string | null | undefined => box(v, id).querySelector("[data-label]")?.textContent;
-    expect(["DB-291", "T-478", "T-480", "D-622", "D-614"].map(word)).toEqual(
-      ["repairs", "built by?", "work?", "linked", "earlier"],
+    expect(["DB-291", "T-478", "T-480", "D-622", "D-614", "T-4", "DB-293"].map(word)).toEqual(
+      ["repairs", "built by?", "work?", "linked", "earlier", "ruled by?", "because of?"],
     );
-    expect(legend(v)).toEqual(["built by? (guess) / work?", "repairs", "linked", "earlier / later"]);
+    expect(legend(v)).toEqual([
+      "built by? (guess) / work?", "because of? (guess)", "ruled by? (guess)", "repairs", "linked", "earlier / later",
+    ]);
   });
 
   test("the only box of a side: one line in its look from end to end", async () => {
@@ -419,7 +425,7 @@ describe("relations told apart by looks, builder and check (T-561)", () => {
 
   test("the legend names the relations of this chart only, and does not scroll with it", async () => {
     const v = await open("#/trace?root=T-481");
-    expect(legend(v)).toEqual(["built by", "checked by", "raised", "because of", "decided after", "earlier / later"]);
+    expect(legend(v)).toEqual(["built by", "checked by? (guess)", "raised", "because of", "decided after", "earlier / later"]);
     const l = v.container.querySelector("[data-legend]") as HTMLElement;
     expect(l.closest("[data-scroll]")).toBeNull();
     expect(l.getAttribute("aria-label")).toBeTruthy();
@@ -659,7 +665,7 @@ describe("a label says built or checked only of what is finished (A8)", () => {
     traced("T-481", {
       nodes: [
         tnode("T-478", "down", "T-481", "BUILT BY", { ...built, status }),
-        tnode("T-480", "down", "T-481", "CHECKED BY", { ...reviewed, status }),
+        tnode("T-480", "down", "T-481", "CHECKED BY?",{ ...reviewed, status }),
       ],
     });
   const serve = (status: string): void => {
@@ -672,16 +678,16 @@ describe("a label says built or checked only of what is finished (A8)", () => {
   test.each(["done", "staged"])("%s: built by, checked by", async (status) => {
     serve(status);
     const v = await open("#/trace?root=T-481");
-    expect(["T-478", "T-480"].map((id) => word(v, id))).toEqual(["built by", "checked by crit1"]);
-    expect(legend(v)).toEqual(["built by", "checked by"]);
+    expect(["T-478", "T-480"].map((id) => word(v, id))).toEqual(["built by", "checked by crit1?"]);
+    expect(legend(v)).toEqual(["built by", "checked by? (guess)"]);
     expect(box(v, "T-480").querySelector("[data-foot]")).toBeNull();
   });
 
   test.each(["open", "running", "shelved", "dropped"])("%s: work, review", async (status) => {
     serve(status);
     const v = await open("#/trace?root=T-481");
-    expect(["T-478", "T-480"].map((id) => word(v, id))).toEqual(["work", "review"]);
-    expect(legend(v)).toEqual(["work", "review"]);
+    expect(["T-478", "T-480"].map((id) => word(v, id))).toEqual(["work", "review?"]);
+    expect(legend(v)).toEqual(["work", "review?"]);
     // the line and colour stay
     expect(box(v, "T-478").querySelector("[data-label]")?.className).toContain("text-blue-600");
     expect(box(v, "T-480").querySelector("[data-label]")?.className).toContain("text-green-700");
@@ -693,12 +699,12 @@ describe("a label says built or checked only of what is finished (A8)", () => {
       nodes: [
         tnode("T-478", "down", "T-481", "BUILT BY", built),
         tnode("T-480", "down", "T-481", "BUILT BY", { ...built, status: "open" }),
-        tnode("D-614", "down", "T-481", "CHECKED BY", reviewed),
-        tnode("D-622", "down", "T-481", "CHECKED BY", { ...reviewed, status: "running" }),
+        tnode("D-614", "down", "T-481", "CHECKED BY?",reviewed),
+        tnode("D-622", "down", "T-481", "CHECKED BY?",{ ...reviewed, status: "running" }),
       ],
     });
     const v = await open("#/trace?root=T-481");
-    expect(legend(v)).toEqual(["built by / work", "checked by / review"]);
+    expect(legend(v)).toEqual(["built by / work", "checked by? (guess) / review?"]);
     expect(box(v, "T-481").querySelector("[data-foot]")?.textContent).toBe("owner: crit1");
   });
 });
@@ -749,7 +755,7 @@ describe("one selection for chart and time line, one origin (D-712)", () => {
     expect(current(v)).toEqual(["D-1", "D-1"]);
     expect(seen).toEqual(["DB-293", "D-1"]);
     expect(view(v)).not.toMatch(/\+ 1 more|not drawn/);
-    expect(box(v, "D-1").getAttribute("data-rel")).toBe("RULED BY");
+    expect(box(v, "D-1").getAttribute("data-rel")).toBe("RULED BY?");
     expect(v.container.querySelector("[role=alert]")).toBeNull();
     await follow(inStrip(v, "T-6"));
     expect(drawn(v)).toHaveLength(5);

@@ -994,7 +994,7 @@ def test_trace_path_one_commit_printed_once() -> None:
     assert changed[0].startswith("  CHANGED BY  T-4 ") and "+7 -1" in changed[0]
     assert changed[1].count("+15 -3") == 1, changed[1]
     assert "same commit c0ffee1: T-2, T-1" in changed[1], changed[1]
-    assert text.count("RULED BY: D-1 ") == 1, text  # the ruling once, not per task
+    assert text.count("RULED BY?: D-1 ") == 1, text  # the ruling once, not per task
 
 
 def test_no_stage_wording_and_saved_page_note() -> None:
@@ -1088,7 +1088,7 @@ def test_trace_entry_up_and_down() -> None:  # C25
     assert (tr["root"], tr["kind"]) == ("T-1", "entry"), tr["root"]
     assert ids(tr, "up") == ["D-2", "D-1"], tr["nodes"]  # D-2, then behind it
     d2, d1 = node_of(tr, "D-2"), node_of(tr, "D-1")
-    assert (d2["depth"], d2["label"], d2["parent"]) == (1, "RULED BY", "T-1"), d2
+    assert (d2["depth"], d2["label"], d2["parent"]) == (1, "RULED BY?", "T-1"), d2
     assert (d1["depth"], d1["label"], d1["parent"]) == (2, "RULED BY", "D-2"), d1
     assert sorted(ids(tr, "down")) == ["D-4", "DB-1", "T-2"], tr["nodes"]
     assert node_of(tr, "T-2")["label"] == "THEN", "a task after a task"
@@ -1165,7 +1165,7 @@ def test_trace_text_shape() -> None:
         " | built by lead, no check recorded",
         "  write the store",
         "UP: why it exists",
-        "  RULED BY",
+        "  RULED BY?",
         "    D-2 decision superseded (user) keep one writer",
         "      RULED BY: D-1 decision done (user) use plain files",
         "DOWN: what came of it",
@@ -1174,6 +1174,7 @@ def test_trace_text_shape() -> None:
         "      DECIDED AFTER: D-4 decision done (user) later ruling [pin]",
         "  RAISED",
         "    DB-1 debt open (lead) no locking",
+        trace_mod.GUESS_NOTE,
         "open ends: T-2, DB-1",
     ], text
 
@@ -1218,10 +1219,10 @@ def test_trace_labels_a_review_checked_by() -> None:  # T-561
         below_d: dict[str, Any] = trace_mod.trace(con, "D-1", depth=1)
         below_t: dict[str, Any] = trace_mod.trace(con, "T-1", side="down")
     got: dict[str, str] = {n["id"]: n["label"] for n in below_d["nodes"]}
-    assert got["T-11"]== "CHECKED BY", got  # below a decision, "Review:"
+    assert got["T-11"] == "CHECKED BY?", got  # below a decision, "Review:"
     assert got["T-1"] == "BUILT BY?", got  # D-1 does not say what carries it out
     mine: dict[str, str] = {n["id"]: n["label"] for n in below_t["nodes"]}
-    assert mine["T-10"] == "CHECKED BY", mine  # by its owner
+    assert mine["T-10"] == "CHECKED BY?", mine  # by its owner
     assert mine["T-12"] == "THEN", mine  # "review" in the middle of a title
 
 
@@ -1267,7 +1268,7 @@ def test_trace_names_builder_and_check() -> None:  # T-561
         own: str = trace_mod.render_trace(trace_mod.trace(con, "T-1"))
     assert own.splitlines()[0].endswith(
         "| built by exp33, checked by crit38 (T-10), review running: T-11"), own
-    assert "  CHECKED BY" in own.splitlines(), own
+    assert "  CHECKED BY?" in own.splitlines(), own
 
 
 def test_trace_says_a_review_reviewed() -> None:  # T-561
@@ -1361,7 +1362,7 @@ def test_trace_says_built_and_checked_only_of_what_is_finished() -> None:  # A8
                 trace_mod.trace(con, f"T-{20 + k}")).splitlines()[0]
             for k, status in enumerate(states)}
     for tr, done, other, base in (
-        (built, "BUILT BY", "WORK", 10), (checked, "CHECKED BY", "REVIEW", 20),
+        (built, "BUILT BY", "WORK", 10), (checked, "CHECKED BY?", "REVIEW?", 20),
     ):
         under: str = ""
         got: dict[str, str] = {}
@@ -1483,7 +1484,8 @@ def test_trace_line_cap() -> None:
     finally:
         trace_mod.TRACE_LINES = old
     assert len(lines) == 8, lines
-    assert lines[-2] == "... 6 more lines: rk trace T-1 --json", lines
+    assert lines[-3] == "... 7 more lines: rk trace T-1 --json", lines
+    assert lines[-2] == trace_mod.GUESS_NOTE, lines
     assert lines[-1] == "open ends: T-2, DB-1", lines
 
 
@@ -1536,7 +1538,7 @@ def test_trace_path() -> None:
     t1: dict[str, Any] = node_of(tr, "T-1")
     assert (t1["add"], t1["del"], t1["commit"]) == (50, 0, "abc1234"), t1
     d2: dict[str, Any] = node_of(tr, "D-2")
-    assert (d2["parent"], d2["label"]) == ("T-1", "RULED BY"), tr["nodes"]
+    assert (d2["parent"], d2["label"]) == ("T-1", "RULED BY?"), tr["nodes"]
     assert [n["id"] for n in same["nodes"]] == [n["id"] for n in tr["nodes"]]
     assert none["nodes"] == [], none
     lines: list[str] = text.splitlines()
@@ -1545,7 +1547,7 @@ def test_trace_path() -> None:
         "only)"), lines[0]
     assert lines[1].startswith("  CHANGED BY  T-2 task running (lead) fix the store")
     assert " +5 -2 " in lines[1] and " +50 -0 " in lines[2], lines[:4]
-    assert "      RULED BY: D-2 decision" in text, text
+    assert "      RULED BY?: D-2 decision" in text, text
     assert "no entry names this path" in trace_mod.render_trace(none)
 
 
@@ -1574,7 +1576,7 @@ def test_trace_path_names_the_events_behind_a_task() -> None:  # D-641
     assert "      EARLIER: D-2 event " in trace_mod.render_trace(old), old["nodes"]
     # beside a decision, which keeps its label; no task, and nothing logged later
     assert [(n["id"], n["label"]) for n in new["nodes"]] == [
-        ("T-3", "CHANGED BY"), ("D-5", "RULED BY"), ("E-1", "EARLIER")], new["nodes"]
+        ("T-3", "CHANGED BY"), ("D-5", "RULED BY?"), ("E-1", "EARLIER")], new["nodes"]
 
 
 def test_trace_main_cli() -> None:
@@ -1610,7 +1612,8 @@ def test_trace_main_cli() -> None:
 
 def test_trace_debt_and_its_tasks() -> None:  # DB-358, D-734
     """A task that names a debt is below it and the debt above the task, whatever their
-    age; a task that only links it is LINKED, a review is a check."""
+    age; a task that only links it is LINKED, as the debt is from there; a review may be
+    a check."""
     at: Callable[[int], str] = "2026-01-05T09:{:02}".format
     lines: list[str] = [
         add(at(0), "S-1", "stage", "01-software-x", "open", ""),
@@ -1628,17 +1631,17 @@ def test_trace_debt_and_its_tasks() -> None:  # DB-358, D-734
         only: dict[str, Any] = trace_mod.trace(con, "T-3", depth=1)
     assert {(n["id"], n["side"], n["label"]) for n in debt["nodes"]} == {
         ("T-1", "down", "BUILT BY"), ("T-2", "down", "BUILT BY"),
-        ("T-3", "down", "LINKED"), ("T-4", "down", "CHECKED BY"),
+        ("T-3", "down", "LINKED"), ("T-4", "down", "CHECKED BY?"),
     }, debt["nodes"]
     heads: list[str] = [
         x.strip() for x in trace_mod.render_trace(debt).splitlines()
         if x.startswith("  ") and not x.startswith("   ") and x.isupper()
     ]
-    assert heads == ["BUILT BY", "WORK", "CHECKED BY", "LINKED"], heads
+    assert heads == ["BUILT BY", "WORK", "CHECKED BY?", "LINKED"], heads
     assert {(n["id"], n["side"], n["label"]) for n in task["nodes"]} == {
         ("DB-1", "up", "REPAIRS")}, task["nodes"]
     assert {(n["id"], n["side"], n["label"]) for n in only["nodes"]} == {
-        ("DB-1", "up", "BECAUSE OF"), ("DB-2", "down", "RAISED")}, only["nodes"]
+        ("DB-1", "up", "LINKED"), ("DB-2", "down", "RAISED")}, only["nodes"]
 
 
 def found_and_fixed(*more: str, fixes: bool = True) -> list[str]:
@@ -1669,9 +1672,9 @@ def test_trace_from_each_end_of_a_repair() -> None:
     want: dict[str, list[tuple[str, str, str, str]]] = {
         "D-1": [("D-1", "down", "BUILT BY?", "T-1"),
                 ("T-1", "down", "REPAIRS", "DB-1")],
-        "T-1": [("T-1", "up", "RULED BY", "D-1"), ("T-1", "up", "REPAIRS", "DB-1"),
+        "T-1": [("T-1", "up", "RULED BY?", "D-1"), ("T-1", "up", "REPAIRS", "DB-1"),
                 ("DB-1", "up", "BUILT BY", "T-2")],
-        "DB-1": [("DB-1", "down", "BUILT BY", "T-1"), ("T-1", "down", "RULED BY", "D-1"),
+        "DB-1": [("DB-1", "down", "BUILT BY", "T-1"), ("T-1", "down", "RULED BY?", "D-1"),
                  ("DB-1", "down", "BUILT BY", "T-2")],
         # the other task of its debt, whichever of the two is older
         "T-2": [("T-2", "up", "REPAIRS", "DB-1"), ("DB-1", "up", "BUILT BY", "T-1")],
@@ -1686,7 +1689,7 @@ def test_trace_from_each_end_of_a_repair() -> None:
         down: dict[str, Any] = trace_mod.trace(con, "T-1", side="down")
         text: str = trace_mod.render_trace(trace_mod.trace(con, "DB-1"))
     assert lineage(up) == want["T-1"] and down["nodes"] == [], (up, down)
-    assert "    T-1 task done" in text and "      RULED BY: D-1 " in text, text
+    assert "    T-1 task done" in text and "      RULED BY?: D-1 " in text, text
 
 
 def test_trace_with_fixes_loses_no_entry() -> None:
@@ -1803,6 +1806,45 @@ def test_trace_builder_of_a_decision() -> None:  # DB-364
         assert lineage(task) == [
             ("T-1", "up", "RULED BY", "D-1") if named
             else ("T-1", "down", "DECIDED AFTER", "D-1")], (then, task["nodes"])
+
+
+def test_trace_says_the_same_certainty_from_both_ends() -> None:  # DB-369
+    """A link reads as recorded, as guessed or as a mere link from both of its entries;
+    a word that only tells the order in time is never a guess."""
+    at: Callable[[int], str] = "2026-01-05T09:{:02}".format
+    lines: list[str] = [
+        add(at(0), "S-1", "stage", "01-software-x", "open", ""),
+        add(at(1), "D-1", "decision", "names nobody", "done", "S-1"),
+        add(at(2), "D-2", "decision", "names T-2", "done", "S-1", then="T-2"),
+        add(at(3), "DB-1", "debt", "the fault", "open", "S-1"),
+        add(at(4), "DF-1", "deferred", "for later", "open", "S-1"),
+        add(at(5), "T-1", "task", "part one", "done", "S-1",
+            links=["D-1", "D-2", "DB-1", "DF-1"]),
+        add(at(6), "T-2", "task", "part two", "done", "S-1", links=["D-2"],
+            fixes="DB-1"),
+        add(at(7), "T-3", "task", "Review: both", "done", "S-1",
+            links=["D-1", "D-2", "DB-1", "T-1"]),
+        add(at(8), "D-3", "decision", "after it", "done", "S-1", links=["D-1", "T-1"]),
+    ]
+    with fixture(lines) as (_repo, con):
+        for old, new, down, up in (
+            ("D-2", "T-2", "BUILT BY", "RULED BY"),
+            ("DB-1", "T-2", "BUILT BY", "REPAIRS"),
+            ("D-1", "T-1", "BUILT BY?", "RULED BY?"),
+            ("DF-1", "T-1", "BUILT BY?", "BECAUSE OF?"),
+            ("D-2", "T-1", "LINKED", "LINKED"),
+            ("DB-1", "T-1", "LINKED", "LINKED"),
+            ("D-1", "T-3", "CHECKED BY?", "RULED BY?"),
+            ("D-2", "T-3", "CHECKED BY?", "RULED BY?"),
+            ("DB-1", "T-3", "CHECKED BY?", "BECAUSE OF?"),
+            ("T-1", "T-3", "CHECKED BY?", "FOLLOWS"),
+            ("T-1", "D-3", "DECIDED AFTER", "FOLLOWS"),
+            ("D-1", "D-3", "DECIDED AFTER", "RULED BY"),
+        ):
+            got: tuple[str, str] = (
+                node_of(trace_mod.trace(con, old, depth=1), new)["label"],
+                node_of(trace_mod.trace(con, new, depth=1), old)["label"])
+            assert got == (down, up), (old, new, got)
 
 
 def test_trace_builder_of_a_decision_that_names_a_debt() -> None:
@@ -3227,7 +3269,7 @@ def test_trace_commit() -> None:
         first: list[str] = said(line).splitlines()
         assert first[0] == f"commit {line} {day} the subject", first
         assert first[1].startswith("T-1 task open"), first
-        assert any("RULED BY" in x for x in first), first
+        assert any(x.startswith("    D-1 decision") for x in first), first
         full: str = git(repo, "rev-parse", line)
         assert said(full) == said(line), "the whole hash, the same answer"
         assert said(held).splitlines()[1].startswith("T-2 task open"), said(held)
