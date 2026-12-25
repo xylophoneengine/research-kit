@@ -256,6 +256,7 @@ class Judge:
         self.base: str = cwd  # the line's own folder; "" = unknown (DB-244)
         self.chdir: bool = False  # a cd or an away word came before (D-543)
         self.folders: list[str] = []  # where the cds of the line lead (run_folders)
+        self.lists: list[tuple[str, str]] = []  # (f, word) of each `for f in word...`
         self.fed: bool = False  # xargs or parallel adds words to it
         # the heredoc bodies of the command judged now and what a $( ) of its line gives
         # (doc_sub); None: a word of the line reads otherwise than Lexer shows it
@@ -290,9 +291,12 @@ class Judge:
         if (text, ps, live, dash) in self.seen:
             return
         self.seen.add((text, ps, live, dash))
+        # "${f}" of a loop reads as "$f": Lexer drops the name in braces
+        for name in set(re.findall(r"\bfor\s+(\w+)\s+in\s", text)):
+            text = re.sub(rf"\$\{{{name}\}}(?!\w)", f"${name}", text)
         # a nested line starts after what came before it; its own cd ends with it
-        outer: tuple[str, bool, bool, list[str]] = (
-            self.cwd, self.fed, self.chdir, self.folders
+        outer: tuple[str, bool, bool, list[str], list[tuple[str, str]]] = (
+            self.cwd, self.fed, self.chdir, self.folders, self.lists
         )
         if self.depth:  # bash -c, ssh, eval: the folder is unknown (DB-260's ceiling)
             self.cwd = ""
@@ -304,7 +308,15 @@ class Judge:
         if self.win and any(_ps_del(s) for s in [top, *subs]):
             self.deny = True
         line: _Line = _Line(lx, [top, *subs], self.win, self.depth > 0)
-        self.folders = guard.effects.run_folders(line.cmds, self.base)
+        # the cds of a nested line start where those around it may have led
+        self.folders = list(dict.fromkeys(
+            to for d in (self.folders or [self.base])
+            for to in guard.effects.run_folders(line.cmds, d)
+        ))
+        self.lists = self.lists + [
+            (c.words[1], w) for c in line.cmds
+            if c.words[:1] == ["for"] and c.words[2:3] == ["in"] for w in c.words[3:]
+        ]
         # the path text first, for every command: a part that does not read stops the
         # walk below (DB-244 adds the folder there)
         for f in [
@@ -318,7 +330,7 @@ class Judge:
         for insub, pipe in line.pipes:
             self._pipe(line, pipe, insub, live)
         self._groups(line)
-        self.cwd, self.fed, self.chdir, self.folders = outer
+        self.cwd, self.fed, self.chdir, self.folders, self.lists = outer
 
     def nested(self, text: str, live: bool = False, dash: bool = False) -> None:
         """Judge `text`, which a command of this line runs as a line of its own, as bash
@@ -481,7 +493,8 @@ class Judge:
         is one only rk writes counts as that file (fails closed, as _patch_deny); a
         nested line without one (bash -c, eval) runs in the line's own folder (D-543).
         A name the shell still changes counts when the folder it starts from, as far as
-        its text goes, is pm/ledger or lies in one of its years (DB-378).
+        its text goes, or a word of the list its variable runs over, is pm/ledger or
+        lies in one of its years, with rk's ledger.jsonl beside it (DB-378).
         ponytail: ssh's remote folder is judged as that local one."""
         what: str | None = hook.base.guarded_file(f)
         if what or guard.shell.is_absolute(f):
@@ -501,9 +514,17 @@ class Judge:
             starts: list[str] = (
                 [d for d in self.folders if d != self.base] if lost else [at]
             )
+            paths: list[str] = [os.path.join(d, *plain) for d in starts if d]
+            # `$f` of a `for f in ...`: each word of its list may be the target
+            var: re.Match[str] | None = re.match(r"\$(\w+)", f)
+            paths += [
+                os.path.join(d, w) for name, w in self.lists
+                if var and var[1] == name for d in starts if d
+            ]
             return "ledger" if any(
-                d and guard.effects.guarded_at(os.path.join(d, *plain)) == "ledger"
-                for d in starts
+                guard.effects.guarded_at(p) == "ledger"
+                and guard.effects.beside_ledger(p)
+                for p in paths
             ) else ""
         if lost:
             return guard.effects.guarded_name(f) or ""

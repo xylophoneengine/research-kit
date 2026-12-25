@@ -35,7 +35,7 @@ LATE=0; [ -z "${RK_NO_TIME_LIMITS:-}$X" ] || LATE=10
 decision() { "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecision // empty'; }
 t() {
   local got
-  got="$(jq -n --arg t "$2" --arg f "$3" --arg v "$4" '{tool_name:$t,tool_input:{($f):$v},cwd:"/nowhere"}' | decision)"
+  got="$(jq -n --arg t "$2" --arg f "$3" --arg v "$4" --arg c "${CWD:-/nowhere}" '{tool_name:$t,tool_input:{($f):$v},cwd:$c}' | decision)"
   got="${got:-none}"
   [ "$got" = "$1" ] || { echo "FAIL want=$1 got=$got root=$CLAUDE_PROJECT_DIR: $2 $3=$4"; fail=1; }
 }
@@ -151,7 +151,9 @@ for c in "cp a.py src/pm/ledger/" 'cd "$X" && ln -s ../data/ledger ledger' "rm -
   t deny Bash command "$c"
 done
 # in the ledger's folders, a target the shell still changes may be any of its files (DB-378)
-D="$(mktemp -d)"; mkdir -p "$D/pm/ledger/2026" "$D/docs"  # a cd before ; needs the folder
+# a cd before ; needs the folder; only beside rk's ledger.jsonl is it the ledger's
+D="$(mktemp -d)"; mkdir -p "$D/pm/ledger/2026" "$D/docs" "$D/src/pm/ledger"; : > "$D/pm/ledger.jsonl"
+export CWD="$D"
 for c in "cd '$D/pm/ledger/2026'; for f in *.jsonl; do sed -i '' s/a/b/ \"\$f\"; done" \
   'cd pm/ledger/2026 && tee $f' 'cd pm/ledger/2026 && tee {a,b}-ledger.jsonl' \
   'cd pm/ledger && echo x >> "$f"' 'cd pm/ledger && mv 2026 "$old"' \
@@ -166,6 +168,29 @@ for c in "for f in *.jsonl; do sed -i '' s/a/b/ \"\$f\"; done" 'cd docs && tee $
   'cd pm/ledger/2026 && cat $f | tee ~/copy.txt' 'cd pm/ledger/2026 && cat $f > ../../../x/$f'; do
   t none Bash command "$c"
 done
+# a loop over the ledger from the project's folder; a cd outside a nested line (crit87 r5)
+for c in "for f in pm/ledger/*/*.jsonl; do sed -i '' s/a/b/ \"\$f\"; done" \
+  "for f in pm/ledger/*/*.jsonl; do sed -i '' s/a/b/ \"\${f}\"; done" \
+  'for f in pm/ledger/*/*.jsonl; do jq -c . $f > $f.new && mv $f.new $f; done' \
+  'for f in pm/ledger/2026/*.jsonl; do echo x >> "$f"; done' \
+  "cd pm && for f in ledger/*/*.jsonl; do sed -i '' s/a/b/ \$f; done" \
+  "cd pm/ledger/2026; bash -c 'tee \$f'" "cd pm/ledger/2026 && sh -c 'tee \$f'" \
+  "cd pm/ledger/2026; eval 'tee \$f'" "cd pm; bash -c 'cd ledger/2026; tee \$f'"; do
+  t deny Bash command "$c"
+done
+for c in 'for f in pm/ledger/*/*.jsonl; do wc -l $f; done > $OUT' \
+  'for f in pm/ledger/*/*.jsonl; do wc -l $f; done > "${OUT}"' \
+  'for f in pm/ledger/*/*.jsonl; do cp $f /tmp/x/; done' \
+  'for f in pm/ledger/*/*.jsonl; do cp $f $OUT/; done' \
+  'for f in pm/ledger/*/*.jsonl; do jq . $f > /tmp/$(basename $f); done' \
+  'for f in pm/ledger/*/*.jsonl; do jq . $f > "$(mktemp)"; done' \
+  "for f in pm/ledger/*/*.jsonl; do wc -l \$f; done; for g in src/*; do sed -i '' s/a/b/ \$g; done" \
+  "for f in pm/*; do sed -i '' s/a/b/ \$f; done" 'for f in pm/ledger/*/*.jsonl; do grep x $f; done' \
+  "cd src/pm/ledger && for f in *.py; do sed -i '' s/a/b/ \"\$f\"; done" 'cd src/pm/ledger && tee $f' \
+  "cd src/pm/ledger && sed -i '\$d' models.py" 'cd src/pm/ledger && mv {a,b}.py'; do
+  t none Bash command "$c"
+done
+unset CWD
 # a project whose own folder is .../pm/ledger/: judged below its root (crit87 1b)
 P="$(mktemp -d)/pm/ledger"; mkdir -p "$P/pm"; : > "$P/pm/ledger.jsonl"
 for f in README.md data.jsonl 2026/notes.md; do CLAUDE_PROJECT_DIR="$P" t none Edit file_path "$P/$f"; done
