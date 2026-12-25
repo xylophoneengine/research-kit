@@ -159,7 +159,7 @@ class _Line:
         # each pipeline, and whether it stands in a $( )
         self.pipes: list[tuple[bool, list[guard.shell.Cmd]]] = [
             (k > 0, p) for k, skel in enumerate(skels)
-            for p in guard.shell.pipelines(guard.shell.tokens(skel), lx.docs)
+            for p in guard.shell.pipelines(self._tokens(skel, lx.ps), lx.docs)
         ]
         self.cmds: list[guard.shell.Cmd] = [c for _, pipe in self.pipes for c in pipe]
         for c in self.cmds:
@@ -187,6 +187,12 @@ class _Line:
         # here (x && cd d && y)
         self.moved: bool = False
         self.maybe: bool = False
+
+    def _tokens(self, skel: str, ps: bool) -> list[tuple[bool, str]]:
+        """The words and operators of `skel` that may make commands: all of them in
+        PowerShell (`ps`), which has no case, and there `ls | rm` deletes."""
+        toks: list[tuple[bool, str]] = guard.shell.tokens(skel)
+        return toks if ps else guard.shell.no_patterns(toks, self.win)
 
     def _tees(self, c: guard.shell.Cmd) -> bool:
         """`c` is a tee that writes a file."""

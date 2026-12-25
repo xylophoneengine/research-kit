@@ -51,6 +51,48 @@ def tokens(skel: str) -> list[tuple[bool, str]]:
     return out
 
 
+BREAK: tuple[bool, str] = (True, ";")  # a line break too
+CLAUSE_ENDS: tuple[tuple[bool, str], ...] = ((True, ";;"), (True, ";&"), (True, ";;&"))
+
+
+def no_patterns(toks: list[tuple[bool, str]], win: bool) -> list[tuple[bool, str]]:
+    """`toks` without the patterns of a case: the `a|rm` of `a|rm)` runs nothing. Only
+    words that stand alone go, so where the shell reads the line in another way, all
+    that goes unseen is a command without arguments, and an rm without any deletes
+    nothing."""
+    out: list[tuple[bool, str]] = []
+    k: int = 0
+    while k < len(toks):
+        out.append(toks[k])
+        k += 1
+        if out[-1] in CLAUSE_ENDS or _opens_case(out[-4:]):
+            k = _pattern_end(toks, k, win)
+    return out
+
+
+def _opens_case(last: list[tuple[bool, str]]) -> bool:
+    """`last` ends in `case x in`, the `in` maybe on the next line."""
+    words: list[tuple[bool, str]] = [tok for tok in last if tok != BREAK]
+    return words[-1:] == [(False, "in")] and words[-3:-2] == [(False, "case")]
+
+
+def _pattern_end(toks: list[tuple[bool, str]], k: int, win: bool) -> int:
+    """Where the ) of the pattern `a|b)` or `(a|b)` that starts at `k` stands, or the
+    end of `toks`: old shells end a $( ) at that ) (Lexer: `cases`). `k` when it is no
+    pattern, and when it names a shell: a delete may be piped into that."""
+    at: int = k
+    while toks[at:at + 1] == [BREAK]:
+        at += 1
+    at += toks[at:at + 1] == [(True, "(")]
+    while at < len(toks) and not toks[at][0] and not runs_code([toks[at][1]], win):
+        if toks[at + 1:at + 2] in ([], [(True, ")")]):
+            return at + 1
+        if toks[at + 1] != (True, "|"):
+            break
+        at += 2
+    return k
+
+
 class Cmd:
     """A simple command as the line holds it."""
 

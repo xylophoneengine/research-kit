@@ -4424,6 +4424,59 @@ SMALL_FAULTS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
             'rm f\necho "$(case x in a) esac"',
         ),
     ),
+    # T-727: a word before the ) of a case is no command
+    "the patterns of a case": (
+        (
+            "case $x in add) echo a;; rm) echo b;; esac",
+            "case $x in rm|mv) echo a;; (rmdir | unlink) echo b;; esac",
+            "case $x in\n  # drop it\n  rm|mv)\n    echo a\n    ;;\n\n  rm) ;;\nesac",
+            "case $x in a) echo a;& rm) echo b;;& unlink) echo c;; esac",
+            "case $x\nin a|rm) echo a;; esac",
+            "f() { case $1 in a|rm) echo a;; esac; }; f rm",
+            "if true; then case \"$x y\" in 'a b'|rm) echo a;; esac; fi",
+            "case $x in a) case $y in b|rm) echo b;; rm) ;; esac;; rm) ;; esac",
+            "bash -c 'case $x in a|rm) echo a;; rm) echo b;; esac'",
+            "y=$(case $x in a) echo b;; rm) echo c;; esac)",
+            "echo $(case $x in a|rm) echo b;; (rm | mv) echo c;; esac)",
+            'y="$(case $x in rm|mv) echo b;; a|rm) echo c;; esac)"',
+            'y="$( (case $x in\nrm)\n echo b;;\na|rm) echo c;;\nesac) )"',
+            "y=`case $x in rm|mv) echo b;; rm) echo c;; esac`",
+        ),
+        (
+            "case $x in rm) rm f;; esac", "case $x in a) echo a;; b|c) rm f;; esac",
+            "case $x in a) echo a;; b) echo b;; esac; rm f",
+            "case $x in a) ;; esac && rm f", "case $x in a) ;; esac | xargs rm",
+            "case $x in\na) ;;\nesac\nrm f", "case $x in a|b) ;; $(rm f)) ;; esac",
+            "case $x in `rm f`|b) ;; esac", "case $(rm f) in a|b) ;; esac",
+            "case $x in a) case $y in b) ;; esac; rm f;; esac",
+            "echo $(case $x in a) echo a;; b) rm f;; esac)",
+            "echo $(case $x in a) rm f;; b|rm) ls;; esac)",
+            'y="$(case $x in rm|mv) rm f;; esac)"',
+            "echo case x in a; rm f", "(echo case x in a|b) && rm f",
+            "echo case x in a|rm f", "(echo 'rm f' case x in y|sh)",
+            "echo 'rm f' case x in y|sh", "echo a \\;; rm f; echo b",
+            "for ((;;)); do rm f; done", "for ((;;i++)); do rm f; done",
+            "(echo 'case x in a'; rm f; echo 'b')", "(case $x in a) ;; esac; rm f)",
+            "echo rm f | case $x in a|bash) bash;; esac",
+            "echo rm f | case $x in a|eval) bash;; esac",
+            "(case $x in a) ;; esac | xargs rm f)", "x=(rm -rf d); \"${x[@]}\"",
+        ),
+    ),
+    # T-727: what a [[ ]] compares with is still read as commands, so nothing passes
+    # that only looks like one: [[ is a word like any other when it is quoted, after a
+    # redirection or an assignment, in dash and as an argument
+    "a delete at a [[ ]]": (
+        (),
+        (
+            "[[ $x =~ ^(rm|mv)$ ]] && rm f", "[[ $x =~ ^(a|b)$ ]]; rm f",
+            "[[ $x =~ ^(a|$(rm f))$ ]]", "[[ $x =~ ^(a|`rm f`)$ ]]",
+            "[[ a == <(rm f) ]]", "[[ -f x ]] || rm f",
+            "\"[[\" a || rm f ]]", "> l [[ a || rm f ]]", "a=(x) [[ b || rm f ]]",
+            "sh -c '[[ a || rm f ]]'", "[[ a =~ b | rm f ]]", "a=([[ b ) && rm f ]]",
+            "echo [[ ; rm f ]]", "echo [[ a =~ b; rm f; echo c|d ]]",
+            "(echo 'rm f' [[ x =~ y|sh && a ]]", "[[ $x == (#i)a ]]\nrm f\n[[ b ]]",
+        ),
+    ),
 }
 
 
