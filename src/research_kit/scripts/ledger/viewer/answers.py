@@ -17,14 +17,14 @@ import threading
 import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import TypeVar
 from urllib.parse import parse_qs
 
 from research_kit.scripts import constants, ledger
 from research_kit.scripts.ledger import core, search, show, story, viewer
 
 _T = TypeVar("_T")
-Data = dict[str, Any]  # the answer to a POST, or its body
+Data = dict[str, object]  # the answer to a POST, or its body
 Answer = tuple[int, Mapping[str, object]]  # HTTP status and data
 
 # ---- what an address asks for -------------------------------------------------------
@@ -80,9 +80,9 @@ def _moment(text: object) -> datetime.datetime | None:
 # ---- the ledger ---------------------------------------------------------------------
 
 
-def _read(repo: Path) -> tuple[list[tuple[int, dict[str, object]]], dict[str, Any]]:
-    """Events and folded state (values are core.model.Entry)."""
-    events: list[tuple[int, dict[str, object]]] = core.store.read_events(repo)
+def _read(repo: Path) -> tuple[list[core.model.Line], core.model.State]:
+    """Events and folded state."""
+    events: list[core.model.Line] = core.store.read_events(repo)
     return events, core.model.fold(events)
 
 

@@ -123,7 +123,7 @@ def thread(con: sqlite3.Connection, repo: Path, sid: str) -> story.shapes.Thread
     state: core.model.State = story.data.entries(con)
     if sid and (sid not in state or state[sid].type != "stage"):
         raise KeyError(sid)
-    lacks = git.trail.gaps(repo, state, True, sid)
+    lacks: git.trail.Gaps = git.trail.gaps(repo, state, True, sid)
     bare: set[str] = {x["id"] for x in lacks["no_reason"]}
     events: bool = not core.model.own_event(repo)
     mine: list[core.model.Entry] = [
@@ -143,7 +143,7 @@ def thread(con: sqlite3.Connection, repo: Path, sid: str) -> story.shapes.Thread
         rows.setdefault(because, []).append(
             _work_row(state, state[i], commits.of(state[i]), via))
     # outside a stage commits are asked for their task from the hook on, as rk trail
-    judged = lacks if sid else git.trail.gaps(repo, state)
+    judged: git.trail.Gaps = lacks if sid else git.trail.gaps(repo, state)
     origin: str = str(state[sid].extra.get("why_from", "")) if sid else ""
     return {
         "stage": sid, "why": judged["why"],  # why no commits were judged, or ""

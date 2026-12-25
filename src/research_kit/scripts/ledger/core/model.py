@@ -24,7 +24,6 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from fractions import Fraction
 from pathlib import Path, PurePath
-from typing import Any
 
 from research_kit.scripts import constants, harness, ledger
 
@@ -269,7 +268,7 @@ def kit_version() -> str:
     return v or "unknown"
 
 
-def _version(v: str) -> tuple[Any, ...]:
+def _version(v: str) -> tuple[tuple[int, ...], int, int, str] | tuple[()]:
     """A kit version as a key that sorts the way versions do (T-213): the dotted
     numbers first, then `-<suffix>` (a pre-release: below the release), no suffix,
     `+<suffix>` (a build after the release: above it, below the next number); two
@@ -286,7 +285,8 @@ def _version(v: str) -> tuple[Any, ...]:
 
 def _is_newer(kit: object) -> bool:
     """Whether `kit`, the stamp of a line, is a version above the one of this rk."""
-    mine: tuple[Any, ...] = _version(kit_version())
+    mine: tuple[tuple[int, ...], int, int, str] | tuple[()] = _version(
+        kit_version())
     return isinstance(kit, str) and bool(mine) and _version(kit) > mine
 
 

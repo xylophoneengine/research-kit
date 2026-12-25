@@ -13,7 +13,7 @@ import sqlite3
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import TypeVar
 
 from research_kit.scripts import ledger
 
@@ -149,10 +149,10 @@ def _sets_scan(
     stems: dict[str, str] = {t: _stem(t) for t in ts}
     out: dict[str, tuple[set[int], set[int]]] = {t: (set(), set()) for t in ts}
     for r in con.execute("SELECT rid, title, label, json FROM entries"):
-        d: dict[str, Any] = json.loads(r["json"])
+        e: ledger.core.model.Entry = ledger.core.model.Entry(**json.loads(r["json"]))
         title: str = f"{r['title']} {r['label']}".lower()
         head: set[str] = {_stem(w) for w in ledger.search.index.WORD_RE.findall(title)}
-        text: str = f"{d['desc']} {ledger.search.index.note_text(d)}".lower()
+        text: str = f"{e.desc} {ledger.search.index.note_text(e)}".lower()
         body: set[str] = {_stem(w) for w in ledger.search.index.WORD_RE.findall(text)}
         for t, s in stems.items():
             if s in head:

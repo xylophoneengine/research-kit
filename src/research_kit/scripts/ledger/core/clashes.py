@@ -11,7 +11,7 @@ with `on` which entries it means, so it follows them wherever it stands.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 
 from research_kit.scripts import ledger
 from research_kit.scripts.ledger import core
@@ -55,7 +55,7 @@ def named_ids(ev: core.model.Event) -> list[str]:
     ))
 
 
-def on_field(ev: core.model.Event) -> dict[str, str]:
+def on_field(ev: Mapping[str, object]) -> dict[str, str]:
     """`on` of a line; {} for one of an older kit."""
     on: object = ev.get("on")
     return {k: str(v) for k, v in on.items()} if isinstance(on, dict) else {}

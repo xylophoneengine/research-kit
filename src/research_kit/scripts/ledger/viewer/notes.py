@@ -31,9 +31,9 @@ import os
 import re
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import Any, BinaryIO
+from typing import BinaryIO, TypedDict
 
 from research_kit.scripts import constants, ledger
 from research_kit.scripts.ledger import core, entry_ops
@@ -57,7 +57,59 @@ STORES: dict[str, tuple[re.Pattern[str], dict[str, dict[str, type]]]] = {
     }),
 }
 
-Obj = dict[str, Any]  # a NOTE or ITEM of HTTP-API, JSON-ready
+
+class _Stored(TypedDict, total=False):
+    """What a note and an inbox item both have."""
+
+    id: str
+    text: str
+    links: list[str]
+    created: str
+    updated: str
+    history: list[dict[str, object]]  # ts, who, ev, f of each of its lines
+    on: dict[str, str]  # which entries `links` mean (`_now` drops it)
+    maybe: list[list[str]]  # see `_now`
+
+
+class Note(_Stored, total=False):
+    """A NOTE of HTTP-API."""
+
+    author: str
+    removed: bool  # `_now` drops it
+
+
+class Item(_Stored, total=False):
+    """An inbox ITEM of HTTP-API."""
+
+    type: str  # one of ITEM_TYPES
+    title: str
+    status: str  # "pending", "migrated" or "dismissed"
+    entry: str  # the entry it became, "" for none
+    on_entry: dict[str, str]  # as `on`, for `entry`
+
+
+class _Record(Note, Item, total=False):
+    """A note or an item as the fold has it, and the `f` of a store line."""
+
+    note: str  # of a dismiss line
+    desc: str
+
+
+class _StoreLine(TypedDict):
+    """A line of a store, once `_lines` has checked it."""
+
+    ts: str
+    who: str
+    ev: str
+    id: str
+    f: _Record
+
+
+class Payload(TypedDict):
+    """The body of GET /api/notes."""
+
+    notes: list[Note]
+    inbox: list[Item]
 
 
 class StoreError(core.model.LedgerError):
@@ -77,11 +129,12 @@ WITHDRAWN: str = "withdrawn by user"  # D-211: the dismiss reason of a withdraw
 
 
 def _event(
-    who: str, ev: str, eid: str, f: Obj, on: dict[str, str] | None = None
-) -> Obj:
+    who: str, ev: str, eid: str, f: dict[str, object],
+    on: dict[str, str] | None = None,
+) -> core.model.Event:
     """A store line; one by `user` (the viewer) carries no sid and no harness: the
     session that started the viewer did not write it (crit2 m3, blind7 F4)."""
-    out: Obj = core.model.make_event(who, ev, eid, f)
+    out: core.model.Event = core.model.make_event(who, ev, eid, f)
     if who == constants.USER:
         out.pop("sid", None)
         out.pop("harness", None)
@@ -104,7 +157,7 @@ def _on(repo: Path, ids: list[str]) -> dict[str, str]:
     return {i: k for k, i in _entries(repo)[0].items() if i in ids} if ids else {}
 
 
-def _now(repo: Path, xs: list[Obj]) -> list[Obj]:
+def _now(repo: Path, xs: list[_Record]) -> list[_Record]:
     """The folded `xs` as a reader gets them: links, and the entry an item became, by
     the numbers those entries have now. A line of an older kit has no `on`: where two
     entries had its number, both are linked, and `maybe` holds them, a list for each."""
@@ -120,11 +173,12 @@ def _now(repo: Path, xs: list[Obj]) -> list[Obj]:
         has: list[str] = [i] if i in at.values() else []
         return [*has, *sorted(had, key=core.model.num)] or [i]
 
-    out: list[Obj] = []
+    out: list[_Record] = []
     for x in xs:
-        new: Obj = {
-            k: v for k, v in x.items() if k not in ("removed", "on", "on_entry")
-        }
+        new: _Record = x.copy()
+        new.pop("removed", None)
+        new.pop("on", None)
+        new.pop("on_entry", None)
         found: list[list[str]] = [meant(i, x["on"]) for i in x["links"]]
         new["links"] = list(dict.fromkeys(i for ids in found for i in ids))
         if x.get("entry"):
@@ -136,7 +190,7 @@ def _now(repo: Path, xs: list[Obj]) -> list[Obj]:
     return out
 
 
-def _doubt(x: Obj, eid: str = "") -> str:
+def _doubt(x: Note | Item, eid: str = "") -> str:
     """The word at a note or item that may mean another entry (`maybe`): at the entry
     `eid`, else at each."""
     said: list[str] = [
@@ -148,14 +202,16 @@ def _doubt(x: Obj, eid: str = "") -> str:
 # ---- reading ------------------------------------------------------------------------
 
 
-def _lines(raw: bytes, rel: str, id_re: re.Pattern[str]) -> list[tuple[int, Obj]]:
+def _lines(
+    raw: bytes, rel: str, id_re: re.Pattern[str]
+) -> list[tuple[int, _StoreLine]]:
     """(line number, event) of each non-blank line; a bad line raises StoreError."""
-    out: list[tuple[int, Obj]] = []
+    out: list[tuple[int, _StoreLine]] = []
     for n, b in enumerate(raw.split(b"\n"), 1):
         if not b.strip():
             continue
         try:
-            ev: object = json.loads(b.decode("utf-8"))
+            ev: _StoreLine = json.loads(b.decode("utf-8"))
         except (UnicodeDecodeError, ValueError):
             raise StoreError(f"{rel}:{n}: not a JSON line") from None
         if not isinstance(ev, dict):
@@ -171,28 +227,29 @@ def _lines(raw: bytes, rel: str, id_re: re.Pattern[str]) -> list[tuple[int, Obj]
     return out
 
 
-def _shape(f: Obj, keys: dict[str, type], where: str) -> None:
+def _shape(f: Mapping[str, object], keys: dict[str, type], where: str) -> None:
     """f has exactly `keys`, each of its type; `links` a list of strings."""
     if set(f) != set(keys) or not all(isinstance(f[k], t) for k, t in keys.items()):
         want: str = ", ".join(f"{k} ({t.__name__})" for k, t in keys.items())
         raise StoreError(f"{where}: f needs exactly {want or 'no field'}")
-    if "links" in f and not all(isinstance(x, str) for x in f["links"]):
+    links: object = f.get("links")
+    if isinstance(links, list) and not all(isinstance(x, str) for x in links):
         raise StoreError(f"{where}: links must be a list of strings")
 
 
-def _fold(raw: bytes, rel: str) -> dict[str, Obj]:
+def _fold(raw: bytes, rel: str) -> dict[str, _Record]:
     """Notes (with a `removed` flag) or items by id, in file order. StoreError for a
     line that does not go with those before it."""
     id_re, shapes = STORES[rel]
-    out: dict[str, Obj] = {}
+    out: dict[str, _Record] = {}
     for n, ev in _lines(raw, rel, id_re):
         where: str = f"{rel}:{n}"
         kind, eid = ev["ev"], ev["id"]
-        x: Obj | None = out.get(eid)
+        x: _Record | None = out.get(eid)
         if kind == "add":
             if x is not None:
                 raise StoreError(f"{where}: duplicate id {eid}")
-            x = out[eid] = {"id": eid}
+            x = out[eid] = _Record(id=eid)
         elif x is None:
             raise StoreError(f"{where}: {kind} on unknown id {eid}")
         elif kind not in shapes:
@@ -204,22 +261,24 @@ def _fold(raw: bytes, rel: str) -> dict[str, Obj]:
         if x.get("type", ITEM_TYPES[0]) not in ITEM_TYPES:
             raise StoreError(f"{where}: unknown type {x['type']!r}")
         x["updated"] = ev["ts"]
-        x["history"].append({k: ev[k] for k in ("ts", "who", "ev", "f")})
+        x["history"].append(
+            {"ts": ev["ts"], "who": ev["who"], "ev": ev["ev"], "f": ev["f"]}
+        )
     return out
 
 
-def _fields(ev: Obj, rel: str) -> Obj:
+def _fields(ev: _StoreLine, rel: str) -> _Record:
     """The fields that the line `ev` of the store `rel` gives its note or item."""
-    f: Obj = ev["f"]
+    f: _Record = ev["f"]
     on: dict[str, str] = core.clashes.on_field(ev)
     if ev["ev"] == "add":
-        start: Obj = (
+        start: _Record = (
             {"author": ev["who"], "removed": False}
             if rel == constants.NOTES_REL
             else {"status": "pending", "entry": ""}
         )
-        said: Obj = {k: f[k] for k in STORES[rel][1]["add"]}
-        return {**said, **start, "created": ev["ts"], "history": [], "on": on}
+        # `_shape` has seen to it that f has the fields of an add and no other
+        return {**f, **start, "created": ev["ts"], "history": [], "on": on}
     if ev["ev"] == "edit":
         return {**f, "on": on}
     if ev["ev"] == "remove":
@@ -229,7 +288,7 @@ def _fields(ev: Obj, rel: str) -> Obj:
     return {"status": "dismissed"}
 
 
-def _read(repo: Path, rel: str) -> dict[str, Obj]:
+def _read(repo: Path, rel: str) -> dict[str, _Record]:
     """The folded store, read without the lock; absent: empty, no file made. A
     reader can catch a half-written last line: one retry (as viewer/answers.py's
     payload)."""
@@ -251,19 +310,19 @@ def _bytes(path: Path, rel: str) -> bytes:
         raise StoreError(f"{rel}: cannot read: {e.strerror or e}") from None
 
 
-def read_notes(repo: Path) -> list[Obj]:
+def read_notes(repo: Path) -> list[Note]:
     """The live notes (HTTP-API NOTE), file order."""
-    return _now(
+    return list(_now(
         repo, [x for x in _read(repo, constants.NOTES_REL).values() if not x["removed"]]
-    )
+    ))
 
 
-def read_inbox(repo: Path) -> list[Obj]:
+def read_inbox(repo: Path) -> list[Item]:
     """Every item (HTTP-API ITEM), file order."""
-    return _now(repo, list(_read(repo, constants.INBOX_REL).values()))
+    return list(_now(repo, list(_read(repo, constants.INBOX_REL).values())))
 
 
-def payload(repo: Path) -> dict[str, list[Obj]]:
+def payload(repo: Path) -> Payload:
     """The body of GET /api/notes."""
     return {"notes": read_notes(repo), "inbox": read_inbox(repo)}
 
@@ -272,8 +331,9 @@ def payload(repo: Path) -> dict[str, list[Obj]]:
 
 
 def _append(
-    repo: Path, rel: str, build: Callable[[dict[str, Obj]], Obj], missing: str = ""
-) -> dict[str, Obj]:
+    repo: Path, rel: str, build: Callable[[dict[str, _Record]], core.model.Event],
+    missing: str = "",
+) -> dict[str, _Record]:
     """Lock the store, fold it, build one event from that state, append it as one
     line. `missing`: the error when the store is absent (an edit or a take needs
     a line already there); without it the store is made. Nothing is written when
@@ -290,11 +350,11 @@ def _append(
         try:
             fh.seek(0)
             raw: bytes = fh.read()
-            state: dict[str, Obj] = _fold(raw, rel)
+            state: dict[str, _Record] = _fold(raw, rel)
             data: bytes = (json.dumps(build(state)) + "\n").encode("ascii")
             if raw and not raw.endswith(b"\n"):
                 data = b"\n" + data
-            new: dict[str, Obj] = _fold(raw + data, rel)
+            new: dict[str, _Record] = _fold(raw + data, rel)
             fh.write(data)
             fh.flush()
             os.fsync(fh.fileno())
@@ -303,7 +363,7 @@ def _append(
     return new
 
 
-def _next(state: dict[str, Obj], prefix: str) -> str:
+def _next(state: dict[str, _Record], prefix: str) -> str:
     """`<prefix>-<k>`, k = 1 + the highest k in the store."""
     return f"{prefix}-{max((int(i.split('-')[1]) for i in state), default=0) + 1}"
 
@@ -329,7 +389,7 @@ def _links(repo: Path, links: object, labels: bool) -> list[str]:
     if not links:
         return []
     try:
-        state: dict[str, Any] = core.store.load(repo)
+        state: core.model.State = core.store.load(repo)
     except core.model.LedgerError:
         time.sleep(0.05)  # a half-written last ledger line: one retry
         try:
@@ -352,14 +412,14 @@ def _links(repo: Path, links: object, labels: bool) -> list[str]:
 
 def add_note(
     repo: Path, who: str, text: object, links: object, labels: bool = False
-) -> Obj:
+) -> Note:
     """A new note N-<k> by `who`; the NOTE."""
     t: str = _text(text)
     ids: list[str] = _links(repo, links, labels)
     on: dict[str, str] = _on(repo, ids)
     made: list[str] = []
 
-    def build(state: dict[str, Obj]) -> Obj:
+    def build(state: dict[str, _Record]) -> core.model.Event:
         """The line that adds the note, under the next free id."""
         made.append(_next(state, "N"))
         return _event(who, "add", made[0], {"text": t, "links": ids}, on)
@@ -367,9 +427,9 @@ def add_note(
     return _now(repo, [_append(repo, constants.NOTES_REL, build)[made[0]]])[0]
 
 
-def _live_note(state: dict[str, Obj], nid: object) -> Obj:
+def _live_note(state: dict[str, _Record], nid: object) -> _Record:
     """The note `nid`; refuses one that is not there or was removed."""
-    x: Obj | None = state.get(nid) if isinstance(nid, str) else None
+    x: _Record | None = state.get(nid) if isinstance(nid, str) else None
     if x is None or x["removed"]:
         raise core.model.LedgerError(f"no note {nid}")
     return x
@@ -381,9 +441,9 @@ def edit_note(repo: Path, nid: object, text: object) -> None:
     (blind7 F7)."""
     t: str = _text(text)
 
-    def build(state: dict[str, Obj]) -> Obj:
+    def build(state: dict[str, _Record]) -> core.model.Event:
         """The line with the new text; refuses a note that is not the user's."""
-        x: Obj = _live_note(state, nid)
+        x: _Record = _live_note(state, nid)
         if x["author"] != constants.USER:
             raise core.model.LedgerError(
                 f"{nid} is a note by {x['author']}: the viewer edits only the "
@@ -399,7 +459,7 @@ def edit_note(repo: Path, nid: object, text: object) -> None:
 def remove_note(repo: Path, nid: object) -> None:
     """The viewer's remove of any live note: hidden, never deleted."""
 
-    def build(state: dict[str, Obj]) -> Obj:
+    def build(state: dict[str, _Record]) -> core.model.Event:
         """The line that hides the note."""
         return _event(constants.USER, "remove", _live_note(state, nid)["id"], {})
 
@@ -408,7 +468,7 @@ def remove_note(repo: Path, nid: object) -> None:
 
 def add_item(
     repo: Path, who: str, typ: object, title: object, text: object, links: object
-) -> Obj:
+) -> Item:
     """A pending inbox item I-<k> (the viewer: who `user`; links ids only)."""
     if typ not in ITEM_TYPES:
         raise core.model.LedgerError(
@@ -420,20 +480,20 @@ def add_item(
     on: dict[str, str] = _on(repo, ids)
     made: list[str] = []
 
-    def build(state: dict[str, Obj]) -> Obj:
+    def build(state: dict[str, _Record]) -> core.model.Event:
         """The line that adds the item, under the next free id."""
         made.append(_next(state, "I"))
-        f: Obj = {"type": typ, "title": head, "text": t, "links": ids}
+        f: dict[str, object] = {"type": typ, "title": head, "text": t, "links": ids}
         return _event(who, "add", made[0], f, on)
 
     return _now(repo, [_append(repo, constants.INBOX_REL, build)[made[0]]])[0]
 
 
-def _pending(repo: Path, state: dict[str, Obj], iid: str) -> Obj:
+def _pending(repo: Path, state: dict[str, _Record], iid: str) -> _Record:
     """The item `iid`; refuses one that is not there, was taken or dismissed."""
     if iid not in state:
         raise core.model.LedgerError(f"no inbox item {iid}")
-    x: Obj = _now(repo, [state[iid]])[0]
+    x: _Record = _now(repo, [state[iid]])[0]
     if x["status"] != "pending":
         end: str = f" ({x['entry']})" if x["entry"] else ""
         raise core.model.LedgerError(f"{iid} is {x['status']}{end}, not pending")
@@ -446,9 +506,9 @@ def _take(repo: Path, a: argparse.Namespace) -> str:
     who: str = _agent(a.who)
     made: list[str] = []
 
-    def build(state: dict[str, Obj]) -> Obj:
+    def build(state: dict[str, _Record]) -> core.model.Event:
         """Adds the entry; the line that says which one the item became."""
-        x: Obj = _pending(repo, state, a.id)
+        x: _Record = _pending(repo, state, a.id)
         if _doubt(x):
             print(f"note: {a.id} is linked to both{_doubt(x)}", file=sys.stderr)
         desc: str = (
@@ -480,9 +540,9 @@ def _dismiss(repo: Path, a: argparse.Namespace) -> None:
     note: str = _text(a.note, "--note")
     desc: str = ledger.inputs.no_placeholder(_text(a.desc, "--desc"))
 
-    def build(state: dict[str, Obj]) -> Obj:
+    def build(state: dict[str, _Record]) -> core.model.Event:
         """The line that dismisses the item."""
-        x: Obj = _pending(repo, state, a.id)
+        x: _Record = _pending(repo, state, a.id)
         return _event(who, "dismiss", x["id"], {"note": note, "desc": desc})
 
     _append(repo, constants.INBOX_REL, build, missing=f"no inbox item {a.id}")
@@ -491,10 +551,12 @@ def _dismiss(repo: Path, a: argparse.Namespace) -> None:
 def withdraw_item(repo: Path, iid: object) -> None:
     """D-211: the viewer's withdraw of a pending item: dismissed by `user` with
     the reason WITHDRAWN; kept, never deleted."""
-    f: Obj = {"note": WITHDRAWN, "desc": "The user withdrew this suggestion in "
-              "the viewer."}
+    f: dict[str, object] = {
+        "note": WITHDRAWN,
+        "desc": "The user withdrew this suggestion in the viewer.",
+    }
 
-    def build(state: dict[str, Obj]) -> Obj:
+    def build(state: dict[str, _Record]) -> core.model.Event:
         """The line that withdraws the item."""
         return _event(
             constants.USER, "dismiss", _pending(repo, state, str(iid))["id"], f
@@ -523,12 +585,12 @@ def _flat(text: str) -> str:
     return text.replace("\n", "\\n")
 
 
-def _linked(x: Obj) -> str:
+def _linked(x: Note | Item) -> str:
     """The links of a note or item in a list, with the doubt about them."""
     return f" [{', '.join(x['links'])}]{_doubt(x)}" if x["links"] else ""
 
 
-def superseded(state: dict[str, Any], eid: str) -> list[str]:
+def superseded(state: core.model.State, eid: str) -> list[str]:
     """D-210: the ids `eid` supersedes, directly or down a chain, nearest first."""
     out: list[str] = []
     todo: list[str] = [eid]
@@ -541,14 +603,14 @@ def superseded(state: dict[str, Any], eid: str) -> list[str]:
     return out
 
 
-def show_lines(repo: Path, eid: str, state: dict[str, Any]) -> list[str]:
+def show_lines(repo: Path, eid: str, state: core.model.State) -> list[str]:
     """SHOW-NOTES: SHOW_HEAD and one line per live note linking `eid` or an entry
     `eid` supersedes (D-210, then marked `from <id>`), file order; [] when none;
     the error line for a store that cannot be read (R8, crit2 m2)."""
     before: list[str] = superseded(state, eid)
     lines: list[str] = []
     try:
-        ns: list[Obj] = read_notes(repo)
+        ns: list[Note] = read_notes(repo)
     except StoreError as e:
         return [f"notes: error: {e}"]
     for x in ns:
@@ -584,7 +646,7 @@ def _agent(raw: str) -> str:
 def _cmd_note(repo: Path, a: argparse.Namespace) -> int:
     """rk note add, rk note list."""
     if a.op == "add":
-        x: Obj = add_note(repo, _agent(a.who), a.text, a.link, labels=True)
+        x: Note = add_note(repo, _agent(a.who), a.text, a.link, labels=True)
         links: str = f" (links {', '.join(x['links'])})" if x["links"] else ""
         print(f"added {x['id']}{links}")
         return 0
@@ -593,7 +655,7 @@ def _cmd_note(repo: Path, a: argparse.Namespace) -> int:
         if a.link is not None
         else None
     )
-    ns: list[Obj] = [x for x in read_notes(repo) if want is None or want in x["links"]]
+    ns: list[Note] = [x for x in read_notes(repo) if want is None or want in x["links"]]
     if a.json:
         _out({"notes": ns})
         return 0
@@ -614,7 +676,7 @@ def _cmd_inbox(repo: Path, a: argparse.Namespace) -> int:
         _dismiss(repo, a)
         print(f"inbox {a.id}: dismissed")
         return 0
-    items: list[Obj] = [x for x in read_inbox(repo) if x["status"] == "pending"]
+    items: list[Item] = [x for x in read_inbox(repo) if x["status"] == "pending"]
     if a.json:
         _out({"items": items})
         return 0

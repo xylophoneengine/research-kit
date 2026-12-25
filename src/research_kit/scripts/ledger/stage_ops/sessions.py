@@ -18,7 +18,7 @@ import re
 from collections.abc import Iterator
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import TypedDict
 
 from research_kit.scripts import constants, ledger
 from research_kit.scripts.ledger import core, stage_ops
@@ -154,6 +154,15 @@ def _moment(stamp: str) -> float:
 # ---- teammates that ran in a pane ---------------------------------------------------
 
 
+class _ChatLine(TypedDict, total=False):
+    """The fields that rk reads of a line in a chat or call log of Claude Code; a line
+    without one of them is skipped."""
+
+    timestamp: str
+    toolUseResult: dict[str, object]  # of an Agent call: agent_id
+    attachment: dict[str, object]  # of a call of Claude Code's own: source
+
+
 def _started(chat: Path) -> list[tuple[str, float]]:
     """(agent id, time) of each teammate the lead of `chat` started, from the results
     of its Agent calls; for one in a pane the id is <name>@<team>. A lead's chat may
@@ -165,7 +174,7 @@ def _started(chat: Path) -> list[tuple[str, float]]:
                 if b'"team_name"' not in raw:
                     continue
                 try:
-                    obj: Any = json.loads(raw)
+                    obj: _ChatLine = json.loads(raw)
                     who: str = str(obj["toolUseResult"]["agent_id"])
                     out.append((who, _moment(str(obj.get("timestamp")))))
                 except (ValueError, KeyError, TypeError):
@@ -275,7 +284,7 @@ def _own_calls(log: Path) -> tuple[float, ...]:
         return ()
     for raw in lines:
         try:
-            obj: Any = json.loads(raw)
+            obj: _ChatLine = json.loads(raw)
             if obj["attachment"]["source"] in ("recap", "compact"):
                 at: str = obj["timestamp"].replace("Z", "+00:00")
                 out.append(datetime.fromisoformat(at).timestamp())

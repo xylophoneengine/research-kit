@@ -13,7 +13,7 @@ import sys
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import TypedDict
 
 from research_kit.scripts import ledger
 from research_kit.scripts.ledger import core, entry_ops, git
@@ -64,9 +64,59 @@ def _needs_reason(e: core.model.Entry, since: datetime | None, older: bool) -> b
     return older or (since is not None and at is not None and at >= since)
 
 
+class Named(TypedDict):
+    """An entry by its id and title."""
+
+    id: str
+    title: str
+
+
+class ToDo(Named):
+    """A decision in force that is not carried out."""
+
+    left: str  # what it still waits for
+
+
+class Gap(TypedDict):
+    """A commit without a task: the fields of `git.commits.Commit`."""
+
+    hash: str
+    short: str
+    date: str
+    subject: str
+    tasks: list[str]
+    source: str
+    why: str
+
+
+class Counts(TypedDict):
+    """How many commits were judged, and how."""
+
+    commits: int
+    task: int  # with a task, those of `text` too
+    text: int
+    none: int
+    gap: int
+
+
+class Gaps(TypedDict):
+    """What the trail lacks, as `rk trail --json` prints it."""
+
+    since: str  # when the trail started, "" for never
+    base: str  # the base branch
+    older: bool
+    why: str  # why no commits were judged, "" when they were
+    counts: Counts
+    gaps: list[Gap]
+    to_do: list[ToDo]
+    no_reason: list[Named]
+    nothing: int  # decisions with nothing to do
+    decisions: int  # those of which this is recorded
+
+
 def gaps(
     repo: Path, state: core.model.State, older: bool = False, stage: str = ""
-) -> dict[str, Any]:
+) -> Gaps:
     """What the trail lacks: `gaps` (commits without a task), `to_do` (decisions in
     force that are not carried out), `no_reason` (tasks without a decision, debt or
     event of their own or of a task they link, since the trail started unless
@@ -119,10 +169,10 @@ def _block(head: str, lines: list[str]) -> list[str]:
     ] if lines else []  # fmt: skip
 
 
-def render(d: dict[str, Any]) -> str:
+def render(d: Gaps) -> str:
     """`gaps` as text: the counts, then a block for each list that is not empty."""
     clip: Callable[[str], str] = core.status.clip
-    n: dict[str, int] = d["counts"]
+    n: Counts = d["counts"]
     text: str = f" ({n['text']} only named in the text)" if n["text"] else ""
     head: str = (
         f"trail on {d['base']}, older commits too" if d["older"]
@@ -284,7 +334,7 @@ def main(argv: list[str]) -> int:
             return 0
         state: core.model.State = core.store.load(repo)
         stage: str = core.model.resolve(state, a.stage, stage=True) if a.stage else ""
-        data: dict[str, Any] = gaps(repo, state, a.older, stage)
+        data: Gaps = gaps(repo, state, a.older, stage)
     except core.model.LedgerError as e:
         print(f"error: {e}", file=sys.stderr)
         return 1

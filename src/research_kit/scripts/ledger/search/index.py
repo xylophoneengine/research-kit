@@ -27,7 +27,7 @@ from collections.abc import Iterable
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import cast
 
 from research_kit.scripts.ledger import core, entry_ops
 
@@ -412,11 +412,11 @@ def _is_path(ref: str) -> bool:
     return "://" not in ref and not _NON_PATH_RE.match(ref)
 
 
-def note_text(d: dict[str, Any]) -> str:
+def note_text(e: core.model.Entry) -> str:
     """The note of a folded entry as it is searched: with what caused a decision
     and what it turned down (`because`, `rejected`)."""
-    more: list[object] = [d["extra"].get(k) for k in ("because", "rejected")]
-    return "\n".join([str(d["note"]), *(str(x) for x in more if x)])
+    more: list[object] = [e.extra.get(k) for k in ("because", "rejected")]
+    return "\n".join([str(e.note), *(str(x) for x in more if x)])
 
 
 def _text(x: object) -> str:
@@ -425,50 +425,50 @@ def _text(x: object) -> str:
     return x if isinstance(x, str) else ""
 
 
-def _entry_row(rid: int, d: dict[str, Any]) -> tuple[object, ...]:
+def _entry_row(rid: int, e: core.model.Entry) -> tuple[object, ...]:
     """The row of `entries` for a folded entry."""
-    extra: dict[str, Any] = d["extra"]
     return (
-        rid, str(d["id"]), d["type"], d["title"], d["status"], d["owner"], d["stage"],
-        _text(extra.get("legacy_id")), d["created"], d["updated"],
-        int(extra.get("pin") is True),
-        int(d["type"] == "decision" and d["status"] == "done"),
-        _text(extra.get("milestone")), 0,  # cited: _recount fills it
-        d["lines"][0], d["lines"][-1], json.dumps(d, sort_keys=True),
+        rid, str(e.id), e.type, e.title, e.status, e.owner, e.stage,
+        _text(e.extra.get("legacy_id")), e.created, e.updated,
+        int(e.extra.get("pin") is True),
+        int(e.type == "decision" and e.status == "done"),
+        _text(e.extra.get("milestone")), 0,  # cited: _recount fills it
+        e.lines[0], e.lines[-1], json.dumps(asdict(e), sort_keys=True),
     )
 
 
-def _link_rows(eid: str, d: dict[str, Any]) -> list[tuple[str, str, str]]:
+def _link_rows(eid: str, e: core.model.Entry) -> list[tuple[str, str, str]]:
     """The rows of `links` that a folded entry gives, chains aside (`_rechain`)."""
-    links: list[tuple[str, str, str]] = [(eid, str(x), "link") for x in d["links"]]
-    old: str = _text(d["extra"].get("supersedes"))
+    links: list[tuple[str, str, str]] = [(eid, str(x), "link") for x in e.links]
+    old: str = _text(e.extra.get("supersedes"))
     if old:
         links.append((eid, old, "supersedes"))
-    if d["type"] == "decision":  # whether both are in force: suspects()
+    if e.type == "decision":  # whether both are in force: suspects()
         links += [  # one field at a time, as the add-time note (DB-145)
             (eid, x, "says-replaces")
-            for f in ("title", "note", "desc")
-            for x in entry_ops.decisions.says_replaces(str(d[f]))
+            for said in (e.title, e.note, e.desc)
+            for x in entry_ops.decisions.says_replaces(str(said))
             if x != eid
         ]
     return links
 
 
-def _file_rows(eid: str, d: dict[str, Any]) -> list[tuple[str, str, str]]:
+def _file_rows(eid: str, e: core.model.Entry) -> list[tuple[str, str, str]]:
     """The rows of `files` for a folded entry: changed files, old names, refs."""
     files: list[tuple[str, str, str]] = []
-    for x in d["files"]:
+    for x in e.files:
         files.append((eid, norm_path(str(x["path"])), "file"))
         files.append((eid, norm_path(str(x["old"])), "old"))
     files += [
-        (eid, norm_path(str(r), ref=True), "ref") for r in d["refs"] if _is_path(str(r))
+        (eid, norm_path(str(r), ref=True), "ref") for r in e.refs if _is_path(str(r))
     ]
     return [f for f in files if f[1]]
 
 
-def _event_row(n: int, ev: dict[str, Any]) -> tuple[object, ...]:
+def _event_row(n: int, ev: core.model.Event) -> tuple[object, ...]:
     """The row of `events` for the ledger line with the number `n`."""
-    f: dict[str, object] = ev["f"]
+    # the fold has refused a line whose f is no object
+    f: dict[str, object] = cast("dict[str, object]", ev["f"])
     keys: list[str] = ["unpin" if k == "pin" and f[k] is False else k for k in f]
     return (
         n, ev["ts"], ev["who"], ev["ev"], ev["id"], _text(ev.get("sid")),
@@ -478,19 +478,19 @@ def _event_row(n: int, ev: dict[str, Any]) -> tuple[object, ...]:
 
 def _write(
     con: sqlite3.Connection, pairs: Iterable[tuple[int, core.model.Entry]],
-    events: list[tuple[int, dict[str, Any]]], with_fts: bool,
+    events: list[core.model.Line], with_fts: bool,
 ) -> set[str]:
     """Insert the rows of (rid, Entry) pairs and of `events` (inside the
     caller's transaction; rows they replace are already deleted). Returns
     the ids the pairs link to: their `cited` is to be recounted."""
-    folded: list[tuple[int, dict[str, Any]]] = [(rid, asdict(e)) for rid, e in pairs]
+    folded: list[tuple[int, core.model.Entry]] = list(pairs)
     links: list[tuple[str, str, str]] = [
-        x for _, d in folded for x in _link_rows(str(d["id"]), d)
+        x for _, e in folded for x in _link_rows(str(e.id), e)
     ]
     con.executemany(
         "INSERT OR REPLACE INTO entries "
         "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        [_entry_row(rid, d) for rid, d in folded],
+        [_entry_row(rid, e) for rid, e in folded],
     )
     con.executemany(
         "INSERT INTO events VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -499,15 +499,15 @@ def _write(
     con.executemany("INSERT OR IGNORE INTO links VALUES (?, ?, ?)", links)
     con.executemany(
         "INSERT OR IGNORE INTO files VALUES (?, ?, ?)",
-        [x for _, d in folded for x in _file_rows(str(d["id"]), d)],
+        [x for _, e in folded for x in _file_rows(str(e.id), e)],
     )
     if with_fts:
         con.executemany(
             "INSERT INTO fts(rowid, title, label, desc, note) VALUES (?, ?, ?, ?, ?)",
             [
-                (rid, d["title"], _text(d["extra"].get("legacy_id")), d["desc"],
-                 note_text(d))
-                for rid, d in folded
+                (rid, e.title, _text(e.extra.get("legacy_id")), e.desc,
+                 note_text(e))
+                for rid, e in folded
             ],
         )
     return {dst for _, dst, _ in links}
@@ -630,7 +630,7 @@ def _whole(raw: bytes) -> int:
     return len(raw)
 
 
-def _by_time(events: list[tuple[int, dict[str, Any]]]) -> dict[int, int]:
+def _by_time(events: list[core.model.Line]) -> dict[int, int]:
     """Line number in the ledger -> the number the line has in the index. `events` are
     in the order of their times; the numbers go up with it, so that a query that sorts
     or compares lines goes by time. They differ only where git put a line of another
@@ -644,7 +644,7 @@ def _refill(con: sqlite3.Connection, repo: Path) -> None:
     path: Path = _ledger_path(repo)
     raw, mtime = core.store.read_file(repo)
     raw = raw[: _whole(raw)]
-    events: list[tuple[int, dict[str, Any]]] = core.store.parse(raw)
+    events: list[core.model.Line] = core.store.parse(raw)
     if core.store.mended(repo, events):  # two entries had one number: read it again
         return _refill(con, repo)
     state: core.model.State = core.model.fold(events)
@@ -666,7 +666,7 @@ def _refill(con: sqlite3.Connection, repo: Path) -> None:
     moved: dict[str, str] = {  # entry (start of its add's line key) -> its number
         entry: eid
         for _, ev in events if ev["ev"] == "renumber"
-        for eid, entry in ev["on"].items()
+        for eid, entry in core.clashes.on_field(ev).items()
     }
     if moved:
         con.execute("INSERT INTO meta VALUES ('moved', ?)", (json.dumps(moved),))
@@ -725,11 +725,11 @@ class _Grown:
 
 def _new_events(
     con: sqlite3.Connection, new: _Grown, moved: dict[str, str]
-) -> list[tuple[int, dict[str, Any]]]:
+) -> list[core.model.Line]:
     """The new lines, each with its number in the index. `_Rebuild` when one of them
     changes what is indexed or does not come after all of it. `moved`: as `_refill`
     stored it."""
-    events: list[tuple[int, dict[str, Any]]] = core.store.parse(new.tail)
+    events: list[core.model.Line] = core.store.parse(new.tail)
     line: dict[int, int] = _by_time(events)
     for _, ev in events:
         if ev.get("ev") == "renumber":
@@ -749,7 +749,7 @@ def _new_events(
 
 
 def _folded(
-    con: sqlite3.Connection, events: list[tuple[int, dict[str, Any]]]
+    con: sqlite3.Connection, events: list[core.model.Line]
 ) -> tuple[core.model.State, dict[str, int]]:
     """The entries that `events` name as they are after them, plus every stage (a
     claim line ends claims on other stages); and the rids of those that are indexed."""
@@ -776,7 +776,7 @@ def _tail(con: sqlite3.Connection, path: Path, meta: dict[str, str]) -> str:
         new: _Grown = _Grown.read(path, meta)
         if not new.tail:
             return "fresh"
-        events: list[tuple[int, dict[str, Any]]] = _new_events(
+        events: list[core.model.Line] = _new_events(
             con, new, json.loads(meta.get("moved", "{}"))
         )
         state, rids = _folded(con, events)

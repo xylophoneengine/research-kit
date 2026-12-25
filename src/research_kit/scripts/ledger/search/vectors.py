@@ -22,7 +22,7 @@ from array import array
 from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, TypedDict
 
 if TYPE_CHECKING:  # Python itself skips it: only load() imports them
     import numpy
@@ -82,7 +82,23 @@ def load(folder: Path) -> Embed:
     return _Model(np, prompt, tok, weight, bias, session)
 
 
-def _json(path: Path) -> dict[str, Any]:
+class _ModelFile(TypedDict, total=False):
+    """A JSON file of the model; each of the files has some of these fields."""
+
+    pooling_mode_mean_tokens: bool
+    prompts: dict[str, str]  # by use: "query" goes before a query
+    pad_token: str | dict[str, str]  # the token, or an object with it as "content"
+
+
+class _Tensor(TypedDict):
+    """What the head of a safetensors file says of one tensor."""
+
+    dtype: str
+    shape: list[int]
+    data_offsets: list[int]  # start and end, behind the head
+
+
+def _json(path: Path) -> _ModelFile:
     """The object in a JSON file of the model."""
     return json.loads(path.read_text(encoding="utf-8"))
 
@@ -103,8 +119,8 @@ def _tokenizer(
     of the tokenizers package."""
     edit: tokenizers.Tokenizer = tokenizer.from_file(str(folder / "tokenizer.json"))
     edit.truncation = truncation(max_length=MAX_TOKENS)
-    pad: Any = _json(folder / "special_tokens_map.json")["pad_token"]
-    pad = pad["content"] if isinstance(pad, dict) else pad
+    named: str | dict[str, str] = _json(folder / "special_tokens_map.json")["pad_token"]
+    pad: str = named["content"] if isinstance(named, dict) else named
     # only a compiled tokenizer maps a token to its id; padding to the
     # batch's longest item (length None) replaces tokenizer.json's own
     edit.padding = padding(pad_id=edit.compile().token_to_id(pad), pad_token=pad)
@@ -116,11 +132,11 @@ def _dense(folder: Path, np: ModuleType) -> tuple[numpy.ndarray, numpy.ndarray]:
     refuses numbers that are not F32."""
     raw: bytes = (folder / "2_Dense/model.safetensors").read_bytes()
     size: int = int.from_bytes(raw[:8], "little")
-    head: dict[str, Any] = json.loads(raw[8:8 + size])
+    head: dict[str, _Tensor] = json.loads(raw[8:8 + size])
 
     def tensor(key: str) -> numpy.ndarray:
         """One tensor of the file."""
-        t: dict[str, Any] = head[key]
+        t: _Tensor = head[key]
         if t["dtype"] != "F32":
             raise VectorsError(_line(f"2_Dense: {key} is {t['dtype']}, not F32"))
         a, b = t["data_offsets"]

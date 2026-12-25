@@ -43,7 +43,7 @@ import signal
 import socketserver
 import sys
 import webbrowser
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from email.message import Message
 from http.server import BaseHTTPRequestHandler
@@ -85,11 +85,11 @@ GET_ROUTES: dict[str, Callable[[Path, str], viewer.answers.Answer]] = {
 
 def _noted(
     write: Callable[[Path, viewer.answers.Data], object]
-) -> Callable[[Path, viewer.answers.Data], viewer.answers.Data]:
+) -> Callable[[Path, viewer.answers.Data], Mapping[str, object]]:
     """`write`, a change through notes.py, answering with all notes and items after
     it. Every write of the viewer is by `user`."""
 
-    def answer(repo: Path, b: viewer.answers.Data) -> viewer.answers.Data:
+    def answer(repo: Path, b: viewer.answers.Data) -> Mapping[str, object]:
         """Writes `b`; the notes and items as they are now."""
         write(repo, b)
         return viewer.notes.payload(repo)
@@ -99,7 +99,7 @@ def _noted(
 
 # address: the exact keys and types of its body (WRITE-GUARD (f)), and its answer
 POST_ROUTES: dict[str, tuple[
-    dict[str, type], Callable[[Path, viewer.answers.Data], viewer.answers.Data]
+    dict[str, type], Callable[[Path, viewer.answers.Data], Mapping[str, object]]
 ]] = {
     "/api/notes/add": (
         {"text": str, "links": list},
