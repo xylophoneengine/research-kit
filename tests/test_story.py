@@ -2354,7 +2354,8 @@ def test_strip_on_and_next() -> None:
     with project() as (repo, rk):
         st: dict[str, Any] = built(repo)["strip"]
         assert (st["on"], st["next"]) == ({}, ""), st
-        assert "not noted" in story_text.render_text(built(repo))
+        assert (st["work"], st["coming"]) == ({"items": [], "total": 0},) * 2, st
+        assert "You were on" in story_text.render_text(built(repo))
         rk("add", "event", "the first thing", "--next", "do A")
         rk("add", "event", "the gaps in the trail", "--next", "approve the spec")
         rk("add", "event", "no next step")
@@ -2367,6 +2368,99 @@ def test_strip_on_and_next() -> None:
         assert "the gaps in the trail (E-2)" in text and "approve the spec" in text
         rk("drop", "E-2", "--note", "by mistake")
         assert built(repo)["strip"]["on"]["id"] == "E-1"
+
+
+def steps(lines: list[str], name: str) -> tuple[list[tuple[str, str]], int, str]:
+    """Of `work` or `coming` for a ledger of `lines`: ids and times, how many there are
+    in all, and what the text says there."""
+    label, end = {
+        "work": ("You were on", "\n  Then "), "coming": ("Next", "\n  Needs you")
+    }[name]
+    s: dict[str, Any] = make(lines)
+    of: dict[str, Any] = s["strip"][name]
+    text: str = story_text.render_text(s).split(f"\n  {label}")[1].split(end)[0]
+    return [(x["id"], x["ts"][5:16]) for x in of["items"]], of["total"], text
+
+
+def test_on_is_what_runs() -> None:
+    """Running tasks and debts, the one changed last first, whatever a note says."""
+    t: str = "2026-01-06T13:"
+    lines: list[str] = [
+        add("2025-12-01T09:00", "T-1", "task", "for weeks", "running", ""),
+        add(t + "01", "T-2", "task", "second " * 60, "running", ""),
+        add(t + "02", "DB-1", "debt", "a debt", "running", ""),
+        add(t + "03", "T-3", "task", "finished", "done", ""),
+        ev(t + "04", "set", "T-2", note="goes on"),
+    ]
+    ids, total, text = steps(lines, "work")
+    assert (ids, total) == (
+        [("T-2", "01-06T13:04"), ("DB-1", "01-06T13:02"), ("T-1", "12-01T09:00")], 3)
+    assert "1 Dec 2025 09:00" in text and "more" not in text, text
+    ids, total, text = steps(
+        [*lines, add(t + "05", "T-4", "task", "new", "running", "")], "work")
+    assert ([x for x, _ in ids], total) == (["T-4", "T-2", "DB-1"], 4)
+    assert "+1 more" in text and "last finished" not in text, text
+
+
+def test_on_without_running_is_what_finished_last() -> None:
+    """In the order in which it was finished; a later note on it changes nothing."""
+    t: str = "2026-01-06T13:"
+    ids, total, text = steps([
+        add(t + "00", "T-1", "task", "a", "open", ""),
+        add(t + "01", "T-2", "task", "b", "done", ""),
+        ev(t + "02", "set", "T-1", status="done"),
+        ev(t + "03", "set", "T-2", note="more on it"),
+        add(t + "04", "T-3", "task", "elsewhere", "done", "", imported=True),
+    ], "work")
+    assert (ids, total) == ([("T-1", "01-06T13:02"), ("T-2", "01-06T13:01")], 2)
+    assert "last finished" in text, text
+
+
+def test_next_is_staged_then_open() -> None:
+    """What waits to land, then the open tasks of every open stage, in the order of rk
+    list; not the user's, not those of a planned stage. No stage: those outside one."""
+    t: str = "2026-01-06T13:"
+    loose: list[str] = [add(t + "00", "T-1", "task", "loose", "open", "")]
+    assert steps(loose, "coming")[:2] == ([("T-1", "01-06T13:00")], 1)
+    lines: list[str] = [
+        *loose,
+        add(t + "01", "S-1", "stage", "01-software-a", "open", ""),
+        add(t + "01", "S-2", "stage", "02-software-b", "open", ""),
+        add(t + "01", "S-3", "stage", "software-c", "planned", ""),
+        add(t + "02", "T-2", "task", "in b", "open", "S-2"),
+        add(t + "03", "T-3", "task", "in a", "open", "S-1"),
+        add(t + "04", "T-4", "task", "yours", "open", "S-1", owner="user"),
+        add(t + "05", "T-5", "task", "later", "open", "S-3"),
+        add(t + "06", "T-6", "task", "built", "staged", "S-1"),
+        add(t + "07", "DB-1", "debt", "open debt", "open", "S-1"),
+    ]
+    ids, total, text = steps(lines, "coming")
+    assert ([x for x, _ in ids], total) == (["T-6", "T-2", "T-3"], 3)
+    assert "more" not in text, text
+    ids, total, text = steps(
+        [*lines, add(t + "08", "T-7", "task", "one more", "open", "S-1")], "coming")
+    assert ([x for x, _ in ids], total) == (["T-6", "T-2", "T-3"], 4)
+    assert "+1 more" in text, text
+
+
+def test_note_stands_until_work_changes() -> None:
+    """An agent's note goes first while it is the newest; what else is added leaves it."""
+    t: str = "2026-01-06T13:"
+    lines: list[str] = [
+        add(t + "00", "T-1", "task", "the work", "running", ""),
+        add(t + "00", "T-2", "task", "the rest", "open", ""),
+        add(t + "01", "E-1", "event", "stopped here", "done", "", next="ask first"),
+        add(t + "02", "D-1", "decision", "a decision", "done", ""),
+    ]
+    text: str = steps(lines, "work")[2]
+    assert text.index("stopped here") < text.index("the work"), text
+    assert "6 Jan 13:01" in text, text
+    text = steps(lines, "coming")[2]
+    assert text.index("ask first") < text.index("the rest"), text
+    lines.append(ev(t + "03", "set", "T-1", note="goes on"))
+    st: dict[str, Any] = make(lines)["strip"]
+    assert (st["on"], st["next"]) == ({}, ""), st
+    assert "stopped here" not in steps(lines, "work")[2]
 
 
 def test_needs_you() -> None:
@@ -3075,7 +3169,8 @@ def test_story_text_matches_data() -> None:
                   "a new laptop", "check again", "released 1.0"):
             assert x.lower() in text.lower(), (x, text)
         # a release is a finished task too, and stands in the strip once
-        assert text.split("\n\n")[0].count("carry it out") == 1, text
+        happened: str = text.split("\n  Then ")[1].split("\n  Next ")[0]
+        assert happened.count("carry it out") == 1, text
         full: str = story_text.render_text(s, True, threads)
         assert "nobody asked" in full and "no reason" in full, full
         assert "\nS-1 01-software-a (" in full, "what it printed before"

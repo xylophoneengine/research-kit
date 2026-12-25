@@ -9,7 +9,7 @@ import {
   block, chapter, entry, item, newServer, row, story, stubFetch, thread, work, type FakeServer,
 } from "@/lib/fakeServer";
 import { parseRoute } from "@/lib/ledger";
-import type { Strip } from "@/lib/overview";
+import type { Step, Strip } from "@/lib/overview";
 import { POLL_MS } from "@/useLedger";
 
 const hidden = (v: boolean): void => {
@@ -238,9 +238,60 @@ describe("the strip", () => {
     expect(s).toContain("The last seven days");
     expect(s).toContain("no earlier visit is known");
     expect(s).not.toContain("Since your last visit");
-    expect(s).toContain("not written down");
+    expect(s).toContain("nothing is in work");
+    expect(s).toContain("no task is open");
     expect(s).toContain("nothing waits for you");
     expect(s).toContain("nothing");
+  });
+
+  // a block of the strip by its name: its table's rows as texts, and the element itself
+  const part = (v: RenderResult, name: string): { el: HTMLElement; of: (string | null)[][] } => {
+    const el = within(v.container.querySelector("[data-strip]") as HTMLElement).getByText(name, { selector: "dt" })
+      .nextElementSibling as HTMLElement;
+    return { el, of: [...el.querySelectorAll("tbody tr")].map(cells) };
+  };
+  const step = (id: string, status: string): Step => (
+    { id, title: `title ${id}`, status, stage: "S-11", ts: "2026-12-22T09:40:00+01:00" }
+  );
+
+  test("what is in work and what comes next: id as a link, title, time, and a way to the ones left out", async () => {
+    server.story = story({
+      strip: strip({
+        work: { items: [step("T-1", "running")], total: 5 },
+        coming: { items: [step("T-2", "staged"), step("E-1", "open")], total: 2 },
+      }),
+    });
+    const v = await open();
+    const on = part(v, "You were on");
+    expect(on.of).toEqual([["T-1", "title T-1", "2026-12-22 09:40"]]);
+    expect(links(on.el)).toEqual(["T-1", "+4 more"]);
+    const r = parseRoute(within(on.el).getByRole("link", { name: "+4 more" }).getAttribute("href") ?? "");
+    expect([r.tab, r.status, r.type]).toEqual(["list", ["running"], ["task", "debt"]]);
+    expect(on.el.textContent).not.toContain("last finished");
+    const next = part(v, "Next");
+    expect(next.of).toEqual([
+      ["T-2", "title T-2", "waits to land", "2026-12-22 09:40"], ["E-1", "title E-1", "", "2026-12-22 09:40"],
+    ]);
+    expect(links(next.el)).toEqual(["T-2", "E-1"]);
+  });
+
+  test("nothing runs: what was finished last, and the line says so", async () => {
+    server.story = story({ strip: strip({ work: { items: [step("T-1", "done")], total: 1 } }) });
+    const on = part(await open(), "You were on");
+    expect(on.of.length).toBe(1);
+    expect(on.el.textContent).toContain("last finished");
+  });
+
+  test("an agent's note stands with its time above what the ledger says by itself", async () => {
+    server.story = story({
+      strip: strip({
+        on: { id: "E-1", title: "stopped here", stage: "", ts: "2026-12-21T18:00:00+01:00" }, next: "ask first",
+        work: { items: [step("T-1", "running")], total: 1 }, coming: { items: [step("T-2", "open")], total: 1 },
+      }),
+    });
+    const v = await open();
+    expect(part(v, "You were on").el.textContent).toMatch(/stopped here.*2026-12-21 18:00.*title T-1/);
+    expect(part(v, "Next").el.textContent).toMatch(/ask first.*title T-2/);
   });
 
   test("the filter stands in the strip's box, right before the list it filters", async () => {

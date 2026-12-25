@@ -279,12 +279,28 @@ class Now(TypedDict):
 
 
 class StoppedOn(TypedDict, total=False):
-    """The event in which whoever stopped last named the next step, {} for none."""
+    """The event in which whoever stopped last named the next step; {} for none, or when
+    a task or a debt has changed since."""
 
     id: str
     title: str
     stage: str
     ts: str
+
+
+class Step(Ref):
+    """An entry that is in work or comes next."""
+
+    status: str
+    stage: str
+    ts: str  # its last change; of a finished one, when it was finished
+
+
+class Steps(TypedDict):
+    """The first of what is in work or comes next."""
+
+    items: list[Step]  # at most overview.STEPS_MAX
+    total: int  # with those that are left out
 
 
 class Item(Ref):
@@ -310,7 +326,9 @@ class Strip(TypedDict):
     since: str
     known: bool  # False: no earlier visit is known, `since` is seven days ago
     on: StoppedOn
-    next: str
+    next: str  # as `on` says it, "" without that
+    work: Steps  # running tasks and debts, else those finished last
+    coming: Steps  # what waits to land, then open tasks; none of the user's
     items: list[Item]  # oldest first, at most overview.ITEMS_MAX
     items_total: int
     counts: dict[str, int]  # by kind, of all items

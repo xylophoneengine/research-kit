@@ -18,6 +18,8 @@ from research_kit.scripts import constants, ledger
 from research_kit.scripts.ledger import core, story
 
 WORK: tuple[str, ...] = ("task", "debt", "deferred")  # what ends finished or dropped
+IN_WORK: tuple[str, ...] = ("task", "debt")  # what one is on
+STEPS_MAX: int = 3  # entries named as in work, and as coming next
 VISIT_GAP: datetime.timedelta = datetime.timedelta(minutes=30)  # ends a visit
 VISIT_DAYS: int = 7  # what the strip shows while no earlier visit is known
 ITEMS_MAX: int = 1000  # changes in the strip's data: a busy week, all of it
@@ -226,8 +228,8 @@ class Strip:
 def strip_data(
     led: story.data.Ledger, strip: Strip, again: dict[str, list[str]]
 ) -> story.shapes.Strip:
-    """What happened since the visit, what we were on, the next step, and what waits for
-    the user."""
+    """What happened since the visit, what we were on, what comes next, and what waits
+    for the user."""
     items: list[story.shapes.Item] = strip.items()
     on: core.model.Entry | None = _noted(led, strip.start)
     return {
@@ -235,6 +237,7 @@ def strip_data(
         "on": {} if on is None else {
             "id": on.id, "title": on.title, "stage": on.stage, "ts": on.created},
         "next": "" if on is None else str(on.extra["next"]),
+        "work": _in_work(led), "coming": _coming(led),
         "items": _kept(items), "items_total": len(items),
         "counts": dict(collections.Counter(x["kind"] for x in items)),
         "needs": _needs(led, again),
@@ -260,13 +263,59 @@ def _kept(items: list[story.shapes.Item]) -> list[story.shapes.Item]:
 def _noted(
     led: story.data.Ledger, start: datetime.datetime
 ) -> core.model.Entry | None:
-    """The newest event that names a next step; `start` stands for a date that cannot be
-    read."""
-    return max(
+    """The newest event that names a next step, None once a task or a debt has changed
+    after it: nobody writes one at an automatic compact, so an old one says nothing of
+    now. `start` stands for a date that cannot be read."""
+    note: core.model.Entry | None = max(
         (e for e in led.state.values() if led.rk_events and e.type == "event"
          and e.status != "dropped" and e.extra.get("next")),
         key=lambda e: (story.data.when(e.created) or start, e.lines[0]), default=None,
     )
+    if note is None or any(  # the index numbers the lines by their time
+        v["line"] > note.lines[0] and led.state[v["id"]].type in IN_WORK
+        and not led.imports(v) for v in led.rows
+    ):
+        return None
+    return note
+
+
+def _step(e: core.model.Entry, ts: str) -> story.shapes.Step:
+    """`e` as a line of what is in work or comes next, with the time `ts`."""
+    return {**story.data.ref(e), "status": e.status, "stage": e.stage, "ts": ts}
+
+
+def _in_work(led: story.data.Ledger) -> story.shapes.Steps:
+    """The running tasks and debts, the one changed last first; while none runs, those
+    finished last (they are no list to go through: none is counted as left out)."""
+    mine: list[core.model.Entry] = [
+        e for e in led.state.values() if e.type in IN_WORK]
+    running: list[core.model.Entry] = sorted(
+        (e for e in mine if e.status == "running"), key=lambda e: -e.lines[-1])
+    if running:
+        return {
+            "items": [_step(e, e.updated) for e in running[:STEPS_MAX]],
+            "total": len(running)}
+    ends: list[story.shapes.LogLine] = sorted(
+        (led.ended[e.id] for e in mine if e.status == "done"),
+        key=lambda v: -v["line"])
+    items: list[story.shapes.Step] = [
+        _step(led.state[v["id"]], v["ts"]) for v in ends if not led.imports(v)
+    ][:STEPS_MAX]
+    return {"items": items, "total": len(items)}
+
+
+def _coming(led: story.data.Ledger) -> story.shapes.Steps:
+    """What is built and waits to land, then the open tasks of the open stages (of none:
+    those outside a stage), each in the order of rk list; what is the user's stands in
+    `_needs`."""
+    stages: set[str] = {s.id for s in led.stages if s.status == "open"} or {""}
+    found: list[core.model.Entry] = sorted(
+        (e for e in led.state.values() if e.owner != "user" and (
+            e.status == "staged"
+            or e.type == "task" and e.status == "open" and e.stage in stages)),
+        key=lambda e: (e.status != "staged", core.status.sort_key(e)))
+    return {
+        "items": [_step(e, e.updated) for e in found[:STEPS_MAX]], "total": len(found)}
 
 
 def _needs(

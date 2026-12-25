@@ -9,14 +9,14 @@ import { Multi } from "@/components/Filters";
 import { IdLink, Linked } from "@/components/IdLink";
 import { LoadError } from "@/components/LoadError";
 import { StatusBadge } from "@/components/StatusBadge";
-import { ROW, Rows, TEXT_BUTTON, useCut } from "@/components/Rows";
+import { MORE, ROW, Rows, TEXT_BUTTON, useCut } from "@/components/Rows";
 import { Button } from "@/components/ui/button";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
 import { byId, fmtTs, narrowed, nat, parseRoute, shownStatus, STATUSES, type Ledger } from "@/lib/ledger";
 import {
   byWho, chapters, count, fetchStory, fetchThread, flip, found, gist, KIND_WORD, kindOn, KINDS, kinds,
   NOT_RECORDED, postVisit, releaseSpan, shownItems, tells, unrecorded, warnings, window_, words,
-  type Block, type Choice, type Commit, type Ref, type Row, type Snip, type Story, type Strip, type Work,
+  type Block, type Choice, type Commit, type Ref, type Row, type Snip, type Steps, type Story, type Strip, type Work,
 } from "@/lib/overview";
 import { traceHref } from "@/lib/trace";
 import { useFetched } from "@/useLedger";
@@ -28,6 +28,9 @@ const ITEMS = 12; // items of the strip shown before "show more"
 const ROWS = 30; // decisions of a thread shown before "show more"
 const VIEW_KEY = "rk-ui-overview-stages"; // {"newest": bool, "open": ["S-n"]}
 const MINE = "#/list?owner=user"; // all open entries of the user, of every type (D-704)
+const RUNNING = "#/list?status=running&type=task,debt";
+const COMING = "#/list?status=staged,open";
+const NO_STEPS: Steps = { items: [], total: 0 };
 
 // the switches set by hand; anything but an object of booleans counts as none
 function load(): Choice {
@@ -106,7 +109,33 @@ const pill = (on: boolean): string =>
   "rounded-full border px-2.5 py-0.5 text-xs " +
   (on ? "bg-secondary font-medium text-secondary-foreground" : "text-muted-foreground hover:bg-muted");
 
+// what is in work or comes next; `all`: the list that has those left out here
+function StepRows({ of, ids, all }: { of: Steps; ids: Set<string>; all: string }) {
+  const left = of.total - of.items.length;
+  return (
+    <>
+      {of.items.length > 0 && (
+        <Rows
+          rows={of.items}
+          first={idCol(ids)}
+          main={TITLE}
+          side={[
+            ["status", (x) => x.status === "staged" && "waits to land"],
+            ["when", (x) => fmtTs(x.ts)],
+          ]}
+        />
+      )}
+      {left > 0 && (
+        <a href={all} className={MORE}>
+          +{left} more
+        </a>
+      )}
+    </>
+  );
+}
+
 function StripView({ s, ids, now }: { s: Strip; ids: Set<string>; now: Date }) {
+  const { work = NO_STEPS, coming = NO_STEPS } = s;
   const [choice, setChoice] = useState<Choice>(load);
   const put = (c: Choice): void => {
     setChoice(c);
@@ -162,16 +191,21 @@ function StripView({ s, ids, now }: { s: Strip; ids: Set<string>; now: Date }) {
           )}
         </Line>
         <Line name="You were on">
-          {s.on.id ? (
-            <>
+          {s.on.id && (
+            <p className="mb-1.5">
               <Linked text={s.on.title ?? ""} ledgerIds={ids} />{" "}
               <Muted>
                 <IdLink id={s.on.id} ledgerIds={ids} />, {fmtTs(s.on.ts ?? "")}
               </Muted>
-            </>
-          ) : (
-            <Muted>not written down when the work last stopped</Muted>
+            </p>
           )}
+          {work.items.some((x) => x.status === "done") && (
+            <p className="mb-1.5">
+              <Muted>nothing is in work; last finished:</Muted>
+            </p>
+          )}
+          <StepRows of={work} ids={ids} all={RUNNING} />
+          {!s.on.id && work.items.length === 0 && <Muted>nothing is in work, nothing was finished yet</Muted>}
         </Line>
         <Line name="What happened">
           <div className="flex flex-wrap items-center gap-1.5" role="group" aria-labelledby="strip-filter">
@@ -226,7 +260,13 @@ function StripView({ s, ids, now }: { s: Strip; ids: Set<string>; now: Date }) {
           </div>
         </Line>
         <Line name="Next">
-          {s.next ? <Linked text={s.next} ledgerIds={ids} /> : <Muted>not written down</Muted>}
+          {s.next && (
+            <p className="mb-1.5">
+              <Linked text={s.next} ledgerIds={ids} />
+            </p>
+          )}
+          <StepRows of={coming} ids={ids} all={COMING} />
+          {!s.next && coming.items.length === 0 && <Muted>nothing waits to land, no task is open but yours</Muted>}
         </Line>
       </dl>
     </section>

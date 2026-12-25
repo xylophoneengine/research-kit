@@ -146,15 +146,51 @@ def strip_rows(told: story.shapes.Story, full: bool = False) -> tuple[str, Rows]
     default (`full`: all of it), what matters most first (KINDS), then the newest."""
     st: story.shapes.Strip = told["strip"]
     year: str = told["project"]["last"][:4]
-    on: story.shapes.StoppedOn = st["on"]
     return _strip_head(st, year), [
-        ("You were on", [
-            f"{on['title']} ({on['id']})" if on
-            else "not noted (whoever stops notes it: rk add event TEXT --next TEXT)"]),
+        ("You were on", _on_lines(st, year)),
         ("Then", _then_lines(st, year, full)),
-        ("Next", [st["next"] or "not noted"]),
+        ("Next", _next_lines(st, year)),
         ("Needs you", _needs_lines(st, full)),
     ]
+
+
+def _at(ts: str, year: str) -> str:
+    """`22 Dec 16:14`; with its year when that is not `year`."""
+    return f"{_date(ts, year)} {ts[11:16]}"
+
+
+def _dated(ts: str, year: str, text: str) -> str:
+    """`text` after its time, cut to one line: _wrapped leaves TEXT_WIDTH - 15."""
+    at: str = f"{_at(ts, year):>12} "
+    return at + textwrap.shorten(text, TEXT_WIDTH - 15 - len(at), placeholder="...")
+
+
+def _step_lines(steps: story.shapes.Steps, year: str, more: str) -> list[str]:
+    """A line for each of `steps`, and how many more there are, which `more` lists."""
+    left: int = steps["total"] - len(steps["items"])
+    return [
+        _dated(x["ts"], year, f"{x['id']}"
+               f"{' waits to land' if x['status'] == 'staged' else ''}: {x['title']}")
+        for x in steps["items"]
+    ] + ([f"(+{left} more: {more})"] if left else [])
+
+
+def _on_lines(st: story.shapes.Strip, year: str) -> list[str]:
+    """An agent's note while it is the newest, then what is in work."""
+    on: story.shapes.StoppedOn = st["on"]
+    lines: list[str] = [
+        f"{on['title']} ({on['id']}), noted {_at(on['ts'], year)}"] if on else []
+    if any(x["status"] == "done" for x in st["work"]["items"]):
+        lines.append("nothing is in work; last finished:")
+    lines += _step_lines(st["work"], year, "rk list --status running")
+    return lines or ["nothing is in work, nothing was finished yet"]
+
+
+def _next_lines(st: story.shapes.Strip, year: str) -> list[str]:
+    """The next step of that note, then what waits to land and the open tasks."""
+    lines: list[str] = [st["next"]] if st["next"] else []
+    lines += _step_lines(st["coming"], year, "rk list")
+    return lines or ["nothing waits to land, no task is open but yours"]
 
 
 def _strip_head(st: story.shapes.Strip, year: str) -> str:
@@ -193,12 +229,8 @@ def _then_lines(st: story.shapes.Strip, year: str, full: bool) -> list[str]:
         pool: str = str(kept) if kept < total else "them"
         more_in: str = "" if full else " (more: rk story --full)"
         lines.append(f"{len(first)} of {pool}, what matters first{more_in}:")
-    for x in first:  # one line each: _wrapped leaves TEXT_WIDTH - 15 for it
-        at: str = f"{_date(x['ts'], year):>6} {x['ts'][11:16]} "
-        lines.append(at + textwrap.shorten(
-            f"{x['id']} {x['what']}: {x['title']}", TEXT_WIDTH - 15 - len(at),
-            placeholder="..."))
-    return lines
+    return lines + [
+        _dated(x["ts"], year, f"{x['id']} {x['what']}: {x['title']}") for x in first]
 
 
 def _needs_lines(st: story.shapes.Strip, full: bool) -> list[str]:

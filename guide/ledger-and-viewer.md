@@ -161,8 +161,9 @@ that cannot start background processes gives you the line for your own terminal.
 viewer reads the ledger fresh on every request.
 
 - **Status.** The viewer opens here. On top: what waits for you and how many
-  questions you put off, what you were on, what happened since your last visit, and the
-  next step.
+  questions you put off, what you were on (the tasks and debts in work, else the last
+  finished), what happened since your last visit, and what comes next (what waits to
+  land, then open tasks). An agent's note stands there only until a task or debt changes.
   Below, or on a wide page to the left of it: the stages on a time line, newest first,
   planned ones beyond the newest end.
   Each is folded to its title and one line (the first sentence of the result, else of the

@@ -8,9 +8,15 @@ export type Ref = { id: string; title: string; about?: string[] };
 // "released 0.3.8"; with ", arrived since" when it is dated before the visit but came to this
 // computer after it), `shown` = part of the default view
 export type Item = Ref & { ts: string; kind: string; what: string; stage: string; shown: boolean };
+// an entry in work or coming next; `ts`: its last change, of a finished one when it was finished
+export type Step = Ref & { status: string; stage: string; ts: string };
+export type Steps = { items: Step[]; total: number }; // the first ones; all of them
 export type Strip = {
   since: string; known: boolean; // known false: no earlier visit, `since` is seven days ago
-  on: Partial<Ref & { stage: string; ts: string }>; next: string; // what whoever stopped last wrote down
+  // what whoever stopped last wrote down, empty once a task or a debt has changed after it
+  on: Partial<Ref & { stage: string; ts: string }>; next: string;
+  // `work`: what runs, else what was finished last. Both are missing from an older rk that still serves the page
+  work?: Steps; coming?: Steps;
   items: Item[]; items_total: number; // cut to what matters, oldest first; all before the cut
   counts: Record<string, number>; // by kind, before the cut
   needs: (Ref & { stage: string; why: string })[];
