@@ -2,6 +2,7 @@
   data: the story as data: stages, releases, where it is now
   overview: the status page: the user's visits, the strip, the chapters
   page: the story as a page to save
+  shapes: which fields each box of their JSON has
   story: rk story
   text: the story and a thread as text
   thread: from the decisions of a stage to the proof
@@ -19,6 +20,7 @@ if TYPE_CHECKING:  # for the type checker and the editor; Python itself skips it
         data,
         overview,
         page,
+        shapes,
         story,
         text,
         thread,

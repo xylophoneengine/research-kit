@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import sqlite3
 from pathlib import Path
-from typing import Any
 
 from research_kit.scripts import ledger
 from research_kit.scripts.ledger import core, git, story
@@ -75,7 +74,9 @@ class _Commits:
     def __init__(self, repo: Path, state: core.model.State, base: str) -> None:
         """Asks git; `base`: the base branch, where work belongs in the end."""
         self.base: str = base
-        self.places: dict[str, Any] | None = git.commits.places(repo)  # None: no answer
+        # None: git gave no answer
+        self.places: dict[str, tuple[git.commits.Raw, set[str]]] | None = (
+            git.commits.places(repo))
         self.full: dict[str, list[str]] = {}  # the hashes in it by their first four
         for h in self.places or {}:
             self.full.setdefault(h[:4], []).append(h)
@@ -84,18 +85,18 @@ class _Commits:
             for i in c.tasks:
                 self.naming.setdefault(i, []).append(c.hash)
 
-    def of(self, w: core.model.Entry) -> list[dict[str, str]]:
+    def of(self, w: core.model.Entry) -> list[story.shapes.Commit]:
         """Those that name `w`, then the recorded ones git has elsewhere. One that is
         in no branch any more only when there is no other: a rebase replaced it."""
         have: list[str] = self.naming.get(w.id, [])
-        more: list[dict[str, str]] = [
+        more: list[story.shapes.Commit] = [
             self._marked(h, w.id) for h in w.commits
             if not any(x.startswith(h) for x in have)
         ]
         return [self._marked(h, w.id) for h in have] + [
             c for c in more if c["date"] or not have]
 
-    def _marked(self, h: str, eid: str) -> dict[str, str]:
+    def _marked(self, h: str, eid: str) -> story.shapes.Commit:
         """Commit `h` of entry `eid`, with a mark unless it is on the base branch or
         on the entry's own one."""
         if self.places is None:
@@ -110,19 +111,19 @@ class _Commits:
 
 def _commit(
     short: str, date: str = "", subject: str = "", mark: str = ""
-) -> dict[str, str]:
+) -> story.shapes.Commit:
     """A commit in a thread; `mark` says what is odd about where it is."""
     return {"short": short, "date": date, "subject": subject, "mark": mark}
 
 
-def thread(con: sqlite3.Connection, repo: Path, sid: str) -> dict[str, Any]:
+def thread(con: sqlite3.Connection, repo: Path, sid: str) -> story.shapes.Thread:
     """The way from the decisions of stage `sid` to the work, its commits and how we
     know it worked; `sid` "": what stands outside a stage. Asks git. KeyError for an
     id that is no stage."""
     state: core.model.State = story.data.entries(con)
     if sid and (sid not in state or state[sid].type != "stage"):
         raise KeyError(sid)
-    lacks: dict[str, Any] = git.trail.gaps(repo, state, True, sid)
+    lacks = git.trail.gaps(repo, state, True, sid)
     bare: set[str] = {x["id"] for x in lacks["no_reason"]}
     events: bool = not core.model.own_event(repo)
     mine: list[core.model.Entry] = [
@@ -133,7 +134,7 @@ def thread(con: sqlite3.Connection, repo: Path, sid: str) -> dict[str, Any]:
         # what follows from a decision elsewhere stands here too
         *(i for d in decided for i in core.model.then_ids(d) if i in state),
     ])
-    rows: dict[str, list[dict[str, Any]]] = {
+    rows: dict[str, list[story.shapes.Work]] = {
         e.id: [] for e in decided if e.extra.get("then")}
     commits: _Commits = _Commits(repo, state, lacks["base"])
     reasons: _Reasons = _Reasons(state, events)
@@ -142,7 +143,7 @@ def thread(con: sqlite3.Connection, repo: Path, sid: str) -> dict[str, Any]:
         rows.setdefault(because, []).append(
             _work_row(state, state[i], commits.of(state[i]), via))
     # outside a stage commits are asked for their task from the hook on, as rk trail
-    judged: dict[str, Any] = lacks if sid else git.trail.gaps(repo, state)
+    judged = lacks if sid else git.trail.gaps(repo, state)
     origin: str = str(state[sid].extra.get("why_from", "")) if sid else ""
     return {
         "stage": sid, "why": judged["why"],  # why no commits were judged, or ""
@@ -165,9 +166,9 @@ def thread(con: sqlite3.Connection, repo: Path, sid: str) -> dict[str, Any]:
 
 
 def _work_row(
-    state: core.model.State, w: core.model.Entry, commits: list[dict[str, str]],
+    state: core.model.State, w: core.model.Entry, commits: list[story.shapes.Commit],
     via: str,
-) -> dict[str, Any]:
+) -> story.shapes.Work:
     """A piece of work under its reason, which it may have `via` another task."""
     return {
         **story.data.ref(w), "status": core.status.shown_status(state, w),
@@ -178,17 +179,17 @@ def _work_row(
 
 
 def _row(
-    state: core.model.State, did: str, work: list[dict[str, Any]], bare: set[str]
-) -> dict[str, Any]:
+    state: core.model.State, did: str, work: list[story.shapes.Work], bare: set[str]
+) -> story.shapes.Row:
     """One row of a thread: the reason `did` ("": none), what became of it, its work
     and what is missing. `bare`: the tasks without a reason."""
-    said: dict[str, Any] = {"decision": {}, "because": "", "then": "", "state": ""}
+    reason: story.shapes.Reason = {}
+    said: story.shapes.Outcome = {"because": "", "then": "", "state": ""}
     if did:
         d: core.model.Entry = state[did]
-        said["decision"] = {
-            **story.data.ref(d), "type": d.type, "by": d.owner, "stage": d.stage}
+        reason = {**story.data.ref(d), "type": d.type, "by": d.owner, "stage": d.stage}
         if d.type == "decision":
-            said.update(_became(state, d))
+            said = _became(state, d)
         elif d.type != "event":
             said["state"] = core.status.shown_status(state, d)
     gaps: list[str] = [x for x in ("to do", "partly dropped") if x == said["state"]]
@@ -199,10 +200,10 @@ def _row(
         gaps.append("not checked")
     if not did and any(w["id"] in bare for w in work):
         gaps.append("no reason")
-    return {**said, "work": work, "gaps": gaps}
+    return {"decision": reason, **said, "work": work, "gaps": gaps}
 
 
-def _became(state: core.model.State, d: core.model.Entry) -> dict[str, str]:
+def _became(state: core.model.State, d: core.model.Entry) -> story.shapes.Outcome:
     """Why decision `d` was made, what followed in words (work has its own lines), and
     where it stands."""
     then: str = str(d.extra.get("then", ""))

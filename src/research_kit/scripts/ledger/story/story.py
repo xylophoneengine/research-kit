@@ -2,7 +2,7 @@
 
 The command: its options, and which form of the story it prints. data.py builds the
 story, overview.py its strip and chapters, thread.py the way from a stage's decisions
-to the proof; text.py and page.py draw it.
+to the proof; text.py and page.py draw it; shapes.py says which fields its data has.
 
 Usage:
   rk story [--repo DIR] [--stage S-n] [--since YYYY-MM-DD]
@@ -23,7 +23,6 @@ import datetime
 import json
 import sys
 from pathlib import Path
-from typing import Any
 
 from research_kit.scripts import ledger
 from research_kit.scripts.ledger import core, search, story
@@ -80,10 +79,10 @@ def main(argv: list[str]) -> int:
         repo: Path = ledger.inputs.repo_of(a)
         with contextlib.closing(search.index.open_index(repo)) as con:
             visit: str = story.overview.last_visit(repo, STATE_DIR)
-            data: dict[str, Any] = story.data.build(
+            data: story.shapes.Story = story.data.build(
                 con, a.stage, a.since, repo, visit,
                 story.overview.lines_then(repo, STATE_DIR, visit))
-            threads: list[dict[str, Any]] = [
+            threads: list[story.shapes.Thread] = [
                 story.thread.thread(con, repo, b["id"]) for b in data["stages"]
                 if a.format == "text" and (a.stage or a.full and b["open"])
             ]

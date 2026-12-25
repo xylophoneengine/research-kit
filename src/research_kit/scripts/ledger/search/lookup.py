@@ -27,7 +27,6 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
-from typing import Any
 
 from research_kit.scripts.ledger import core, entry_ops, search, story
 
@@ -311,8 +310,8 @@ class Claims:
         olds: list[str] = [x.id for x in lines if not x.inforce]
         if not olds:
             return {}
-        ents: dict[str, dict[str, Any]] = {
-            r["id"]: json.loads(r["json"])
+        ents: core.model.State = {
+            r["id"]: core.model.Entry(**json.loads(r["json"]))
             for r in self.con.execute(
                 "SELECT id, json FROM entries WHERE type = 'decision'"
             )
@@ -320,7 +319,7 @@ class Claims:
         out: dict[str, str] = {}
         for old in olds:
             end: str = story.trace.chain_of(ents, old)[-1]
-            pinned: bool = ents[end]["extra"].get("pin") is True
+            pinned: bool = ents[end].extra.get("pin") is True
             out[old] = end if pinned else self.newest.get(end, end)
         return out
 

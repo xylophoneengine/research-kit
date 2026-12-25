@@ -8,7 +8,7 @@ from __future__ import annotations
 import collections
 import datetime
 import textwrap
-from typing import Any
+from collections.abc import Sequence
 
 from research_kit.scripts import ledger
 from research_kit.scripts.ledger import story
@@ -25,7 +25,7 @@ Rows = list[tuple[str, list[str]]]  # what text and page print: a label, its lin
 # ---- text: the block of a stage -----------------------------------------------------
 
 
-def first_line(b: dict[str, Any]) -> str:
+def first_line(b: story.shapes.Block) -> str:
     """The frozen first line of a stage block (R21):
     `S-8 06-x (2026-11-20 .. 2026-12-08, done) 61 entries: 38 T, 14 D`."""
     parts: list[str] = []
@@ -40,19 +40,19 @@ def first_line(b: dict[str, Any]) -> str:
     return line
 
 
-def by_type(b: dict[str, Any]) -> str:
+def by_type(b: story.shapes.Counted) -> str:
     """`38 T, 14 D`: the entries of a block by the prefix of their type."""
     return ", ".join(f"{n} {p}" for p, n in b["by_type"].items())
 
 
-def tags_of(d: dict[str, Any]) -> list[str]:
+def tags_of(d: story.shapes.Decided) -> list[str]:
     """Why a decision is listed: `pin`, `<n> cites`, `replaced by D-n`."""
     tags: list[str] = []
-    if d.get("pin"):
+    if d["pin"]:
         tags.append("pin")
-    if d.get("cites"):
+    if d["cites"]:
         tags.append(story.data.count(d["cites"], "cite"))
-    if d.get("replaced_by"):
+    if d["replaced_by"]:
         tags.append(f"replaced by {d['replaced_by']}")
     return tags
 
@@ -70,9 +70,9 @@ def _listing(label: str, items: list[str], total: int, more: str) -> list[str]:
     return out
 
 
-def facts_line(b: dict[str, Any], sessions: list[str]) -> str:
+def facts_line(b: story.shapes.Block, sessions: list[str]) -> str:
     """What was made in a stage; `sessions`: their names as text or page show them."""
-    m: dict[str, int] = b["made"]
+    m: story.shapes.Made = b["made"]
     facts: list[str] = [
         f"tasks {m['done']} done, {m['dropped']} dropped, {m['open']} open",
         f"{b['active_days']} active days",
@@ -84,13 +84,13 @@ def facts_line(b: dict[str, Any], sessions: list[str]) -> str:
     return "; ".join(facts)
 
 
-def trail_note(b: dict[str, Any]) -> str:
+def trail_note(b: story.shapes.ChangedFiles) -> str:
     """How many of the done tasks the files come from, "" for all of them."""
     have, of = b["files_coverage"]
     return f" (file trail: {have} of {of} done tasks)" if have < of else ""
 
 
-def _detail(b: dict[str, Any]) -> list[str]:
+def _detail(b: story.shapes.Block) -> list[str]:
     """The indented lines of a full block."""
     out: list[str] = []
     if b["goal"]:  # the stage's own description
@@ -141,12 +141,12 @@ def _first(lines: list[str], most: int, more: str) -> list[str]:
     return lines if rest <= 0 else [*lines[:most], f"(+{rest} more: {more})"]
 
 
-def strip_rows(told: dict[str, Any], full: bool = False) -> tuple[str, Rows]:
+def strip_rows(told: story.shapes.Story, full: bool = False) -> tuple[str, Rows]:
     """(headline, rows) of the strip: the first STRIP_LINES of what it shows by
     default (`full`: all of it), what matters most first (KINDS), then the newest."""
-    st: dict[str, Any] = told["strip"]
+    st: story.shapes.Strip = told["strip"]
     year: str = told["project"]["last"][:4]
-    on: dict[str, Any] = st["on"]
+    on: story.shapes.StoppedOn = st["on"]
     return _strip_head(st, year), [
         ("You were on", [
             f"{on['title']} ({on['id']})" if on
@@ -157,7 +157,7 @@ def strip_rows(told: dict[str, Any], full: bool = False) -> tuple[str, Rows]:
     ]
 
 
-def _strip_head(st: dict[str, Any], year: str) -> str:
+def _strip_head(st: story.shapes.Strip, year: str) -> str:
     """Since when the strip tells what happened."""
     day: str = _date(st["since"], year)
     if not st["known"]:
@@ -169,12 +169,12 @@ def _strip_head(st: dict[str, Any], year: str) -> str:
     return f"Since your last visit ({moment})"
 
 
-def _then_lines(st: dict[str, Any], year: str, full: bool) -> list[str]:
+def _then_lines(st: story.shapes.Strip, year: str, full: bool) -> list[str]:
     """What happened: the numbers, then one line for each change that is shown."""
     # what a release marked stands there once, as the release
     out: set[str] = {x["id"] for x in st["items"] if x["kind"] == "release"}
     order: list[str] = [kind for kind, _, _ in story.overview.KINDS]
-    shown: list[dict[str, Any]] = sorted(
+    shown: list[story.shapes.Item] = sorted(
         (x for x in reversed(st["items"])
          if x["shown"] and (x["kind"] == "release" or x["id"] not in out)),
         key=lambda x: order.index(x["kind"]),
@@ -187,7 +187,7 @@ def _then_lines(st: dict[str, Any], year: str, full: bool) -> list[str]:
     lines: list[str] = [
         f"of {story.data.count(total, 'change')}: {counts}" if total else counts
     ]
-    first: list[dict[str, Any]] = shown if full else shown[:STRIP_LINES]
+    first: list[story.shapes.Item] = shown if full else shown[:STRIP_LINES]
     kept: int = len(st["items"])  # the data hold ITEMS_MAX at most
     if kept < total or len(first) < len(shown):
         pool: str = str(kept) if kept < total else "them"
@@ -201,7 +201,7 @@ def _then_lines(st: dict[str, Any], year: str, full: bool) -> list[str]:
     return lines
 
 
-def _needs_lines(st: dict[str, Any], full: bool) -> list[str]:
+def _needs_lines(st: story.shapes.Strip, full: bool) -> list[str]:
     """What waits for the user, and how many questions they put off."""
     needs: list[str] = _first(
         [f"{x['id']} {story.data.cut(x['title'])}: {x['why']}" for x in st["needs"]],
@@ -213,7 +213,7 @@ def _needs_lines(st: dict[str, Any], full: bool) -> list[str]:
     return needs or ["nothing"]
 
 
-def chapter_head(b: dict[str, Any], year: str) -> str:
+def chapter_head(b: story.shapes.Block, year: str) -> str:
     """`12 Dec - 22 Dec, released 0.3.2 to 0.3.8`, `open since 22 Dec`, `planned`."""
     start, end = _date(b["from"], year), _date(b["to"], year)
     span: str = {
@@ -226,9 +226,9 @@ def chapter_head(b: dict[str, Any], year: str) -> str:
     return span
 
 
-def chapter_rows(b: dict[str, Any]) -> Rows:
+def chapter_rows(b: story.shapes.Block) -> Rows:
     """The chapter of a stage: why, result, turning points, what is open."""
-    c: dict[str, Any] = b["chapter"]
+    c: story.shapes.Chapter = b["chapter"]
     old: str = ledger.constants.NOT_RECORDED
     neither: bool = c["why"] == c["checked"] == old
     work: list[str] = [_work(c)] if _work(c) else []
@@ -256,7 +256,7 @@ def chapter_rows(b: dict[str, Any]) -> Rows:
     return [(label, lines) for label, lines in rows if lines]
 
 
-def _why_lines(c: dict[str, Any]) -> list[str]:
+def _why_lines(c: story.shapes.Chapter) -> list[str]:
     """Why the stage was opened, who wrote that down and what it comes from."""
     why: str = c["why"]
     if why and why != ledger.constants.NOT_RECORDED:
@@ -267,7 +267,7 @@ def _why_lines(c: dict[str, Any]) -> list[str]:
     return [why] if why else []
 
 
-def _result_lines(c: dict[str, Any]) -> list[str]:
+def _result_lines(c: story.shapes.Chapter) -> list[str]:
     """Each sentence of the result with its records and a verdict against it; whether it
     was checked."""
     out: list[str] = [
@@ -282,7 +282,7 @@ def _result_lines(c: dict[str, Any]) -> list[str]:
     return out
 
 
-def _work(c: dict[str, Any]) -> str:
+def _work(c: story.shapes.Chapter) -> str:
     """What of a chapter is finished and how much of it was checked, "" for nothing;
     the viewer says it in the same words (overview.ts)."""
     checked, done = c["proof"]
@@ -318,7 +318,7 @@ def _kinds(n: dict[str, int]) -> str:
 # ---- text: a thread -----------------------------------------------------------------
 
 
-def render_thread(t: dict[str, Any]) -> list[str]:
+def render_thread(t: story.shapes.Thread) -> list[str]:
     """A thread as text: each decision with its state, under it the work, its
     commits and how we know it worked."""
     out: list[str] = [f"{t['stage'] or 'outside a stage'}, from decision to proof:"]
@@ -348,17 +348,17 @@ def render_thread(t: dict[str, Any]) -> list[str]:
     return out + _before_lines(t["rows"])
 
 
-def _some(rows: list[dict[str, str]]) -> str:
+def _some(rows: Sequence[story.shapes.Ref]) -> str:
     """The ids of the first SILENT_IDS of `rows` and how many more there are."""
     more: int = len(rows) - SILENT_IDS
     return ", ".join(x["id"] for x in rows[:SILENT_IDS]) + (
         f" +{more}" if more > 0 else "")
 
 
-def _reason_lines(r: dict[str, Any], stage: str) -> list[str]:
+def _reason_lines(r: story.shapes.Row, stage: str) -> list[str]:
     """The reason of a row in the thread of `stage`, with what is missing."""
     old: str = ledger.constants.NOT_RECORDED
-    d: dict[str, Any] = r["decision"]
+    d: story.shapes.Reason = r["decision"]
     marks: list[str] = [g for g in r["gaps"] if g not in (r["state"], "no reason")]
     if r["state"] not in ("", old):  # the last line counts what is from before
         marks.insert(0, r["state"] + (f": {r['then']}" if r["then"] else ""))
@@ -374,7 +374,7 @@ def _reason_lines(r: dict[str, Any], stage: str) -> list[str]:
     return out
 
 
-def _work_line(w: dict[str, Any]) -> str:
+def _work_line(w: story.shapes.Work) -> str:
     """A piece of work with its commits, its files and how we know it worked."""
     facts: list[str] = [f"through {w['via']}"] if w["via"] else []
     if w["commits"]:
@@ -392,7 +392,7 @@ def _work_line(w: dict[str, Any]) -> str:
             + (f" [{'; '.join(facts)}]" if facts else ""))
 
 
-def _before_lines(rows: list[dict[str, Any]]) -> list[str]:
+def _before_lines(rows: list[story.shapes.Row]) -> list[str]:
     """One line on what rk did not ask for at the time, none when there is nothing; the
     viewer says it in the same words (overview.ts)."""
     old: str = ledger.constants.NOT_RECORDED
@@ -423,7 +423,7 @@ def _wrapped(rows: Rows) -> list[str]:
     return out
 
 
-def _chapters_text(told: dict[str, Any], full: bool) -> list[str]:
+def _chapters_text(told: story.shapes.Story, full: bool) -> list[str]:
     """The chapters, newest first; beyond TEXT_CHAPTERS only their first line."""
     out: list[str] = []
     for k, b in enumerate(reversed(told["stages"])):
@@ -434,7 +434,7 @@ def _chapters_text(told: dict[str, Any], full: bool) -> list[str]:
     return out
 
 
-def _unstaged_text(u: dict[str, Any]) -> list[str]:
+def _unstaged_text(u: story.shapes.Unstaged) -> list[str]:
     """What stands outside a stage, and an empty line; nothing for nothing."""
     if not u["entries"]:
         return []
@@ -445,22 +445,22 @@ def _unstaged_text(u: dict[str, Any]) -> list[str]:
     ]
 
 
-def _releases_line(told: dict[str, Any], everything: bool) -> str:
+def _releases_line(told: story.shapes.Story, everything: bool) -> str:
     """`releases: 0.2.10 2026-12-01 (D-223) | 0.2.9 ... | +2: rk story --all;
     since 0.2.10: 14 done, 9 decisions`; newest first."""
-    rel: list[dict[str, Any]] = told["releases"]
+    rel: list[story.shapes.Release] = told["releases"]
     if not rel:
         return "releases: none marked (rk set <ID> --milestone <name>)"
-    shown: list[dict[str, Any]] = rel if everything else rel[:RELEASES_SHOWN]
+    shown: list[story.shapes.Release] = rel if everything else rel[:RELEASES_SHOWN]
     parts: list[str] = [f"{r['name']} {r['date']} ({r['id']})" for r in shown]
     if len(rel) > len(shown):
         parts.append(f"+{len(rel) - len(shown)}: rk story --all")
-    sr: dict[str, Any] = told["since_release"]
+    sr: story.shapes.SinceRelease = told["since_release"]
     return (f"releases: {' | '.join(parts)}; since {sr['name']}: {sr['done']} done, "
             + story.data.count(sr["decisions"], "decision"))
 
 
-def _now_text(now: dict[str, Any]) -> list[str]:
+def _now_text(now: story.shapes.Now) -> list[str]:
     """What is open now: stages, what runs, what waits for the user, what is planned."""
     out: list[str] = ["now:"]
     for s in now["stages"]:
@@ -486,8 +486,8 @@ def _now_text(now: dict[str, Any]) -> list[str]:
 
 
 def render_text(
-    told: dict[str, Any], full: bool = False,
-    threads: list[dict[str, Any]] | None = None,
+    told: story.shapes.Story, full: bool = False,
+    threads: list[story.shapes.Thread] | None = None,
 ) -> str:
     """The story as text: the strip, the chapters (newest first), what stands outside
     a stage. `full` adds what is open now, every release and the block of every stage
@@ -497,7 +497,7 @@ def render_text(
     out: list[str] = _chapters_text(told, full)
     if not one:
         head, rows = strip_rows(told, full)
-        p: dict[str, Any] = told["project"]
+        p: story.shapes.Project = told["project"]
         out = [
             head, *_wrapped(rows), "", *out, *_unstaged_text(told["unstaged"]),
             _releases_line(told, full),

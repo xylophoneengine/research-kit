@@ -15,16 +15,17 @@ import re
 import sqlite3
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 from urllib.parse import parse_qs
 
 from research_kit.scripts import constants, ledger
 from research_kit.scripts.ledger import core, search, show, story, viewer
 
-Data = dict[str, Any]  # an answer, or the body of a POST
-Answer = tuple[int, Data]  # HTTP status and data
+_T = TypeVar("_T")
+Data = dict[str, Any]  # the answer to a POST, or its body
+Answer = tuple[int, Mapping[str, object]]  # HTTP status and data
 
 # ---- what an address asks for -------------------------------------------------------
 
@@ -157,9 +158,9 @@ def head(repo: Path) -> dict[str, str]:
 FIND_LOCK: threading.Lock = threading.Lock()
 
 
-def _indexed(repo: Path, ask: Callable[[sqlite3.Connection], Answer]) -> Answer:
-    """What `ask` answers from the index of `repo`. When the ledger cannot be read it is
-    asked once more: another session may have written half of the last line."""
+def _indexed(repo: Path, ask: Callable[[sqlite3.Connection], _T]) -> _T:
+    """What `ask` gives back from the index of `repo`. When the ledger cannot be read
+    it is asked once more: another session may have written half of the last line."""
     try:
         with contextlib.closing(search.index.open_index(repo)) as con:
             return ask(con)
@@ -187,9 +188,9 @@ def story_data(repo: Path, query: str) -> Answer:
     had: frozenset[str] | None = story.overview.lines_then(
         repo, viewer.running.STATE_DIR, visit
     )
-    _, data = _indexed(repo, lambda con: (200, story.data.build(
+    data: story.shapes.Story = _indexed(repo, lambda con: story.data.build(
         con, stage, since, repo=repo, visit=visit, had=had
-    )))
+    ))
     if stage and not data["stages"]:
         return 404, {"error": f"no such stage {stage}"}
     return 200, data
@@ -240,9 +241,9 @@ def trace_data(repo: Path, query: str) -> Answer:
     """/api/trace (trace_query): the lineage of story.trace.trace."""
     root, depth, side = trace_query(query)
     try:
-        return _indexed(repo, lambda con: (
-            200, story.trace.trace(con, root, depth, side, repo=repo)
-        ))
+        return 200, _indexed(
+            repo, lambda con: story.trace.trace(con, root, depth, side, repo=repo)
+        )
     except KeyError:
         return 404, {"error": f"no such entry {root}"}
 
@@ -277,16 +278,17 @@ VISITS_KEPT: int = 100  # visits whose lines are known: for a page that stays op
 VISIT_BYTES: int = 1 << 22
 
 
-def _visits(name: str) -> Data:
+def _visits(name: str) -> story.shapes.Visits:
     """The visit file `name` of STATE_DIR. A broken file counts as no earlier visit; in
     an older one, or when they are broken, `lines` and `had` are empty."""
     try:
-        old: object = json.loads(viewer.running.read_small(
+        old: story.shapes.Visits = json.loads(viewer.running.read_small(
             viewer.running.STATE_DIR / name, VISIT_BYTES
         ) or b"{}")
     except (ValueError, RecursionError):
         old = {}
-    was: Data = old if isinstance(old, dict) else {}
+    # a file that something else wrote may hold a list
+    was: story.shapes.Visits = old if isinstance(old, dict) else {}
     text, had = was.get("lines"), was.get("had")
     if (
         isinstance(text, str)
@@ -320,8 +322,8 @@ def note_visit(repo: Path) -> bool:
     could be stored."""
     name: str = story.overview.visit_name(repo)
     with VISIT_LOCK:
-        was: Data = _visits(name)
-        had: dict[str, Any] = was["had"]
+        was: story.shapes.Visits = _visits(name)
+        had: dict[str, int] = was["had"]
         now: datetime.datetime = datetime.datetime.now().astimezone()
         before: object = was.get("before")
         if _moment(was.get("last")) and story.overview.visit_over(was, now):

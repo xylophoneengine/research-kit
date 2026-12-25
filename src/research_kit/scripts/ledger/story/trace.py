@@ -14,9 +14,8 @@ import os
 import re
 import sqlite3
 import sys
+from collections.abc import Callable
 from pathlib import Path
-from types import SimpleNamespace
-from typing import Any
 
 from research_kit.scripts import ledger
 from research_kit.scripts.ledger import core, git, search, story
@@ -53,10 +52,10 @@ NAMED_RE: re.Pattern[str] = re.compile(
 # ---- reviews and holders ------------------------------------------------------------
 
 
-def _is_review(e: dict[str, Any]) -> bool:
+def _is_review(e: core.model.Entry) -> bool:
     """Whether `e` is a task that checks others: by its title or by its owner."""
-    return e["type"] == "task" and bool(
-        e["title"].lower().startswith("review") or CHECKER_RE.match(e["owner"]))
+    return e.type == "task" and bool(
+        e.title.lower().startswith("review") or CHECKER_RE.match(e.owner))
 
 
 def _named(title: str) -> set[str]:
@@ -79,10 +78,11 @@ def _holders(repo: Path) -> dict[str, list[str]]:
     keeps no owners, so this reads the ledger."""
     out: dict[str, list[str]] = {}
     owner: dict[str, str] = {}
-    events: list[tuple[int, dict[str, Any]]] = core.store.read_events(repo)
-    for _, ev in events:
-        eid: str = ev["id"]
-        f: dict[str, Any] = ev["f"]
+    for _, ev in core.store.read_events(repo):
+        eid: str = str(ev["id"])
+        f: object = ev["f"]
+        if not isinstance(f, dict):
+            continue
         if "owner" in f:
             owner[eid] = str(f["owner"])
         if f.get("status") == "running":
@@ -101,135 +101,128 @@ class _Graph:
     def __init__(self, con: sqlite3.Connection, repo: Path | None) -> None:
         """Reads the index; with `repo` also who held each entry, from the ledger."""
         self.con: sqlite3.Connection = con
-        # the stored json by id, plus `first_line`, `pin`, `holders` and `named_in`
-        self.ents: dict[str, dict[str, Any]] = {}
-        for r in story.data.all_rows(con, "SELECT id, first_line, json FROM entries"):
-            e: dict[str, Any] = json.loads(r["json"])
-            e["first_line"] = r["first_line"]
-            e["pin"] = e["extra"].get("pin") is True
-            self.ents[r["id"]] = e
+        self.ents: core.model.State = story.data.entries(con)
+        self.holders: dict[str, list[str]] = {} if repo is None else _holders(repo)
         self.nbr: dict[str, set[str]] = {i: set() for i in self.ents}
+        self.named_in: dict[str, set[str]] = {}  # task -> the reviews that name it
         for e in self.ents.values():
             self._link(e)
-        for i, held in (_holders(repo) if repo is not None else {}).items():
-            if i in self.ents:
-                self.ents[i]["holders"] = held
 
-    def _link(self, e: dict[str, Any]) -> None:
+    def _link(self, e: core.model.Entry) -> None:
         """Notes the links of `e`, and as `named_in` the tasks that a review names in
         its title. A link that only records a supersede is none: the chain is shown
         inline."""
-        for dst in e["links"]:
-            if dst in self.ents and dst not in (e["id"], e["extra"].get("supersedes")):
-                self.nbr[e["id"]].add(dst)
-                self.nbr[dst].add(e["id"])
-        for t in _named(e["title"]) - {e["id"]} if _is_review(e) else ():
-            if t in self.ents:
-                self.ents[t].setdefault("named_in", set()).add(e["id"])
+        for dst in e.links:
+            if dst in self.ents and dst not in (e.id, e.extra.get("supersedes")):
+                self.nbr[e.id].add(dst)
+                self.nbr[dst].add(e.id)
+        for t in _named(e.title) - {e.id} if _is_review(e) else ():
+            self.named_in.setdefault(t, set()).add(e.id)
+
+    def age(self, eid: str) -> int:
+        """The place of entry `eid` in the ledger: its first line."""
+        return self.ents[eid].lines[0]
 
     def by_age(self, ids: set[str]) -> list[str]:
         """`ids` in the order in which the entries were logged."""
-        return sorted(ids, key=lambda i: self.ents[i]["first_line"])
+        return sorted(ids, key=self.age)
 
     def _reviews(
-        self, e: dict[str, Any], wanted: tuple[str, ...]
-    ) -> list[dict[str, str]]:
+        self, e: core.model.Entry, wanted: tuple[str, ...]
+    ) -> list[story.shapes.Check]:
         """The reviews of task `e` with a status of `wanted`, newest first: those
         written after it that are linked with it in either direction or name it in
         their title (only looked at, so a hub has them too)."""
-        near: list[str] = self.by_age(self.nbr[e["id"]] | e.get("named_in", set()))
+        near: list[str] = self.by_age(self.nbr[e.id] | self.named_in.get(e.id, set()))
         return [
-            {"id": r["id"], "owner": r["owner"], "status": r["status"],
-             "by": _critic(r["owner"])}
+            {"id": r.id, "owner": r.owner, "status": r.status, "by": _critic(r.owner)}
             for r in (self.ents[i] for i in reversed(near))
-            if _is_review(r) and r["first_line"] > e["first_line"]
-            and r["status"] in wanted
+            if _is_review(r) and self.age(r.id) > self.age(e.id) and r.status in wanted
         ]
 
-    def built(self, eid: str) -> dict[str, Any]:
+    def built(self, eid: str) -> story.shapes.Proof:
         """Who built task `eid` and how we know it works (T-561), {} for any other
         entry: `checks` its finished reviews (`checks_more`: how many more), `pending`
         the open and running ones. `by` of a review is the critic, "" for another
         owner. `checked` = the task's own --checked text; `review` = it is a review
         itself (then only that is said of it)."""
-        e: dict[str, Any] = self.ents[eid]
-        if e["type"] != "task":
+        e: core.model.Entry = self.ents[eid]
+        if e.type != "task":
             return {}
-        checks: list[dict[str, str]] = self._reviews(e, FINISHED)
-        entry: Any = SimpleNamespace(**e)
-        text: str = core.status.proof(entry)
+        checks: list[story.shapes.Check] = self._reviews(e, FINISHED)
+        text: str = core.status.proof(e)
         none: tuple[str, ...] = (
             ledger.constants.NOT_CHECKED, ledger.constants.NOT_RECORDED)
         review: bool = _is_review(e)
         return {
-            "built": ", ".join(e.get("holders") or filter(None, [e["owner"]])),
+            "built": ", ".join(self.holders.get(eid) or filter(None, [e.owner])),
             "checks": checks[:CHECKS_MAX],
             "checks_more": max(0, len(checks) - CHECKS_MAX),
             "pending": self._reviews(e, ("open", "running"))[:CHECKS_MAX],
             "checked": "" if text in none else text,
             "review": review,
-            **({"by": _critic(e["owner"])} if review else {}),
+            **({"by": _critic(e.owner)} if review else {}),
         }
 
-    def stage_note(self, e: dict[str, Any]) -> dict[str, str]:
+    def stage_note(self, e: core.model.Entry) -> story.shapes.StageNote:
         """The stage of `e` with its status and, once it has ended, the day of that."""
-        st: dict[str, Any] | None = self.ents.get(e["stage"]) if e["stage"] else None
+        st: core.model.Entry | None = self.ents.get(e.stage) if e.stage else None
         if st is None:
             return {"id": "", "status": "", "closed": ""}
-        ends: list[Any] = self.con.execute(
+        end: sqlite3.Row | None = self.con.execute(
             "SELECT ts FROM events WHERE id = ? AND status IN "
-            "('done', 'dropped', 'shelved') ORDER BY line DESC LIMIT 1", (st["id"],)
-        ).fetchall()
-        over: bool = bool(ends) and st["status"] in story.data.CLOSED
+            "('done', 'dropped', 'shelved') ORDER BY line DESC LIMIT 1", (st.id,)
+        ).fetchone()
         return {
-            "id": st["id"], "status": st["status"],
-            "closed": story.data.day_of(ends[0][0]) if over else "",
+            "id": st.id, "status": st.status,
+            "closed": story.data.day_of(end["ts"])
+            if end is not None and st.status in story.data.CLOSED else "",
         }
 
 
-def chain_of(ents: dict[str, dict[str, Any]], root: str) -> list[str]:
+def chain_of(ents: core.model.State, root: str) -> list[str]:
     """The supersede chain through `root`, oldest first: [D-1, D-3, D-8]."""
     out: list[str] = [root]
     for field, at in (("supersedes", 0), ("superseded_by", -1)):
-        cur: object = ents[root]["extra"].get(field)
+        cur: object = ents[root].extra.get(field)
         while isinstance(cur, str) and cur in ents and cur not in out:
             out = [cur, *out] if at == 0 else [*out, cur]
-            cur = ents[cur]["extra"].get(field)
+            cur = ents[cur].extra.get(field)
     return out
 
 
 # ---- the walk -----------------------------------------------------------------------
 
 
-def _label(side: str, parent: dict[str, Any], n: dict[str, Any]) -> str:
+def _label(side: str, parent: core.model.Entry, n: core.model.Entry) -> str:
     """What `n` is to `parent`, of which it is on `side`."""
     if side == "up":
-        return UP_LABELS.get(n["type"], "EARLIER")
+        return UP_LABELS.get(n.type, "EARLIER")
     if _is_review(n):
         return "CHECKED BY"
-    if n["type"] == "task" and parent["type"] == "task":
+    if n.type == "task" and parent.type == "task":
         return "THEN"
-    return DOWN_LABELS.get(n["type"], "LATER")
+    return DOWN_LABELS.get(n.type, "LATER")
 
 
 def _tnode(
-    e: dict[str, Any], depth: int, side: str, label: str, parent: str
-) -> dict[str, Any]:
+    e: core.model.Entry, depth: int, side: str, label: str, parent: str
+) -> story.shapes.Node:
     """Entry `e` as a node; `more`: how many under it no card shows."""
-    out: dict[str, Any] = {
+    out: story.shapes.Node = {
         **story.data.brief(e),
         "depth": depth,
         "side": side,
         "label": label,
         "parent": parent,
-        "pin": e["pin"],
+        "pin": story.data.pinned(e),
         "more": 0,
-        "date": story.data.day_of(e["created"]),
+        "date": story.data.day_of(e.created),
     }
-    if e["type"] == "task":
-        out["branch"] = e.get("branch") or ""
-        out["commits"] = len(e.get("commits") or [])
-        out["files"] = len(e.get("files") or [])
+    if e.type == "task":
+        out["branch"] = e.branch
+        out["commits"] = len(e.commits)
+        out["files"] = len(e.files)
     return out
 
 
@@ -240,9 +233,9 @@ class _Walk:
         """Nothing is reached yet; `seen`: the entries that never become a node."""
         self.graph: _Graph = graph
         self.seen: set[str] = seen
-        self.nodes: list[dict[str, Any]] = []
-        self.edges: list[dict[str, str]] = []
-        self.cut: list[dict[str, str]] = []
+        self.nodes: list[story.shapes.Node] = []
+        self.edges: list[story.shapes.Edge] = []
+        self.cut: list[story.shapes.Cut] = []
         self.left: dict[str, list[str]] = {}  # node -> what was left out under it
         self.room: int = TRACE_NODES
 
@@ -284,35 +277,34 @@ class _Walk:
 
     def _beyond(self, p: str, side: str) -> list[str]:
         """The neighbours of `p` not reached yet: older ones up, newer ones down."""
-        ents: dict[str, dict[str, Any]] = self.graph.ents
-        here: int = ents[p]["first_line"]
+        age: Callable[[str], int] = self.graph.age
         return [
             n for n in self.graph.by_age(self.graph.nbr[p] - self.seen)
-            if (ents[n]["first_line"] < here if side == "up"
-                else ents[n]["first_line"] > here)
+            if (age(n) < age(p) if side == "up" else age(n) > age(p))
         ]
 
     def reasons(self, i: str) -> None:
         """Adds the decisions and events behind entry `i` (a decision may have become an
         event, D-641)."""
         for n in self._beyond(i, "up"):  # what is behind it was created before it
-            if self.graph.ents[n]["type"] not in ("decision", "event"):
+            if self.graph.ents[n].type not in ("decision", "event"):
                 continue
             if len(self.nodes) >= TRACE_NODES:
                 self.cut.append({"id": n, "why": "node cap"})
             else:
                 self.add(n, i, 2, "up")
 
-    def result(self, ends: int = 0) -> dict[str, Any]:
+    def result(self, ends: int = 0) -> story.shapes.Walked:
         """What every trace ends with; `ends`: open ends only of this depth. `more` is
         counted here: a later card may draw what an earlier one left out (T-713)."""
         drawn: set[str] = {x["id"] for x in self.nodes}
-        for x in self.nodes:
-            x.update(self.graph.built(x["id"]))
-            x["more"] = sum(n not in drawn for n in self.left.get(x["id"], []))
         unfinished: tuple[str, ...] = (*ledger.constants.OPEN_STATUSES, "planned")
         return {
-            "nodes": self.nodes, "edges": self.edges, "cut": self.cut,
+            "nodes": [{
+                **x, **self.graph.built(x["id"]),
+                "more": sum(n not in drawn for n in self.left.get(x["id"], [])),
+            } for x in self.nodes],
+            "edges": self.edges, "cut": self.cut,
             "open_ends": [
                 x["id"] for x in self.nodes
                 if x["status"] in unfinished and ends in (0, x["depth"])
@@ -326,7 +318,7 @@ class _Walk:
 def trace(
     con: sqlite3.Connection, root: str, depth: int = 2, side: str = "both",
     repo: Path | None = None,
-) -> dict[str, Any]:
+) -> story.shapes.Trace:
     """The lineage of an entry (`root` an id), of a file (`root` a repo path) or, with
     `repo`, of a commit (`root` 7 to 40 hex digits that are no path in the index).
 
@@ -359,9 +351,11 @@ def _sentences(text: str, n: int) -> str:
     return story.data.clip(" ".join(p.strip() for p in parts[:n]), 240)
 
 
-def _trace_entry(graph: _Graph, root: str, depth: int, side: str) -> dict[str, Any]:
+def _trace_entry(
+    graph: _Graph, root: str, depth: int, side: str
+) -> story.shapes.EntryTrace:
     """The lineage of entry `root`, to one side or to both."""
-    r: dict[str, Any] = graph.ents[root]
+    r: core.model.Entry = graph.ents[root]
     chain: list[str] = chain_of(graph.ents, root)
     walk: _Walk = _Walk(graph, {root})
     for way in ("up", "down"):
@@ -371,18 +365,20 @@ def _trace_entry(graph: _Graph, root: str, depth: int, side: str) -> dict[str, A
         "root": root, "kind": "entry",
         "head": {
             **story.data.brief(r), **graph.built(root),
-            "pin": r["pin"], "created": story.data.minute(r["created"]),
-            "desc": _sentences(r.get("desc") or "", 2),
+            "pin": story.data.pinned(r), "created": story.data.minute(r.created),
+            "desc": _sentences(r.desc, 2),
             "stage": graph.stage_note(r),
             "chain": chain,
-            "superseded_by": str(r["extra"].get("superseded_by", "")),
+            "superseded_by": str(r.extra.get("superseded_by", "")),
             "in_force": chain[-1] if len(chain) > 1 else "",
         },
         **walk.result(),
     }
 
 
-def _trace_commit(graph: _Graph, repo: Path, h: str, side: str) -> dict[str, Any]:
+def _trace_commit(
+    graph: _Graph, repo: Path, h: str, side: str
+) -> story.shapes.CommitTrace:
     """The entries of commit `h`, each with its lineage; KeyError when git does not know
     it."""
     c: git.commits.Commit | None = git.commits.of_commit(repo, h)
@@ -399,7 +395,7 @@ def _trace_commit(graph: _Graph, repo: Path, h: str, side: str) -> dict[str, Any
     }
 
 
-def _trace_path(graph: _Graph, path: str) -> dict[str, Any]:
+def _trace_path(graph: _Graph, path: str) -> story.shapes.PathTrace:
     """The entries that name `path`, newest first, with what is behind them."""
     if os.path.isabs(path):  # the index knows the project by its real path
         path = os.path.realpath(path)
@@ -432,15 +428,15 @@ def _naming(graph: _Graph, norm: str) -> dict[str, str]:
 
     def newest(i: str) -> tuple[str, int]:
         """Sorts by the last change, then by the place in the ledger."""
-        return graph.ents[i]["updated"], graph.ents[i]["first_line"]
+        return graph.ents[i].updated, graph.age(i)
 
     return {i: hits[i] for i in sorted(hits, key=newest, reverse=True)}
 
 
-def _changer(e: dict[str, Any], norm: str, label: str) -> dict[str, Any]:
+def _changer(e: core.model.Entry, norm: str, label: str) -> story.shapes.Node:
     """Entry `e` as a node of path `norm`, with the lines it added and removed there."""
-    mine: list[dict[str, Any]] = [
-        f for f in e.get("files") or [] if norm in (f["path"], f["old"])
+    mine: list[story.shapes.FileChange] = [
+        f for f in story.data.changes(e) if norm in (f["path"], f["old"])
     ]
     return {
         **_tnode(e, 1, "down", label, ""),
@@ -453,26 +449,28 @@ def _changer(e: dict[str, Any], norm: str, label: str) -> dict[str, Any]:
 # ---- text ---------------------------------------------------------------------------
 
 
-def _tline(n: dict[str, Any]) -> str:
+def _tline(n: story.shapes.Node) -> str:
     """`T-1 task done (lead) title [pin] [branch, 1 commit, 2 files]`."""
     tail: str = ""
-    if n["type"] == "task" and (n.get("commits") or n.get("files")):
-        bits: list[str] = [n["branch"]] if n.get("branch") else []
+    commits, files = n.get("commits", 0), n.get("files", 0)
+    if commits or files:  # only a task has them
+        bits: list[str] = [n["branch"]] if n["branch"] else []
         bits += [
-            story.data.count(n[key], word)
-            for key, word in (("commits", "commit"), ("files", "file")) if n.get(key)
+            story.data.count(k, word)
+            for k, word in ((commits, "commit"), (files, "file")) if k
         ]
         tail = f" [{', '.join(bits)}]"
-    pin: str = " [pin]" if n.get("pin") else ""
+    pin: str = " [pin]" if n["pin"] else ""
+    # the heading CHECKED BY names the review already
+    who: str = "" if n["label"] == "CHECKED BY" else _who(n)
     return (f"{n['id']} {n['type']} {n['status']} ({n['owner'] or '-'}) "
-            f"{story.data.clip(n['title'], 70)}{pin}{tail}{_who(n)}")
+            f"{story.data.clip(n['title'], 70)}{pin}{tail}{who}")
 
 
-def _who(n: dict[str, Any]) -> str:
+def _who(n: story.shapes.Traced) -> str:
     """` | built by exp33, checked by crit38 (T-539)`, of an unfinished task
-    ` | owner: exp33`, of a review ` | reviewed by crit38`; "" for what is no task
-    and under CHECKED BY, which names the review."""
-    if "checks" not in n or n.get("label") == "CHECKED BY":
+    ` | owner: exp33`, of a review ` | reviewed by crit38`; "" for what is no task."""
+    if "checks" not in n:
         return ""
     if n["status"] not in FINISHED:
         return f" | owner: {n['owner']}" if n["owner"] else ""
@@ -487,7 +485,7 @@ def _who(n: dict[str, Any]) -> str:
     return " | " + ", ".join(bits)
 
 
-def _checks(n: dict[str, Any]) -> str:
+def _checks(n: story.shapes.Traced) -> str:
     """How we know that task `n` works: its reviews, else its own text, else that no
     check is recorded."""
     if not n["checks"]:
@@ -505,7 +503,7 @@ def _checks(n: dict[str, Any]) -> str:
     return "checked " + ", ".join(said) + more
 
 
-def _heading(n: dict[str, Any]) -> str:
+def _heading(n: story.shapes.Node) -> str:
     """The word over a node in the text; its label stays the relation."""
     if n["status"] in FINISHED:
         return n["label"]
@@ -515,9 +513,9 @@ def _heading(n: dict[str, Any]) -> str:
 class _Tree:
     """Prints the nodes that hang under others; one with several parents only once."""
 
-    def __init__(self, nodes: list[dict[str, Any]]) -> None:
+    def __init__(self, nodes: list[story.shapes.Node]) -> None:
         """Nothing is printed yet."""
-        self.nodes: list[dict[str, Any]] = nodes
+        self.nodes: list[story.shapes.Node] = nodes
         self.printed: set[str] = set()
 
     def below(self, pid: str, indent: int = 6) -> list[str]:
@@ -533,11 +531,7 @@ class _Tree:
         return [*out, f"{pad}+ {more} more"] if more else out
 
 
-# The lines of a trace come in two parts, so that a cut leaves some of each: what led to
-# it with the head, and what came of it (only an entry has that part).
-
-
-def _path_lines(tr: dict[str, Any]) -> tuple[list[str], list[str]]:
+def _path_lines(tr: story.shapes.PathTrace) -> list[str]:
     """The entries that name a file, those that share a commit on one line."""
     named, traced = tr["head"]["named_by"], tr["head"]["traced"]
     out: list[str] = [
@@ -546,7 +540,7 @@ def _path_lines(tr: dict[str, Any]) -> tuple[list[str], list[str]]:
     ]
     tree: _Tree = _Tree(tr["nodes"])
     for group in _by_commit([x for x in tr["nodes"] if x["depth"] == 1]):
-        n: dict[str, Any] = group[0]
+        n: story.shapes.Node = group[0]
         size: str = f" +{n['add']} -{n['del']}" if n["label"] != "NAMED BY" else ""
         others: str = ", ".join(x["id"] for x in group[1:])
         same: str = f" (same commit {n['commit']}: {others})" if others else ""
@@ -555,13 +549,13 @@ def _path_lines(tr: dict[str, Any]) -> tuple[list[str], list[str]]:
             out += tree.below(x["id"])
     if not tr["nodes"]:
         out.append("  no entry names this path (file trail: traced tasks only)")
-    return out, []
+    return out
 
 
-def _by_commit(nodes: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+def _by_commit(nodes: list[story.shapes.Node]) -> list[list[story.shapes.Node]]:
     """`nodes` in groups: tasks that carry one commit's +/- (integration lines) print it
     once."""
-    groups: dict[object, list[dict[str, Any]]] = {}
+    groups: dict[object, list[story.shapes.Node]] = {}
     for n in nodes:
         shared: bool = n["label"] != "NAMED BY" and bool(n["commit"])
         key: object = (n["commit"], n["add"], n["del"]) if shared else n["id"]
@@ -569,9 +563,9 @@ def _by_commit(nodes: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
     return list(groups.values())
 
 
-def _commit_lines(tr: dict[str, Any]) -> tuple[list[str], list[str]]:
+def _commit_lines(tr: story.shapes.CommitTrace) -> list[str]:
     """A commit, then the trace of each entry it belongs to."""
-    h: dict[str, Any] = tr["head"]
+    h: story.shapes.CommitHead = tr["head"]
     out: list[str] = [f"commit {h['short']} {h['date'][:10]} {h['subject']}"]
     ids: list[str] = [x["root"] for x in tr["entries"]]
     if len(ids) > 1:  # a release names dozens: the line cap hides most of them
@@ -582,20 +576,20 @@ def _commit_lines(tr: dict[str, Any]) -> tuple[list[str], list[str]]:
         out.append("  no task needed")
     elif not ids:
         out.append(f"  {h['why']}: rk trail --settle {h['short']}=T-<n>|none")
-    return out, []
+    return out
 
 
-def _entry_lines(tr: dict[str, Any]) -> tuple[list[str], list[str]]:
+def _entry_lines(tr: story.shapes.EntryTrace) -> tuple[list[str], list[str]]:
     """An entry with what led to it, and what came of it."""
     tree: _Tree = _Tree(tr["nodes"])
     up: list[str] = _side_lines(tree, "up", "UP: why it exists")
     return _head_lines(tr) + up, _side_lines(tree, "down", "DOWN: what came of it")
 
 
-def _head_lines(tr: dict[str, Any]) -> list[str]:
+def _head_lines(tr: story.shapes.EntryTrace) -> list[str]:
     """The entry itself: its state, what replaced it, title and description."""
-    h: dict[str, Any] = tr["head"]
-    st: dict[str, str] = h["stage"]
+    h: story.shapes.EntryHead = tr["head"]
+    st: story.shapes.StageNote = h["stage"]
     ended: str = f"closed {st['closed']}" if st["closed"] else st["status"]
     stage: str = f" in {st['id']} ({ended})" if st["id"] else ""
     out: list[str] = [
@@ -613,7 +607,7 @@ def _head_lines(tr: dict[str, Any]) -> list[str]:
 
 def _side_lines(tree: _Tree, side: str, title: str) -> list[str]:
     """One side of an entry under `title`, grouped by heading; [] when it is empty."""
-    mine: list[dict[str, Any]] = [
+    mine: list[story.shapes.Node] = [
         n for n in tree.nodes if n["side"] == side and n["depth"] == 1]
     heads: list[str] = list(dict.fromkeys(map(_heading, mine)))
     if side == "down":  # headings without a place come last
@@ -627,7 +621,7 @@ def _side_lines(tree: _Tree, side: str, title: str) -> list[str]:
     return out
 
 
-def _foot(tr: dict[str, Any]) -> list[str]:
+def _foot(tr: story.shapes.Trace) -> list[str]:
     """What is still open and what was not walked through, the first few of each."""
     ends: list[str] = tr["open_ends"]
     cut: list[str] = [f"{c['id']} ({c['why']})" for c in tr["cut"]]
@@ -639,12 +633,17 @@ def _foot(tr: dict[str, Any]) -> list[str]:
     ]
 
 
-def render_trace(tr: dict[str, Any]) -> str:
+def render_trace(tr: story.shapes.Trace) -> str:
     """The trace as text, at most TRACE_LINES lines; a cut ends in the command that
     shows everything."""
-    up, down = {
-        "path": _path_lines, "commit": _commit_lines, "entry": _entry_lines,
-    }[tr["kind"]](tr)
+    # what came of an entry is a part of its own, so that a cut leaves some of each
+    down: list[str] = []
+    if tr["kind"] == "path":
+        up: list[str] = _path_lines(tr)
+    elif tr["kind"] == "commit":
+        up = _commit_lines(tr)
+    else:
+        up, down = _entry_lines(tr)
     foot: list[str] = _foot(tr)
     room: int = TRACE_LINES - len(foot)
     total: int = len(up) + len(down)
@@ -670,7 +669,7 @@ def _options() -> argparse.ArgumentParser:
     p.add_argument("root", metavar="ID|PATH|COMMIT",
                    help="an entry id, a repo path or a commit (7 to 40 hex digits)")
     p.add_argument("--repo", type=Path, help="dir holding pm/ledger.jsonl")
-    side: Any = p.add_mutually_exclusive_group()
+    side = p.add_mutually_exclusive_group()
     side.add_argument("--up", action="store_true", help="only what led to it")
     side.add_argument("--down", action="store_true", help="only what came of it")
     p.add_argument("--depth", type=int, default=2, choices=range(1, 7),
@@ -688,7 +687,7 @@ def trace_main(argv: list[str]) -> int:
         repo: Path = ledger.inputs.repo_of(a)
         with contextlib.closing(search.index.open_index(repo)) as con:
             root: str = a.root if is_id else search.lookup.from_here(repo, a.root)
-            tr: dict[str, Any] = trace(con, root, a.depth, side, repo)
+            tr: story.shapes.Trace = trace(con, root, a.depth, side, repo)
     except core.model.LedgerError as e:
         print(f"error: {e}", file=sys.stderr)
         return 1

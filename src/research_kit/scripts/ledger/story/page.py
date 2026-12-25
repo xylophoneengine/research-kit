@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import datetime
 import html
-from typing import Any
 
 from research_kit.scripts import ledger
 from research_kit.scripts.ledger import story
@@ -72,24 +71,30 @@ def _id(eid: str) -> str:
     return f'<code class="id" title="rk show {t}">{t}</code>'
 
 
-def _items(
-    lst: list[dict[str, Any]], total: int = 0, cmd: str = "", waits: bool = False
-) -> str:
-    """Entries as a list, "" for none; with `total` how many more there are and the
-    command `cmd` that lists them. `waits`: mark those of the user."""
-    out: list[str] = []
-    for x in lst:
-        tags: str = "".join(
+def _item(x: story.shapes.Brief, marks: str = "") -> str:
+    """Entry `x` as a line of a list, with the markup `marks` behind it."""
+    return (f"<li>{_id(x['id'])} <span class=\"mute\">{_e(x['owner'] or '-')}"
+            f"</span> {_e(x['title'])}{marks}</li>")
+
+
+def _items(items: list[str], total: int = 0, cmd: str = "") -> str:
+    """Lines as a list, "" for none; with `total` how many more there are and the
+    command `cmd` that lists them."""
+    return (f"<ul>{''.join(items)}</ul>" if items else "") + _more(
+        len(items), total, cmd)
+
+
+def _decided(b: story.shapes.Decisions, listed: str) -> str:
+    """The decisions of a stage, each with why it is listed; `listed`: the command that
+    lists the stage."""
+    return _items([
+        _item(d, "".join(
             ' <span class="pin">pin</span>' if t == "pin"
             else f' <span class="tag">{_e(t)}</span>'
-            for t in story.text.tags_of(x)
-        )
-        needs: str = " <b>needs you</b>" if waits and x["owner"] == "user" else ""
-        out.append(
-            f"<li>{_id(x['id'])} <span class=\"mute\">{_e(x['owner'] or '-')}"
-            f"</span> {_e(x['title'])}{tags}{needs}</li>"
-        )
-    return (f"<ul>{''.join(out)}</ul>" if out else "") + _more(len(lst), total, cmd)
+            for t in story.text.tags_of(d)
+        ))
+        for d in b["decided"]
+    ], b["decided_total"], f"{listed} --type decision --all")
 
 
 def _more(shown: int, total: int, cmd: str) -> str:
@@ -119,7 +124,7 @@ def _fold(name: str, is_open: bool, head: str, body: str) -> str:
 # ---- html: the block of a stage -----------------------------------------------------
 
 
-def _head(b: dict[str, Any]) -> str:
+def _head(b: story.shapes.Block) -> str:
     """The first line of a stage, as markup (id, title, window, status, counts)."""
     win: str = f"{_e(b['from'])} .. {_e(b['to'])}" if b["from"] else "no dates"
     claim: str = f", claimed {_e(b['claim8'])}" if b["open"] and b["claim8"] else ""
@@ -135,7 +140,7 @@ def _head(b: dict[str, Any]) -> str:
     )
 
 
-def _goal_html(b: dict[str, Any]) -> str:
+def _goal_html(b: story.shapes.Goal) -> str:
     """Under the stage's head (also when it is folded): `goal` = its own
     description, `spec` = its spec approval with the id; nothing for neither."""
     out: str = ""
@@ -147,7 +152,7 @@ def _goal_html(b: dict[str, Any]) -> str:
     return out
 
 
-def _body(b: dict[str, Any]) -> str:
+def _body(b: story.shapes.Block) -> str:
     """What a stage shows when it is unfolded."""
     sid: str = b["id"]
     listed: str = f"rk list --stage {sid}"
@@ -160,16 +165,17 @@ def _body(b: dict[str, Any]) -> str:
     if b["reason"] and not b["open"]:
         rows.append(("ended", _e(b["reason"])))
     if b["decided"]:
-        rows.append(("decided", _items(
-            b["decided"], b["decided_total"], f"{listed} --type decision --all")))
+        rows.append(("decided", _decided(b, listed)))
     if b["replaced"]:
         pairs: str = "".join(
             f"<li>{_id(r['old'])} &rarr; {_id(r['new'])}</li>" for r in b["replaced"])
         rows.append(("replaced", f"<ul>{pairs}</ul>" + _more(
             len(b["replaced"]), b["replaced_total"], f"rk show {sid}")))
     if b["left_open"]:
-        rows.append(("left open", _items(
-            b["left_open"], b["left_open_total"], listed, waits=True)))
+        rows.append(("left open", _items([
+            _item(x, " <b>needs you</b>" if x["owner"] == "user" else "")
+            for x in b["left_open"]
+        ], b["left_open_total"], listed)))
     if b["files"]:
         rows.append(("files", _files_html(b)))
     rows.append(("more", f"<code>rk story --stage {_e(sid)}</code> &middot; "
@@ -177,7 +183,7 @@ def _body(b: dict[str, Any]) -> str:
     return _defs(rows)
 
 
-def _files_html(b: dict[str, Any]) -> str:
+def _files_html(b: story.shapes.ChangedFiles) -> str:
     """The files that changed most, and how many of the tasks say so."""
     files: str = "".join(
         f"<li><code>{_e(f['path'])}</code> <span class=\"tag\">+{f['add']} "
@@ -200,7 +206,7 @@ def _rows_html(rows: story.text.Rows) -> str:
     return _defs([(label, "<br>".join(map(line, lines))) for label, lines in rows])
 
 
-def _overview_html(told: dict[str, Any]) -> str:
+def _overview_html(told: story.shapes.Story) -> str:
     """The strip and the chapters, newest first: what `rk story` prints."""
     head, rows = story.text.strip_rows(told)
     year: str = told["project"]["last"][:4]
@@ -222,10 +228,10 @@ def _overview_html(told: dict[str, Any]) -> str:
     )
 
 
-def _releases_html(told: dict[str, Any]) -> str:
+def _releases_html(told: story.shapes.Story) -> str:
     """The Releases strip: one card per release, newest first, with its date, its
     entry and the stage it belongs to; and what happened since the newest."""
-    rel: list[dict[str, Any]] = told["releases"]
+    rel: list[story.shapes.Release] = told["releases"]
     if not rel:
         return ('<section id="releases"><h2>Releases</h2><p class="mute">No release '
                 "marked. Mark one with <code>rk set &lt;ID&gt; --milestone "
@@ -239,7 +245,7 @@ def _releases_html(told: dict[str, Any]) -> str:
     )
     more: str = (f'<p class="tag">+{len(rel) - HTML_MONTHS} older: '
                  "<code>rk story --all</code></p>" if len(rel) > HTML_MONTHS else "")
-    sr: dict[str, Any] = told["since_release"]
+    sr: story.shapes.SinceRelease = told["since_release"]
     return (
         f'<section id="releases"><h2>Releases</h2><div class="rels">{cards}</div>'
         f'{more}<p class="mute">Since {_e(sr["name"])}: '
@@ -248,9 +254,9 @@ def _releases_html(told: dict[str, Any]) -> str:
     )
 
 
-def _strip(stages: list[dict[str, Any]], last: str) -> str:
+def _strip(stages: list[story.shapes.Block], last: str) -> str:
     """Stage bars on one time axis, newest stages (STRIP_STAGES at most)."""
-    dated: list[dict[str, Any]] = [b for b in stages if b["from"]][-STRIP_STAGES:]
+    dated: list[story.shapes.Block] = [b for b in stages if b["from"]][-STRIP_STAGES:]
     if not dated:
         return ""
 
@@ -282,13 +288,14 @@ def _strip(stages: list[dict[str, Any]], last: str) -> str:
     )
 
 
-def _now_html(now: dict[str, Any]) -> str:
+def _now_html(now: story.shapes.Now) -> str:
     """The now block: open stages, what runs outside them, what is planned."""
     out: list[str] = ['<section id="now"><h2>Now</h2>', *map(_live, now["stages"])]
     if now["other_running"]:
         out.append('<div class="card live"><h3>Running outside an open stage</h3>'
-                   + _items(now["other_running"], now["other_running_total"],
-                            "rk list --status running") + "</div>")
+                   + _items([_item(x) for x in now["other_running"]],
+                            now["other_running_total"], "rk list --status running")
+                   + "</div>")
     if not now["stages"] and not now["other_running"]:
         out.append('<p class="mute">no stage is open</p>')
     if now["planned"]:
@@ -298,7 +305,7 @@ def _now_html(now: dict[str, Any]) -> str:
     return "".join([*out, "</section>"])
 
 
-def _live(s: dict[str, Any]) -> str:
+def _live(s: story.shapes.NowStage) -> str:
     """The card of an open stage: who works on it, what runs, what waits for the
     user."""
     listed: str = f"rk list --stage {s['id']}"
@@ -312,27 +319,28 @@ def _live(s: dict[str, Any]) -> str:
     )
     if s["running"]:
         out += "<h3>Running</h3>" + _items(
-            s["running"], s["running_total"], f"{listed} --status running")
+            [_item(x) for x in s["running"]], s["running_total"],
+            f"{listed} --status running")
     else:
         out += '<p class="mute">nothing running</p>'
     if s["needs_you"]:
         out += "<h3>Waiting for you</h3>" + _items(
-            s["needs_you"], s["needs_you_total"], f"{listed} --owner user")
+            [_item(x) for x in s["needs_you"]], s["needs_you_total"],
+            f"{listed} --owner user")
     if s["decided"]:
-        out += "<h3>Decided (pinned first)</h3>" + _items(
-            s["decided"], s["decided_total"], f"{listed} --type decision --all")
+        out += "<h3>Decided (pinned first)</h3>" + _decided(s, listed)
     return out + "</div>"
 
 
-def _month(b: dict[str, Any]) -> str:
+def _month(b: story.shapes.Block) -> str:
     """The month a stage belongs to: that of its end, else of its start."""
     return (b["to"] or b["from"] or b["last"])[:7] or "undated"
 
 
-def _past_html(stages: list[dict[str, Any]]) -> str:
+def _past_html(stages: list[story.shapes.Block]) -> str:
     """The closed stages by month, newest first; the oldest months one line each."""
     # newest month first, inside a month the later stage first (sorted is stable)
-    past: list[dict[str, Any]] = sorted(
+    past: list[story.shapes.Block] = sorted(
         [b for b in stages if not b["open"] and b["status"] != "planned"][::-1],
         key=_month, reverse=True,
     )
@@ -341,7 +349,7 @@ def _past_html(stages: list[dict[str, Any]]) -> str:
     unfolded: list[str] = [b["id"] for b in past[:HTML_OPEN_CLOSED]]
     out: list[str] = []
     for k, month in enumerate(dict.fromkeys(map(_month, past))):
-        group: list[dict[str, Any]] = [b for b in past if _month(b) == month]
+        group: list[story.shapes.Block] = [b for b in past if _month(b) == month]
         if k < HTML_MONTHS:
             out.append(f"<h3>{_e(month)}</h3>")
             out += [
@@ -356,22 +364,22 @@ def _past_html(stages: list[dict[str, Any]]) -> str:
     return "".join(out)
 
 
-def _unstaged_html(u: dict[str, Any]) -> str:
+def _unstaged_html(u: story.shapes.Unstaged) -> str:
     """What stands outside a stage, "" for nothing."""
     if not u["entries"]:
         return ""
     return (f'<p class="mute">Outside a stage: '
             f"{story.data.count(u['entries'], 'entry', 'entries')} "
             f"({_e(story.text.by_type(u))}). <code>rk list --all</code></p>"
-            f"{_items(u['items'])}")
+            + _items([_item(x) for x in u["items"]]))
 
 
-def render_html(told: dict[str, Any]) -> str:
+def render_html(told: story.shapes.Story) -> str:
     """One self-contained page to save: summary, the status (strip and chapters),
     releases, the stages on a time axis, the now block, then the closed stages newest
     first by month; older stages fold, the oldest months to one line. An id is text
     with `rk show <ID>` as its hint."""
-    p: dict[str, Any] = told["project"]
+    p: story.shapes.Project = told["project"]
     return "".join([
         '<!doctype html><html lang="en"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width,initial-scale=1">'

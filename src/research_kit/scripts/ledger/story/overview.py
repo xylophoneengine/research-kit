@@ -13,7 +13,6 @@ import hashlib
 import json
 import os
 from pathlib import Path
-from typing import Any
 
 from research_kit.scripts import constants, ledger
 from research_kit.scripts.ledger import core, story
@@ -39,7 +38,7 @@ def visit_name(repo: Path) -> str:
     return f"visit-{key[:16]}.json"
 
 
-def visit_over(d: dict[str, Any], now: datetime.datetime) -> bool:
+def visit_over(d: story.shapes.Visits, now: datetime.datetime) -> bool:
     """Whether the newest visit (`last`) of the visit file `d` has ended: a reload or a
     page left open belongs to it. One in the future: the clock was wrong then, its
     lines (`had`) are right."""
@@ -53,7 +52,8 @@ def last_visit(repo: Path, folder: Path) -> str:
     writes into `folder`: the newest visit, or the one before it while that one goes on;
     "" when it is not known."""
     try:
-        d: Any = json.loads((folder / visit_name(repo)).read_text(encoding="utf-8"))
+        d: story.shapes.Visits = json.loads(
+            (folder / visit_name(repo)).read_text(encoding="utf-8"))
         at: object = d["before"]
         if isinstance(d.get("last"), str) and visit_over(
             d, datetime.datetime.now().astimezone()
@@ -70,7 +70,8 @@ def lines_then(repo: Path, folder: Path, visit: str) -> frozenset[str] | None:
     line in the order in which it came here (`lines`) and how many there were at each
     visit (`had`)."""
     try:
-        d: Any = json.loads((folder / visit_name(repo)).read_text(encoding="utf-8"))
+        d: story.shapes.Visits = json.loads(
+            (folder / visit_name(repo)).read_text(encoding="utf-8"))
         n, text = d["had"][visit], d["lines"]
     except (OSError, ValueError, RecursionError, KeyError, TypeError):
         return None
@@ -99,13 +100,13 @@ def line_keys(repo: Path) -> list[str]:
 
 
 def new_lines(
-    rows: list[dict[str, Any]], repo: Path, had: frozenset[str]
+    rows: list[story.shapes.LogLine], repo: Path, had: frozenset[str]
 ) -> set[int]:
     """The `line` of those `rows` of the index that are not among the lines `had`. A
     line is found by its time and its entry, not by its number: the index may number
     lines otherwise than the file, and the entry may have another id by now (then all
     of that moment count)."""
-    at: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    at: dict[tuple[object, object], list[story.shapes.LogLine]] = {}
     for v in rows:
         at.setdefault((v["ts"], v["ev"]), []).append(v)
     out: set[int] = set()
@@ -113,10 +114,10 @@ def new_lines(
         if key in had:
             continue
         try:
-            new: Any = json.loads(text)
+            new: core.model.Event = json.loads(text)
         except ValueError:  # an empty line, or one that is still being written
             continue
-        same: list[dict[str, Any]] = at.get((new.get("ts"), new.get("ev")), [])
+        same: list[story.shapes.LogLine] = at.get((new.get("ts"), new.get("ev")), [])
         out.update(
             v["line"] for v in [v for v in same if v["id"] == new.get("id")] or same)
     return out
@@ -126,7 +127,7 @@ def new_lines(
 
 
 def _happened(
-    e: core.model.Entry, v: dict[str, Any], was: str, events: bool
+    e: core.model.Entry, v: story.shapes.LogLine, was: str, events: bool
 ) -> tuple[str, str]:
     """(kind, what) of ledger line `v`, which gives entry `e` a status; `was`: the one
     before. `events`: rk's own events exist here (`own_event`)."""
@@ -175,7 +176,7 @@ class Strip:
         self.start: datetime.datetime = story.data.when(self.since) or week
         # (id, kind): its moment, its line, the item
         self.found: dict[
-            tuple[str, str], tuple[datetime.datetime, int, dict[str, Any]]] = {}
+            tuple[str, str], tuple[datetime.datetime, int, story.shapes.Item]] = {}
         self._read()
 
     def _read(self) -> None:
@@ -200,7 +201,7 @@ class Strip:
                 self._put(e, "release", f"released {r['name']}", r["mark"])
 
     def _put(
-        self, e: core.model.Entry, kind: str, what: str, v: dict[str, Any]
+        self, e: core.model.Entry, kind: str, what: str, v: story.shapes.LogLine
     ) -> None:
         """Notes event `v` of `e`, unless it was there at the visit."""
         at: datetime.datetime | None = story.data.when(v["ts"])
@@ -217,17 +218,17 @@ class Strip:
             "shown": kind != "other" and (kind != "event" or story.data.pinned(e)),
         })
 
-    def items(self) -> list[dict[str, Any]]:
+    def items(self) -> list[story.shapes.Item]:
         """All that was found, oldest first."""
         return [x for _, _, x in sorted(self.found.values(), key=lambda f: f[:2])]
 
 
 def strip_data(
     led: story.data.Ledger, strip: Strip, again: dict[str, list[str]]
-) -> dict[str, Any]:
+) -> story.shapes.Strip:
     """What happened since the visit, what we were on, the next step, and what waits for
     the user."""
-    items: list[dict[str, Any]] = strip.items()
+    items: list[story.shapes.Item] = strip.items()
     on: core.model.Entry | None = _noted(led, strip.start)
     return {
         "since": strip.since, "known": strip.known,
@@ -244,7 +245,7 @@ def strip_data(
     }
 
 
-def _kept(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _kept(items: list[story.shapes.Item]) -> list[story.shapes.Item]:
     """At most ITEMS_MAX of `items`, in their order. The places go to what is shown by
     default, by kind, then to the newest: starts push out no release, and events nobody
     marked no finished work."""
@@ -270,7 +271,7 @@ def _noted(
 
 def _needs(
     led: story.data.Ledger, again: dict[str, list[str]]
-) -> list[dict[str, str]]:
+) -> list[story.shapes.Need]:
     """What waits for the user: their open entries, but none put aside on purpose;
     then the open stages that only lack the sign-off."""
     mine: list[tuple[core.model.Entry, str]] = [
@@ -288,9 +289,9 @@ def _needs(
 
 
 def chapter(
-    led: story.data.Ledger, b: dict[str, Any], again: list[str]
-) -> dict[str, Any]:
-    """Why the stage of block `b` was opened, its result, its turning points and what is
+    led: story.data.Ledger, b: story.shapes.Digest, again: list[str]
+) -> story.shapes.Chapter:
+    """Why stage `b` was opened, its result, its turning points and what is
     left; `again`: what of the result to check again."""
     s: core.model.Entry = led.state[b["id"]]
     mem: list[core.model.Entry] = led.members.get(s.id, [])
@@ -328,13 +329,15 @@ def chapter(
     }
 
 
-def _result(s: core.model.Entry, said: str) -> tuple[list[dict[str, Any]], str]:
+def _result(
+    s: core.model.Entry, said: str
+) -> tuple[list[story.shapes.Sentence], str]:
     """The sentences of the result of `s` and whether it was checked ("yes", "not
     checked", NOT_RECORDED, "" for no result). `said`: the result as rk show has it."""
     if s.status in ("dropped", "shelved"):  # it has a reason instead of a result
         why: str = str(s.extra.get("reason", ""))
         return [{"text": why, "ids": [], "verdict": ""}] if why else [], ""
-    result: list[dict[str, Any]] = [
+    result: list[story.shapes.Sentence] = [
         {"text": text, "ids": ids, "verdict": v}
         for text, ids, v in core.stage.sentences(s)
     ]
@@ -381,10 +384,10 @@ class _Turns:
     def _at(self, e: core.model.Entry) -> tuple[datetime.datetime, int]:
         """When `e` got its present status; the time counts, not the place in the
         file: the lines of a second computer come later."""
-        v: dict[str, Any] = self.led.ended.get(e.id, {"ts": "", "line": 0})
         never: datetime.datetime = datetime.datetime.min.replace(
             tzinfo=datetime.timezone.utc)
-        return story.data.when(v["ts"]) or never, v["line"]
+        v: story.shapes.LogLine | None = self.led.ended.get(e.id)
+        return (story.data.when(v["ts"]) or never, v["line"]) if v else (never, 0)
 
     def _is_turn(self, e: core.model.Entry) -> bool:
         """Whether `e` is a turning point of the stage, not of a later one."""
@@ -394,10 +397,11 @@ class _Turns:
             return False
         if not self.how(e):
             return False
+        end: story.shapes.LogLine | None = self.led.ended.get(e.id)
         late: bool = (  # it ended after its stage did: no turn of that stage
             self.s.status in story.data.CLOSED and e.status in story.data.CLOSED
             and e.status != "done"
-            and self.led.ended.get(e.id, {}).get("ev") != "add"
+            and (end is None or end["ev"] != "add")
             and self._at(e) > self._at(self.s)
         )
         return not late

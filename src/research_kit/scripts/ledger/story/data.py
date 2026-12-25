@@ -1,10 +1,10 @@
 """The project's story as data: its stages, its releases, where it is now.
 
 `build` reads the derived index (search/index.py: tables entries, events) and gives one
-dict: the strip (what happened since the user's last visit), one digest per stage with
-its chapter (why, result, turning points), and where the project is now. `rk story
---format json` and GET /api/story print it as it is, text.py and page.py draw it.
-Nothing here folds the ledger or writes a file.
+dict (shapes.Story): the strip (what happened since the user's last visit), one digest
+per stage with its chapter (why, result, turning points), and where the project is now.
+`rk story --format json` and GET /api/story print it as it is, text.py and page.py draw
+it. Nothing here folds the ledger or writes a file.
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ import re
 import sqlite3
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import cast
 
 from research_kit.scripts import ledger
 from research_kit.scripts.ledger import core, git, story
@@ -81,17 +81,22 @@ def count(n: int, word: str, many: str = "") -> str:
     return f"{n} {word if n == 1 else many or word + 's'}"
 
 
-def brief(e: dict[str, Any]) -> dict[str, Any]:
+def brief(e: core.model.Entry) -> story.shapes.Brief:
     """The few fields of an entry that a story line needs."""
     return {
-        "id": e["id"], "type": e["type"], "status": e["status"],
-        "owner": e["owner"], "title": clip(e["title"]),
+        "id": e.id, "type": e.type, "status": e.status, "owner": e.owner,
+        "title": clip(e.title),
     }
 
 
-def ref(e: core.model.Entry | None) -> dict[str, str]:
-    """Id and title of an entry, {} for none."""
-    return {"id": e.id, "title": clip(e.title, 160)} if e else {}
+def ref(e: core.model.Entry) -> story.shapes.Ref:
+    """Id and title of an entry."""
+    return {"id": e.id, "title": clip(e.title, 160)}
+
+
+def changes(e: core.model.Entry) -> list[story.shapes.FileChange]:
+    """The files that `e` changed; fold has refused any that lack a field."""
+    return cast("list[story.shapes.FileChange]", e.files)
 
 
 def pinned(e: core.model.Entry) -> bool:
@@ -107,11 +112,9 @@ def replacement(e: core.model.Entry) -> str:
 # ---- what the index holds -----------------------------------------------------------
 
 
-def all_rows(con: sqlite3.Connection, sql: str) -> list[dict[str, Any]]:
-    """Rows as dicts, whatever the connection's row factory is."""
-    cur: sqlite3.Cursor = con.execute(sql)
-    names: list[str] = [d[0] for d in cur.description]
-    return [dict(zip(names, r)) for r in cur.fetchall()]
+def all_rows(con: sqlite3.Connection, sql: str) -> list[sqlite3.Row]:
+    """What `sql` finds in the index."""
+    return con.execute(sql).fetchall()
 
 
 def entries(con: sqlite3.Connection) -> core.model.State:
@@ -143,8 +146,15 @@ class Ledger:
     def __init__(self, con: sqlite3.Connection) -> None:
         """Reads the index once; everything else is worked out from that."""
         self.state: core.model.State = entries(con)
-        self.rows: list[dict[str, Any]] = all_rows(
-            con, "SELECT line, ts, ev, id, sid, status, keys FROM events ORDER BY line")
+        self.rows: list[story.shapes.LogLine] = [
+            {
+                "line": line, "ts": ts, "ev": ev, "id": eid, "sid": sid,
+                "status": status, "keys": keys,
+            }
+            for line, ts, ev, eid, sid, status, keys in all_rows(
+                con,
+                "SELECT line, ts, ev, id, sid, status, keys FROM events ORDER BY line")
+        ]
         self.home: Path = _home(con)
         self.prefixes: dict[str, str] = _prefixes(self.home)
         # rk's own events exist here, the project has no type of that name
@@ -159,15 +169,15 @@ class Ledger:
                 self.members.setdefault(e.stage, []).append(e)
             # a replacement is no vote
             self.cites.update(set(e.links) - {str(e.extra.get("supersedes"))})
-        self.of: dict[str, list[dict[str, Any]]] = {}  # the events of each entry
+        self.of: dict[str, list[story.shapes.LogLine]] = {}  # the events of each entry
         for v in self.rows:
             self.of.setdefault(v["id"], []).append(v)
         # the event that gave an entry its present status
-        self.ended: dict[str, dict[str, Any]] = {
+        self.ended: dict[str, story.shapes.LogLine] = {
             v["id"]: v for v in self.rows if v["status"]}
-        self.releases: list[dict[str, Any]] = _releases(self)
+        self.releases: list[story.shapes.MarkedRelease] = _releases(self)
 
-    def imports(self, v: dict[str, Any]) -> bool:
+    def imports(self, v: story.shapes.LogLine) -> bool:
         """Whether event `v` brought in an entry of an older system: it carries the day
         of the import, on which nothing happened."""
         return v["ev"] == "add" and bool(self.state[v["id"]].extra.get("imported"))
@@ -183,36 +193,38 @@ class Ledger:
 # ---- releases -----------------------------------------------------------------------
 
 
-def _releases(led: Ledger) -> list[dict[str, Any]]:
+def _releases(led: Ledger) -> list[story.shapes.MarkedRelease]:
     """Releases, newest first, with the `line` and `ts` of their moment and the event
     that marked them (`mark`).
 
     A release is an entry whose `extra` holds a string `milestone` (its name; set
     with `rk add|set --milestone`). Its date is its `date` field, else the day of
     the event that set the milestone. One record per name, the earliest entry."""
-    found: dict[str, dict[str, Any]] = {}
+    found: dict[str, story.shapes.MarkedRelease] = {}
     for e in led.state.values():
-        r: dict[str, Any] | None = _release(led, e)
+        r: story.shapes.MarkedRelease | None = _release(led, e)
         if r and (r["name"] not in found or r["first"] < found[r["name"]]["first"]):
             found[r["name"]] = r
     return sorted(found.values(), key=lambda r: (r["date"], r["line"]), reverse=True)
 
 
-def _release(led: Ledger, e: core.model.Entry) -> dict[str, Any] | None:
+def _release(
+    led: Ledger, e: core.model.Entry
+) -> story.shapes.MarkedRelease | None:
     """The release that `e` marks; None when it marks none."""
     name: object = e.extra.get("milestone")
     if not isinstance(name, str) or not name:
         return None
-    own: list[dict[str, Any]] = led.of.get(e.id, [])
-    marks: list[dict[str, Any]] = [
+    own: list[story.shapes.LogLine] = led.of.get(e.id, [])
+    marks: list[story.shapes.LogLine] = [
         v for v in own if "milestone" in v["keys"].split(",")]
     if not marks:
         return None
     # a milestone is marked after the fact: the entry's own moment is its last
     # status event up to the mark (done; a decision added done: its add)
-    settled: list[dict[str, Any]] = [
+    settled: list[story.shapes.LogLine] = [
         v for v in own if v["status"] and v["line"] <= marks[-1]["line"]]
-    moment: dict[str, Any] = (settled or marks)[-1]
+    moment: story.shapes.LogLine = (settled or marks)[-1]
     day: object = e.extra.get("date")
     return {
         "name": name, "id": e.id, "line": moment["line"], "ts": moment["ts"],
@@ -223,13 +235,14 @@ def _release(led: Ledger, e: core.model.Entry) -> dict[str, Any] | None:
     }
 
 
-def _since_release(led: Ledger) -> dict[str, Any]:
+def _since_release(led: Ledger) -> story.shapes.SinceRelease:
     """What happened since the newest release: tasks that went done and decisions added
     on ledger lines after its moment; {} without one."""
     if not led.releases:
         return {}
-    newest: dict[str, Any] = led.releases[0]
-    after: list[dict[str, Any]] = [v for v in led.rows if v["line"] > newest["line"]]
+    newest: story.shapes.MarkedRelease = led.releases[0]
+    after: list[story.shapes.LogLine] = [
+        v for v in led.rows if v["line"] > newest["line"]]
     return {
         "name": newest["name"],
         "done": sum(
@@ -245,7 +258,7 @@ def _since_release(led: Ledger) -> dict[str, Any]:
 def build(
     con: sqlite3.Connection, stage: str = "", since: str = "",
     repo: Path | None = None, visit: str = "", had: frozenset[str] | None = None,
-) -> dict[str, Any]:
+) -> story.shapes.Story:
     """The story as JSON-ready data, from an open index (search.index.open_index).
 
     `stage`: only that stage's block (`stages` is empty for an unknown id).
@@ -265,12 +278,9 @@ def build(
         finally:
             con.execute("ROLLBACK")
     led: Ledger = Ledger(con)
-    blocks: dict[str, dict[str, Any]] = {s.id: _block(led, s) for s in led.stages}
+    digests: dict[str, story.shapes.Digest] = {
+        s.id: _digest(led, s) for s in led.stages}
     again: dict[str, list[str]] = _again(led, repo)
-    asked: list[dict[str, Any]] = [
-        b for b in blocks.values() if _asked_for(b, stage, since)]
-    for b in asked:
-        b["chapter"] = story.overview.chapter(led, b, again[b["id"]])
     new: set[int] | None = None if had is None else story.overview.new_lines(
         led.rows, led.home, had
     )
@@ -279,20 +289,24 @@ def build(
         "query": {"stage": stage, "since": since},
         "project": _project(led),
         "releases": [
-            {k: r[k] for k in ("name", "date", "id", "stage")} for r in led.releases
+            {"name": r["name"], "date": r["date"], "id": r["id"], "stage": r["stage"]}
+            for r in led.releases
         ],
         "since_release": _since_release(led),
         "strip": story.overview.strip_data(
             led, story.overview.Strip(led, visit, new), again
         ),
-        "now": _now(led, blocks),
-        "stages": asked,
+        "now": _now(led, digests),
+        "stages": [
+            {**b, "chapter": story.overview.chapter(led, b, again[b["id"]])}
+            for b in digests.values() if _asked_for(b, stage, since)
+        ],
         "unstaged": _unstaged(led),
     }
 
 
-def _asked_for(b: dict[str, Any], stage: str, since: str) -> bool:
-    """Whether block `b` belongs to a story of `stage` or `since` a day; a stage asked
+def _asked_for(b: story.shapes.Digest, stage: str, since: str) -> bool:
+    """Whether stage `b` belongs to a story of `stage` or `since` a day; a stage asked
     for by its id is there, however old."""
     if stage:
         return b["id"] == stage
@@ -308,7 +322,7 @@ def _again(led: Ledger, repo: Path | None) -> dict[str, list[str]]:
     return {s.id: core.stage.changed_since_check(log, s) for s in led.stages}
 
 
-def _project(led: Ledger) -> dict[str, Any]:
+def _project(led: Ledger) -> story.shapes.Project:
     """The whole ledger in numbers."""
     days: set[str] = {day_of(v["ts"]) for v in led.rows if not led.imports(v)} - {""}
     created: set[str] = {day_of(e.created) for e in led.state.values()} - {""}
@@ -322,7 +336,7 @@ def _project(led: Ledger) -> dict[str, Any]:
     }
 
 
-def _unstaged(led: Ledger) -> dict[str, Any]:
+def _unstaged(led: Ledger) -> story.shapes.Unstaged:
     """What stands outside a stage: open entries first, newest first."""
     mem: list[core.model.Entry] = sorted(
         led.members.get("", []),
@@ -331,20 +345,20 @@ def _unstaged(led: Ledger) -> dict[str, Any]:
     return {
         "entries": len(mem),
         "by_type": led.counts(mem),
-        "items": [brief(vars(e)) for e in mem[:LIST_MAX]],
+        "items": [brief(e) for e in mem[:LIST_MAX]],
     }
 
 
 # ---- the digest of a stage ----------------------------------------------------------
 
 
-def _block(led: Ledger, s: core.model.Entry) -> dict[str, Any]:
+def _digest(led: Ledger, s: core.model.Entry) -> story.shapes.Digest:
     """The digest of one stage: window, counts, decisions, what is left."""
     mem: list[core.model.Entry] = led.members.get(s.id, [])
     start, to = _span(led, s, mem)
     # a later change to a closed stage's entry (a replaced decision) is the later
     # stage's activity, not this one's
-    window: list[dict[str, Any]] = [
+    window: list[story.shapes.LogLine] = [
         v for i in (s.id, *(m.id for m in mem)) for v in led.of.get(i, [])
         if not led.imports(v) and (not to or day_of(v["ts"]) <= to)
     ]
@@ -379,7 +393,7 @@ def _span(
     stage has none, one that goes on no last."""
     if s.status == "planned":
         return "", ""
-    own: list[dict[str, Any]] = led.of.get(s.id, [])
+    own: list[story.shapes.LogLine] = led.of.get(s.id, [])
     start: str = day_of(s.created)
     if not s.extra.get("imported"):
         opened: list[str] = [
@@ -394,7 +408,7 @@ def _span(
     return start, max({day_of(m.created) for m in mem} - {""}, default=start)
 
 
-def _reopened(own: list[dict[str, Any]]) -> int:
+def _reopened(own: list[story.shapes.LogLine]) -> int:
     """How often a stage with the events `own` was opened after it had ended."""
     over: list[bool] = [
         v["status"] in CLOSED for v in own if v["status"] in (*CLOSED, "open")]
@@ -403,7 +417,7 @@ def _reopened(own: list[dict[str, Any]]) -> int:
 
 def _goal(
     s: core.model.Entry, mem: list[core.model.Entry]
-) -> tuple[str, dict[str, str], dict[str, str]]:
+) -> tuple[str, story.shapes.MaybeRef, story.shapes.MaybeRef]:
     """(goal, spec, first decision). The goal is only ever the stage entry's own
     description, and only when it says something (not `Stage after S-6.`). The
     spec is the stage's first user decision that approves a spec; the first
@@ -419,11 +433,11 @@ def _goal(
     ]
     return (
         "" if thin else desc,
-        ref(spec[0] if spec else None), ref(user[0] if user else None),
+        {**ref(spec[0])} if spec else {}, {**ref(user[0])} if user else {},
     )
 
 
-def _made(mem: list[core.model.Entry]) -> dict[str, int]:
+def _made(mem: list[core.model.Entry]) -> story.shapes.Made:
     """How many tasks are done, ended otherwise (dropped, superseded, shelved), or
     open."""
     tasks: list[core.model.Entry] = [m for m in mem if m.type == "task"]
@@ -432,21 +446,21 @@ def _made(mem: list[core.model.Entry]) -> dict[str, int]:
     return {"done": done, "dropped": len(tasks) - done - left, "open": left}
 
 
-def _decided(led: Ledger, mem: list[core.model.Entry]) -> dict[str, Any]:
+def _decided(led: Ledger, mem: list[core.model.Entry]) -> story.shapes.AllDecisions:
     """The decisions, pinned ones first, then the most cited, then the newest; and
     which replaced which."""
     decisions: list[core.model.Entry] = sorted(
         (m for m in mem if m.type == "decision"),
         key=lambda m: (not pinned(m), -led.cites[m.id], -core.model.num(m.id)),
     )
-    replaced: list[dict[str, object]] = [
-        {"old": m.extra["supersedes"], "new": m.id}
-        for m in mem if isinstance(m.extra.get("supersedes"), str)
+    replaced: list[story.shapes.Replaced] = [
+        {"old": old, "new": m.id}
+        for m in mem if isinstance(old := m.extra.get("supersedes"), str)
     ]
     return {
         "decided": [
             {
-                **brief(vars(m)), "title": clip(m.title, 160),  # the whole title
+                **brief(m), "title": clip(m.title, 160),  # the whole title
                 "cites": led.cites[m.id], "pin": pinned(m),
                 "replaced_by": str(m.extra.get("superseded_by", "")),
             }
@@ -458,30 +472,30 @@ def _decided(led: Ledger, mem: list[core.model.Entry]) -> dict[str, Any]:
     }
 
 
-def _left_open(mem: list[core.model.Entry]) -> dict[str, Any]:
+def _left_open(mem: list[core.model.Entry]) -> story.shapes.LeftOpen:
     """What is not finished: the user's entries first, then the newest."""
     left: list[core.model.Entry] = sorted(
         filter(core.model.is_open, mem),
         key=lambda m: (m.owner != "user", -core.model.num(m.id)),
     )
     return {
-        "left_open": [brief(vars(m)) for m in left[:LIST_MAX]],
+        "left_open": [brief(m) for m in left[:LIST_MAX]],
         "left_open_total": len(left),
     }
 
 
-def _files(mem: list[core.model.Entry]) -> dict[str, Any]:
+def _files(mem: list[core.model.Entry]) -> story.shapes.ChangedFiles:
     """The files that changed most, and how many of the done tasks say which they
     changed."""
-    changed: dict[str, dict[str, int]] = {}
-    files: list[Any] = [f for m in mem for f in m.files]
-    for f in files:
-        c: dict[str, int] = changed.setdefault(f["path"], {"add": 0, "del": 0})
-        c["add"] += max(f["add"], 0)  # -1 is a binary file: no lines
-        c["del"] += max(f["del"], 0)
+    changed: dict[str, story.shapes.Size] = {}
+    for m in mem:
+        for f in changes(m):
+            c: story.shapes.Size = changed.setdefault(f["path"], {"add": 0, "del": 0})
+            c["add"] += max(f["add"], 0)  # -1 is a binary file: no lines
+            c["del"] += max(f["del"], 0)
     # only a file that gained and lost lines, both under FILE_LINES, tells a human
     # something: a new file of thousands of lines does not
-    top: list[dict[str, Any]] = [
+    top: list[story.shapes.ChangedFile] = [
         {"path": p, **c}
         for p, c in sorted(
             changed.items(), key=lambda kv: (-(kv[1]["add"] + kv[1]["del"]), kv[0]))
@@ -499,18 +513,20 @@ def _files(mem: list[core.model.Entry]) -> dict[str, Any]:
 # ---- where the project is now -------------------------------------------------------
 
 
-def _now(led: Ledger, blocks: dict[str, dict[str, Any]]) -> dict[str, Any]:
+def _now(
+    led: Ledger, digests: dict[str, story.shapes.Digest]
+) -> story.shapes.Now:
     """Open stages with who claims them, what runs, what waits for the user and
     their decisions (pinned first); planned stages; running entries that belong
     to no open stage."""
     open_ids: list[str] = [s.id for s in led.stages if s.status == "open"]
-    loose: list[dict[str, Any]] = [
-        {**brief(vars(m)), "stage": k}
+    loose: list[story.shapes.LooseRunning] = [
+        {**brief(m), "stage": k}
         for k, ms in led.members.items() if k not in open_ids
         for m in ms if m.status == "running"
     ]
     return {
-        "stages": [_now_stage(led, led.state[i], blocks[i]) for i in open_ids],
+        "stages": [_now_stage(led, led.state[i], digests[i]) for i in open_ids],
         "planned": [
             {"id": s.id, "title": s.title}
             for s in led.stages if s.status == "planned"
@@ -520,15 +536,17 @@ def _now(led: Ledger, blocks: dict[str, dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-def _now_stage(led: Ledger, s: core.model.Entry, b: dict[str, Any]) -> dict[str, Any]:
+def _now_stage(
+    led: Ledger, s: core.model.Entry, b: story.shapes.Digest
+) -> story.shapes.NowStage:
     """What goes on in open stage `s`, whose digest is `b`."""
     mem: list[core.model.Entry] = led.members.get(s.id, [])
-    running: list[dict[str, Any]] = [
-        {**brief(vars(m)), "started": day_of(m.started)}
+    running: list[story.shapes.Running] = [
+        {**brief(m), "started": day_of(m.started)}
         for m in mem if m.status == "running"
     ]
-    waits: list[dict[str, Any]] = [
-        brief(vars(m)) for m in mem
+    waits: list[story.shapes.Brief] = [
+        brief(m) for m in mem
         if m.status in ("open", "staged") and m.owner == "user"
         and m.type != "decision"
     ]
