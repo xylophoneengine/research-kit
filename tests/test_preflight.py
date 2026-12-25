@@ -74,7 +74,9 @@ class LocalApi(unittest.TestCase):
         try:
             url: str = f"http://127.0.0.1:{server.server_address[1]}/api"
             dead: str = "http://127.0.0.1:9"  # a proxy that answers nobody
-            with mock.patch.dict(os.environ, {"http_proxy": dead}, clear=True), \
+            # The rest stays: without SystemRoot Windows cannot start OpenSSL.
+            proxies: dict[str, str] = {"http_proxy": dead, "no_proxy": ""}
+            with mock.patch.dict(os.environ, proxies), \
                     mock.patch.object(preflight, "LOCAL_API", url):
                 self.assertEqual(preflight.get(f"{url}/items")[0], 200)
         finally:
