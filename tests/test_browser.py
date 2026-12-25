@@ -417,6 +417,18 @@ def test_files_go_only_into_temp_folders() -> None:
     assert (rc, err) == (0, "") and (b.out / "a.pdf").read_bytes() == PDF, err
 
 
+def test_on_windows_the_temp_folder_is_pythons() -> None:
+    """A folder tmp on the drive is any folder there; here /tmp stands for it."""
+    b: Bench = bench()
+    real: Path = b.out / "Temp"
+    real.mkdir()
+    with mock.patch.object(sys, "platform", "win32"), \
+            mock.patch.object(tempfile, "tempdir", str(real)):
+        assert browser._temps() == [real], browser._temps()
+        assert browser._new_file(str(real / "a.pdf"), b.repo) == real / "a.pdf"
+        assert not browser._in_temp(Path("/tmp/a.pdf").resolve())
+
+
 def test_a_picture_goes_into_a_temp_folder_too() -> None:
     b: Bench = bench("lead")
     b.answer("screenshot", {"path": "/tmp/x.png", "format": "png"})

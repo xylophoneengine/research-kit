@@ -1,7 +1,8 @@
 """How rk finds a program that it starts on Windows, and what it asks about a process.
 
 A file of its own below the hooks and the ledger, which both need it. It imports the
-standard library only, and a hook loads it on Windows only.
+standard library only. `running` answers on every system; a hook loads this file on
+Windows, elsewhere only at the start of a Vibe session.
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ import sys
 from collections.abc import Iterator
 from pathlib import PureWindowsPath
 from types import SimpleNamespace
+from typing import NamedTuple
 
 
 def exe(name: str) -> str:
@@ -31,8 +33,8 @@ def exe(name: str) -> str:
 
 # ---- processes ----------------------------------------------------------------------
 
-# There is no `ps`, and os.kill ends the process it asks about. A pid here is Windows'
-# own, as os.getpid() gives it; the shell of Git Bash counts its own ($$, $PPID).
+# Windows has no `ps`, and os.kill ends the process it asks about. A pid there is the
+# system's, as os.getpid() gives it; the shell of Git Bash counts its own ($$, $PPID).
 
 # names and values of Microsoft's headers winnt.h, winbase.h, winerror.h, tlhelp32.h
 PROCESS_QUERY_LIMITED_INFORMATION: int = 0x1000
@@ -40,11 +42,26 @@ SYNCHRONIZE: int = 0x100000
 WAIT_OBJECT_0: int = 0
 ERROR_INVALID_PARAMETER: int = 87
 TH32CS_SNAPPROCESS: int = 2
-PROCESSENTRY32W: str = "@IIIPIIIiI520s0P"  # [0] its size, [2] the pid, [6] the parent
+PROCESSENTRY32W: str = "@IIIPIIIiI520s0P"  # its fields: ProcessEntry
 UNICODE_STRING: str = "@HHP"  # the bytes of the text, the bytes of its room, the text
 # for NtQueryInformationProcess, from Windows 8.1 on. Microsoft's page does not list it:
 # it is the only quick way, and any status but success counts as "not known"
 COMMAND_LINE_INFORMATION: int = 60
+
+
+class ProcessEntry(NamedTuple):
+    """The fields of PROCESSENTRY32W in their order."""
+
+    size: int
+    usage: int
+    pid: int
+    heap: int
+    module: int
+    threads: int
+    parent: int
+    priority: int
+    flags: int
+    file: bytes
 
 
 def parents() -> dict[int, int]:
@@ -80,9 +97,24 @@ def command_line(pid: int) -> str:
 
 
 def running(pid: int) -> bool:
-    """Whether process `pid` runs, whoever owns it; True also when Windows does not say.
-    By a wait of no length, which ends at once for a process that has ended: its exit
-    code says "still active" (259) for one that ended with 259 too."""
+    """Whether process `pid` runs, whoever owns it, on every system; False for a number
+    too large for a pid. On macOS and Linux 0 or less names a group of processes: a
+    caller that may hold such a number refuses it first."""
+    if sys.platform == "win32":  # os.kill would end the process there
+        return _not_ended(pid)
+    try:
+        os.kill(pid, 0)
+    except (ProcessLookupError, OverflowError):
+        return False
+    except OSError:  # it runs, under another user
+        return True
+    return True
+
+
+def _not_ended(pid: int) -> bool:
+    """`running` on Windows; True also when Windows does not say. By a wait of no
+    length, which ends at once for a process that has ended: its exit code says "still
+    active" (259) for one that ended with 259 too."""
     try:
         with _process(pid, SYNCHRONIZE) as handle:
             return _api().WaitForSingleObject(handle, 0) != WAIT_OBJECT_0
@@ -166,8 +198,8 @@ def _snapshot() -> dict[int, int]:
     try:
         more: int = api.Process32FirstW(handle, entry)
         while more:
-            row: tuple[int, ...] = struct.unpack_from(PROCESSENTRY32W, entry)
-            above[row[2]] = row[6]
+            row = ProcessEntry(*struct.unpack_from(PROCESSENTRY32W, entry))
+            above[row.pid] = row.parent
             more = api.Process32NextW(handle, entry)
     finally:
         api.CloseHandle(handle)

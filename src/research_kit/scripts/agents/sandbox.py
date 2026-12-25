@@ -233,7 +233,8 @@ def _home() -> str:
 
 
 def temp_roots() -> list[Path]:
-    """The system's temp folders, real paths, from the system (not TMPDIR)."""
+    """The system's temp folders, real paths, from the system (not TMPDIR); on Windows,
+    where the system names none of them, Python's."""
     names: list[str] = ["/tmp", "/var/tmp"]
     if sys.platform == "darwin":
         try:
@@ -241,6 +242,8 @@ def temp_roots() -> list[Path]:
         except OSError as e:  # DB-318: inside Codex's read-only sandbox
             raise Refused(f"macOS does not name the temp folder here ({e.strerror}; "
                           "already inside a sandbox?)") from e
+    elif sys.platform == "win32":  # a \tmp on the drive is any folder there
+        names = [tempfile.gettempdir()]
     else:
         names.append("/dev/shm")
     out: list[Path] = []

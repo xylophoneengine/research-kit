@@ -155,6 +155,7 @@ def test_another_system_gives_no_answer() -> None:
     assert windows.parents() == {}
     assert windows.command_line(me) == ""
     assert windows.running(me) is True
+    assert windows._not_ended(me) is True
 
 
 def test_the_layouts_are_those_of_the_headers() -> None:
@@ -250,6 +251,61 @@ def test_a_dead_viewer_is_known() -> None:
         assert not viewer._pid_alive(me)
         assert viewer._pid_alive(NEVER)
         assert not viewer._pid_alive(0)
+
+
+def test_hooks_and_viewer_ask_the_same_function() -> None:
+    """On every system, with no switch set: neither has an answer of its own."""
+    me: int = os.getpid()
+    with tempfile.TemporaryDirectory() as d:
+        folder: Path = Path(d) / "research-kit" / "vibe"
+        folder.mkdir(parents=True)
+        for pid in (me, NEVER):
+            (folder / f"{pid}.json").write_text("{}", encoding="utf-8")
+        with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": d}), \
+                answers(running=lambda pid: pid != me):
+            hook_vibe.prune()
+            left: list[str] = [p.stem for p in folder.iterdir()]
+            assert left == [str(NEVER)], left
+            assert not viewer._pid_alive(me)
+            assert viewer._pid_alive(NEVER)
+
+
+def test_who_runs_on_macos_and_linux() -> None:
+    if stand.WINDOWS:
+        print("SKIP test_who_runs_on_macos_and_linux: this is Windows")
+        return
+    with child() as p:
+        assert windows.running(p.pid)
+    assert not windows.running(p.pid)
+    assert windows.running(1)  # another user's
+    assert not windows.running(10**30)  # no pid is that large
+    # 0 is the caller's own process group: only the viewer refuses it
+    assert windows.running(0) and not viewer._pid_alive(0)
+
+
+def test_no_signal_is_sent_on_windows() -> None:
+    """os.kill would end the process that is asked about."""
+    with mock.patch.object(sys, "platform", "win32"), \
+            mock.patch.object(os, "kill", side_effect=AssertionError("a signal")), \
+            answers(_not_ended=lambda pid: pid == 11):
+        assert windows.running(11)
+        assert not windows.running(12)
+
+
+def test_a_row_of_the_process_list_is_read_by_name() -> None:
+    """Every number of a row differs, so a field taken for another one shows."""
+    rows: Iterator[tuple[int, int]] = iter([(11, 10), (12, 11)])
+
+    def fill(_: int, entry: Any) -> int:
+        """The next row, laid out as Windows does; 0 after the last."""
+        pid, parent = next(rows, (0, 0))
+        struct.pack_into(windows.PROCESSENTRY32W, entry, 0, len(entry), 901, pid, 902,
+                         903, 904, parent, 905, 906, b"x.exe")
+        return pid
+
+    api: Any = mock.Mock(Process32FirstW=fill, Process32NextW=fill)
+    with answers(_api=lambda: api):
+        assert windows._snapshot() == {11: 10, 12: 11}
 
 
 def main() -> int:

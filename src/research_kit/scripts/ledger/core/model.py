@@ -702,24 +702,24 @@ def vibe_session() -> str:
     folder: Path | None = cache_folder()
     if folder is None:
         return ""
-    parent: dict[str, str] | None = _parents()
+    parent: dict[int, int] | None = _parents()
     if parent is None:
         return ""
-    pid: str = str(os.getppid())
+    pid: int = os.getppid()
     for _ in range(VIBE_WALK_MAX):
         if sid := _vibe_sid(folder / "vibe" / f"{pid}.json"):
             return sid
-        pid = parent.get(pid, "")
-        if not pid:
+        if pid not in parent:
             break
+        pid = parent[pid]
     return ""
 
 
-def _parents() -> dict[str, str] | None:
+def _parents() -> dict[int, int] | None:
     """The parent pid of every process, from Windows itself or by one
     `ps -A -o pid=,ppid=` call (2 s limit); None when that fails."""
     if ledger.constants.WINDOWS:
-        return {str(k): str(v) for k, v in windows.parents().items()} or None
+        return windows.parents() or None
     try:
         text: str = subprocess.check_output(
             ["ps", "-A", "-o", "pid=,ppid="], stderr=subprocess.DEVNULL, timeout=2,
@@ -729,7 +729,7 @@ def _parents() -> dict[str, str] | None:
         return None
     rows: list[list[str]] = [line.split() for line in text.splitlines()]
     return {
-        cols[0]: cols[1] for cols in rows
+        int(cols[0]): int(cols[1]) for cols in rows
         if len(cols) == 2 and all(c.isascii() and c.isdigit() for c in cols)
     }
 

@@ -250,24 +250,10 @@ def prune() -> None:
     path: Path | None = hook.base.cache_file("vibe", "", "0")
     if path is None:
         return
+    from research_kit.scripts import windows  # only a session start pays for it
+
     hook.base.prune_kit_states(path.parent)
     for f in path.parent.glob("*.json"):
-        if re.fullmatch(r"[0-9]+", f.stem) and not _runs(int(f.stem)):
+        if re.fullmatch(r"[0-9]+", f.stem) and not windows.running(int(f.stem)):
             with contextlib.suppress(OSError):
                 f.unlink()
-
-
-def _runs(pid: int) -> bool:
-    """Whether process `pid` runs, whoever owns it; False for a number that is no
-    pid."""
-    if hook.constants.WINDOWS:  # os.kill(pid, 0) is no test there: it signals
-        from research_kit.scripts import windows
-
-        return windows.running(pid)
-    try:
-        os.kill(pid, 0)
-    except (ProcessLookupError, OverflowError, ValueError):
-        return False
-    except OSError:  # it runs, under another user
-        return True
-    return True

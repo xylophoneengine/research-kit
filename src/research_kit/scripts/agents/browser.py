@@ -225,8 +225,7 @@ def _web(url: str) -> str:
 
 
 def _temps() -> list[Path]:
-    """The system's temp folders. Not from TMPDIR, which the caller sets; on Windows,
-    where the system names none of them, Python's."""
+    """The folders of temp_roots; Python's on a system that has none of them."""
     return agents.sandbox.temp_roots() or [Path(tempfile.gettempdir()).resolve()]
 
 

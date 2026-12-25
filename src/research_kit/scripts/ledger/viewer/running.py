@@ -16,7 +16,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from research_kit.scripts import ledger, windows
+from research_kit.scripts import windows
 from research_kit.scripts.ledger import core
 
 # One <port>.json per running viewer, for --status and --statusline.
@@ -206,18 +206,9 @@ def read_small(f: Path, most: int = STATE_BYTES) -> bytes | None:
 
 
 def _pid_alive(pid: int) -> bool:
-    """Whether a process `pid` runs, whoever owns it."""
-    if pid <= 0:  # os.kill(0, 0) would address a whole process group
-        return False
-    if ledger.constants.WINDOWS:  # os.kill terminates the process there
-        return windows.running(pid)
-    try:
-        os.kill(pid, 0)
-    except PermissionError:
-        return True  # it exists, another user owns it
-    except (OSError, OverflowError):
-        return False
-    return True
+    """Whether a process `pid` runs, whoever owns it; False for 0 or less, which can
+    name a whole process group."""
+    return pid > 0 and windows.running(pid)
 
 
 def _valid_state(d: object, name: str) -> tuple[int, int, str] | None:
