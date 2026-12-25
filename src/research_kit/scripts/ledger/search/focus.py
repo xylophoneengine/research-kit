@@ -154,10 +154,11 @@ def _brief_rows(
         "SELECT id, title, owner, stage, pin, created, json, cited FROM entries "
         "WHERE inforce = 1 AND (pin = 1 OR (? != '' AND stage = ?) "
         "OR rid IN (SELECT rid FROM entries WHERE inforce = 1 "
+        "AND (? = '' OR stage != ?) "
         f"ORDER BY born DESC, rid DESC LIMIT {BRIEF_NEWEST}) "
         "OR id IN (SELECT src FROM links WHERE kind = 'says-replaces') "
         f"OR id IN ({marks})) ORDER BY instant(created) DESC, rid DESC",
-        (stage, stage, *skip),
+        (stage, stage, stage, stage, *skip),
     ).fetchall()
 
 

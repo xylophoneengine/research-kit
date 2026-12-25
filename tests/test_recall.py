@@ -61,6 +61,9 @@ search_focus: ModuleType = importlib.import_module(
 search_hook_texts: ModuleType = importlib.import_module(
     "research_kit.scripts.ledger.search.hook_texts"
 )
+search_query: ModuleType = importlib.import_module(
+    "research_kit.scripts.ledger.search.query"
+)
 search_lookup: ModuleType = importlib.import_module(
     "research_kit.scripts.ledger.search.lookup"
 )
@@ -3229,6 +3232,70 @@ def test_a_cut_list_is_the_start_of_the_whole_one() -> None:
 def test_a_daily_call_reads_no_more_of_a_larger_ledger() -> None:
     """R17: what the closed entries of a large ledger add is not read."""
     assert _reads(1800) == _reads(0)
+
+
+def _decisions(repo: Path, rows: list[tuple[str, str, str]], pin: str = "") -> None:
+    """Appends decisions of the user, (id, title, stage) each, the later the newer."""
+    with (repo / "pm" / "ledger.jsonl").open("a") as out:
+        for n, (eid, title, stage) in enumerate(rows):
+            ts: str = (
+                datetime(2026, 2, 1, tzinfo=timezone.utc) + timedelta(seconds=n)
+            ).isoformat()
+            f: dict[str, object] = {
+                "type": "decision", "title": title, "status": "done", "owner": "user",
+                "stage": stage, "note": "", "links": [], "refs": [], "pin": eid == pin,
+            }
+            out.write(json.dumps({"ts": ts, "who": "lead", "ev": "add", "id": eid,
+                                  "f": f, "kit": "0.3.10", "sid": S1}) + "\n")
+
+
+def test_the_brief_has_recent_ones_beside_a_stage_full_of_new_ones() -> None:
+    with repo_dir() as repo:
+        _sized(repo, 0)
+        newest: int = search_focus.BRIEF_NEWEST
+        _decisions(repo, [("D-90", "an older ruling of no stage", ""), *(
+            (f"D-{100 + i}", f"stage ruling {i}", "S-1") for i in range(newest)
+        )])
+        with search_lookup.Opened(repo) as con:
+            text: str = search_focus.brief(con, S1, budget=20000)[0]
+        assert "recent:" in text and "D-90 " in text, text[-600:]
+
+
+def test_a_list_that_stops_reading_early_keeps_a_pinned_weak_match() -> None:
+    """Its weight lifts it above matches that the reading comes to first."""
+    with repo_dir() as repo:
+        decide(repo, "about nothing")
+        _decisions(repo, [
+            *((f"D-{i}", "splitter module tabs", "") for i in range(10, 16)),
+            ("D-20", "module tabs", ""),
+            *((f"D-{i}", "splitter too", "") for i in range(30, 50)),
+        ], pin="D-20")
+        ask: tuple[str, ...] = ("find", "splitter module tabs", "--limit")
+        whole: list[str] = ok(repo, *ask, "0").splitlines()
+        assert whole[0].startswith("D-20 "), whole[:8]
+        was: int = search_query.CHUNK
+        search_query.CHUNK = 3
+        try:
+            assert ok(repo, *ask, "3").splitlines()[:3] == whole[:3]
+        finally:
+            search_query.CHUNK = was
+
+
+def test_find_takes_an_argument_with_a_byte_that_is_no_utf8() -> None:
+    with repo_dir() as repo:
+        decide(repo, "use tabs in the splitter module")
+        assert ok(repo, "find", "splitter\udcff").startswith("D-1 ")
+
+
+def test_find_json_total_counts_the_matches_by_meaning() -> None:
+    with repo_dir() as repo:
+        seeded(repo)
+        key_set(repo)
+        q: tuple[str, ...] = ("find", "keep", "the", "event", "log", "--json")
+        with semantic_stubs(repo, {"D-9": 0.9, "DF-1": 0.8}):
+            every: int = len(json.loads(ok(repo, *q, "--limit", "0"))["hits"])
+            got: dict[str, Any] = json.loads(ok(repo, *q, "--limit", str(every)))
+        assert got["total"] == every, got
 
 
 def main() -> int:

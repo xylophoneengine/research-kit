@@ -238,6 +238,8 @@ def _mentions(
 ) -> tuple[dict[int, list[str]], str]:
     """Exact mentions in `text` of entries of `among`: ids, labels and paths the index
     knows, as {rid: ["=<mention>", ...]}, and the text without them."""
+    # a byte of an argument that is no UTF-8: SQLite takes no half of a pair
+    text = text.encode(errors="replace").decode()
     found: dict[int, list[str]] = {}
     rest: str = text
     lookups: int = 0

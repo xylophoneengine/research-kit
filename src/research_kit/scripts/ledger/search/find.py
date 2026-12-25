@@ -276,7 +276,8 @@ def _search(repo: Path, asked: _Asked, limit: int, quiet: bool = False) -> _Foun
             left = _events_left_out(con, asked)
     return _Found(
         lines, limit, backend, asked.text, left, why,
-        total=total if len(lines) == cut else 0,
+        # the count knows words only: with meaning there may be more lines than it
+        total=max(total, len(lines)) if len(lines) == cut else 0,
     )
 
 
