@@ -35,7 +35,8 @@ INSTALL: str = (
 
 
 # ---- limits --------------------------------------------------------------------------
-RECALL_WAIT: float = 3.0  # seconds a hook waits for rk pointers; then it says nothing
+# seconds rk waits for recall, and a hook (one more) for rk pointers; then: nothing
+RECALL_WAIT: float = 3.0
 MAX_CMD: int = 100_000  # longer: not parsed (shlex is quadratic in one long word)
 WORK: int = 4 * MAX_CMD  # characters scanned over all levels of one command
 

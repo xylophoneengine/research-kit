@@ -31,9 +31,13 @@ missing, too old or broken, refuses on its own what a guard protects and says so
 `harness_name` only; the hooks branch on RK_HARNESS codex (0.3.3 W3 ends 0.3.2's R5),
 opencode (0.3.4 W3) and vibe (0.3.5 W2): the project is stdin cwd, the plugin root
 PLUGIN_ROOT (opencode: RK_PLUGIN_ROOT), no kit notice, and the compaction texts name
-rk guide compaction; under Codex and Vibe an ask becomes a deny. The hooks reach the
-core only by running
-the installed rk as a subprocess (I3, D-288: $RK_BIN, rk on PATH, ~/.local/bin/rk).
+rk guide compaction; under Codex and Vibe an ask becomes a deny. What the ledger holds
+the hooks learn only by running the installed rk as a subprocess (I3, D-288: $RK_BIN, rk
+on PATH, ~/.local/bin/rk): their time limit can end a program that hangs, not a part of
+their own process. Three small things they import from the core: rk's version (T-716,
+compact.py), whether the sandbox is off (D-692, guard/calls.py), the task line of a
+commit (T-502, guard/commit.py). That is safe since rk itself runs the hooks (D-421):
+the core is of the same package and version, and none of the three reads the ledger.
 Hook input is JSON on stdin; unparsable input means no opinion (exit 0).
 stdlib only, json instead of jq, PureWindowsPath for paths. Python 3.9 (macOS system).
 

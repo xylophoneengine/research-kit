@@ -1726,9 +1726,8 @@ def test_the_post_block_stays_under_its_ceiling_after_the_refill() -> None:  # D
 
 def test_the_hook_wait_is_capped_well_under_the_hook_timeout() -> None:  # DB-155
     session: ModuleType = _session()
-    for waits, usual in (  # the hook waits for rk, rk for recall
-        (hook_session, hook_const.RECALL_WAIT), (session, session.RECALL_WAIT),
-    ):
+    usual: float = hook_const.RECALL_WAIT
+    for waits in (hook_session, session):  # the hook waits for rk, rk for recall
         for given, want in (
             ("1e9", 12.0), ("13", 12.0), ("12", 12.0), ("2.5", 2.5),
             ("nan", usual), ("0", usual), ("", usual),
@@ -1790,8 +1789,8 @@ def test_a_late_recall_marks_nothing_as_shown() -> None:  # DB-131
     import threading
 
     hook: ModuleType = _session()
-    wait: float = hook.RECALL_WAIT
-    hook.RECALL_WAIT = 0.3
+    wait: float = hook_const.RECALL_WAIT
+    hook_const.RECALL_WAIT = 0.3
     ix: ModuleType = importlib.import_module(
         "research_kit.scripts.ledger.search.query"
     )
@@ -1827,7 +1826,7 @@ def test_a_late_recall_marks_nothing_as_shown() -> None:  # DB-131
                 ix.search = real
             assert _shown_rows(repo) == 0  # nothing was printed: nothing is shown
             assert late[0].shown.left, "the abandoned call found nothing to mark"
-            hook.RECALL_WAIT = 60  # from here on recall is in time on any machine
+            hook_const.RECALL_WAIT = 60  # from here on recall is in time on any machine
             # in time: rk has the text; the entries count as shown once rk confirms
             # (after writing it out, R9)
             text, confirm = hook._recall("pointers", 600, repo, S1, PROMPT, "prompt")
@@ -1840,16 +1839,17 @@ def test_a_late_recall_marks_nothing_as_shown() -> None:  # DB-131
             )
             assert again[0] == "", again
     finally:
-        hook.RECALL_WAIT = wait
+        hook_const.RECALL_WAIT = wait
 
 
 def _rk_cmd(repo: Path, *argv: str, stdin: str = "", sid: str = S1,
-            cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
+            cwd: Path | None = None, stdout: int = subprocess.PIPE,
+            ) -> subprocess.CompletedProcess[str]:
     """`rk <argv>` as a child process (the real dispatch), the session id in
     RK_SESSION_ID, `stdin` on its stdin."""
     return subprocess.run(
         [sys.executable, "-I", str(RK_PY), *argv], input=stdin, cwd=cwd or repo,
-        capture_output=True, text=True,
+        stdout=stdout, stderr=subprocess.PIPE, text=True,
         env={**{k: v for k, v in os.environ.items() if k != SID_ENV},
              "RK_SESSION_ID": sid, "RK_HARNESS": "none"},  # the verb line's harness
     )
@@ -1901,6 +1901,27 @@ def test_rk_session_start_and_pointers_commands() -> None:  # T-275 I4, I5, R8, 
                 Path(d), *argv, stdin=PROMPT
             )
             assert none.returncode == 0 and none.stdout == "", none
+
+
+def test_pointers_nobody_could_read_come_again() -> None:  # R9, DB-131
+    """rk pointers whose stdout nobody reads any more marks nothing as shown: the next
+    call has the whole text, and the one after it none."""
+    with repo_dir() as repo:
+        seeded(repo)
+        for kind, text, sid in (("prompt", PROMPT, S1), ("file", "src/a.py", S2)):
+            argv: tuple[str, ...] = ("pointers", "--kind", kind, "--budget", "600")
+            shut, end = os.pipe()
+            os.close(shut)
+            try:
+                lost: subprocess.CompletedProcess[str] = _rk_cmd(
+                    repo, *argv, stdin=text, sid=sid, stdout=end
+                )
+            finally:
+                os.close(end)
+            assert lost.returncode != 0, (kind, lost)  # it did try to write
+            told: str = _rk_cmd(repo, *argv, stdin=text, sid=sid).stdout
+            assert told.startswith("[rk recall]"), (kind, told)
+            assert _rk_cmd(repo, *argv, stdin=text, sid=sid).stdout == "", kind
 
 
 def hook_compare_line() -> str:

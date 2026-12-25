@@ -3105,8 +3105,7 @@ def test_help_usage_lists_recall_and_story_commands() -> None:
 
 def test_recall_command_names_match_the_modules() -> None:
     """rk.py keeps the names as literals (no module load for other commands):
-    they must equal recall.COMMANDS and hold every name of story.COMMANDS
-    (story.py may still lack one: rk.py then says so)."""
+    they must equal recall.COMMANDS and story.COMMANDS."""
     recall: ModuleType = importlib.import_module(
         "research_kit.scripts.ledger.search.lookup"
     )

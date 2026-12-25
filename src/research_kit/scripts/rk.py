@@ -434,18 +434,11 @@ def _tell(repo: Path | None, argv: list[str]) -> None:
 
 
 def _lookup(argv: list[str]) -> int:
-    """`rk <recall or story command> ...`: the sibling module's main(argv); one
-    clear line when the kit does not hold the file or the file not the command."""
-    tells: bool = argv[0] in STORY_COMMANDS
-    file: str = "ledger/story/story.py" if tells else "ledger/search/lookup.py"
-    if not (Path(__file__).parent / file).is_file():
-        print(f"error: rk {argv[0]} needs {file}, which this kit does not have yet")
-        return 1
-    mod: ModuleType = story.story if tells else search.lookup
-    if argv[0] not in mod.COMMANDS:
-        print(f"error: rk {argv[0]}: {file} of this kit does not have it yet")
-        return 1
-    rc: int = mod.main(argv)
+    """A command of the lookup or of the story."""
+    rc: int = (
+        story.story.main(argv) if argv[0] in STORY_COMMANDS
+        else search.lookup.main(argv)
+    )
     _inbox_notice(argv[1:])
     return rc
 

@@ -99,7 +99,7 @@ def _slot(name: str, verbs: dict[str, dict[str, str]]) -> str:
 
 
 def render(text: str, tool: str) -> str:
-    """`text` for `harness`: its parts and the common text (`select`), the
+    """`text` for the agent tool `tool`: its parts and the common text (`select`), the
     placeholders filled. ValueError for an unknown harness (argument or marker), a
     broken part or an unknown placeholder."""
     verbs: dict[str, dict[str, str]] = cast(

@@ -84,7 +84,9 @@ def _wait() -> float:
 
 def recall_off(root: str) -> bool:
     """RK_RECALL=off, or pm/config.json "recall": "off": no prompt or file pointers,
-    no stop of a question."""
+    no stop of a question. rk asks the same itself (`_recall_off` in
+    search/hook_texts.py): one function for both would make each tool call load a part
+    of the ledger, or each rk pointers this file."""
     if os.environ.get("RK_RECALL", "").strip().lower() == "off":
         return True
     try:

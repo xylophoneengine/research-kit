@@ -123,7 +123,8 @@ def _forgetful(con: sqlite3.Connection) -> bool:
 
 
 def _recall_off(repo: Path) -> bool:
-    """RK_RECALL=off, or pm/config.json {"recall": "off"}, in any case: no pointers."""
+    """RK_RECALL=off, or pm/config.json {"recall": "off"}, in any case: no pointers.
+    hook/session.py has a copy (`recall_off`), which says why."""
     if os.environ.get("RK_RECALL", "").strip().lower() == "off":
         return True
     try:

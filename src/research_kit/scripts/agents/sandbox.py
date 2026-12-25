@@ -501,16 +501,16 @@ def _environment(scratch: Path, temp_only: bool) -> dict[str, str]:
     from research_kit.scripts.ledger import core  # only here: this file runs alone too
 
     env: dict[str, str] = dict(os.environ, TMPDIR=str(scratch))
-    told: Path | None = core.model.cache_folder()
+    cache: Path | None = core.model.cache_folder()
     for var, _ in TEMP_ONLY_VARS:  # an exported one may name a folder outside
         env.pop(var, None)
     for var, sub in CACHE_VARS + (TEMP_ONLY_VARS if temp_only else ()):
         (scratch / sub).mkdir()
         env[var] = str(scratch / sub)
-    if told is not None:
-        own: Path = Path(env["XDG_CACHE_HOME"]) / told.name
+    if cache is not None:
+        own: Path = Path(env["XDG_CACHE_HOME"]) / cache.name
         own.mkdir()
-        (own / "told").symlink_to(told / "told")
+        (own / "told").symlink_to(cache / "told")
     return env
 
 

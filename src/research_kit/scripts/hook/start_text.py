@@ -25,10 +25,6 @@ from research_kit.scripts import constants, harness, hook
 from research_kit.scripts.ledger import core, search
 
 COMMANDS: tuple[str, ...] = ("session-start", "pointers")  # rk.py dispatches them
-RECALL_WAIT: float = 3.0  # seconds rk waits for recall; then it says nothing
-# RK_RECALL_WAIT is cut here: a stalled lookup must not get the hook stopped before
-# the start block is printed (the hook module's cap; hooks.json gives a hook 30 s)
-RECALL_WAIT_MAX: float = 12.0
 POINTER_KINDS: tuple[str, ...] = ("prompt", "ask", "file")
 
 RUN_ROW_RE: re.Pattern[str] = re.compile(r"(?!S-)([A-Z]+-\d+)\s+running\s")  # rk list
@@ -70,14 +66,10 @@ def _fit(text: str, budget: int) -> str:
 
 
 def _wait() -> float:
-    """RECALL_WAIT, or RK_RECALL_WAIT (seconds, at most RECALL_WAIT_MAX) when that
-    is a finite number above zero (nan, inf, 0, a negative number or text:
-    RECALL_WAIT)."""
-    try:
-        wait: float = float(os.environ.get("RK_RECALL_WAIT", ""))
-    except ValueError:
-        return RECALL_WAIT
-    return min(wait, RECALL_WAIT_MAX) if 0 < wait < float("inf") else RECALL_WAIT
+    """The seconds rk waits for recall, then it says nothing: RECALL_WAIT, or
+    RK_RECALL_WAIT, cut as in the hook that waits for this rk: a stalled lookup must
+    not get the hook stopped before the start block is printed."""
+    return hook.base.seconds("RK_RECALL_WAIT", hook.constants.RECALL_WAIT)
 
 
 class Lookup(threading.Thread):

@@ -16,6 +16,7 @@ import re
 import sys
 import time
 from pathlib import Path
+from typing import NamedTuple
 
 from research_kit.scripts import constants, hook
 from research_kit.scripts.ledger import core
@@ -407,35 +408,26 @@ def _start_lines(call: hook.base.Call, root: str, rk: str) -> None:
         print(line)
 
 
-class Compact:
-    """A compact of the session of one hook call: its handoff file, and what the hook
-    before and the hook after the compact print."""
+class Compact(NamedTuple):
+    """A compact of the session of one hook call, as `_look_up_compact` found it, and
+    what the hook before and the hook after the compact print."""
 
-    def __init__(
-        self, call: hook.base.Call, data: dict[str, object], root: str, sid: str,
-        ledger: bool,
-    ) -> None:
-        """Looks for the newest handoff file of session `sid`; `data`: the hook's
-        input, `ledger`: the repo folder `root` has one."""
-        self.call: hook.base.Call = call
-        self.data: dict[str, object] = data
-        self.root: str = root
-        self.ledger: bool = ledger
-        short: str = hook.base.sid_token(sid)
-        self.tok: str = _token(call, root, sid) if ledger else short
-        self.mine: set[str] = {self.tok, short} - {""}
-        # a session with an id never takes a token-less file: that is an older kit's or
-        # a session without an id's, maybe weeks old (hunt finding 1; DB-113 F4: auto
-        # files)
-        self.newest, at = _pick(
-            _files(root, HANDOFF_RE), self.mine, legacy=not self.mine
-        )
-        self.when: str = _minute(at)
-        self.claude: bool = hook.base.harness_name() not in hook.constants.STDIN_CWD
-        self.teammate: bool = call.teammate(data)
-        # a helper of a Claude Code session: the handoff file is its lead's, not written
-        # for it, and may hold what its order keeps from it (DB-347)
-        self.helper: bool = self.claude and self.teammate
+    call: hook.base.Call
+    data: dict[str, object]  # the hook's input
+    root: str  # the repo folder
+    ledger: bool  # `root` has one
+    tok: str  # the session's file token
+    mine: set[str]  # every token its files can have
+    newest: str  # its newest handoff file, '' for none
+    when: str  # the time of that file
+    claude: bool  # a session of Claude Code
+    teammate: bool
+
+    @property
+    def helper(self) -> bool:
+        """A helper of a Claude Code session: the handoff file is its lead's, not
+        written for it, and may hold what its order keeps from it (DB-347)."""
+        return self.claude and self.teammate
 
     def before(self) -> None:
         """PreCompact: writes the state file, prints what the summary must hold."""
@@ -574,6 +566,25 @@ class Compact:
         )
 
 
+def _look_up_compact(
+    call: hook.base.Call, data: dict[str, object], root: str, sid: str, ledger: bool
+) -> Compact:
+    """The compact of session `sid` with its newest handoff file. This takes time: it
+    runs rk for the token, looks through the folders of the handoff files, and can wait
+    two seconds for ps (`Call.teammate`)."""
+    short: str = hook.base.sid_token(sid)
+    tok: str = _token(call, root, sid) if ledger else short
+    mine: set[str] = {tok, short} - {""}
+    # a session with an id never takes a token-less file: that is an older kit's or a
+    # session without an id's, maybe weeks old (hunt finding 1; DB-113 F4: auto files)
+    newest, at = _pick(_files(root, HANDOFF_RE), mine, legacy=not mine)
+    return Compact(
+        call, data, root, ledger, tok, mine, newest, _minute(at),
+        claude=hook.base.harness_name() not in hook.constants.STDIN_CWD,
+        teammate=call.teammate(data),
+    )
+
+
 def _with_notice(mode: str, own: str, notice: str) -> None:
     """Prints `own` and a notice about rk; at a start in the form that shows the notice
     to the user too (R6, D-297)."""
@@ -613,7 +624,7 @@ def handoff(call: hook.base.Call, mode: str) -> int:
     ledger: bool = hook.base.has_ledger(root) or hook.base.worktree_ledger(root)
     sid: str = hook.base.hook_sid(data)
     if mode == "pre":
-        Compact(call, data, root, sid, ledger).before()
+        _look_up_compact(call, data, root, sid, ledger).before()
         return 0
     # SessionStart: the kit this session now runs (R18)
     hook.kit_version.note_kit_start(sid)
@@ -624,7 +635,7 @@ def handoff(call: hook.base.Call, mode: str) -> int:
     buf: io.StringIO = io.StringIO()
     with contextlib.redirect_stdout(buf):
         if mode == "post":
-            Compact(call, data, root, sid, ledger).after(rk)
+            _look_up_compact(call, data, root, sid, ledger).after(rk)
         elif ledger and rk:
             _start_lines(call, root, rk)
     own: str = buf.getvalue()
