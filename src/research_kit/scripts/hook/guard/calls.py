@@ -20,6 +20,9 @@ from research_kit.scripts.ledger import core
 FILE_TOOLS: frozenset[str] = frozenset({  # opencode: edit, write
     "Edit", "Write", "MultiEdit", "edit", "write",
 })
+# characters of the longest line the user is asked about: of 54 recorded asks, 31 were
+# one line of at most 277, the other 23 bundles of 518 to 20,040 (DB-341)
+ASK_MAX: int = 500
 WASTE_SH: str = r"(^|[^A-Za-z0-9_.-])waste\.sh([^A-Za-z0-9_.-]|$)"
 AUTOMATION_DENY: str = (
     "An automation runs a prompt, script or shell command later, outside any check rk "
@@ -81,7 +84,7 @@ def guard_delete(call: hook.base.Call, data: dict[str, object] | None) -> int:
     if got.kind == "ledger" and hook.base.ledger_root(hook.base.project(data)) is None:
         got = guard.delete.verdict(call, cmd, powershell, False, cwd)
     if got.kind not in ("", "hint"):
-        return _refuse(call, got, agent)
+        return _refuse(call, got, agent, cmd)
     # Subagents never run the waste helper: the lead does, so its prompt reaches the
     # user. (Naming it in a plain line whose every command only reads, judged on the
     # words bash hands over, is not running it: waste_read_only, DB-159. That reading
@@ -104,9 +107,12 @@ def guard_delete(call: hook.base.Call, data: dict[str, object] | None) -> int:
     return hook.base.add_context(got.why) if got.kind == "hint" else 0
 
 
-def _refuse(call: hook.base.Call, got: guard.delete.Verdict, agent: bool) -> int:
-    """Prints the refusal or the ask for a verdict; an `agent` is never asked: its
-    prompt may never reach the user."""
+def _refuse(
+    call: hook.base.Call, got: guard.delete.Verdict, agent: bool, cmd: str
+) -> int:
+    """Prints the refusal or the ask for a verdict on `cmd`; an `agent` is never asked:
+    its prompt may never reach the user. Nor is the user about more than they can
+    read."""
     if got.kind == "deny":
         return guard.delete.deny(call)
     if got.kind == "ledger":
@@ -118,19 +124,37 @@ def _refuse(call: hook.base.Call, got: guard.delete.Verdict, agent: bool) -> int
             f"{got.why}. A teammate/subagent gets no prompt, so it is denied. Rewrite "
             "it so the guard can read it, or hand it to the lead as a plain line."
         )
-    if got.kind == "unread":  # an unread line may delete: it can lose work (D-485)
-        # opencode and Vibe deny it (no "approve it" clause there); Codex keeps it
-        tail: str = "; approve it only if it deletes nothing"
-        if hook.base.is_opencode() or hook.base.is_vibe():
-            tail = ""
-        return call.deny(f"{got.why}{tail}.", "ask", True)
     if agent:  # reset / stash lose work, no file: no TO-WASTE
         way: str = "Hand the command to the lead as a plain line."
         return call.deny(
             f"{got.why} A teammate/subagent gets no prompt: denied. "
             f"{hook.constants.TO_WASTE if got.waste else way}"
         )
+    if "\n" in cmd.strip() or len(cmd) > ASK_MAX:
+        return call.deny(_too_long(got.why, cmd))
+    if got.kind == "unread":  # an unread line may delete: it can lose work (D-485)
+        # opencode and Vibe deny it (no "approve it" clause there); Codex keeps it
+        tail: str = "; approve it only if it deletes nothing"
+        if hook.base.is_opencode() or hook.base.is_vibe():
+            tail = ""
+        return call.deny(f"{got.why}{tail}.", "ask", True)
     return call.deny(got.why, "ask", got.loses)
+
+
+def _too_long(why: str, cmd: str) -> str:
+    """The refusal in place of an ask about `cmd`, which the user cannot judge at a
+    glance (DB-341: such an ask waited 47 minutes, and most were about words in a text).
+    It names the plain way for each part of a bundle."""
+    lines: int = cmd.strip().count("\n") + 1
+    return (
+        f"{why.rstrip('.')}. Nothing ran: rk does not ask the user about a call this "
+        f"long ({lines} lines, {len(cmd)} characters). Send its parts as calls of "
+        "their own. Write or change a file with your file tools, not in the shell; so "
+        "too a commit message (then git commit -F <file>) and a script that only "
+        "measures. Run each command, and each rk change, as one line. A command that "
+        f"needs the user's yes must fit in {ASK_MAX} characters: name fewer paths at a "
+        "time. Never put these steps together in a script."
+    )
 
 
 def _team_line(

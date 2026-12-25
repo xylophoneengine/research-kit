@@ -100,10 +100,23 @@ ask() { # ask <tool_name> <agent_id> <cwd> <command>: sets GOT, the verdict, and
   fi
   GOT="${GOT:-none}"
 }
+# T-781: an ask about more than one line or 500 characters is refused, with words of its own.
+# A row that wants ask gets ask for that refusal, but only where the line is that long: an
+# ask about a long line and such a refusal of a short one both fail the row
+sized() { # sized <command>: changes GOT
+  local long=""
+  case "$1" in *$'\n'*) long=1;; esac
+  [ "${#1}" -le 500 ] || long=1
+  case "$GOT:$WHY" in
+    "deny:"*"rk does not ask the user about a call this long"*) GOT="${long:+ask}"; GOT="${GOT:-refused-though-short}";;
+    "ask:"*) [ -z "$long" ] || GOT=asked-though-long;;
+  esac
+}
 t() {
   local got why
   # cwd: the session's folder (T_CWD, else the scratch repo); M reads it for git and cp
   ask "" "${3:-}" "${T_CWD:-$CLAUDE_PROJECT_DIR}" "$2"
+  sized "$2"
   got="$GOT" why="$WHY"
   # D-309 guard: no teammate line in this file gets allow, whatever the row wants
   [ -n "${3:-}" ] && [ "$got" = allow ] && { echo "FAIL teammate line got allow: $2"; fail=1; }
@@ -429,6 +442,7 @@ t $WIN_DENY 'py -3 -c "import shutil; shutil.rmtree(1)"'
 # Delete(); case-insensitive; no quote relaxation (PowerShell escapes with a backtick)
 tp() {
   ask PowerShell "" "" "$2"
+  sized "$2"
   [ "$GOT" = "$1" ] || { echo "FAIL want=$1 got=$GOT PowerShell: $2"; fail=1; }
 }
 for c in 'Remove-Item -Recurse -Force x' 'remove-item x' 'ri x' 'del x' 'erase x' 'rd /s /q x' 'rmdir x' \

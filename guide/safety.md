@@ -16,6 +16,10 @@ overwrite; switching or creating a branch passes. Where a hook cannot ask (on
 Codex and Mistral Vibe, and for every teammate) the line is refused instead;
 opencode refuses those that lose work. It never approves anything on its own.
 
+It never asks you about a call of more than one line or 500 characters: nobody can
+judge that at a glance. It refuses the call, and the lead has to send the parts one
+by one. A long call that it would not ask about runs as before.
+
 The guard errs on the side of refusing, but it is not complete. It does not
 catch, for example, `git checkout "$f"`, which could be a branch, or
 `git checkout <file>` inside `bash -c` or after a `cd` it cannot follow, such as

@@ -688,8 +688,16 @@ def test_token_rule_texts_name_the_opencode_tail() -> None:  # D-497, blind9 B1,
 
 # ---- T4: opencode guards, the ask split, DB-242 ---------------------------------
 
-# over MAX_CMD: the guard cannot read it
-UNREAD: str = "echo " + "a" * hook_const.MAX_CMD
+# a quote that stays open: the guard cannot read it
+UNREAD: str = 'echo "x'
+# T-781: asks about more than the user can read. A text that names a command, a line over
+# MAX_CMD, a bundle on one line, a bundle on two
+LONG_ASKS: tuple[str, ...] = (
+    "cat > n.txt <<'E'\nrk teardown T-1 --run\nE\nmake",
+    "echo " + "a" * hook_const.MAX_CMD,
+    "git reset --hard; echo " + "a" * 500,
+    "ls\ngit worktree remove x",
+)
 
 
 def oc_tool(r: Path, tool: str, inp: dict[str, Any], child: bool = False,
@@ -780,6 +788,34 @@ def test_opencode_guards_match_claude_code() -> None:  # anti-goal: parity; R2
         "command": "rm x"}))) == "deny"
     for t, i, _, _, _ in rows[1:]:  # no ledger, no ledger rule
         assert oc("pre-tool", oc_tool(cx.NOLEDGER, t, i)) == "", (t, i)
+
+
+def plain_way(why: str, cmd: str) -> bool:
+    """`why` refuses the ask about `cmd` and names the plain way, not a run by the user
+    in their own terminal."""
+    size: str = f"({cmd.count(chr(10)) + 1} lines, {len(cmd)} characters)"
+    return size in why and "Nothing ran: rk does not ask the user" in why and (
+        why.endswith("Never put these steps together in a script.")
+    )
+
+
+def test_a_long_ask_is_refused_with_the_plain_way() -> None:  # T-781, DB-341
+    """The lead's call that would ask the user is refused when it is over one line or
+    500 characters, alike in each tool; at 500 the user is asked."""
+    r: Path = cx.ledger_repo()
+    for cmd in LONG_ASKS:
+        for out in (oc("pre-tool", oc_tool(r, "shell", {"command": cmd})),
+                    cx.hook("pre-tool", cx.bash(r, cmd), "claude-code"),
+                    cx.hook("pre-tool", cx.bash(r, cmd))):
+            assert cx.decision(out) == "deny" and plain_way(cx.reason(out), cmd), out
+    edge: str = "git worktree remove x; echo "
+    edge += "a" * (500 - len(edge))
+    for cmd, want in ((edge, "ask"), (edge + "a", "deny"), ("git branch -d x\n", "ask")):
+        out = cx.hook("pre-tool", cx.bash(r, cmd), "claude-code")
+        assert cx.decision(out) == want, (len(cmd), out)
+    # what asks nobody passes, however long: D-707
+    for cmd in ("cat > /tmp/x.md <<'E'\n" + "text\n" * 400 + "E", "ls\n" * 50):
+        assert cx.hook("pre-tool", cx.bash(r, cmd), "claude-code") == "", cmd[:60]
 
 
 def test_ask_split_under_opencode() -> None:  # RF 2, R3, D-485, C5, C16, C17

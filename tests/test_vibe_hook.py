@@ -331,6 +331,8 @@ def test_asks_are_denied_with_the_vibe_line() -> None:
         got: str = why(sh(r, cmd))
         assert got.endswith(" " + base.VIBE_ASK), (cmd[:60], got[-300:])
         assert "approve it" not in got, got[-300:]
+    for cmd in oc.LONG_ASKS:  # T-781: split it, no run by the user
+        assert oc.plain_way(why(sh(r, cmd)), cmd), cmd[:60]
     waste: str = f'bash {shlex.quote(base.shipped("waste.sh"))} lead "old" a.txt'
     assert why(sh(r, waste)) == ""  # D-460: the lead asked first
     assert why(sh(r, waste, child=True)).startswith(hook_const.TO_WASTE)
