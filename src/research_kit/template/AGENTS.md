@@ -1,4 +1,4 @@
-<!-- research-kit: 2026-12-23b -->
+<!-- research-kit: 2026-12-25a -->
 # AGENTS.md - how we work on a research project (research-kit core)
 
 Working method for every project kind. Everything above "Project appendix" is replaced on sync: never edit it in a repo copy; repo lines go into the appendix. Kind rules live in `pm/kinds/<kind>.md`, one per kind in the appendix kinds block; they add to this file, never relax it. Details live in `rk guide <topic>`. Placeholders: `<ID>` = project id, `NN` = stage number, `<kind>`, `<topic>`.
@@ -117,8 +117,8 @@ Local only here: nothing in `pm/` is committed (7).
 <!-- rk:when user tracked -->
   Under `user commits` the user commits it: name `pm/ledger.jsonl` when you list the files to commit.
 <!-- /rk:when -->
-- Fields: title = a short noun phrase to find the entry by, no reason or second clause; `--desc` = plain sentences for a human who was not there: what and why (required at every add but an event's, and at supersede); `--note` = the agent trace. A `--ref` names an existing repo file: write the report before the task closes on it.
-- Lifecycle: `rk start` -> `rk staged` -> `rk land`, or `rk close`. All but `start` take `--checked "<how we know it worked: a test, a run, the user looked>"`; without it the entry reads "done, not checked". Close only what is on the base branch. Why: unlanded work must not read as finished or as untouched. Land by id (`rk land T-<n>... --note "<merge commit>"`); a bare `rk land` takes those staged in this session's stage, else in the only open one (`rk guide ledger`).
+- Fields: title = a short noun phrase to find the entry by, no reason or second clause; `--desc` = plain sentences for a human who was not there: what and why (required at every add but an event's, and at supersede); `--note` = the agent trace. A `--ref` names an existing repo file: write the report before the task closes on it. An entry that cannot go on without the user belongs to the user, whoever does the work; the note says who does it.
+- Lifecycle: `rk start` -> `rk staged` -> `rk land`, or `rk close`. All but `start` take `--checked "<how we know it worked: a test, a run, the user looked>"`; without it the entry reads "done, not checked". Close only what is on the base branch. Why: unlanded work must not read as finished or as untouched. Land by id (`rk land T-<n>... --note "<merge commit>"`); without an id: `rk guide ledger`.
 <!-- rk:when user -->
   Under `user commits` there is no task branch: close a task when its work is done and checked, without waiting for the user's commit.
 <!-- /rk:when -->
@@ -168,7 +168,7 @@ Every claim in a report, note, README or brief carries one tag and a cite. Why: 
 
 ### 5.4 Deferred items and the stop rule
 
-- Anything that needs approval, hardware, money, a hand fetch or an unanswered question is parked: `rk add deferred "<item>" --note "needs: ...; blocks: ..." --desc "<for a human>"` (`--owner user` when it waits on them, always for a question). Other work continues. Why: one waiting item must not stall a team. Items leave only via `rk close` (with pointer), `rk shelve` (with its reason) or `rk drop` (given up, `--link D-<m>` to the user's decision), never silently. Why: absence looks like a result.
+- Anything that needs approval, hardware, money, a hand fetch or an unanswered question is parked: `rk add deferred "<item>" --note "needs: ...; blocks: ..." --desc "<for a human>"` (a question: `--owner user`). Other work continues. Why: one waiting item must not stall a team. Items leave only via `rk close` (with pointer), `rk shelve` (with its reason) or `rk drop` (given up, `--link D-<m>` to the user's decision), never silently. Why: absence looks like a result.
 - Stop rule: a session or teammate stops or refuses mid-task -> lead logs it as a deferred entry (what, exact refusal text, state left) and asks the user. No rephrase/retry loop. Why: rephrasing around a refusal hides the problem and burns budget.
 
 ## 6. Code and computation
