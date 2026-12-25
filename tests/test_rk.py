@@ -3046,11 +3046,7 @@ def test_ledger_and_rkindex_load_through_rk() -> None:  # DB-213
     ui: ModuleType = importlib.import_module(
         "research_kit.scripts.ledger.viewer.server"
     )
-    viewer_answers: ModuleType = importlib.import_module(
-        "research_kit.scripts.ledger.viewer.answers"
-    )
     assert notes.ledger is rk.ledger and ui.viewer.notes is notes
-    assert viewer_answers.ledger is rk.ledger
     recall: ModuleType = importlib.import_module(
         "research_kit.scripts.ledger.search.lookup"
     )

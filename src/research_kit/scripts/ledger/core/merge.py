@@ -371,6 +371,9 @@ def _untold_gone(
         if not new:
             os.utime(path, ns=(mtime, mtime))
             return {}
+        # still being written: the next look tells it, as each line is told only once
+        if core.store.read_file(repo) != (raw, mtime):
+            return {}
     except OSError:  # this computer wrote nothing yet
         return {}
     s, are, them, their = ("", "is", "it", "its") if len(new) == 1 else (

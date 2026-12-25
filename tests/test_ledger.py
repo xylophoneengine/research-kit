@@ -14586,6 +14586,63 @@ def test_missing_lines_are_told_once() -> None:
         assert f"1 ledger line {GONE}" in rk_run(a, "list")  # the others were told
 
 
+def looked_while(repo: Path, write: Callable[[], object]) -> str:
+    """What a look says when `write` happens after it has read the ledger."""
+    real: Callable[..., list[bytes]] = MEND.gone_lines
+
+    def writing(*args: object) -> list[bytes]:
+        MEND.gone_lines = real
+        write()
+        return real(*args)
+
+    MEND.gone_lines = writing
+    try:
+        said: str = "\n".join(MEND.untold(repo))
+        assert MEND.gone_lines is real, "the look compared no lines"
+    finally:
+        MEND.gone_lines = real
+    return said
+
+
+def test_no_line_is_gone_while_another_rk_writes() -> None:
+    """Another rk logs between the reading and the look: no word, so that a later
+    real loss of that line is still told, once."""
+    with tempfile.TemporaryDirectory() as d:
+        a: Path = new_repo(Path(d))
+        log_task(a, "first")
+        put_file(a / CONST.LEDGER_REL, ledger_bytes(a))  # changed since the last look
+        assert GONE not in looked_while(a, lambda: log_task(a, "meanwhile"))
+        put_file(a / CONST.LEDGER_REL, ledger_bytes(a).splitlines(True)[0])
+        assert f"1 ledger line {GONE}" in rk_run(a, "list")
+        assert GONE not in rk_run(a, "list")
+
+
+def test_no_line_is_gone_while_the_file_is_half_written() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        a: Path = new_repo(Path(d))
+        log_task(a, "first")
+        log_task(a, "second")
+        whole: bytes = ledger_bytes(a)
+        put_file(a / CONST.LEDGER_REL, whole[: whole.index(b"\n") + 20])
+        assert GONE not in looked_while(
+            a, lambda: put_file(a / CONST.LEDGER_REL, whole)
+        )
+        put_file(a / CONST.LEDGER_REL, whole.splitlines(True)[0])
+        assert f"1 ledger line {GONE}" in rk_run(a, "list")
+        assert GONE not in rk_run(a, "list")
+
+
+def test_a_missing_line_is_told_at_the_same_size() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        a: Path = new_repo(Path(d))
+        log_task(a, "first")
+        log_task(a, "second")
+        assert GONE not in rk_run(a, "list")
+        put_file(a / CONST.LEDGER_REL, ledger_bytes(a).replace(b"second", b"secund"))
+        assert f"1 ledger line {GONE}" in rk_run(a, "list")
+        assert GONE not in rk_run(a, "list")
+
+
 def test_missing_lines_that_are_no_loss() -> None:
     """No word where git tracks the ledger (a branch switch takes lines away), none in
     a new project at the place of an old one; the file keeps the last lines only."""
