@@ -261,10 +261,7 @@ class Commits:
     def ran(self, c: guard.shell.Cmd, win: bool, cwd: str) -> None:
         """What command `c`, run in `cwd`, means for a later git commit on the line: an
         rk command may have written the ledger; one that may have changed another file,
-        or the index, makes that commit unknown. `> f` alone does not: a commit of the
-        ledger alone would pass behind it."""
-        if not c.words:
-            return
+        or the index, makes that commit unknown."""
         name: str = guard.shell.command_name(c.argv[0], win) if c.argv else ""
         if name == "rk" and c.argv[1:2] and c.argv[1] in guard.harmless.RK_LEDGER and (
             c.argv[1:3] != ["add", "stage"]  # it may write the stage's folder

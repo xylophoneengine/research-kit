@@ -4459,6 +4459,34 @@ SMALL_FAULTS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
             "(case $x in a) ;; esac | xargs rm f)", "x=(rm -rf d); \"${x[@]}\"",
         ),
     ),
+    # T-749: no ; stands between the head of a loop or an if and its body
+    "a head without a ;": (
+        (
+            'for f do echo "$f"; done', "if [[ -f x ]] then ls; fi", "repeat 3 ls",
+            "echo for f do rm x", "git log --grep for f do rm", "echo then rm x",
+            "for f in do rm; do echo $f; done", "echo [[ a ]] then rm x",
+            "echo repeat 3 rm x", "for f do ls; done; echo rm x",
+        ),
+        (
+            'for f do rm "$f"; done', "sh -c 'for f do rm \"$f\"; done' _ *.tmp",
+            "find . -name '*.o' -exec sh -c 'for f do rm \"$f\"; done' _ {} +",
+            'time for f do rm "$f"; done', 'if ! for f do rm "$f"; done; then ls; fi',
+            'f() { for x do rm "$x"; done; }; f *.o', "for a do for b do rm f; done; done",
+            "case $x in a) for f do rm f; done;; esac", "select f do rm f; done",
+            "for f do sudo rm f; done", "for do do rm f; done", "for in do rm f; done",
+            "for f do find . -delete; done", "echo $(for f do rm f; done)",
+            "ls | for f do xargs rm; done", "echo 'rm f' | for f do sh; done",
+            "for f 2> l do rm f; done", "for f do > l rm f; done",
+            # zsh takes these; repeat is its own
+            "if [[ -f x ]] then rm f; fi", "while [[ -f x ]] do rm f; done",
+            "if [[ -f x ]] rm f", "if ! [[ a ]] then ls; elif [[ b ]] then rm f; fi",
+            "repeat 3 rm f", "repeat 3 do rm f; done", "echo 'rm f' | repeat 1 sh",
+            # a redirection at the head: 3 is the count, 2 a descriptor
+            "repeat 3 >l rm f", "repeat 3 > /dev/null bash -c 'rm f'",
+            "2> l for f do rm f; done", "2> l repeat 3 rm f",
+            "> l if [[ a ]] then cat <<'E'\nrm f\nE\nfi; sh l",
+        ),
+    ),
     # T-727: what a [[ ]] compares with is still read as commands, so nothing passes
     # that only looks like one: [[ is a word like any other when it is quoted, after a
     # redirection or an assignment, in dash and as an argument
@@ -4551,9 +4579,13 @@ def test_guard_sees_a_redirection_without_a_command() -> None:  # T-727
     with tempfile.TemporaryDirectory() as d:  # a teammate's line
         repo: str = os.path.realpath(d)
         for bad in ("> out.txt", "ls; > out.txt", "> /tmp/x; cp a /tmp/b",
-                    "cp a /tmp/b; > /tmp/x"):
+                    "cp a /tmp/b; > /tmp/x", "cp a /tmp/b; ! > /tmp/x",
+                    "if > /tmp/x; then cp a /tmp/b; fi"):
             assert h.hook.guard.team.why(bad, repo, repo), bad
-        assert h.hook.guard.team.why("> /tmp/x; ls", repo, repo) == ""
+        for good in ("> /tmp/x; ls", "for f do cat $f; done",
+                     "for f in a b; do cat $f; done > /tmp/l; cp /tmp/l /tmp/m",
+                     "if true; then ls; fi > /tmp/l; cp /tmp/l /tmp/m"):
+            assert h.hook.guard.team.why(good, repo, repo) == "", good
 
 
 def test_guard_takes_an_odd_digit_for_no_heredoc() -> None:

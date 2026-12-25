@@ -131,6 +131,7 @@ class _Grouper:
         self.pipes: list[list[Cmd]] = []
         self.pipe: list[Cmd] = []
         self.cur: Cmd = Cmd()
+        self.head: str = ""  # its first word that is no reserved word
         self.redir: str = ""  # the redirection that waits for its target
         self.fd: str = ""  # the descriptor before it: 3<<EOF, 2>&1
 
@@ -143,7 +144,7 @@ class _Grouper:
             alone: bool = not (self.cur.words or self.cur.bodies)
             writes: bool = alone and self.cur.writes
             self.pipe.append(self.cur)
-            self.cur = Cmd()
+            self.cur, self.head = Cmd(), ""
             # stricter than the shell: what follows `> f` alone counts as a writer too
             self.cur.writes = writes
 
@@ -165,10 +166,14 @@ class _Grouper:
 
     def redirection(self, op: str) -> None:
         """An operator with < or >; the descriptor before it is no word."""
+        if self.head == "repeat" and self._head_ends(op):
+            self._end_head()  # repeat 3 > l rm f: 3 is the count, and rm writes l
         words: list[str] = self.cur.words
         self.redir, self.fd = op, ""
         if words and words[-1].isascii() and words[-1].isdigit():
             self.fd = words.pop()
+            if self.fd == self.head:
+                self.head = ""  # 2> l for f do rm f: the command starts behind it
             # `python3 3 > out` runs the file 3; after - it is only an argument
             self.cur.reads = self.cur.reads or words[-1:] != ["-"]
 
@@ -180,7 +185,27 @@ class _Grouper:
         elif t == "{" and (self.cur.words or self.cur.bodies):
             self.end_command()  # function f { / coproc n {: a command follows
         else:
+            if self._head_ends(t):
+                self._end_head()
             self.cur.words.append(t)
+            if not self.head and t not in guard.lexer.OPENERS:
+                self.head = t
+
+    def _head_ends(self, t: str) -> bool:
+        """The command so far is the head of a loop or an if with no ; behind it, and
+        `t` starts the body: for f do rm, zsh's if [[ a ]] then rm and repeat 3 rm."""
+        last: list[str] = self.cur.words[-2:]
+        if self.head == "[[":
+            return last[-1] == "]]"
+        return len(last) == 2 and last[0] == self.head and (
+            self.head == "repeat" or (t == "do" and self.head in ("for", "select"))
+        )
+
+    def _end_head(self) -> None:
+        """The head is complete; the body behind it has its input and its output."""
+        head: Cmd = self.cur
+        self.end_command()
+        self.cur.reads, self.cur.writes = head.reads, head.writes
 
     def _target(self, t: str) -> None:
         """What a redirection makes of its target: a body, a file written, input."""

@@ -574,6 +574,8 @@ c none clean 'git merge --no-ff --no-commit side && git add pm/ledger.jsonl && g
 c none staged './stage.sh && git commit -m x'
 c none staged 'echo 2 > a.txt && git add a.txt && git commit -m x'
 c none staged 'env > a.txt && git add a.txt && git commit -m x'  # env without a command
+c none led '> new.py && git add -A && git commit -m x'  # as with touch new.py
+c deny led '> /tmp/x; git add -A && git commit -m x'
 c none staged 'git mv a.txt d.txt && git commit -m x'
 c none clean 'rk stage-open S-1 && git add -A && git commit -m x'
 c none clean 'rk add stage software-x --open --desc d && git add -A && git commit -m x'

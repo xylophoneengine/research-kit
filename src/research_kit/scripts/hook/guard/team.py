@@ -831,10 +831,12 @@ class _TeamLine:
     def _add(self, pipe: int, c: guard.shell.Cmd) -> None:
         """Adds a command as a row, unless it is flow words alone; notes a loop."""
         m: list[str] = c.words
-        self.bare = self.bare or (c.writes and not m)
         while m and m[0] in TEAM_FLOW:
             self.loop = self.loop or m[0] in ("while", "do")
             m = m[1:]
+        # `done > f` and `fi > f` hold what the commands before them print
+        closed: bool = c.words[-1:] in (["done"], ["fi"])
+        self.bare = self.bare or (c.writes and not m and not closed)
         if m:
             self.rows.append(_Row(pipe, c, m, [x.translate(UNLIT) for x in m]))
 
