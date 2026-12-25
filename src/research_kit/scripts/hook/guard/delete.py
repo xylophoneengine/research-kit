@@ -55,9 +55,13 @@ from research_kit.scripts.hook import guard
 # file that a checkout overwrites, git reset --merge, git checkout-index -f, shred -u,
 # git update-ref -d, bash <(...), node / perl code in a script file, on stdin or under a
 # computed or aliased name, bun's own delete calls (Bun.$, Bun.file().delete()), a
-# program that Python starts with a line built by % or .format() or under a name of its
-# own, what a loop prints into a shell (done | sh), and commands that overwrite (>, cp,
-# mv) pass.
+# program that node or perl starts with a word that is no text before the delete word
+# (spawnSync("git", ["-C", d, "clean"])), one that Python starts with a line from a
+# variable, .split(), shlex.split(), % or .format(), with os.exec*, or under a name of
+# its own, os under another name (import os as o; o.remove(f)), a Python file that the
+# line writes with a heredoc and runs without naming Python (./x.py, uv run x.py) when
+# it starts the delete as a program, what a loop prints into a shell (done | sh), and
+# commands that overwrite (>, cp, mv) pass.
 
 SHELL_C: re.Pattern[str] = re.compile(r"-[A-Za-z]*c[A-Za-z]*")  # -c, -lc, -xc
 PYDEL: re.Pattern[str] = re.compile(
@@ -136,6 +140,11 @@ class _Line:
         )
         self.plain: bool = all(guard.shell.text_only(c.argv, win) for c in self.cmds)
         self.runner: bool = any(guard.shell.runs_code(c.argv, win) for c in self.cmds)
+        # one of them may run a file that the line writes
+        self.runs_file: bool = any(
+            guard.shell.runs_code(c.argv, win) and not _reads_code(c.argv, win)
+            for c in self.cmds
+        )
         self.harmless: bool = False  # its heredocs are data (only_text)
         # a plain cd is followed only where every command of the line runs in this
         # shell, once: no ( ), &, if, loop or function; none in the PowerShell tool
@@ -177,17 +186,32 @@ class _Line:
                 [guard.shell.runs_code(c.argv, self.win) for c in cmds]
             )
             pys: list[int] = _last([guard.effects.runs_py(c, self.win) for c in cmds])
-            for start, second, *more in group.chains:
-                end: int = more[-1]
-                if runs[end] >= second:
-                    cut: int = max(m for m in (second, *more) if m <= runs[end])
-                    yield cmds[start:cut], pys[end] >= second
+            for chain in group.chains:
+                start, *later = chain.marks
+                last: int = runs[chain.stop]
+                if last >= later[0]:
+                    cut: int = max(m for m in later if m <= last)
+                    yield cmds[start:cut], pys[chain.stop] >= later[0]
 
     def only_text(self, cwd: str) -> bool:
         """No command of the line, run in `cwd`, runs what the line writes or what a
         heredoc of it holds."""
         own, notes = guard.harmless.writes(self.cmds, self.win, cwd)
         return not own and all(guard.harmless.is_harmless(c, notes) for c in self.cmds)
+
+
+def _reads_code(argv: list[str], win: bool) -> bool:
+    """A Python with a module that reads the files it is given and runs none of them:
+    python3 -m py_compile x.py, uv run python -m ruff check x.py."""
+    k: int = next(
+        (
+            k for k, w in enumerate(argv)
+            if guard.shell.is_py(guard.shell.command_name(w, win), win)
+        ),
+        len(argv),
+    )
+    reads: bool = argv[k + 1:k + 3] in (["-m", "py_compile"], ["-m", "ruff"])
+    return reads and not guard.shell.runs_code(argv[:k], win)
 
 
 def _from_here(flags: list[bool]) -> list[bool]:
@@ -314,13 +338,18 @@ class Judge:
         if fault and re.search(hook.constants.BIG_DEL, text, re.A):
             self.unread = self.unread or fault
 
-    def _code(self, text: str, py: bool) -> None:
-        """Judges `text`, which a shell or (`py`) Python runs: as a whole, and where
-        that does not read, line by line; a line that does not read either makes the
-        command ask. ponytail: a body for PowerShell is read with bash's quotes, so one
-        that bash cannot read asks too (D-270, DB-100)."""
-        # also without `py`: it is not set for uv run python - and cat <<E | python3
-        self._python(text)
+    def _code(self, text: str, py: bool, runs: bool = True) -> None:
+        """Judges `text`, which a shell or Python runs, as Python code and as shell
+        lines: as a whole, and where that does not read, line by line; a line that does
+        not read either makes the command ask. `py`: a Python runs it for sure, so it
+        need not read as shell lines. Not `runs`: the line only writes it to a file and
+        runs no code, so what Python code in it would start does not count. ponytail: a
+        body for PowerShell is read with bash's quotes, so one that bash cannot read
+        asks too (D-270, DB-100)."""
+        self.deny = self.deny or bool(PYDEL.search(text))
+        if runs and not self.deny:
+            # also without `py`: it is not set for uv run python - and cat <<E | python3
+            self._python(text)
         if self.deny:
             return
         fault: str = self._fault(text, live=True)
@@ -338,10 +367,8 @@ class Judge:
             self.unread = self.unread or ("" if closed else fault)
 
     def _python(self, text: str) -> None:
-        """Judges `text` as Python code: what it deletes and the programs it starts."""
-        if PYDEL.search(text):
-            self.deny = True
-            return
+        """Judges `text` as Python code, beyond the words of PYDEL: a delete under a
+        bare name, and the programs it starts."""
         bare, lines = guard.pycode.deeds(text)
         self.deny = self.deny or bare
         self.started(lines)
@@ -383,7 +410,9 @@ class Judge:
                 or (not line.plain and writes_on[k])
             ):
                 for b in c.bodies:
-                    self._code(b, guard.effects.runs_py(c, self.win))
+                    self._code(
+                        b, guard.effects.runs_py(c, self.win), live or line.runs_file
+                    )
             self.commits.ran(c, self.win, self.cwd)
             self.cwd = here
             # the top level comes first, so a cd in a $( ) leaves it alone

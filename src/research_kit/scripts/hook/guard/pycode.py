@@ -182,19 +182,22 @@ def _command_lines(nodes: list[ast.AST], named: bool) -> list[str]:
     return out
 
 
-def _py_line(e: ast.expr) -> str:
+def _py_line(e: ast.expr, word: bool = False) -> str:
     """The command line that `e` gives: a text, a list of words, an f-string, or a sum
-    that starts with one of them; x stands for each part that is not known."""
+    that starts with one of them; x stands for each part that is not known. `word`: `e`
+    stands in such a list, where another list is no word: x too."""
     ends: list[ast.expr] = []
     while isinstance(e, ast.BinOp) and isinstance(e.op, ast.Add):
         ends.append(e.right)  # a loop: a sum may have thousands of parts
         e = e.left
     line: str = "x"
-    if isinstance(e, (ast.List, ast.Tuple)):
-        line = " ".join(shlex.quote(_py_line(p)) for p in e.elts)
+    words: bool = isinstance(e, (ast.List, ast.Tuple))
+    # quoted once: quotes around quotes make the text three times as long each time
+    if isinstance(e, (ast.List, ast.Tuple)) and not word:
+        line = " ".join(shlex.quote(_py_line(p, True)) for p in e.elts)
     elif isinstance(e, ast.JoinedStr):
-        line = "".join(_py_line(p) for p in e.values)
+        line = "".join(_py_line(p, word) for p in e.values)
     elif isinstance(e, ast.Constant) and isinstance(e.value, str):
         line = e.value
-    between: str = " " if isinstance(e, (ast.List, ast.Tuple)) else ""
-    return between.join([line, *(_py_line(p) for p in reversed(ends))])
+    between: str = " " if words else ""
+    return between.join([line, *(_py_line(p, word) for p in reversed(ends))])

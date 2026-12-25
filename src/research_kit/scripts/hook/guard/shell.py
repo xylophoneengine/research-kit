@@ -122,13 +122,15 @@ class Cmd:
 
 
 class _Chain:
-    """A pipeline that is not complete yet: of the line, or of a ( ) or { } in it."""
+    """A pipeline of the line, or of a ( ) or { } in it. Its places are counted in the
+    commands of the line."""
 
     def __init__(self, end: str, at: int) -> None:
         """`end` closes the group it stands in ("": the line); `at`: how many commands
         come before it."""
         self.end: str = end
         self.marks: list[int] = [at]  # where each of its stages starts
+        self.stop: int = at  # where the last one ends, once it is complete
         self.grouped: bool = False  # one of its stages is a group
 
 
@@ -147,9 +149,9 @@ class Grouper:
         self.fd: str = ""  # the descriptor before it: 3<<EOF, 2>&1
         self.count: int = 0  # the commands so far
         self.open: list[_Chain] = [_Chain("", 0)]  # the innermost last
-        # each pipeline with a group in it: where its stages start, counted in commands,
-        # and where the last one ends. `pipes` has the commands of a group on their own
-        self.chains: list[list[int]] = []
+        # each complete pipeline with a group in it: `pipes` has the commands of a group
+        # on their own
+        self.chains: list[_Chain] = []
 
     def end_command(self) -> None:
         """The command so far, if there is one, is complete. `> f` alone is one: it
@@ -182,8 +184,9 @@ class Grouper:
     def _end_chain(self) -> None:
         """The innermost pipeline is complete; another one may follow."""
         chain: _Chain = self.open[-1]
+        chain.stop = self.count
         if chain.grouped and len(chain.marks) > 1:
-            self.chains.append([*chain.marks, self.count])
+            self.chains.append(chain)
         self.open[-1] = _Chain(chain.end, self.count)
 
     def _close(self, end: str) -> None:

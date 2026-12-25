@@ -4269,6 +4269,14 @@ NOTE: str = "cat > notes.md <<'EOF'\nrm the old one\nEOF\n"
 MAKE: str = "cat > notes.md <<'EOF'\nall:\n\trm f\nEOF\n"
 DASH: str = "cat x &>/dev/null rm y"  # bash: rm and y are cat's; dash: a delete
 SUM: str = "((cat<<1))\n\"\n1\nrm f #\""  # bash: a sum and a text; dash: a delete
+# T-755: a Python file that starts a delete, and a test that only names one
+STARTS: str = _py(
+    "import subprocess\nsubprocess.run(['rm', '-rf', 'd'])", "cat > x.py <<'EOF'"
+) + "\n"
+NAMES: str = _py(
+    "import subprocess\n\ndef test_rm():\n    assert run('rm -rf d') == 'deny'",
+    "cat > x.py <<'EOF'",
+) + "\n"
 # T-650: per point of the blind review, what the guard passes and the lines beside it
 # that delete, or that it cannot prove harmless
 SMALL_FAULTS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
@@ -4341,6 +4349,11 @@ SMALL_FAULTS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
             "python3 -c \"from os import remove\"",
             "echo python3 -c \"os.system('rm d')\"",
             _py("print(1)", "python3 - \"os.system('rm d')\" <<'EOF'"),
+            "python3 -c \"from os import remove; remove = f()\"",
+            # a file that is only written, and read by what runs none
+            STARTS + "ruff check x.py", STARTS + "chmod +x x.py", STARTS + "rk doctor",
+            STARTS + "python3 -m py_compile x.py",
+            STARTS + "uv run python -m ruff check x.py", NAMES + "uv run pytest -q x.py",
         ),
         (
             "python3 -c \"import os; os.system('rm -rf d')\"",
@@ -4368,6 +4381,9 @@ SMALL_FAULTS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
             # the code of a Python that is not the command word of its heredoc
             _py("import os\nos.system('rm d')", "uv run python - <<'EOF'"),
             _py("import os\nos.system('rm d')", "cat <<'EOF' | python3 -"),
+            STARTS + "python3 x.py", STARTS + "uv run python x.py",
+            STARTS + "python3 -m py_compile x.py && python3 x.py",
+            STARTS + "sh x.sh python3 -m py_compile x.py",
         ),
     ),
     "what node and perl code starts": (
@@ -4381,6 +4397,10 @@ SMALL_FAULTS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
             "perl -pi -e 's/Run `rm d`/Run `ls`/' a.md",
             "perl -pi -e 's/a/system(\"rm d\")/' a.pl",
             "perl -pi -e 's{`rm d`}{`ls`}' a.md", "perl -pe 's/(`rm d`)/x/' a.md",
+            # \" in the text: the quotes that the shell reads
+            "node -e 'require(\"child_process\").execSync(\"git commit -m \\\"a; rm b\\\"\")'",
+            "node -e 'require(\"child_process\").execSync(\"grep -E \\\"mv|rm|cp\\\" a\")'",
+            "perl -e 'system(\"git commit -m \\\"a; rm b\\\"\")'",
         ),
         (
             "node -e \"require('child_process').execSync('rm -rf d')\"",
@@ -4393,6 +4413,11 @@ SMALL_FAULTS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
             "ls | perl -ne 'chomp; system(\"rm $_\")'", "perl -we '`rm -rf d`'",
             "perl -e 'my $x = `rm d`; print $x'", "perl -e 'exec \"rm d\"'",
             "perl -E 'if (system(\"rm d\") == 0) { print 1 }'",
+            "node -e 'require(\"child_process\").execSync(\"cd a\\nrm d\")'",
+            "node -e 'require(\"child_process\").execSync(\"bash -c \\\"rm d\\\"\")'",
+            "perl -e 'chdir \"a\" and system(\"rm d\")'", "perl -e 'print `rm d`'",
+            "perl -e 'chdir(\"a\") && system(\"rm d\")'",
+            "perl -e 'for (@ARGV) { system(\"rm $_\") }' a",
         ),
     ),
     # T-755: { } or ( ) before or behind the |
@@ -4404,6 +4429,7 @@ SMALL_FAULTS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
             "(echo 'rm d'; sh x.sh) | cat", "f() { echo 'rm d'; }; ls | sh",
             "cat <<'E' | (cd a && sh)\nls\nE", "{ cat <<'E'\ngit status\nE\n} | sh",
             "{ echo '{'; cat x; echo '}'; } | python3 -m json.tool", "() | ()", "{ | }",
+            "ls | sh x.sh | { cat; echo 'rm d'; }",
         ),
         (
             "{ echo 'rm -rf d'; } | sh", "(echo 'rm -rf d') | sh",
@@ -4413,6 +4439,7 @@ SMALL_FAULTS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
             "if a; then { echo 'rm d'; } | sh; fi", "echo \"$( (echo 'rm d') | sh)\"",
             "bash -c \"(echo 'rm d') | sh\"", "echo 'rm d' | { cd a; sh; }",
             "{ echo '{'; echo 'rm d'; } | sh",
+            "{ case $x in a) ls;; esac; echo 'rm d'; } | sh",
             "cat <<'E' | (cd a && sh)\nrm -rf d\nE", "{ cat <<'E'\nrm -rf d\nE\n} | sh",
             "(cat <<'E'\nrm d\nE\n) | (cd a; bash)",
             "cat <<'E' | (cd a; python3 -)\nimport shutil\nshutil.rmtree('d')\nE",
@@ -4641,6 +4668,16 @@ def test_guard_small_faults() -> None:  # T-650
                         if (kind := judged(h, c, cwd=at)[0]) != want
                     ]
     assert not wrong, wrong
+
+
+def test_guard_quotes_a_list_in_a_list_once() -> None:  # T-755
+    """Lists in lists stay short: quoted anew each time, a text took three times the
+    memory with each list around it."""
+    h: ModuleType = _hook_module()
+    for start in ("[", "['a b', ", "['a b' + ", "[[] + "):
+        code: str = "run(" + start * 10 + "['a b']" + "]" * 10 + ")"
+        _, lines = h.hook.guard.pycode.deeds(code)
+        assert [len(ln) < len(code) for ln in lines] == [True], code
 
 
 def test_guard_sees_a_redirection_without_a_command() -> None:  # T-727
