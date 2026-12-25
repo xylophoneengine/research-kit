@@ -15351,16 +15351,45 @@ def test_windows_runs_no_git_of_the_project() -> None:
     """Windows finds a git.exe in the current folder before the installed one, as a
     relative path: one that came with a project is not run."""
     ran: list[object] = []
-    with tempfile.TemporaryDirectory() as d, as_windows():
+    here: str = os.getcwd()
+    with tempfile.TemporaryDirectory() as d, as_windows(), env(PATH=f".{os.pathsep}"):
         real: tuple[Any, Any] = (GIT.shutil.which, GIT.subprocess.run)
         GIT.shutil.which = lambda name: os.path.join(".", f"{name}.EXE")
         GIT.subprocess.run = lambda *a, **k: ran.append(a)
+        (Path(d) / "git.exe").touch()
+        os.chdir(d)
         try:
             said: str = GIT.skip_reason(Path(d))
             assert GIT.run_git(Path(d), ["status"]) is None
         finally:
+            os.chdir(here)
             GIT.shutil.which, GIT.subprocess.run = real
     assert (said, ran) == ("git: no git binary; git checks skipped", []), (said, ran)
+
+
+def test_windows_runs_the_installed_git_exe() -> None:
+    """On Windows rk starts the git.exe of a full folder on PATH, also where Python's own
+    search stops at a git.exe of the project or at a git.bat, which cmd.exe would run."""
+    ran: list[str] = []
+    here: str = os.getcwd()
+    with tempfile.TemporaryDirectory() as d, as_windows():
+        batch, installed, repo = (Path(d) / n for n in ("batch", "installed", "repo"))
+        for file in (batch / "git.bat", installed / "git.exe", repo / "git.exe"):
+            file.parent.mkdir()
+            file.touch()
+        path: str = os.pathsep.join([".", "", str(batch), str(installed)])
+        real: tuple[Any, Any] = (GIT.shutil.which, GIT.subprocess.run)
+        GIT.subprocess.run = lambda argv, **k: ran.append(argv[0])
+        os.chdir(repo)
+        try:
+            for found in (os.path.join(".", "git.exe"), str(batch / "git.bat")):
+                GIT.shutil.which = lambda name, found=found: found
+                with env(PATH=path):
+                    GIT.run_git(repo, ["status"])
+        finally:
+            os.chdir(here)
+            GIT.shutil.which, GIT.subprocess.run = real
+        assert ran == [str(installed / "git.exe")] * 2, ran
 
 
 def main() -> int:

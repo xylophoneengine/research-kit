@@ -17,7 +17,7 @@ import shutil
 import subprocess
 import sys
 from collections.abc import Iterable, Iterator
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
 from research_kit.scripts import ledger
@@ -99,12 +99,17 @@ def git_teardown(
 
 
 def _git_exe() -> str | None:
-    """The git to run; None without one. Windows looks in the current folder first and
-    then gives a relative path: a git.exe there came with the project and is not run."""
-    exe: str | None = shutil.which("git")
-    if exe and ledger.constants.WINDOWS and not os.path.isabs(exe):
-        return None
-    return exe
+    """The git to run; None without one. On Windows only a git.exe in a full folder of
+    PATH: shutil.which looks in the current folder first, where a git.exe came with the
+    project, and takes a git.bat, whose arguments cmd.exe would read."""
+    if not ledger.constants.WINDOWS:
+        return shutil.which("git")
+    for folder in os.environ.get("PATH", "").split(os.pathsep):
+        exe: str = os.path.join(folder, "git.exe")
+        # .root, not isabs: as the hooks' own search in hook/base.py
+        if PureWindowsPath(folder).root and os.path.isfile(exe):
+            return exe
+    return None
 
 
 def _git_run(

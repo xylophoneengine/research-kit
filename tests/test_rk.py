@@ -1341,6 +1341,18 @@ def _path(value: str) -> Iterator[None]:
             os.environ["PATH"] = old
 
 
+@contextlib.contextmanager
+def _git_exe(root: str) -> Iterator[None]:
+    """The real git also under the name git.exe, the only one the hooks start with the
+    Windows switch on. On Windows it has that name."""
+    folder: Path = Path(root) / "git-exe"
+    if not stand.WINDOWS:
+        folder.mkdir()
+        stand.stand_in(folder / "git.exe", '#!/bin/sh\nexec git "$@"\n')
+    with _path(f"{os.environ['PATH']}{os.pathsep}{folder}"):
+        yield
+
+
 def _fake_git(root: Path) -> tuple[Path, str]:
     """A git on PATH that only touches a marker: (marker, PATH value)."""
     fake: Path = root / "fakebin"
@@ -2920,7 +2932,7 @@ def test_windows_hooks_run_no_program_of_the_project() -> None:  # DB-350
     old: dict[str, str | None] = {k: os.environ.pop(k, None) for k in ("RK_BIN", "HOME")}
     real: tuple[object, bool] = (shutil.which, base.hook.constants.WINDOWS)
     here: str = os.getcwd()
-    with tempfile.TemporaryDirectory() as d:
+    with tempfile.TemporaryDirectory() as d, _path(f".{os.pathsep}"):
         os.environ["HOME"] = d  # no ~/.local/bin/rk
         for name in ("git.exe", "rk.exe"):
             (Path(d) / name).write_text("#!/bin/sh\necho of the project\n")
@@ -2938,6 +2950,44 @@ def test_windows_hooks_run_no_program_of_the_project() -> None:  # DB-350
                 os.environ.pop(k, None)
                 if v is not None:
                     os.environ[k] = v
+
+
+def test_windows_hooks_run_the_installed_exe() -> None:
+    """On Windows the hooks start the git.exe and rk.exe of a full folder on PATH, also
+    where Python's own search stops at a program of the project or at a .bat, which
+    cmd.exe would run."""
+    from unittest import mock
+
+    base: ModuleType = _hook_module().hook.base
+    base.hook.constants.WINDOWS = True
+    done: subprocess.CompletedProcess[bytes] = subprocess.CompletedProcess([], 0, b"")
+    here: str = os.getcwd()
+    with tempfile.TemporaryDirectory() as d:
+        batch, installed, repo = (Path(d) / n for n in ("batch", "installed", "repo"))
+        for folder, ending in ((batch, "bat"), (installed, "exe"), (repo, "exe")):
+            folder.mkdir()
+            for name in ("git", "rk"):
+                (folder / f"{name}.{ending}").touch()
+                (folder / f"{name}.{ending}").chmod(0o755)
+        path: str = os.pathsep.join([".", "", str(batch), str(installed)])
+        started: list[tuple[str, str]] = []
+        os.chdir(repo)
+        try:
+            with mock.patch.dict(os.environ, {"PATH": path, "RK_BIN": ""}), \
+                    mock.patch.object(shutil, "which") as which, \
+                    mock.patch.object(subprocess, "run", return_value=done) as runs:
+                for folder, ending in ((Path("."), "exe"), (batch, "bat")):
+                    runs.call_args = None
+                    which.side_effect = lambda name: os.path.join(
+                        ".", folder, f"{name.split('.')[0]}.{ending}"
+                    )
+                    base.Call().run(["git", "status"], str(repo))
+                    git: str = runs.call_args.args[0][0] if runs.call_args else ""
+                    started.append((git, base.rk_bin()))
+        finally:
+            os.chdir(here)
+        want: tuple[str, str] = (str(installed / "git.exe"), str(installed / "rk.exe"))
+        assert started == [want] * 2, started
 
 
 def test_package_ships_the_modules_without_tests() -> None:  # blind9 F5, F6
@@ -4001,7 +4051,7 @@ def test_guard_knows_an_absolute_path_on_windows() -> None:
 
     h: ModuleType = _hook_module()
     h.hook.constants.WINDOWS = True
-    with tempfile.TemporaryDirectory() as d:
+    with tempfile.TemporaryDirectory() as d, _git_exe(d):
         repo: Path = Path(os.path.realpath(d)) / "repo"
         (repo / "pm").mkdir(parents=True)
         (repo / "pm" / "ledger.jsonl").write_text("", encoding="utf-8")
@@ -4035,7 +4085,7 @@ def test_guard_follows_a_cd_in_git_bash_on_windows() -> None:  # T-652
     """A Bash line on Windows is judged in the folder its plain cd leads to, as on
     macOS and Linux. The PowerShell tool follows none, as before."""
     h: ModuleType = _hook_module()
-    with tempfile.TemporaryDirectory() as d:
+    with tempfile.TemporaryDirectory() as d, _git_exe(d):
         repo: Path = Path(os.path.realpath(d)) / "repo"
         for folder in ("docs", "pm", "sub"):
             (repo / folder).mkdir(parents=True)
