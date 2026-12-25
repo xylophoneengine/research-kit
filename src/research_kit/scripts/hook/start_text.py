@@ -423,8 +423,9 @@ def _at_once(text: str) -> int:
 
 def _corrections(repo: Path, budget: int) -> str:
     """The list of the user's corrections, the first thing at a start and after a
-    compact. Read from the ledger itself: it must not hang on the index or its wait.
-    '' when it is empty, one line when it cannot be read."""
+    compact. While the index is held or not built yet they come from the lines, less
+    than a second later. '' when the list is empty, one line when it cannot be read.
+    """
     text: str = core.corrections.read(repo, budget - 1)
     return text and text + "\n"
 

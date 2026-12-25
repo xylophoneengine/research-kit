@@ -262,7 +262,9 @@ def _open_sound(path: Path) -> sqlite3.Connection | None:
     try:
         try:
             con.execute("PRAGMA journal_mode = WAL")  # readers never block
-            con.execute("PRAGMA synchronous = OFF")  # derived data only
+            # not OFF: after a power cut the file may lack its last changes, but never
+            # hold half of one, which would look up to date and show old entries
+            con.execute("PRAGMA synchronous = NORMAL")
         except sqlite3.OperationalError:
             pass  # locked or read-only: the default journal works too
         _check(con)
