@@ -335,7 +335,7 @@ def test_the_temp_folder_is_the_one_of_the_settings() -> None:
         two calls return, 0 for a failure."""
         def expand(_: object, text: str, buffer: Any, size: int) -> int:
             """As ExpandEnvironmentStringsForUserW."""
-            assert size == len(buffer)
+            assert size == len(buffer) and 2 * size < 1 << 16  # bytes, in 16 bits
             buffer.value = settings.get(text.strip("%"), text)
             return done
 

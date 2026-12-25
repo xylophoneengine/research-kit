@@ -46,7 +46,8 @@ def temp_folders() -> list[str]:
 
     out: list[str] = []
     token: ctypes.c_void_p = ctypes.c_void_p()
-    text: ctypes.Array[ctypes.c_wchar] = ctypes.create_unicode_buffer(1 << 15)
+    # one below 1 << 15: Windows counts a text's room in bytes, in a 16-bit number
+    text: ctypes.Array[ctypes.c_wchar] = ctypes.create_unicode_buffer((1 << 15) - 1)
     try:
         api: SimpleNamespace = _api()
     except OSError:
