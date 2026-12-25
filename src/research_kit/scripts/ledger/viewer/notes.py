@@ -36,7 +36,7 @@ from pathlib import Path
 from typing import BinaryIO, TypedDict
 
 from research_kit.scripts import constants, ledger
-from research_kit.scripts.ledger import core, entry_ops
+from research_kit.scripts.ledger import core, entry_ops, viewer
 
 ITEM_TYPES: tuple[str, ...] = ("debt", "task", "deferred", "fetch")
 TEXT_MAX: int = 10000
@@ -380,6 +380,15 @@ def _text(v: object, what: str = "text") -> str:
     return t
 
 
+def _all_entries(repo: Path) -> core.model.State:
+    """The whole ledger, for rk: a link may be the label of any entry."""
+    try:
+        return core.store.load(repo)
+    except core.model.LedgerError:
+        time.sleep(0.05)  # a half-written last ledger line: one retry
+        return core.store.load(repo)
+
+
 def _links(repo: Path, links: object, labels: bool) -> list[str]:
     """Ledger ids that exist now (read without the ledger lock: ids never go
     away). `labels` (rk): a label or stage code is resolved to its id first, as
@@ -389,13 +398,11 @@ def _links(repo: Path, links: object, labels: bool) -> list[str]:
     if not links:
         return []
     try:
-        state: core.model.State = core.store.load(repo)
-    except core.model.LedgerError:
-        time.sleep(0.05)  # a half-written last ledger line: one retry
-        try:
-            state = core.store.load(repo)
-        except core.model.LedgerError as e:  # crit2 m6: a server fault, not a value
-            raise StoreError(str(e)) from None
+        state: core.model.State = (
+            _all_entries(repo) if labels else viewer.entries.some(repo, links)
+        )
+    except core.model.LedgerError as e:  # crit2 m6: a server fault, not a value
+        raise StoreError(str(e)) from None
     if labels:
         out: list[str] = ledger.inputs.real_links(state, links)
     else:

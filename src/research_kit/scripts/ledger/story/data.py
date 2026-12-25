@@ -202,13 +202,13 @@ def _releases(led: Ledger) -> list[story.shapes.MarkedRelease]:
     the event that set the milestone. One record per name, the earliest entry."""
     found: dict[str, story.shapes.MarkedRelease] = {}
     for e in led.state.values():
-        r: story.shapes.MarkedRelease | None = _release(led, e)
+        r: story.shapes.MarkedRelease | None = release(led, e)
         if r and (r["name"] not in found or r["first"] < found[r["name"]]["first"]):
             found[r["name"]] = r
     return sorted(found.values(), key=lambda r: (r["date"], r["line"]), reverse=True)
 
 
-def _release(
+def release(
     led: Ledger, e: core.model.Entry
 ) -> story.shapes.MarkedRelease | None:
     """The release that `e` marks; None when it marks none."""

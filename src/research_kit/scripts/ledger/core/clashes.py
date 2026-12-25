@@ -24,6 +24,9 @@ ID_LISTS: tuple[str, ...] = (  # several ids as text, "T-5, DB-3" (`ids_of`)
 )
 # the command that gives an entry a status, where rk set does not
 ENDS_WITH: dict[str, str] = {"done": "close", "dropped": "drop", "shelved": "shelve"}
+# the entry a line is about; a text in the line cannot look like it: JSON writes a
+# backslash before each quote there
+OWN_ID_RE: re.Pattern[bytes] = re.compile(rb'"id"\s*:\s*"([A-Z]+-[0-9]+)"')
 # (line number, line, an id in it, the entry rk takes it for, the others it may mean)
 Guess = tuple[int, dict[str, object], str, str, list[str]]
 
@@ -259,6 +262,18 @@ def numbers_in(
         move_of(n, ev) for n, ev in rows if ev["ev"] == "renumber"
     ]
     return at, {(lines[0][:ledger.constants.ON_HEX], old) for old, _, lines in moves}
+
+
+def lines_about(raw: bytes, ids: Iterable[str]) -> bytes:
+    """Those lines of the ledger `raw` that say all about the entries `ids`, for
+    core.store.parse: theirs, the renumber lines, and the lines of every number that an
+    entry moved away from. It may hold lines of other entries. Parses none of them."""
+    rows: list[tuple[str, bytes]] = [
+        (m[1].decode("ascii"), x)
+        for x in raw.split(b"\n") if (m := OWN_ID_RE.search(x))
+    ]
+    wanted: set[str] = {*ids, *(i for i, x in rows if b'"renumber"' in x)}
+    return b"\n".join(x for i, x in rows if i in wanted)
 
 
 # ---- repairing: the lines that give each entry a number of its own ------------------

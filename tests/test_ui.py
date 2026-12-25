@@ -55,6 +55,9 @@ viewer_answers: ModuleType = importlib.import_module(
 viewer_diff: ModuleType = importlib.import_module(
     "research_kit.scripts.ledger.viewer.diff"
 )
+viewer_entries: ModuleType = importlib.import_module(
+    "research_kit.scripts.ledger.viewer.entries"
+)
 viewer_running: ModuleType = importlib.import_module(
     "research_kit.scripts.ledger.viewer.running"
 )
@@ -3637,7 +3640,7 @@ def test_a_line_half_written_is_read_again() -> None:
                 waits.append(seconds)
                 ledger.write_text(whole + line)
 
-            with mock.patch.object(viewer_answers, "time", mock.Mock(sleep=sleep)):
+            with mock.patch.object(viewer_entries, "time", mock.Mock(sleep=sleep)):
                 status, got = get_json(base, path)
             assert status == 200 and len(waits) == 1, (path, status, got, waits)
 
@@ -4226,7 +4229,7 @@ def test_trace_and_find_same_origin_rule() -> None:
     with story_running(LINEAGE) as (_repo, base):
         port: int | None = urlsplit(base).port
         for path in ("/api/trace?id=T-1", "/api/find?q=plain", "/trace?id=T-1",
-                     "/api/thread?stage=S-1"):
+                     "/api/thread?stage=S-1", *NEW_PATHS):
             for site, want in (("cross-site", 403), ("same-site", 403),
                                ("same-origin", 200), ("none", 200), (None, 200)):
                 u = urlsplit(base)
@@ -4255,7 +4258,7 @@ def test_trace_and_find_same_origin_rule() -> None:
 
 def test_trace_and_find_broken_ledger_500() -> None:
     with story_running(LINEAGE + ["not json"]) as (_repo, base):
-        for path in ("/api/trace?id=T-1", "/api/find?q=plain"):
+        for path in ("/api/trace?id=T-1", "/api/find?q=plain", *NEW_PATHS):
             status, err = get_json(base, path)
             assert status == 500 and "pm/ledger.jsonl:" in err["error"], (
                 path, status, err)
@@ -4269,13 +4272,240 @@ def test_trace_and_find_write_nothing_under_pm() -> None:
         }
         for path in ("/api/trace?id=T-1", "/api/trace?path=src/a.py",
                      "/api/find?q=plain", "/api/thread?stage=S-1",
-                     "/api/thread?stage="):
+                     "/api/thread?stage=", *NEW_PATHS):
             assert req(base, path)[0] == 200, path
         after: dict[str, bytes] = {
             str(p.relative_to(repo)): p.read_bytes()
             for p in repo.rglob("*") if p.is_file()
         }
     assert before == after, (sorted(before), sorted(after))
+
+
+# ---- the list, one entry, the log, a match (T-795) ----------------------------------
+
+NEW_PATHS: tuple[str, ...] = (
+    "/api/entries", "/api/entry?id=T-1", "/api/log", "/api/match?text=plain"
+)
+
+
+def _raw(ts: str, ev: str, eid: str, sid: str = "", **f: object) -> str:
+    """A ledger line of the time `ts`."""
+    line: dict[str, object] = {"ts": ts, "who": "lead", "ev": ev, "id": eid, "f": f}
+    return json.dumps({**line, "sid": sid} if sid else line)
+
+
+def _new(ts: str, eid: str, typ: str, title: str, status: str, **f: object) -> str:
+    """The line that adds an entry."""
+    return _raw(ts, "add", eid, **{
+        "type": typ, "title": title, "status": status, "owner": "lead", "stage": "",
+        "note": "", "links": [], "refs": [], **f,
+    })
+
+
+def _at(hour: int, day: int = 20) -> str:
+    return f"2026-11-{day}T{hour:02d}:00:00+01:00"
+
+
+FILE_B: dict[str, object] = {**FILE_A, "path": "docs/B.md", "old": "docs/old.md",
+                             "status": "R", "commit": "beef123"}
+# a stage from its plan to its end, one with a claim that was given up, an import, a
+# release, and two computers that both logged a T-3
+LIFE: list[str] = [
+    _new(_at(8), "S-1", "stage", "software-a", "planned", queue="1"),
+    _new(_at(8, 21), "S-2", "stage", "02-software-b", "open"),
+    _new(_at(9), "T-1", "task", "parse", "open", stage="S-1", desc="reads Plain text",
+         note="an agent's note", files=[FILE_A, FILE_B], commits=["abc1234"]),
+    _raw(_at(10), "set", "S-1", status="open", title="01-software-a"),
+    _raw(_at(11), "set", "T-1", status="running"),
+    _raw(_at(12), "set", "T-1", status="done", milestone="1.0"),
+    _raw(_at(13), "set", "T-1", note="later"),
+    _raw(_at(14), "set", "S-1", status="done"),
+    _new(_at(15), "D-1", "decision", "old rule", "done", imported=True,
+         date="2026-10-01", refs=["src/a.py:7"], legacy_id="W1"),
+    _raw(_at(9, 21), "claim", "S-2", session="aaaaaaaa-1"),
+    _raw(_at(10, 21), "claim", "S-2", session=""),
+    _new(_at(11, 21), "S-3", "stage", "software-c", "planned", queue="2"),
+    _new(_at(12, 21), "T-2", "task", "waits", "open", stage="S-3"),
+    _new(_at(13, 21), "T-3", "task", "of one computer", "open"),
+    _raw(_at(14, 21), "set", "T-3", note="on one or the other"),
+    _new(_at(15, 21), "T-3", "task", "of the other computer", "open", links=["T-1"]),
+    _raw(_at(16, 21), "set", "D-1", links=["T-3"]),
+]
+
+
+def life() -> list[str]:
+    """LIFE with the renumber line that gives the later T-3 a number of its own."""
+    raw, said, _state = store.repaired("".join(x + "\n" for x in LIFE).encode())
+    assert len(said) == 1, said
+    return raw.decode().splitlines()
+
+
+def test_api_entries_is_a_short_list() -> None:
+    """Every entry in ledger order, each field as /api/ledger has it, no long text; and
+    the times that a card, a stage and a release show, worked out from the lines."""
+    with story_running(life()) as (_repo, base):
+        status, got = get_json(base, "/api/entries")
+        whole: dict[str, Any] = get_json(base, "/api/ledger")[1]
+    assert status == 200, got
+    for key in ("repo", "types", "plan"):
+        assert got[key] == whole[key], key
+    assert [e["id"] for e in got["entries"]] == [e["id"] for e in whole["entries"]]
+    for e, full in zip(got["entries"], whole["entries"]):
+        assert not {"note", "desc", "files", "refs", "commits", "lines"} & set(e), e
+        for key in ("title", "status", "shown", "stage", "links", "created", "updated"):
+            assert e[key] == full[key], (e["id"], key)
+        for key in ("started", "claim", "unclaimed"):
+            assert e.get(key, "") == full[key], (e["id"], key)
+        assert e["extra"].items() <= full["extra"].items(), e
+    es: dict[str, dict[str, Any]] = {e["id"]: e for e in got["entries"]}
+    assert (es["S-1"]["opened_at"], es["S-1"]["status_at"]) == (_at(10), _at(14))
+    assert "opened_at" not in es["S-2"], es["S-2"]  # never planned
+    # done before it was marked as a release: that moment counts, not the mark
+    assert (es["T-1"]["released_at"], es["T-1"]["status_at"]) == (_at(12), _at(12))
+    assert "status_at" not in es["D-1"], es["D-1"]  # the day of the import
+    assert es["D-1"]["extra"] == {
+        "imported": True, "date": "2026-10-01", "legacy_id": "W1"}, es["D-1"]
+    assert es["T-2"]["shown"] == "planned", es["T-2"]
+
+
+def test_api_entry_is_the_whole_entry_with_its_lines() -> None:
+    """For each entry what /api/ledger holds of it, also where two entries had one
+    number; no line number."""
+    with story_running(life()) as (_repo, base):
+        whole: dict[str, Any] = get_json(base, "/api/ledger")[1]
+        for e in whole["entries"]:
+            status, got = get_json(base, f"/api/entry?id={e['id']}")
+            assert status == 200 and set(got) == {"entry", "events"}, got
+            del e["lines"]
+            assert got["entry"] == e, (got["entry"], e)
+            held: list[str] = [v.pop("held") for v in got["events"] if "held" in v]
+            assert held == (["aaaaaaaa-1"] if e["id"] == "S-2" else []), (e["id"], held)
+            assert got["events"] == [
+                {k: x for k, x in v.items() if k != "line"}
+                for v in whole["events"] if v["id"] == e["id"]
+            ], e["id"]
+        moved: dict[str, Any] = get_json(base, "/api/entry?id=T-4")[1]
+        assert moved["entry"]["title"] == "of the other computer", moved
+        assert get_json(base, "/api/entry?id=T-9")[0] == 404
+        for bad in ("", "id=", "id=t-1", "id=T-1&id=T-2", "id=T-1%0a"):
+            status, err = get_json(base, "/api/entry?" + bad)
+            assert status == 400 and set(err) == {"error"}, (bad, status, err)
+
+
+def test_api_entry_after_the_ledger_changed() -> None:
+    """Between the list and the click the entry gets another line, a new one comes, and
+    one goes away with another branch's ledger: a click shows what is so now."""
+    with story_running(LINEAGE) as (repo, base):
+        ledger: Path = repo / "pm" / "ledger.jsonl"
+        before: str = ledger.read_text()
+        assert len(get_json(base, "/api/entries")[1]["entries"]) == 4
+        ledger.write_text(before + "".join(x + "\n" for x in (
+            _ev(8, "set", "T-1", status="done", note="it works"),
+            _add(9, "T-2", "task", "new", "open", "S-1"),
+        )))
+        got: dict[str, Any] = get_json(base, "/api/entry?id=T-1")[1]
+        assert (got["entry"]["status"], got["entry"]["note"]) == ("done", "it works")
+        assert [v["ev"] for v in got["events"]] == ["add", "set"], got["events"]
+        assert get_json(base, "/api/entry?id=T-2")[0] == 200
+        ledger.write_text(before)
+        assert get_json(base, "/api/entry?id=T-2")[0] == 404
+        got = get_json(base, "/api/entry?id=T-1")[1]
+        assert (got["entry"]["status"], len(got["events"])) == ("running", 1), got
+
+
+@contextlib.contextmanager
+def after_opening(*writes: Callable[[], object]) -> Iterator[list[Callable[[], object]]]:
+    """Each time the viewer has opened the index the next of `writes` runs: another
+    session is quicker than the rest of the request. Gives those that have not run."""
+    index: ModuleType = importlib.import_module(
+        "research_kit.scripts.ledger.search.index"
+    )
+    real: Callable[[Path], sqlite3.Connection] = index.open_index
+    left: list[Callable[[], object]] = list(writes)
+
+    def opened(repo: Path) -> sqlite3.Connection:
+        con: sqlite3.Connection = real(repo)
+        if left:
+            left.pop(0)()
+        return con
+
+    with mock.patch.object(index, "open_index", opened):
+        yield left
+
+
+def test_an_entry_and_its_lines_are_of_one_moment() -> None:
+    """A line that another session writes meanwhile is in neither of the two; when git
+    puts another ledger in place, it is asked again and both are from the new one."""
+    added: str = _ev(8, "set", "T-1", status="done") + "\n"
+    first: str = _add(0, "S-9", "stage", "09-software-z", "open", "") + "\n"
+    for path in ("/api/entry?id=T-1", "/api/log?ids=T-1"):
+        with story_running(LINEAGE) as (repo, base):
+            ledger: Path = repo / "pm" / "ledger.jsonl"
+            text: str = ledger.read_text()
+            with after_opening(lambda: ledger.write_text(text + added)) as left:
+                status, got = get_json(base, path)
+            assert (status, len(got["events"]), left) == (200, 1, []), (path, got)
+            other: str = first + text.replace(text.splitlines()[1] + "\n", "") + added
+            with after_opening(lambda: ledger.write_text(other)) as left:
+                status, got = get_json(base, path)
+            assert (status, len(got["events"]), left) == (200, 2, []), (path, got)
+
+
+def test_api_log_in_pieces() -> None:
+    """The pieces put together are the whole log: days, then times, both ways; an
+    imported entry on its own day; the fields of a change, none of an add."""
+    with story_running(life()) as (_repo, base):
+        whole: dict[str, Any] = get_json(base, "/api/ledger")[1]
+        n: int = len(whole["events"])
+        for order in ("newest", "oldest"):
+            status, log = get_json(base, f"/api/log?order={order}")
+            assert status == 200 and log["total"] == n == len(log["events"]), log
+            days: list[str] = [v["day"] for v in log["events"]]
+            assert days == sorted(days, reverse=order == "newest"), days
+            parts: list[dict[str, Any]] = [
+                get_json(base, f"/api/log?order={order}&skip={k}&limit=4")[1]
+                for k in range(0, n + 4, 4)
+            ]
+            assert [v for p in parts for v in p["events"]] == log["events"], order
+            assert {p["total"] for p in parts} == {n}, order
+        assert get_json(base, "/api/log")[1] == get_json(base, "/api/log?order=newest")[1]
+        old: dict[str, Any] = log["events"][0]
+        assert (old["id"], old["ev"], old["day"]) == ("D-1", "add", "2026-10-01"), old
+        assert not any(v["f"] for v in log["events"] if v["ev"] == "add"), log
+        # a set shows what it wrote, under the numbers of now
+        sets: list[tuple[str, object]] = sorted(
+            (v["ts"], json.dumps(v["f"])) for v in log["events"] if v["ev"] == "set")
+        assert sets == sorted((v["ts"], json.dumps(v["f"]))
+                              for v in whole["events"] if v["ev"] == "set"), sets
+        some: dict[str, Any] = get_json(base, "/api/log?ids=S-2,T-2&order=oldest")[1]
+        assert some["total"] == 4, some
+        assert [(v["id"], v["ev"], v.get("held")) for v in some["events"]] == [
+            ("S-2", "add", None), ("S-2", "claim", None),
+            ("S-2", "claim", "aaaaaaaa-1"), ("T-2", "add", None)], some
+        for bad in ("ids=", "ids=T-1,", "ids=x", "skip=-1", "skip=x", "limit=0",
+                    "limit=1001", "order=", "order=up", "limit=1&limit=2"):
+            status, err = get_json(base, "/api/log?" + bad)
+            assert status == 400 and set(err) == {"error"}, (bad, status, err)
+
+
+def test_api_match() -> None:
+    """Which entries hold a text, a file or a commit that the list does not carry."""
+    with story_running(life()) as (_repo, base):
+        for query, want in (
+            ("text=plain+TEXT", ["T-1"]), ("text=LATER", ["T-1"]),  # desc, note
+            ("text=w1", ["D-1"]), ("text=computer", ["T-3", "T-4"]),
+            ("text=nowhere", []),
+            ("file=A.py", ["T-1", "D-1"]), ("file=./src/a.py:9", ["T-1", "D-1"]),
+            ("file=old.md", ["T-1"]), ("file=a.py&whole=1", []),
+            ("file=src/a.py&whole=1", ["T-1", "D-1"]),
+            ("commit=beef", ["T-1"]), ("commit=ABC1234567", ["T-1"]),
+            ("commit=c1234", []), ("text=rule&file=a.py", ["D-1"]),
+        ):
+            assert get_json(base, "/api/match?" + query) == (200, {"ids": want}), query
+        for bad in ("", "text=", "text=+", "whole=1", "file=a&whole=2", "text=a&text=b",
+                    "text=" + "x" * 501):
+            status, err = get_json(base, "/api/match?" + bad)
+            assert status == 400 and set(err) == {"error"}, (bad, status, err)
 
 
 def main() -> int:

@@ -1,5 +1,5 @@
-"""What the viewer asks for, as data: the ledger, the story, a thread, a trace, a
-search, and the user's visits to the status page.
+"""What the viewer asks for, as data: the list, an entry, the log, the story, a thread,
+a trace, a search, and the user's visits to the status page.
 
 Each function answers one address of server.py; a query it does not take is a
 `BadQuery`.
@@ -7,7 +7,6 @@ Each function answers one address of server.py; a query it does not take is a
 
 from __future__ import annotations
 
-import contextlib
 import datetime
 import json
 import os
@@ -17,13 +16,11 @@ import threading
 import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import TypeVar
 from urllib.parse import parse_qs
 
 from research_kit.scripts import constants, ledger
 from research_kit.scripts.ledger import core, search, show, story, viewer
 
-_T = TypeVar("_T")
 Data = dict[str, object]  # the answer to a POST, or its body
 Answer = tuple[int, Mapping[str, object]]  # HTTP status and data
 
@@ -86,17 +83,6 @@ def _read(repo: Path) -> tuple[list[core.model.Line], core.model.State]:
     return events, core.model.fold(events)
 
 
-def _meta(ev: dict[str, object]) -> dict[str, object]:
-    """kit, sid, rules of a ledger event; a key of the wrong type is left out."""
-    out: dict[str, object] = {
-        k: ev[k] for k in ("kit", "sid") if isinstance(ev.get(k), str)
-    }
-    r: object = ev.get("rules")
-    if isinstance(r, dict) and all(isinstance(v, str) for v in r.values()):
-        out["rules"] = r
-    return out
-
-
 def payload(repo: Path) -> dict[str, object]:
     """The whole ledger as JSON-ready data: entries, raw events, known types, and
     the plan (planned stage ids in queue order, `~NN` forecast), both from the kit."""
@@ -115,15 +101,12 @@ def payload(repo: Path) -> dict[str, object]:
             {
                 "line": n,
                 **{k: ev.get(k) for k in ("ts", "who", "ev", "id", "f")},
-                **_meta(ev),
+                **viewer.entries.meta(ev),
             }
             for n, ev in events
         ],
         "types": core.model.known_types(repo),
-        "plan": {
-            "queue": [e.id for e in core.status.plan_queue(state)],
-            "forecast": core.status.plan_forecast(state),
-        },
+        "plan": viewer.entries.plan(state),
     }
 
 
@@ -152,22 +135,84 @@ def head(repo: Path) -> dict[str, str]:
     }
 
 
+# ---- the list, an entry, the log ----------------------------------------------------
+
+
+def list_data(repo: Path, query: str) -> Answer:
+    """/api/entries: every entry with the few fields that a list needs
+    (viewer.entries.listed)."""
+    return 200, viewer.entries.indexed(
+        repo, lambda con: viewer.entries.listed(con, repo)
+    )
+
+
+def entry_data(repo: Path, query: str) -> Answer:
+    """/api/entry: `?id=<ID>`, all of one entry and its lines."""
+    eid: str = one_value(
+        parse_query(query), "id", ENTRY_ID.fullmatch, "expected one entry id",
+        needed=True,
+    )
+    data: Mapping[str, object] | None = viewer.entries.indexed(
+        repo, lambda con: viewer.entries.full(con, repo, eid)
+    )
+    return (200, data) if data else (404, {"error": f"no such entry {eid}"})
+
+
+def log_data(repo: Path, query: str) -> Answer:
+    """/api/log: `?ids=<ID>,<ID>` (without it the lines of all entries),
+    `?skip=<lines>`, `?limit=<1..1000>` (200), `?order=oldest` or `newest` (the
+    default)."""
+    q: dict[str, list[str]] = parse_query(query)
+    # ponytail: http.server takes an address of 64 KB, about 8,000 ids; a page that
+    # shows more of a ledger asks for all lines and leaves out the others itself
+    ids: str = one_value(
+        q, "ids", re.compile(r"[A-Z]+-[0-9]+(,[A-Z]+-[0-9]+)*").fullmatch,
+        "expected ids with commas between them",
+    )
+    skip: str = one_value(
+        q, "skip", re.compile(r"[0-9]{1,9}").fullmatch, "expected skip, a number"
+    )
+    limit: str = one_value(
+        q, "limit", re.compile(r"[1-9][0-9]{0,2}|1000").fullmatch,
+        "expected limit 1 to 1000",
+    )
+    order: str = one_value(
+        q, "order", ("newest", "oldest").__contains__, "expected order newest or oldest"
+    )
+    piece: viewer.entries.Piece = viewer.entries.Piece(
+        ids=frozenset(ids.split(",") if ids else ()), skip=int(skip or 0),
+        limit=int(limit or 200), oldest=order == "oldest",
+    )
+    return 200, viewer.entries.indexed(
+        repo, lambda con: viewer.entries.log(con, repo, piece)
+    )
+
+
+def match_data(repo: Path, query: str) -> Answer:
+    """/api/match: the ids of the entries that hold all that is given: `?text=`,
+    `?file=` (with `whole=1` that very path) and `?commit=`, at least one of them."""
+    q: dict[str, list[str]] = parse_query(query)
+    text, file, commit = (
+        one_value(
+            q, key, lambda x: x.strip() and len(x) <= 500, f"expected one {key}"
+        )
+        for key in ("text", "file", "commit")
+    )
+    if not (text or file or commit):
+        raise BadQuery("expected text, file or commit")
+    whole: str = one_value(q, "whole", "1".__eq__, "expected whole=1")
+    want: viewer.entries.Wanted = viewer.entries.Wanted(
+        text=text, file=file, whole=bool(whole), commit=commit
+    )
+    return 200, {"ids": viewer.entries.indexed(
+        repo, lambda con: viewer.entries.matching(con, want)
+    )}
+
+
 # ---- story, thread, trace, find -----------------------------------------------------
 
 # searches by meaning in turn: ten at once took 6 s, ten in a row take 1 s
 FIND_LOCK: threading.Lock = threading.Lock()
-
-
-def _indexed(repo: Path, ask: Callable[[sqlite3.Connection], _T]) -> _T:
-    """What `ask` gives back from the index of `repo`. When the ledger cannot be read
-    it is asked once more: another session may have written half of the last line."""
-    try:
-        with contextlib.closing(search.index.open_index(repo)) as con:
-            return ask(con)
-    except core.model.LedgerError:
-        time.sleep(0.05)  # as in payload()
-    with contextlib.closing(search.index.open_index(repo)) as con:
-        return ask(con)
 
 
 def story_data(repo: Path, query: str) -> Answer:
@@ -188,9 +233,11 @@ def story_data(repo: Path, query: str) -> Answer:
     had: frozenset[str] | None = story.overview.lines_then(
         repo, viewer.running.STATE_DIR, visit
     )
-    data: story.shapes.Story = _indexed(repo, lambda con: story.data.build(
-        con, stage, since, repo=repo, visit=visit, had=had
-    ))
+    data: story.shapes.Story = viewer.entries.indexed(
+        repo, lambda con: story.data.build(
+            con, stage, since, repo=repo, visit=visit, had=had
+        )
+    )
     if stage and not data["stages"]:
         return 404, {"error": f"no such stage {stage}"}
     return 200, data
@@ -206,13 +253,11 @@ def thread_data(repo: Path, query: str) -> Answer:
 
     def ask(con: sqlite3.Connection) -> Answer:
         """The thread; 404 for an id that is no stage."""
-        if sid and not con.execute(
-            "SELECT 1 FROM entries WHERE id = ? AND type = 'stage'", (sid,)
-        ).fetchone():
+        if sid and not viewer.entries.is_stage(con, sid):
             return 404, {"error": f"no such stage {sid}"}
         return 200, story.thread.thread(con, repo, sid)
 
-    return _indexed(repo, ask)
+    return viewer.entries.indexed(repo, ask)
 
 
 def trace_query(query: str) -> tuple[str, int, str]:
@@ -241,7 +286,7 @@ def trace_data(repo: Path, query: str) -> Answer:
     """/api/trace (trace_query): the lineage of story.trace.trace."""
     root, depth, side = trace_query(query)
     try:
-        return 200, _indexed(
+        return 200, viewer.entries.indexed(
             repo, lambda con: story.trace.trace(con, root, depth, side, repo=repo)
         )
     except KeyError:

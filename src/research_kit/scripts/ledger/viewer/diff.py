@@ -309,7 +309,7 @@ def payload(repo: Path, query: str) -> viewer.answers.Answer:
         viewer.answers.parse_query(query), "id", viewer.answers.ENTRY_ID.fullmatch,
         "expected one entry id", needed=True
     )
-    entry: core.model.Entry | None = core.store.load(repo).get(eid)
+    entry: core.model.Entry | None = viewer.entries.some(repo, [eid]).get(eid)
     if entry is None:
         return 404, {"error": f"no such entry {eid}"}
     return 200, _Diff(repo, entry).data()

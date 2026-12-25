@@ -1,7 +1,10 @@
 """Local browser for pm/ledger.jsonl (rk ui): reads the ledger, writes only
 the viewer notes and the inbox (DF-3).
 
-Serves GET /api/ledger (the whole ledger, read fresh per request), GET /api/diff
+Serves, from the derived index (entries.py), GET /api/entries (every entry with the few
+fields a list needs), GET /api/entry (one entry whole, with its lines), GET /api/log
+(the log, piece by piece) and GET /api/match (which entries hold a text, a file or a
+commit). Also GET /api/ledger (the whole ledger, read fresh per request), GET /api/diff
 (read-only git for a recorded entry, diff.py), GET /api/notes (notes and inbox items),
 GET /api/head (a change probe the open viewer polls),
 GET /api/story (the project's evolution stage by stage, story/data.py, from the
@@ -73,6 +76,10 @@ OLD_PAGES: tuple[str, ...] = ("/story", "/trace")  # once pages of their own
 # each request: a module loads when it is first used, a test puts another in its place
 GET_ROUTES: dict[str, Callable[[Path, str], viewer.answers.Answer]] = {
     "/api/ledger": lambda repo, query: (200, viewer.answers.payload(repo)),
+    "/api/entries": viewer.answers.list_data,
+    "/api/entry": viewer.answers.entry_data,
+    "/api/log": viewer.answers.log_data,
+    "/api/match": viewer.answers.match_data,
     "/api/head": lambda repo, query: (200, viewer.answers.head(repo)),
     "/api/notes": lambda repo, query: (200, viewer.notes.payload(repo)),
     "/api/diff": lambda repo, query: viewer.diff.payload(repo, query),
