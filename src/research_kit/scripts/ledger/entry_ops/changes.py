@@ -306,6 +306,14 @@ class Drop(Settle):
         """An event is logged without one."""
         return not self._has_happened(e)
 
+    def receipt(self, state: core.model.State) -> None:
+        """Also that a correction of the user left their list."""
+        super().receipt(state)
+        for e in filter(core.corrections.marked, (state[i] for i in self.ids)):
+            print(core.corrections.taken_off(
+                e, "rk add decision again, then rk pin D-<n> --correction"
+            ))
+
 
 class Shelve(Settle):
     """Known, but not planned now."""
@@ -651,12 +659,15 @@ class Supersede(entry_ops.steps.Change):
         return f
 
     def receipt(self, state: core.model.State) -> None:
-        """The new decision, which one it replaces, and what follows."""
-        new: core.model.Entry = state[self.ids[0]]
+        """The new decision, which one it replaces, and what follows; the new one is not
+        on the list of the user's corrections when the old one was."""
+        new, old = (state[i] for i in self.ids)
         print(
-            f"logged {new.id}: {self.title} (supersedes {self.ids[1]}; "
+            f"logged {new.id}: {self.title} (supersedes {old.id}; "
             f"{core.model.stage_word(new)})"
         )
+        if core.corrections.marked(old):
+            print(core.corrections.taken_off(old, f"rk pin {new.id} --correction"))
         entry_ops.decisions.say_then(state, new, self.a)
         if self.full:
             print(ledger.constants.TITLE_CUT)

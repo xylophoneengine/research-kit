@@ -118,6 +118,7 @@ class Set(entry_ops.steps.Change):
         f.update(self._repairs(state, e, f))
         f.update(self._work(state, e))
         f.update(self._refs(e))
+        _check_correction(e, f)
         self.keys[e.id] = ["label" if k == "legacy_id" else k for k in f]
         return [self.event(e, f), *tasks] if f else []
 
@@ -352,6 +353,11 @@ class Set(entry_ops.steps.Change):
                 f"updated {e.id}: {', '.join(keys)}{tail}" if keys
                 else f"unchanged {e.id}{tail}"
             )
+            if keys and core.corrections.listed(e):
+                print(
+                    f"{e.id} is on the list of the user's corrections: another text "
+                    "only with their yes"
+                )
             self.debts.say(e.id)
             entry_ops.decisions.say_then(state, e, self.a)
             if self.full and "title" in keys:
@@ -360,6 +366,24 @@ class Set(entry_ops.steps.Change):
             folder: str = core.model.stage_dir(state[self.ids[0]])
             if "/P-" in folder and (self.repo / folder).is_dir():
                 print(f"folder {folder} is left: move it to pm/waste")
+
+
+def _check_correction(e: core.model.Entry, f: entry_ops.steps.Fields) -> None:
+    """Refuses fields that take `e` off the list of the user's corrections, or leave
+    there what `rk pin --correction` refuses. An entry that was unfit before (an older
+    rk wrote it) still takes the fields that have nothing to do with that."""
+    if not core.corrections.listed(e):
+        return
+    after: core.model.Entry = replace(e, extra=dict(e.extra))
+    core.model.apply_fields(after, f, 0)
+    why: str = core.corrections.unfit(after)
+    if f.get("pin") is False:
+        why = f"rk set does not unpin {e.id}"
+    if why and why != core.corrections.unfit(e):
+        raise core.model.LedgerError(
+            f"{why}; it is on the list of the user's corrections, and only with their "
+            f'yes does it leave: rk unpin {e.id} --note "<why>"'
+        )
 
 
 def _stage_status(

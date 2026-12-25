@@ -49,6 +49,7 @@ ANCHOR_HEAD: str = (
     "[rk anchor] decisions this session logged before the compact (records; "
     "check the summary against them):"
 )
+ANCHOR_MORE: str = "... {n} more of this session: rk inforce"
 BRIEF_COLD: str = "no pinned decisions yet: rk pin --suggest"
 
 # ---- brief --------------------------------------------------------------------------
@@ -312,7 +313,8 @@ def anchor(
     """The decisions this session added that are still in force and that no
     newer one replaces in words (a pinned one stays whatever is said), newest
     first: what a compaction summary must not contradict. `skip`: ids the
-    pinned tier of the brief names. ('', []) when there is none or no room."""
+    pinned tier of the brief names. The last line counts those that are not shown.
+    ('', []) when there is none or no room."""
     claims: search.lookup.Claims = search.lookup.Claims(con)
     rows: list[sqlite3.Row] = [
         r for r in con.execute(
@@ -322,15 +324,19 @@ def anchor(
         ) if (r["pin"] or r["id"] not in claims.newest) and r["id"] not in skip
         and not _listed(r)
     ]
-    block: search.lookup.Block = search.lookup.Block(ANCHOR_HEAD, budget)
-    ids: list[str] = []
-    for r in rows[:ANCHOR_MAX]:
-        title: str = search.lookup.clip(r["title"], DECISION_CLIP)
-        note: str = claims.remark(r["id"], bool(r["pin"]))
-        if not block.add(f"- {r['id']} {r['owner']}: {title}{note}"):
-            break
-        ids.append(r["id"])
-    return (block.text(), ids) if ids else ("", [])
+    lines: list[str] = [
+        f"- {r['id']} {r['owner']}: {search.lookup.clip(r['title'], DECISION_CLIP)}"
+        f"{claims.remark(r['id'], bool(r['pin']))}"
+        for r in rows[:ANCHOR_MAX]
+    ]
+    while lines:
+        left: int = len(rows) - len(lines)
+        more: list[str] = [ANCHOR_MORE.format(n=left)] if left else []
+        text: str = "\n".join([ANCHOR_HEAD, *lines, *more])
+        if len(text) <= budget:
+            return text, [r["id"] for r in rows[:len(lines)]]
+        lines.pop()
+    return "", []
 
 
 # ---- rk brief, rk focus -------------------------------------------------------------
@@ -355,7 +361,7 @@ def cmd_brief(a: argparse.Namespace) -> int:
     repo: Path = ledger.inputs.repo_of(a)
     with search.lookup.Opened(repo) as con:
         text: str = brief(con, search.lookup.sid_of(a), a.budget)[0]
-    for x in (core.corrections.block(core.store.load(repo)), text):
+    for x in (core.corrections.read(repo), text):
         if x:
             print(x)
     return 0

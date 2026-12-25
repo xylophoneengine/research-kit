@@ -136,9 +136,29 @@ def _check_corrections(state: core.model.State, ids: list[str]) -> None:
         there: str = "; ".join(f"{e.id} {e.title}" for e in now) or "nothing"
         raise core.model.LedgerError(
             f"the list of corrections would have {size} characters, "
-            f"{core.corrections.LIST_MAX} at most; rk unpin takes one off. On it: "
-            f"{there}. Nothing written"
+            f"{core.corrections.LIST_MAX} at most: ask the user which one leaves, then "
+            f'rk unpin D-<n> --note "<why>". On it: {there}. Nothing written'
         )
+
+
+def _check_unpin(
+    state: core.model.State, ids: list[str], note: str | None
+) -> None:
+    """Refuses to take a correction of the user off their list without a reason."""
+    on: list[str] = [i for i in ids if core.corrections.listed(state[i])]
+    if on and note is None:
+        raise core.model.LedgerError(
+            f"on the list of the user's corrections: {', '.join(on)}. Off it only with "
+            'their yes: rk unpin D-<n> --note "<why>". Nothing written'
+        )
+
+
+def _unpinned(e: core.model.Entry) -> list[str]:
+    """The receipt for `e`, which was as given before its unpin."""
+    said: list[str] = [f"unpinned {e.id}: {e.title}"]
+    if core.corrections.listed(e):
+        said.append(core.corrections.taken_off(e, f"rk pin {e.id} --correction"))
+    return said
 
 
 def _changes(e: core.model.Entry, want: bool, mark: bool) -> dict[str, object]:
@@ -176,6 +196,8 @@ def cmd_pin(a: argparse.Namespace) -> int:
         ids: list[str] = _named_once(state, a.ids)
         if mark:
             _check_corrections(state, ids)
+        if not want:
+            _check_unpin(state, ids, a.note)
         where: str = " as a correction" if mark else ""
         for eid in ids:
             e: core.model.Entry = state[eid]
@@ -186,7 +208,9 @@ def cmd_pin(a: argparse.Namespace) -> int:
             if a.note is not None:
                 f["note"] = ledger.inputs.note_plus(e.note, a.note.strip())
             made.append(core.model.make_event(who, "set", eid, f))
-            said.append(f"{'pinned' if want else 'unpinned'} {eid}{where}: {e.title}")
+            said.extend(
+                [f"pinned {eid}{where}: {e.title}"] if want else _unpinned(e)
+            )
         return made
 
     core.store.append(repo, events)

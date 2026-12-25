@@ -58,10 +58,13 @@ few rules on how agents work here that the user had to say themselves. `rk brief
 - **Put it on the list** after their yes (ASK, with the text as it will stand there):
   `rk pin D-<n> --correction`. The date comes from the entry.
 - **Limits**: 350 characters for the three parts together, 1,500 for the whole list: three
-  corrections at full length, five short ones. rk refuses more and names what stands on it. Shorten title and desc, never the
-  user's words; if those are too long, ask the user which sentence to keep.
-- **Off the list**: `rk unpin D-<n>`, or `rk supersede` when the rule changes. The new decision goes
-  on with a `rk pin --correction` of its own. Take one off only with the user's yes.
+  corrections at full length, five short ones. rk refuses more and names what stands on it; the
+  user says which one leaves. Shorten title and desc, never the user's words; if those are too
+  long, ask the user which sentence to keep.
+- **An old decision** is mostly too long for the list. Do not cut it: log a new short one that
+  links it (`--link D-<n>`).
+- **Off the list**, only with the user's yes: `rk unpin D-<n> --note "<why>"`, or `rk supersede`
+  when the rule changes. The new decision goes on with a `rk pin --correction` of its own.
 - `rk show D-<n>` prints `corrections_list: True` while it stands there.
 
 ## Proof, debts, commits

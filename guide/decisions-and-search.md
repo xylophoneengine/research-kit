@@ -23,7 +23,7 @@ an event can be made a decision and the other way round, and it keeps its number
 
 | Moment | What the hooks add |
 |---|---|
-| Session start | the open list, where the session stands (stage, running tasks, what waits for you), pinned decisions first, then the claimed stage's decisions |
+| Session start | the list of your corrections (what you had to say about how agents work here), the open list, where the session stands (stage, running tasks, what waits for you), then the pinned decisions and the claimed stage's |
 | After a compaction | the same, plus the decisions this session logged before the compact |
 | A prompt of yours | up to three decisions in force, only on a strong match: you name the decision (`D-7`) or a file it carries, or your words fit it closely. Otherwise nothing |
 | A question the agent asks you (Claude Code, opencode, Mistral Vibe) | no record. If the agent has not searched the ledger since your last message, its question is held back once: it is told to search and to put the result into the question, "Looked up: D-7" or "Looked up: nothing found" |
@@ -37,8 +37,9 @@ A decision is shown once per session. Only a pinned one comes back: when the age
 first edits a file it belongs to, at most every 30 minutes. Matching is by words.
 `rk brief` and `rk focus` print what a session start would show.
 
-**Pin your standing rules.** The start block leads with pinned decisions; with
-none pinned it shows the newest ones, which is mostly noise. `rk pin --suggest`
+**Pin your standing rules.** Of the decisions in the start block the pinned ones come
+first, after the list of your corrections; with none pinned it shows the newest ones,
+which is mostly noise. `rk pin --suggest`
 lists candidates (read them first), `rk pin D-4 --note "<why>"` pins,
 `rk unpin D-4` clears it.
 

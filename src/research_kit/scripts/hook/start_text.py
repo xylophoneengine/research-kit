@@ -410,8 +410,10 @@ def _session_start(
 
 def _at_once(text: str) -> int:
     """Writes `text` out, so that the hook has it even when what follows hangs; its
-    length."""
-    sys.stdout.write(text)
+    length. A character that the output cannot show becomes a question mark: the user's
+    words can hold any, and an error here would cost the whole start block."""
+    code: str = sys.stdout.encoding or "utf-8"  # None: a buffer, which takes them all
+    sys.stdout.write(text.encode(code, "replace").decode(code))
     sys.stdout.flush()
     return len(text)
 
@@ -419,11 +421,8 @@ def _at_once(text: str) -> int:
 def _corrections(repo: Path, budget: int) -> str:
     """The list of the user's corrections, the first thing at a start and after a
     compact. Read from the ledger itself: it must not hang on the index or its wait.
-    '' when it is empty or cannot be read: the start block comes all the same."""
-    try:
-        text: str = core.corrections.block(core.store.load(repo), budget - 1)
-    except Exception:  # noqa: BLE001 - no list rather than no start block
-        return ""
+    '' when it is empty, one line when it cannot be read."""
+    text: str = core.corrections.read(repo, budget - 1)
     return text and text + "\n"
 
 

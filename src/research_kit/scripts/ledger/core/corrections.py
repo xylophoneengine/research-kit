@@ -7,6 +7,8 @@ short on purpose: it is printed whole, and a long one is not read.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from research_kit.scripts.ledger import core
 
 FIELD: str = "corrections_list"  # true beside `pin`; rk show prints it by this name
@@ -16,15 +18,30 @@ HEAD: str = (
     "[rk corrections] what the user corrected in the way agents work here; it holds in "
     "every session"
 )
+UNREAD: str = "[rk corrections] cannot be read: rk doctor"
+
+
+def marked(e: core.model.Entry) -> bool:
+    """Whether `e` is a correction of the user, in force or not: marked and still pinned
+    (an rk that does not know the mark takes an entry off by its unpin alone). The list
+    says whose words it prints, so the owner counts too."""
+    return (
+        (e.type, e.owner) == ("decision", "user")
+        and e.extra.get("pin") is True
+        and e.extra.get(FIELD) is True
+    )
 
 
 def listed(e: core.model.Entry) -> bool:
-    """Whether `e` stands on the list: marked, still pinned and in force. An rk that
-    does not know the mark takes an entry off by its unpin alone."""
+    """Whether `e` stands on the list: a correction in force."""
+    return e.status == "done" and marked(e)
+
+
+def taken_off(e: core.model.Entry, back: str) -> str:
+    """The line of a receipt for `e` that left the list; `back`: the way back."""
     return (
-        (e.type, e.status) == ("decision", "done")
-        and e.extra.get("pin") is True
-        and e.extra.get(FIELD) is True
+        f"{e.id} is off the list of the user's corrections: only with their yes; "
+        f"back: {back}"
     )
 
 
@@ -44,12 +61,12 @@ def _parts(e: core.model.Entry) -> tuple[str, str, str]:
 
 
 def _lines(e: core.model.Entry) -> str:
-    """One correction as the list prints it, uncut."""
+    """One correction as the list prints it, uncut; words logged in quotes get no second
+    pair."""
     rule, way, words = _parts(e)
-    return (
-        f"- {e.id}: {rule.rstrip('.')}. {way}\n"
-        f"  user, {e.created[:10]}: \"{words.strip(chr(34))}\""
-    )
+    if not (words.startswith('"') and words.endswith('"')):
+        words = f'"{words}"'
+    return f"- {e.id}: {rule.rstrip('.')}. {way}\n  user, {e.created[:10]}: {words}"
 
 
 def text(some: list[core.model.Entry]) -> str:
@@ -77,6 +94,15 @@ def block(state: core.model.State, room: int | None = None) -> str:
     return whole
 
 
+def read(repo: Path, room: int | None = None) -> str:
+    """The `block` of the ledger in `repo`, or a line that it cannot be read: a rule
+    that is missing without a word looks like no rule."""
+    try:
+        return block(core.store.load(repo), room)
+    except Exception:  # noqa: BLE001 - what comes after the list is printed all the same
+        return UNREAD if room is None or len(UNREAD) <= room else ""
+
+
 def unfit(e: core.model.Entry) -> str:
     """Why `e` cannot go on the list, '' when it can."""
     size: int = sum(map(len, _parts(e)))
@@ -97,6 +123,6 @@ def unfit(e: core.model.Entry) -> str:
     if size > ENTRY_MAX:
         return (
             f"{e.id} has {size} characters in title, desc and because together, "
-            f"{ENTRY_MAX} at most"
+            f"{ENTRY_MAX} at most: shorten title and desc, not the user's words"
         )
     return ""

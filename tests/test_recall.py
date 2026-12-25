@@ -470,7 +470,7 @@ def test_a_correction_leads_the_start_and_the_compact_until_unpinned() -> None:
             assert "- D-1 " not in recall_part and "- D-2 " in recall_part, out
         assert ok(repo, "brief").startswith("[rk corrections] ")
         assert "corrections_list: True" in cli(repo, "show", "D-1").stdout
-        ok(repo, "unpin", "D-1")
+        ok(repo, "unpin", "D-1", "--note", "their yes")
         assert "rk corrections" not in begin(repo) + ok(repo, "brief")
         assert "corrections_list: " not in cli(repo, "show", "D-1").stdout
 
@@ -532,7 +532,7 @@ def test_a_full_list_refuses_one_more_and_names_what_stands_on_it() -> None:
         code, out = rc(repo, "pin", "D-5", "--correction")
         assert code == 1 and "1500" in out and len(events(repo)) == n, out
         assert all(f"D-{i} rule number {i - 1}" in out for i in range(1, 5)), out
-        ok(repo, "unpin", "D-1")
+        ok(repo, "unpin", "D-1", "--note", "their yes")
         ok(repo, "pin", "D-5", "--correction")
         # two computers can each add one: whole entries, and the rest by its id
         store.append(repo, lambda s: [rk.ledger.core.model.make_event(
@@ -542,6 +542,71 @@ def test_a_full_list_refuses_one_more_and_names_what_stands_on_it() -> None:
             "- D-6:", "- D-5:", "- D-4:", "- D-3:"], start
         assert "D-2" in start[9], start
         assert ok(repo, "brief").splitlines()[:10] == start[:10]
+
+
+def test_set_keeps_a_correction_one_of_the_user() -> None:
+    """What the list calls the user's stays theirs: on it, an entry cannot get another
+    owner or lose what it needs, and each change says that it stands there."""
+    with repo_dir() as repo:
+        correct(repo, "first rule")
+        assert "list" not in led(repo, "set", "D-1", "--title", "a first rule")
+        ok(repo, "pin", "D-1", "--correction")
+        n: int = len(events(repo))
+        for given in (["--owner", "lead"], ["--because", "x" * 340], ["--no-pin"],
+                      ["--type", "event"]):
+            code, out = _run(
+                ledger.main, ["set", "D-1", *given, "--repo", str(repo)]
+            )
+            assert code == 1 and "rk unpin D-1" in out, (given, out)
+        assert len(events(repo)) == n
+        assert "list" in led(repo, "set", "D-1", "--title", "the first rule")
+        # an rk without this check wrote another owner: its words are not the user's
+        store.append(repo, lambda s: [rk.ledger.core.model.make_event(
+            "lead", "set", "D-1", {"owner": "lead"})])
+        assert "rk corrections" not in begin(repo) + ok(repo, "brief")
+
+
+def test_a_ledger_that_cannot_be_read_does_not_hide_the_list_unsaid() -> None:
+    with repo_dir() as repo:
+        correct(repo, "first rule")
+        ok(repo, "pin", "D-1", "--correction")
+        with (repo / "pm" / "ledger.jsonl").open("a", encoding="utf-8") as f:
+            f.write('{"broken\n{"tail": 1}\n')
+        first: str = begin(repo).splitlines()[0]
+        assert first.startswith("[rk corrections] ") and "rk doctor" in first, first
+
+
+def test_a_correction_does_not_leave_the_list_unsaid() -> None:
+    """Each command that takes one off says so, with the way back; an unpin needs a
+    reason first."""
+    with repo_dir() as repo:
+        for i in range(1, 4):
+            correct(repo, f"rule {i}")
+        ok(repo, "pin", "D-1", "D-2", "D-3", "--correction")
+        n: int = len(events(repo))
+        code, out = rc(repo, "unpin", "D-1")
+        assert code == 1 and "--note" in out and len(events(repo)) == n, out
+        new: list[str] = ["a new rule", "--owner", "user", "--desc", "D."]
+        for said, back in (
+            (ok(repo, "unpin", "D-1", "--note", "their yes"), "rk pin D-1 --correction"),
+            (led(repo, "drop", "D-2", "--note", "their yes"), "rk add decision"),
+            (led(repo, "supersede", "D-3", *new), "rk pin D-4 --correction"),
+        ):
+            assert "corrections" in said and back in said, said
+        assert "corrections" not in led(repo, "drop", "D-1", "--note", "n")
+
+
+def test_a_character_the_output_cannot_show_does_not_stop_the_start() -> None:
+    with repo_dir() as repo:
+        correct(repo, "first rule", words="no more of this \U0001f600 please")
+        ok(repo, "pin", "D-1", "--correction")
+        r: subprocess.CompletedProcess[str] = subprocess.run(  # no -I: it drops the
+            [sys.executable, str(RK_PY), "session-start", "--repo", str(repo)],
+            capture_output=True, text=True,  # encoding that the environment asks for
+            env={**os.environ, SID_ENV: S1, "PYTHONIOENCODING": "latin-1"},
+        )
+        assert r.returncode == 0, r.stderr
+        assert "no more of this ? please" in r.stdout and "[rk focus]" in r.stdout
 
 
 def test_pin_suggest_lists_candidates_and_writes_nothing() -> None:
