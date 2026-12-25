@@ -179,8 +179,8 @@ class Lexer:
         return "".join([*out, self.s[at:]]).replace("\\\n", "")
 
     def spend(self, n: int) -> None:
-        """Count n scanned characters; over WORK the command is not judged (crit1 B1:
-        a hook past its timeout lets the command run)."""
+        """Count n scanned characters; over WORK the command is not judged: a hook past
+        its timeout lets the command run."""
         self.work[0] += n
         if self.work[0] > hook.constants.WORK:
             raise TooDeep(f"over {hook.constants.WORK} characters to scan")
@@ -332,7 +332,7 @@ class Lexer:
 
     def ps_text(self, level: _Level) -> str:
         """PowerShell's here-string, to a line '@ / "@: text, as a '...' string, so that
-        the PS rules see it (crit1 N2: iex @'..'@)."""
+        the PS rules see it (iex @'..'@)."""
         quote: str = self.s[self.at + 1]
         self.at += 2
         end: int = self._find(f"\n{quote}@", self.at, "no closing here-string")
@@ -359,7 +359,7 @@ class Lexer:
         while end < len(self.s) and depth > 1:
             depth += (self.s[end] == "(") - (self.s[end] == ")")
             end += 1
-        self.spend(end - self.at)  # crit1 B1b: each probe may scan far ahead
+        self.spend(end - self.at)  # each probe may scan far ahead
         if depth != 1 or self.s[end:end + 1] != ")":
             return False
         self.at += 3

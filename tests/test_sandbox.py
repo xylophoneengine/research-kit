@@ -941,9 +941,9 @@ def test_guard_passes_one_rk_run_line_only() -> None:
         "PYTHONPATH=src rk run -- python3 -m pytest",  # crit1 M3
     ]
     for cmd in passes:
-        assert team._team_deny(cmd, repo, repo) is False, cmd
+        assert team.why(cmd, repo, repo) == "", cmd
     for cmd in refused:
-        assert team._team_deny(cmd, repo, repo) is True, cmd
+        assert team.why(cmd, repo, repo), cmd
 
 
 def test_guard_passes_one_rk_run_dash_c_line() -> None:
@@ -977,9 +977,9 @@ def test_guard_passes_one_rk_run_dash_c_line() -> None:
         "cd /nowhere/wt; rk run -- python3 a.py",
     ]
     for cmd in passes:
-        assert team._team_deny(cmd, repo, repo) is False, cmd
+        assert team.why(cmd, repo, repo) == "", cmd
     for cmd in refused:
-        assert team._team_deny(cmd, repo, repo) is True, cmd
+        assert team.why(cmd, repo, repo), cmd
     why: str = team.why("rk run -C $WT -- python3 a.py", repo, repo)
     assert "`$WT`" in why, why
     # D-573: the refusal names rk run for any line, reads included, both forms

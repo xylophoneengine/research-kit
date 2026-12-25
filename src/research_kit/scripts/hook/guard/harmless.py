@@ -251,15 +251,15 @@ def _expands(cmd: str) -> bool:
 
 
 def waste_read_only(cmd: str) -> bool:
-    """P9, DB-159: `cmd` is one plain line of at most CAP characters (no newline,
+    """DB-159: `cmd` is one plain line of at most CAP characters (no newline,
     heredoc, $( ), backtick, $'', ${ } but ${name}, process substitution) whose every
     simple command only_reads, with no redirection that writes but >/dev/null (also 2>,
     &>) and >&1, >&2 (also 2>&1). No expansion may be left, unless every command
     word is a READERS name as typed (DB-167: none of their options runs or writes,
     so $name, a glob or a brace in their words is harmless; for rg or diff a
     variable could become --pre=...), and every $ is a plain one (plain_vars: no
-    $[ ] or other form that evaluates a value, whose subscript runs $( ): crit5
-    B1); { and } of a group are no command."""
+    $[ ] or other form that evaluates a value, whose subscript runs $( )); {
+    and } of a group are no command."""
     line: str = re.sub(r"\$\{[A-Za-z_][A-Za-z0-9_]*\}", "$V", cmd)  # ${name}: $name
     # $'..' needs no test of its own (DB-200: grep 'a$' was refused): outside '..' a
     # line with any other command than READERS fails _expands below, and the words of

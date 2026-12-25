@@ -2,7 +2,7 @@
 
 Nothing is judged here. A part of the hooks: __init__.py lists all of them.
 
-The delete guard (A1, DB-86) reads a command the way bash reads it: `Lexer` (lexer.py)
+The delete guard (DB-86) reads a command the way bash reads it: `Lexer` (lexer.py)
 makes one quote-aware pass, shlex splits the rest into words and operators (`tokens`),
 `pipelines` groups them, and only the command word of each simple command decides
 (`argv_of`). Linear time: no regex runs over the whole command (Python's re backtracks;
@@ -325,8 +325,8 @@ def _option(name: str, o: str) -> tuple[int, bool]:
 
 def line_opt(o: str, nxt: list[str], short: str, long: str) -> tuple[str | None, int]:
     """(the command line wrapper option `o` gives, words it takes after it) when `o`
-    is `long` or a prefix getopt_long takes for it (--split-s, --comm: F6), with =v
-    or not, or a short cluster holding `short` (its value: the rest of the word, else
+    is `long` or a prefix getopt_long takes for it (--split-s, --comm), with =v or
+    not, or a short cluster holding `short` (its value: the rest of the word, else
     the next word); else (None, 0)."""
     if o[:2] == "--":
         if not is_long(o, (long,)):
@@ -349,7 +349,8 @@ class _LineValues:
         self.words: list[str] = words
         self.at: int = 0
         self.lines: list[str] = []
-        self.odd: bool = False  # env splits and substitutes a value itself: F5
+        # env splits and substitutes a value itself, so its words are not known
+        self.odd: bool = False
 
     def _take(self, name: str) -> bool:
         """Takes the option here with its command line; False when it has none."""
@@ -393,7 +394,7 @@ def wrapper_lines(words: list[str], win: bool) -> tuple[list[str], bool]:
     """DB-166: (the values wrappers run as a command line, along the chain _unwrap
     walks: env -S / --split-string, flock -c / --command (before or right after its
     file), script -c / --command (util-linux; also among options after its file);
-    an env -S value holds \\ or $, which env splits and substitutes itself: F5)."""
+    an env -S value holds \\ or $, which env splits and substitutes itself)."""
     values: _LineValues = _LineValues(words)
     values.at, name = _command_word(words, 0, win)
     while name:
@@ -417,11 +418,11 @@ def other_readings(
     value of an option missing from WRAPPERS cannot hide the command (sudo --x VAL
     rm f); after an option in neither of its tables, from every later NET word on,
     as its value may be one word or more (D-265: sudo --x v xargs rm). Else only
-    argv[1]: a later bare rm is an argument (crit1 m4). The WRAPPERS and FLAGS tables
+    argv[1]: a later bare rm is an argument. The WRAPPERS and FLAGS tables
     place the command word exactly where they know the options (sudo -u root -g
     wheel rm f, xargs -0 grep rm); other_readings covers the options they lack; so both
     stay (D-267). Over 20 readings only argv[1]'s is given, as at 6db75ea, and capped is
-    true (T-267 B2: the caller marks the line unread and judges the rest)."""
+    true (T-267: the caller marks the line unread and judges the rest)."""
     _, wrapped, unsure = _unwrap(words, win)
     if not wrapped:
         return [], False
@@ -542,7 +543,7 @@ def runs_code(argv: list[str], win: bool) -> bool:
     names: list[str] = [command_name(w, win) for w in argv]
     if names[:1] and (
         names[0] in RUNNERS or is_py(names[0], win)
-        or (win and names[0] in WIN_RUNNERS)  # cmd <<EOF del x (crit1 N2)
+        or (win and names[0] in WIN_RUNNERS)  # cmd <<EOF del x
     ):
         return True
     return not text_only(argv, win) and any(

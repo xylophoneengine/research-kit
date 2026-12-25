@@ -2660,11 +2660,11 @@ def test_teammate_guard_passes_a_plain_sleep() -> None:  # DB-276
     with tempfile.TemporaryDirectory() as d:
         repo: str = os.path.realpath(d)
         for ok in ("sleep 5", "sleep 0.5", "sleep 30 | tail -1"):
-            assert h.hook.guard.team._team_deny(ok, repo, repo) is False, ok
+            assert h.hook.guard.team.why(ok, repo, repo) == "", ok
         for bad in ("sleep", "sleep 5s", "sleep 1 2", "sleep -1", "sleep .5",
                     "sleep 1e3", "sleep $x", "sleep 5 > out.txt", "sleep 5; rm a",
                     "sleep $(cat n)", "sleep infinity"):
-            assert h.hook.guard.team._team_deny(bad, repo, repo) is True, bad
+            assert h.hook.guard.team.why(bad, repo, repo), bad
 
 
 def test_hook_windows_bash_rules() -> None:
@@ -4011,7 +4011,7 @@ def test_guard_passes_a_dry_run() -> None:
     # a teammate runs none of these unasked, as before
     with tempfile.TemporaryDirectory() as d:
         repo: str = os.path.realpath(d)
-        assert all(h.hook.guard.team._team_deny(c, repo, repo) for c in DRY_RUNS)
+        assert all(h.hook.guard.team.why(c, repo, repo) for c in DRY_RUNS)
 
 
 def test_guard_on_windows_reads_a_message_as_text() -> None:

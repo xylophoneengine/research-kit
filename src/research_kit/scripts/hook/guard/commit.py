@@ -29,7 +29,7 @@ COMMIT_DENY: str = (
     "git pull stops over it, run the same pull with --autostash."
 )
 COMMIT_TIME: float = 3.0  # seconds all git calls of the commit guard share on a line
-# what a commit that names no task adds to the call (_Commits._task, D-645); an id in
+# what a commit that names no task adds to the call (Commits._task, D-645); an id in
 # its first line and in the branch t/T-n by the rule of the commit-msg hook
 # (git.commit_hook.HOOK):
 # T-5 and T-5-fix, not T-5x and X-T-5
@@ -231,6 +231,14 @@ def _add_paths(words: list[str]) -> tuple[list[str], bool] | None:
 # ---- the commit guard ---------------------------------------------------------------
 
 
+class _Held(NamedTuple):
+    """What a git commit would hold, without what an earlier one of the line took."""
+
+    files: set[str]
+    again: bool  # a staged file has another change, for a later commit
+    ledger: bool  # it holds the ledger alone, and does not take it out of git
+
+
 class Commits:
     """What the git commits of a line would hold, followed along the line. `alone`: one
     would hold only the ledger; `untold`: one names no task (the hint)."""
@@ -243,12 +251,10 @@ class Commits:
         # what the git adds take: folder, paths, new files too
         self.added: list[tuple[str, list[str], bool]] = []
         self.logged: bool = False  # an rk command writes the ledger
-        self.unsure: bool = False  # files or the index may have changed unseen
         self.taken: set[str] = set()  # what earlier commits of the line took
+        # these two are also set where another command of the line makes them true
+        self.unsure: bool = False  # files or the index may have changed unseen
         self.switched: bool = False  # the branch may be another by now
-        # the heredoc bodies of the command judged now and what a $( ) of its line gives
-        # (doc_sub); None: a word of the line reads otherwise than Lexer shows it
-        self.texts: tuple[list[str], str | None] | None = None
         self.by: float = 0.0  # when the guard's time on this line ends
         self.places: dict[str, tuple[str, str] | None] = {}  # _place's answers
 
@@ -299,41 +305,51 @@ class Commits:
         elif specs[0]:
             self.added.append((cwd, *specs))
 
-    def commit(self, words: list[str], cwd: str, fed: bool) -> None:
-        """`git commit <words>` in `cwd`: sets `untold` (_task), and `alone` when it
-        would hold the ledger and nothing else, counting what is staged, what -a or its
-        paths take, and what git adds before it on the line stage. No opinion on an
-        amend, on a commit that takes the ledger out of git, while a merge, cherry-pick,
-        revert, rebase or am is unfinished, and where git cannot tell."""
+    def commit(
+        self, words: list[str], cwd: str, fed: bool,
+        texts: tuple[list[str], str | None] | None,
+    ) -> None:
+        """`git commit <words>` in `cwd`: sets `untold` (_task; `texts`: Judge.texts),
+        and `alone` when it would hold the ledger and nothing else. After a commit whose
+        files are not known, no later one of the line is either."""
         with contextlib.suppress(Exception):  # a hint never makes a commit ask
-            self._task(words, cwd, fed)
-        if self.unsure:
-            return
-        self.unsure = True  # until its files are known
+            self._task(words, cwd, fed, texts)
+        held: _Held | None = None if self.unsure else self._holds(words, cwd, fed)
+        self.unsure = held is None or held.again
+        if held is not None:
+            self.taken |= held.files
+            self.alone = self.alone or held.ledger
+
+    def _holds(self, words: list[str], cwd: str, fed: bool) -> _Held | None:
+        """What `git commit <words>` in `cwd` would hold, counting what is staged, what
+        -a or its paths take, and what git adds before it on the line stage. None, not
+        known: an amend, an unknown option, folder or path, a repo without a ledger or
+        with a merge, cherry-pick, revert, rebase or am unfinished, a git that cannot
+        tell."""
         got: _CommitWords | None = _commit_paths(words)
-        if got is None or not cwd or fed:
-            return
-        if any(hook.constants.SHELL_WORD.search(p) for p in got.paths):
-            return
+        if got is None or not cwd or fed or any(
+            hook.constants.SHELL_WORD.search(p) for p in got.paths
+        ):
+            return None
         place: tuple[str, str] | None = self._place(cwd)
         if place is None or not os.path.isfile(os.path.join(place[0], LEDGER_FILE)):
-            return
+            return None
         tree: dict[str, str] | None = guard.effects.git_changes(
             self.call, cwd, [":/"], self.by
         )
         if tree is None:  # a slow git: not asked again for each git add
-            return
-        held: tuple[set[str], set[str]] | None = self._held(got, cwd, tree)
-        if held is None:
-            return
-        files: set[str] = held[0] - self.taken
-        self.taken |= files
-        # a file staged and changed again still has a change for a later commit
-        self.unsure = any(tree.get(n, "  ")[1] != " " for n in files - held[1])
-        if files == {LEDGER_FILE} and tree.get(LEDGER_FILE, "")[:1] != "D":
-            self.alone = True
+            return None
+        found: tuple[set[str], set[str]] | None = self._files(got, cwd, tree)
+        if found is None:
+            return None
+        files: set[str] = found[0] - self.taken
+        return _Held(
+            files,
+            again=any(tree.get(n, "  ")[1] != " " for n in files - found[1]),
+            ledger=files == {LEDGER_FILE} and tree.get(LEDGER_FILE, "")[:1] != "D",
+        )
 
-    def _held(
+    def _files(
         self, got: _CommitWords, cwd: str, tree: dict[str, str]
     ) -> tuple[set[str], set[str]] | None:
         """(the files the commit `got` holds, those of them it takes as they are in the
@@ -393,15 +409,18 @@ class Commits:
             self.places[cwd] = (top, head) if known else None
         return self.places[cwd]
 
-    def _task(self, words: list[str], cwd: str, fed: bool) -> None:
+    def _task(
+        self, words: list[str], cwd: str, fed: bool,
+        texts: tuple[list[str], str | None] | None,
+    ) -> None:
         """`git commit <words>` in `cwd`: sets `untold` when it names no task: no id in
         the first line of its message, no Task: line, no branch t/T-n. No opinion where
         the line does not show the message, on an amend, in a repo without a ledger,
         and where _place has none."""
         got: _CommitWords | None = _commit_paths(words)
-        if got is None or not cwd or fed or self.texts is None:
+        if got is None or not cwd or fed or texts is None:
             return
-        text: str = _commit_text(got.values, *self.texts)
+        text: str = _commit_text(got.values, *texts)
         first: str = next((ln for ln in text.split("\n") if ln.strip()), "")
         if not first or re.search(rf"(?<![A-Za-z0-9-]){TASK_ID}", first):
             return

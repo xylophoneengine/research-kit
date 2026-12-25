@@ -162,14 +162,14 @@ def write_guard(call: hook.base.Call, data: dict[str, object]) -> int:
         except ValueError:  # no base64 (binascii.Error), or no UTF-8
             return call.deny(VIBE_BYTES)
     line: str = _typed_line(text)
-    kind, why, _, loses = guard.delete.verdict(call, line, False, ledger)
-    if kind == "ledger":
-        return call.deny(hook.base.guarded_reason(why))
-    if kind == "deny" or (
-        kind == "unread" and re.search(hook.constants.BIG_DEL, line, re.A)
+    got: guard.delete.Verdict = guard.delete.verdict(call, line, False, ledger)
+    if got.kind == "ledger":
+        return call.deny(hook.base.guarded_reason(got.why))
+    if got.kind == "deny" or (
+        got.kind == "unread" and re.search(hook.constants.BIG_DEL, line, re.A)
     ):
         return guard.delete.deny(call)
-    return call.deny(why, "ask", loses) if kind == "ask" else 0
+    return call.deny(got.why, "ask", got.loses) if got.kind == "ask" else 0
 
 
 def _typed_line(text: str) -> str:

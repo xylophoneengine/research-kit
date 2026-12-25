@@ -41,7 +41,7 @@ _CD_WORD: re.Pattern[str] = re.compile(r"(?<![\w.-])(cd|pushd)(?![\w.-])")
 _ENV_WORD: re.Pattern[str] = re.compile(r"(?<![\w.-])env\s")
 _ENV_CHDIR: re.Pattern[str] = re.compile(r"(?<=\s)(-[^-\s]*[CS]|--[cs])")
 # D-451, D-456: a Codex spawn names its task (Codex allows only [a-z0-9_] in a name);
-# the hook reads only task_name and target (message is encrypted, S7, S24)
+# the hook reads only task_name and target (message is encrypted)
 TASK_NAME_RE: re.Pattern[str] = re.compile(r"t_([0-9]+)(_[a-z0-9_]+)?")  # fullmatch
 SPAWN_FORM: str = (
     "Codex spawns name their task: task_name t_<n> or t_<n>_<name> ([a-z0-9_] only, "
@@ -76,18 +76,16 @@ def guard_delete(call: hook.base.Call, data: dict[str, object] | None) -> int:
     powershell: bool = hook.base.field(data, "tool_name") == "PowerShell"
     agent: bool = call.teammate(data)
     cwd: str = hook.base.shell_cwd(data)
-    kind, why, waste, loses = guard.delete.verdict(call, cmd, powershell, True, cwd)
-    # hunt finding 6: as the ledger guard, in its repos only
-    if kind == "ledger" and hook.base.ledger_root(hook.base.project(data)) is None:
-        kind, why, waste, loses = guard.delete.verdict(
-            call, cmd, powershell, False, cwd
-        )
-    if kind not in ("", "hint"):
-        return _refuse(call, kind, why, waste, loses, agent)
+    got: guard.delete.Verdict = guard.delete.verdict(call, cmd, powershell, True, cwd)
+    # as the ledger guard, in its repos only
+    if got.kind == "ledger" and hook.base.ledger_root(hook.base.project(data)) is None:
+        got = guard.delete.verdict(call, cmd, powershell, False, cwd)
+    if got.kind not in ("", "hint"):
+        return _refuse(call, got, agent)
     # Subagents never run the waste helper: the lead does, so its prompt reaches the
     # user. (Naming it in a plain line whose every command only reads, judged on the
     # words bash hands over, is not running it: waste_read_only, DB-159. That reading
-    # uses bash quoting, so not for PowerShell: crit1 m1.)
+    # uses bash quoting, so not for PowerShell.)
     if guard.shell.hit(WASTE_SH, cmd) and (
         powershell or not guard.harmless.waste_read_only(cmd)
     ):
@@ -96,53 +94,51 @@ def guard_delete(call: hook.base.Call, data: dict[str, object] | None) -> int:
                 f"{hook.constants.TO_WASTE} Never rephrase the delete to get around "
                 "this."
             )
-        # C5: opencode's default rules never ask, so the lead's run gets rk's ask (the
+        # opencode's default rules never ask, so the lead's run gets rk's ask (the
         # user's yes); ponytail: under --auto it runs unasked (named ceiling, D-485)
         if hook.base.is_opencode():
             return call.deny(_waste_ask(cmd), "ask")
     if agent:
         return 0 if powershell else _team_line(call, data, cmd, cwd)
     # D-645: said to the lead alone, who commits; Vibe shows no context before a call
-    return hook.base.add_context(why) if kind == "hint" else 0
+    return hook.base.add_context(got.why) if got.kind == "hint" else 0
 
 
-def _refuse(
-    call: hook.base.Call, kind: str, why: str, waste: bool, loses: bool, agent: bool
-) -> int:
-    """Prints the refusal or the ask for a verdict of guard.delete.verdict; an `agent`
-    is never asked: its prompt may never reach the user."""
-    if kind == "deny":
+def _refuse(call: hook.base.Call, got: guard.delete.Verdict, agent: bool) -> int:
+    """Prints the refusal or the ask for a verdict; an `agent` is never asked: its
+    prompt may never reach the user."""
+    if got.kind == "deny":
         return guard.delete.deny(call)
-    if kind == "ledger":
-        return call.deny(hook.base.guarded_reason(why))
-    if kind == "commit":
-        return call.deny(why)
-    if kind == "unread" and agent:
+    if got.kind == "ledger":
+        return call.deny(hook.base.guarded_reason(got.why))
+    if got.kind == "commit":
+        return call.deny(got.why)
+    if got.kind == "unread" and agent:
         return call.deny(
-            f"{why}. A teammate/subagent gets no prompt, so it is denied. Rewrite it "
-            "so the guard can read it, or hand it to the lead as a plain line."
+            f"{got.why}. A teammate/subagent gets no prompt, so it is denied. Rewrite "
+            "it so the guard can read it, or hand it to the lead as a plain line."
         )
-    if kind == "unread":  # an unread line may delete: it can lose work (D-485)
+    if got.kind == "unread":  # an unread line may delete: it can lose work (D-485)
         # opencode and Vibe deny it (no "approve it" clause there); Codex keeps it
         tail: str = "; approve it only if it deletes nothing"
         if hook.base.is_opencode() or hook.base.is_vibe():
             tail = ""
-        return call.deny(f"{why}{tail}.", "ask", True)
+        return call.deny(f"{got.why}{tail}.", "ask", True)
     if agent:  # reset / stash lose work, no file: no TO-WASTE
         way: str = "Hand the command to the lead as a plain line."
         return call.deny(
-            f"{why} A teammate/subagent gets no prompt: denied. "
-            f"{hook.constants.TO_WASTE if waste else way}"
+            f"{got.why} A teammate/subagent gets no prompt: denied. "
+            f"{hook.constants.TO_WASTE if got.waste else way}"
         )
-    return call.deny(why, "ask", loses)
+    return call.deny(got.why, "ask", got.loses)
 
 
 def _team_line(
     call: hook.base.Call, data: dict[str, object], cmd: str, cwd: str
 ) -> int:
-    """M (D-286): the other rules had no opinion on a teammate's line; in a ledger repo
-    it is refused unless it is proven. D-309: a proven line gets no decision either; the
-    hooks never allow."""
+    """The other rules had no opinion on a teammate's line; in a ledger repo it is
+    refused unless it is proven (D-286). A proven line gets no decision either: the
+    hooks never allow (D-309)."""
     repo: str | None = hook.base.ledger_root(hook.base.project(data))
     part: str = guard.team.why(cmd, repo, cwd) if repo is not None else ""
     if part and repo is not None and not _sandbox_off(repo):
@@ -157,8 +153,8 @@ def _sandbox_off(repo: str) -> bool:
 
 
 def _waste_ask(cmd: str) -> str:
-    """opencode's ask text for the lead's waste.sh run (C5, I8); waste.sh picks the
-    folder (pm/waste or WASTE/)."""
+    """opencode's ask text for the lead's waste.sh run; waste.sh picks the folder
+    (pm/waste or WASTE/)."""
     return (
         f"runs the waste helper ({cmd}); approve to move its paths to the repo's "
         "waste folder."
@@ -176,9 +172,9 @@ def guard_patch(call: hook.base.Call, data: dict[str, object] | None) -> int:
 
 
 def opencode_patch_guard(call: hook.base.Call, data: dict[str, object] | None) -> int:
-    """opencode's patch tool. Its input key is unknown (S13), so the rule fails closed
-    (R2): every string of tool_input that holds a patch header goes to `_patch_deny`
-    as one apply_patch text; none: no output."""
+    """opencode's patch tool. Its input key is not known, so the rule fails closed:
+    every string of tool_input that holds a patch header goes to `_patch_deny` as one
+    apply_patch text; none: no output."""
     if data is None:
         return 0
     inp: object = data.get("tool_input")
@@ -198,7 +194,7 @@ def _patch_deny(
     """The patch headers of `tool_input.command` (the apply_patch tool, or with
     `shell` a shell line running apply_patch under Codex): in a ledger repo a path
     only rk writes gets the ledger guard's deny (the Edit rule); a Delete File gets
-    the verdict `rm <path>` gets, everywhere (F1). True when it printed a deny."""
+    the verdict `rm <path>` gets, everywhere. True when it printed a deny."""
     cwd: str = hook.base.field(data, "cwd") or os.getcwd()
     heads: list[tuple[str, str]] = hook.constants.PATCH_HEAD_RE.findall(
         hook.base.command(data)
@@ -215,7 +211,7 @@ def _patch_deny(
         rm: str = f"rm -- {shlex.quote(os.path.join(cwd, path))}"
         if (
             kind == "Delete File"
-            and guard.delete.verdict(call, rm, False, True)[0] == "deny"
+            and guard.delete.verdict(call, rm, False, True).kind == "deny"
         ):
             guard.delete.deny(call)
             return True
@@ -241,7 +237,7 @@ def _patch_bases(
     data: dict[str, object], cwd: str, shell: bool
 ) -> tuple[list[str], bool]:
     """(the folders a relative patch header may be read from, True when one cannot be
-    read). They are stdin cwd, cwd/tool_input.workdir when it is a string (I1), and
+    read). They are stdin cwd, cwd/tool_input.workdir when it is a string, and
     for a shell line each literal cd or pushd target in the text before the patch,
     joined to each of those two and to the cd before it. A target `_UNREAD_CD`
     matches, or a text that does not split (shlex), cannot be read (fails closed); so
@@ -289,7 +285,7 @@ def _patch_bases(
 def opencode_codemode_guard(
     call: hook.base.Call, data: dict[str, object] | None
 ) -> int:
-    """Code Mode's own tools (C16, C17): opencode_worktree_remove gets the ask of `git
+    """Code Mode's own tools: opencode_worktree_remove gets the ask of `git
     worktree remove` (a deny, as every Code Mode ask: Call.no_prompt) in any repo;
     automation_create in a ledger repo is denied; any other tool: no output."""
     if data is None:
@@ -300,7 +296,7 @@ def opencode_codemode_guard(
         return call.deny(
             guard.effects.worktree_ask(where[0] if where else "?") + ".", "ask"
         )
-    # ponytail: C17 holds in a ledger repo only; outside one an automation's later
+    # ponytail: denied in a ledger repo only; outside one an automation's later
     # prompt or command passes unchecked (a deny everywhere if that ever matters)
     if (
         hook.constants.AUTOMATION_RE.fullmatch(tool)
@@ -342,14 +338,14 @@ def _file_guard(call: hook.base.Call, data: dict[str, object], root: str) -> int
     """An edit of a file only rk writes is refused, for a teammate also of the user's
     settings; any other file gets recall's pointers."""
     path: str = hook.base.file_path(data)
-    # a symlink to a guarded file or a linked folder (hunt finding 10)
+    # a symlink to a guarded file or a linked folder
     what: str | None = guard.effects.guarded_at(path) if path else None
     if what is None and path:
         own: str | None = guard.effects.guarded_at(path, True)
         what = own if own and call.teammate(data) else None
     if what:
         return call.deny(hook.base.guarded_reason(what))
-    # Vibe cannot show them, and the lookup would mark them as shown (C5, V11)
+    # Vibe cannot show them, and the lookup would mark them as shown
     return 0 if hook.base.is_vibe() else _file_pointers(call, data, root)
 
 
@@ -363,7 +359,7 @@ def _file_pointers(call: hook.base.Call, data: dict[str, object], root: str) -> 
     rel: str = _repo_rel(
         root, hook.base.field(data, "cwd") or root, hook.base.file_path(data)
     )
-    # the path stays relative to this checkout's root (crit1 F2)
+    # the path stays relative to this checkout's root
     text: str = (
         hook.session.pointers(call, root, sid, "file", 500, rel) if rel else ""
     )
@@ -425,7 +421,7 @@ def _message_guard(
     )
     vibe: bool = hook.base.is_vibe()
     # opencode's subagent, and Vibe: the report-name rule is advisory (no refused
-    # names there, I6)
+    # names there)
     bases: list[str] = [hook.base.field(data, "cwd") or root, root]
     if tool != "subagent" and not vibe and (bad := _refused_report_name(text, bases)):
         return call.deny(
@@ -441,14 +437,14 @@ def _message_guard(
     if "DELIVERABLE:" not in text or call.teammate(data):
         return 0
     # the env's session id wins, as before; else the one on its event (under STDIN_CWD
-    # the event's: an inherited CLAUDE_CODE_SESSION_ID is another session's, R1)
+    # the event's: an inherited CLAUDE_CODE_SESSION_ID is another session's)
     sid: str = (
         hook.base.hook_sid(data)
         if hook.base.harness_name() in hook.constants.STDIN_CWD
         else os.environ.get("CLAUDE_CODE_SESSION_ID")
         or hook.base.field(data, "session_id")
     )
-    # a subagent call with a sessionID is a follow-up (C12, DB-242, D-499), and so is
+    # a subagent call with a sessionID is a follow-up (DB-242, D-499), and so is
     # a message to a Vibe worker
     follow: bool = (
         tool == "subagent" and hook.base.field(data, "tool_input", "sessionID") != ""
@@ -461,7 +457,7 @@ def _refused_report_name(text: str, bases: list[str]) -> str | None:
     basename Claude Code refuses a subagent to Write and that exists under none of
     `bases` (an existing file is something to read); else None. Globs (*) and URLs
     are skipped: a rule quoting REPORT*.md names no file. Markdown emphasis around a
-    token (**x**, _x_) is taken off first (hunt finding 9)."""
+    token (**x**, _x_) is taken off first."""
     for tok in re.split(r"[\s'\"`]+", text):
         tok = tok.lstrip("([{<").rstrip(")]}>,.;:!?")
         while len(tok) > 1 and tok[0] == tok[-1] and tok[0] in "*_":
@@ -520,8 +516,8 @@ def _brief_check(
     guards of Claude Code, Codex and opencode): no output when it passes, but for
     rk's `note: ` lines, added as context; else a deny,
     starting with `lead` when given (Codex: rk's text speaks of TASK: lines it never
-    sees): rk refused, rk is missing (R5: the brief cannot be checked) or rk did not
-    answer (fails closed, as with rk missing: D-284; crit1 m1). With `follow_up`
+    sees): rk refused, rk is missing (the brief cannot be checked) or rk did not
+    answer (fails closed, as with rk missing: D-284). With `follow_up`
     (`--follow-up`, D-499) a staged or running task is checked, not moved."""
     if not hook.base.rk_bin():
         why: str = (

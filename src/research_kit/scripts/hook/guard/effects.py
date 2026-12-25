@@ -10,6 +10,7 @@ import ntpath
 import os
 import re
 import time
+from typing import NamedTuple
 
 from research_kit.scripts import hook
 from research_kit.scripts.hook import guard
@@ -98,9 +99,9 @@ def written_files(c: guard.shell.Cmd, win: bool) -> list[str]:
 
 
 def _written(argv: list[str], win: bool) -> list[str]:
-    """The operands a command writes or moves (hunt finding 6): the files of tee,
-    truncate, sponge, patch, sed -i, perl -i and awk -i inplace, every mv operand, the
-    last operand of cp / ln / install / rsync, dd's of=, the -o of sort, curl and patch.
+    """The operands a command writes or moves: the files of tee, truncate, sponge,
+    patch, sed -i, perl -i and awk -i inplace, every mv operand, the last operand of
+    cp / ln / install / rsync, dd's of=, the -o of sort, curl and patch.
     That last operand, or -t's value, may be a folder, so each source's name in it is
     there too. Redirections are Cmd.targets."""
     if not argv:
@@ -257,30 +258,36 @@ def git_shows(sub: str, more: list[str]) -> bool:
     return sub == "worktree" and action == "prune" and dry_run(more, "v")
 
 
+class Overwrites(NamedTuple):
+    """The files that a git checkout, restore or switch overwrites; none when it only
+    switches or creates a branch, or changes the index."""
+
+    paths: list[str]
+    every: bool = False  # every tracked file; `paths` is empty then
+    settles: bool = False  # --ours / --theirs: it settles a conflict (would_lose)
+
+
 def overwritten(
     call: hook.base.Call, sub: str, words: list[str], cwd: str, fed: bool
-) -> tuple[list[str] | None, bool]:
-    """The paths whose files `git <sub> <words>` (checkout, restore or switch, in
-    `cwd`) overwrites: [] for every tracked file, None for no file (it switches or
-    creates a branch, changes the index only); and whether it settles a conflict
-    (--ours / --theirs: see would_lose). `fed`: xargs adds words, so the paths are
-    unknown: every file."""
+) -> Overwrites:
+    """What `git <sub> <words>` (checkout, restore or switch, in `cwd`) overwrites.
+    `fed`: xargs adds words, so the paths are unknown: every file."""
     opts, ops, after = _checkout_words(words)
     force: bool = _has(opts, "-f", "--force")
-    settle: bool = _has(opts, "-2", "-3", "--ours", "--theirs")  # C9, DB-262
+    settles: bool = _has(opts, "-2", "-3", "--ours", "--theirs")  # DB-262
     if sub == "switch":
-        return ([] if force or _has(opts, "--discard-changes") else None), False
+        return Overwrites([], every=force or _has(opts, "--discard-changes"))
     if sub == "restore":
         if _has(opts, "-S", "--staged") and not _has(opts, "-W", "--worktree"):
-            return None, settle
+            return Overwrites([])
         paths: list[str] = ops + (after or [])
     elif after is not None:  # what stands before -- is a commit
         paths = after
     else:  # git checkout <commit> <path>...: from the second word on always paths
         paths = ops if ops and _is_path(call, ops[0], cwd) else ops[1:]
     if fed or _has(opts, "--pathspec-from-file") or (force and not paths):
-        return [], settle
-    return paths or None, settle
+        return Overwrites([], True, settles)
+    return Overwrites(paths, False, settles)
 
 
 def _checkout_words(
@@ -328,25 +335,25 @@ def _is_path(call: hook.base.Call, word: str, cwd: str) -> bool:
     )
 
 
-def would_lose(
-    call: hook.base.Call, paths: list[str], cwd: str, settle: bool = False
-) -> bool:
-    """A tracked file in `paths` (none, or one the shell still changes: in the whole
-    tree) has uncommitted changes, or git cannot tell: the folder is unknown, git
-    fails or takes over 2 s (DB-260). `settle` (--ours / --theirs, C9): the files
-    come from the index, so an unmerged file (settled) and one changed only in the
-    index lose nothing; any other change does (DB-262)."""
+def would_lose(call: hook.base.Call, over: Overwrites, cwd: str) -> bool:
+    """A tracked file that `over` names (with a path the shell still changes: any of the
+    tree) has uncommitted changes, or git cannot tell: the folder is unknown, git fails
+    or takes over 2 s (DB-260). With --ours / --theirs the files come from the index, so
+    an unmerged file (settled) and one changed only in the index lose nothing; any other
+    change does (DB-262)."""
+    if not (over.paths or over.every):
+        return False
     if not cwd:
         return True
-    if any(hook.constants.SHELL_WORD.search(p) for p in paths):
-        paths = []
+    unread: bool = any(hook.constants.SHELL_WORD.search(p) for p in over.paths)
+    paths: list[str] = [] if unread else over.paths
     rc, out = git_out(
         call, cwd,
         ["status", "--porcelain", "-z", "--untracked-files=no", "--", *paths],
     )
     gone: list[str] = [
         e for e in out.split("\0")
-        if e and not (settle and (e[:2] in UNMERGED or e[1:2] == " "))
+        if e and not (over.settles and (e[:2] in UNMERGED or e[1:2] == " "))
     ]
     if rc != 0 or any(e[:2] not in (" D", "D ") for e in gone):
         return True

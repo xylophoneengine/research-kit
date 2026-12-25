@@ -53,7 +53,7 @@ FIND_READ: frozenset[str] = frozenset({
     "-mindepth", "-newer", "-mtime", "-mmin", "-size", "-empty", "-print", "-print0",
     "-prune", "-not", "-o", "-a", "-or", "-and", "-L", "-H", "-P",
 })
-# the teammate rule (M) reads with these too (DB-196): the cut above is the waste
+# the teammate rule reads with these too (DB-196): the cut above is the waste
 # rule's; none of them runs a program or writes a file (not rg --pre, --pre-glob,
 # --search-zip, --hostname-bin)
 TEAM_LONGS: dict[str, frozenset[str]] = {
@@ -208,13 +208,13 @@ def _wild(word: str) -> bool:
 
 
 def plain_vars(cmd: str) -> bool:
-    """F1, B2: every $ bash or zsh (the Bash tool may run zsh) expands in `cmd` is
+    """Every $ bash or zsh (the Bash tool may run zsh) expands in `cmd` is
     $name, ${name}, $<digit> or a special parameter ($? $# $$ $! $@ $* $-), or a $
     both read as a plain character. Not proven: $[ ], $( ), ${...} with a flag,
     operator, subscript or @P, zsh's $name[..] / $name:mod / $~ $= $^ $+, which
     evaluate a value as arithmetic, a name, a pattern or a prompt. An unquoted # that
-    starts a word starts a comment to the line's end, as in Lexer (crit2 R2-B1: a
-    #' there opened a quote that hid the next line's ${a[v]})."""
+    starts a word starts a comment to the line's end, as in Lexer: else a #' there
+    would open a quote that hides the next line's ${a[v]}."""
     quoted: bool = False  # inside "..."
     word: bool = True  # a word starts here
     i: int = 0
@@ -287,7 +287,7 @@ def _links(paths: list[str]) -> bool:
     return False
 
 
-# ---- the teammate command rule (M: D-286, D-291 to D-294, arch1-r6 I8) --------------
+# ---- the teammate command rule (D-286, D-291 to D-294) ------------------------------
 # A subagent's Bash line in a repo with a ledger, where the delete, ledger and waste
 # rules have no opinion: a line that only reads (classes A, B) or writes only under a
 # temp folder (class C), and one test run, rk command or temp-folder script (D-292),
@@ -299,7 +299,7 @@ def _links(paths: list[str]) -> bool:
 # The PowerShell tool stays outside (D-293). The proof holds for bash and zsh (the
 # Bash tool may run either). Ceilings: a command found through a relative PATH entry
 # (., bin) after cd; config the line does not show in the session repo (git textconv,
-# diff.external, fsmonitor: git runs only there, round 2 F2 / B1), RIPGREP_CONFIG_PATH;
+# diff.external, fsmonitor: git runs only there, _team_git), RIPGREP_CONFIG_PATH;
 # shell options the user set (zsh GLOB_SUBST makes a plain $v a pattern); a link or
 # hard link into the repo made outside this rule (cp copies no link, ln is not here).
 
@@ -328,7 +328,7 @@ TEAM_A: frozenset[str] = frozenset({
     "strings", "md5", "md5sum", "shasum", "sha1sum", "sha256sum", "cksum", "cmp", "jq",
     "grep", "egrep", "fgrep",
 })
-# names a for / read may set (blind10 B1): not PATH, IFS, ..., nor zsh's lower-case
+# names a for / read may set: not PATH, IFS, ..., nor zsh's lower-case
 # specials (path, fpath, cdpath, argv, options, status, prompt, ...: the shortest has 4
 # letters); the nouns are none in zsh 5.9 with all its modules loaded (DB-212)
 SAFE_NAME: re.Pattern[str] = re.compile(
@@ -340,8 +340,8 @@ READ_OPTION: re.Pattern[str] = re.compile(r"-[rse]*(?:([adnNptui])(.*))?", re.S)
 
 
 def _team_a(w: list[str], m: list[str]) -> bool:
-    """I8 class A (`w` the words, `m` masked); printf / test / [ / read only with no
-    expansion, without -v (-R), and read with lower-case names (5a)."""
+    """Class A (`w` the words, `m` masked): it only reads. printf / test / [ / read only
+    with no expansion, without -v (-R), and read with lower-case names."""
     n: str = w[0]
     a: list[str] = w[1:]
     if n == "command":
@@ -360,7 +360,7 @@ def _team_a(w: list[str], m: list[str]) -> bool:
 
 
 def _read_names(args: list[str]) -> bool:
-    """read's variable names (also -a's) are SAFE_NAME names (5a, blind10 B1), and so
+    """read's variable names (also -a's) are SAFE_NAME names, and so
     is each value of an option bash reads with one, unless _read_value knows it."""
     names: list[str] = []
     i: int = 0
@@ -387,7 +387,7 @@ def _read_names(args: list[str]) -> bool:
 
 def _read_value(letter: str, val: str) -> bool:
     """The value of read's option is no name for zsh either, which reads -n and -p with
-    none and -t with an optional number, so a word there is a name (blind10 B2: read -t
+    none and -t with an optional number, so a word there is a name (read -t
     PATH). A -p value is bash's prompt and zsh's first name, name?prompt: proven when
     the part before ? is empty, a SAFE_NAME, or holds no [ and a character zsh refuses
     in a name (read -p "name: " x; DB-212)."""
@@ -430,7 +430,7 @@ SORT_CLUSTER: re.Pattern[str] = re.compile(r"-(?!-)[^ktSoT]*[oT]")
 
 
 def _team_b(w: list[str], repo: str, cwd: str) -> bool:
-    """I8 class B on words with no expansion: readers judged by an option allowlist."""
+    """Class B, on words with no expansion: readers judged by an option allowlist."""
     n: str = w[0]
     a: list[str] = w[1:]
     if n in ("rg", "find", "diff", "shellcheck", "sed", "bash", "sh"):
@@ -481,10 +481,10 @@ TEAM_B: dict[str, Callable[[list[str]], bool]] = {
 
 
 def _team_git(a: list[str], repo: str, cwd: str) -> bool:
-    """I8 class B git: only -C <dir> / --no-pager before a read-only subcommand form;
-    never in a repo a teammate could have written (F2, B1: git runs that repo's
-    config): the session's cwd and every -C dir resolve inside the session repo or
-    outside every temp folder (the caller refuses git in a line with cd)."""
+    """Class B git: only -C <dir> / --no-pager before a read-only subcommand form;
+    never in a repo a teammate could have written (git runs that repo's config): the
+    session's cwd and every -C dir resolve inside the session repo or outside every temp
+    folder (the caller refuses git in a line with cd)."""
     i, folders = _git_start(a)
     dirs: list[str] = [cwd]
     for d in folders:
@@ -537,7 +537,7 @@ def _git_listing(
 
 # ---- class C: writing under a temp folder -------------------------------------------
 
-# cp copies no link as a link (no -P, -a, --no-dereference: F3); -R walks its sources
+# cp copies no link as a link (no -P, -a, --no-dereference); -R walks its sources
 WRITE_OPTS: dict[str, Options] = {
     "tee": ("aip", "", frozenset({
         "--append", "--ignore-interrupts", "--output-error",
@@ -553,7 +553,7 @@ WRITE_OPTS: dict[str, Options] = {
 
 
 def _team_c(w: list[str], m: list[str], repo: str, cwd: str, cd: bool) -> bool:
-    """I8 class C on words with no expansion: tee, mkdir, touch write only temp
+    """Class C, on words with no expansion: tee, mkdir, touch write only temp
     paths; cp writes only under its temp destination, mv moves only temp paths
     (D-294). `cd`: the line changes the folder."""
     n: str = w[0]
@@ -593,9 +593,9 @@ def _operands(words: list[str], masked: list[str]) -> tuple[list[str], list[str]
 
 
 def _targets(n: str, srcs: list[str], dest: str) -> list[str]:
-    """F3: the name that cp or mv (`n`) gives each source: a link already there is
-    followed. In a folder that is dest/<its last part>; a source ending in / copies its
-    contents into the destination itself (cp -R, crit2 R2-B2)."""
+    """The name that cp or mv (`n`) gives each source: a link already there is followed.
+    In a folder that is dest/<its last part>; a source ending in / copies its contents
+    into the destination itself (cp -R)."""
     real: str = os.path.realpath(dest.translate(UNLIT))
     into: bool = len(srcs) > 1 or dest.endswith("/") or os.path.isdir(real)
     out: list[str] = []
@@ -611,9 +611,9 @@ def _targets(n: str, srcs: list[str], dest: str) -> list[str]:
 def _copies_no_link(
     opts: list[str], srcs: list[str], targets: list[str], cwd: str, cd: bool
 ) -> bool:
-    """F3: cp copies no link (-R: no link in a source, none in an existing destination
-    tree; the last of -H / -L counts, and a line with `cd` has no relative -R source,
-    R2-m1)."""
+    """cp copies no link (-R: no link in a source, none in an existing destination tree;
+    the last of -H / -L counts, and a line with `cd` has no relative -R source: where
+    it stands is not known)."""
     longs: dict[str, str] = {"--recursive": "R", "--dereference": "L"}
     letters: str = "".join(
         longs.get(x, "") if x[:2] == "--" else x[1:] for x in opts
@@ -630,7 +630,7 @@ def _copies_no_link(
 
 
 def _team_xargs(w: list[str], m: list[str]) -> bool:
-    """xargs with known flags and a class A command (narrower than I8's A or B: the
+    """xargs with known flags and a class A command (not class B: the
     items xargs appends may be options, and only class A has no harmful one)."""
     i, sure = guard.shell.past_options("xargs", w, 1)
     if not sure:
@@ -693,7 +693,7 @@ def _team_pass(m: list[str], repo: str) -> bool:
 
 
 def _rk_pass(a: list[str], assigned: bool) -> bool:
-    """Any rk command. rk run only without VAR= words (`assigned`; crit1 M3: the
+    """Any rk command. rk run only without VAR= words (`assigned`: the
     unsandboxed rk would read them, PYTHONPATH, LD_PRELOAD), and every word before its
     -- (-C: DB-277, --who: DB-287) one the shell does not expand. rk browser only with
     one --who that is not the lead's, no word expanded: without it the command takes
@@ -757,8 +757,8 @@ def _expanded(masked: list[str]) -> str:
 
 # ---- the line -----------------------------------------------------------------------
 
-# D-546: what may follow a D-292 form in its pipeline; each judged as in I8 (class A,
-# sort and uniq by _team_b: no output file, no temp folder of their own)
+# D-546: what may follow a D-292 form in its pipeline; each judged as class A, sort and
+# uniq by _team_b: no output file, no temp folder of their own
 TEAM_FILTERS: frozenset[str] = frozenset({
     "grep", "egrep", "fgrep", "head", "tail", "wc", "sort", "uniq", "cut", "tr", "nl",
 })
@@ -767,16 +767,11 @@ TEAM_FLOW: frozenset[str] = frozenset(
 )
 
 
-def _team_deny(cmd: str, repo: str, cwd: str) -> bool:
-    """M's verdict on a teammate's Bash line in `repo`, run in `cwd`: True = deny
-    (why names the part); False = no hook decision (D-309)."""
-    return bool(why(cmd, repo, cwd))
-
-
 def why(cmd: str, repo: str, cwd: str) -> str:
-    """'' = no hook decision (D-309): a proven line (I8), or one test run, rk command
-    or temp-folder script (D-292) alone or piped into read-only filters (D-546);
-    else the part of the line where it left the rule, for refusal."""
+    """The verdict on a teammate's Bash line in `repo`, run in `cwd`. '' = no hook
+    decision (D-309): a proven line, or one test run, rk command or temp-folder script
+    (D-292) alone or piped into read-only filters (D-546); else it is denied: the part
+    of the line where it left the rule, for refusal."""
     try:
         lx: guard.lexer.Lexer = guard.lexer.Lexer(cmd, False, [0])
         top, subs = lx.run()
@@ -888,7 +883,7 @@ class _TeamLine:
     # a line of proven commands
 
     def fail(self) -> str:
-        """I8: '' when the line only reads or writes only under a temp folder, read as
+        """'' when the line only reads or writes only under a temp folder, read as
         bash or zsh."""
         if part := self._text() or self._operators():
             return part
@@ -903,8 +898,8 @@ class _TeamLine:
 
     def _text(self) -> str:
         """The raw text: its length; $( backtick <( >( anywhere, quotes too, and
-        heredocs (<<, <<<): 5a; only plain $name / ${name} / special parameters: F1,
-        B2."""
+        heredocs (<<, <<<); only plain $name / ${name} / special parameters
+        (plain_vars)."""
         if len(self.cmd) > TEAM_MAX:
             return f"its length (over {TEAM_MAX} characters)"
         if mark := _team_mark(self.cmd, ("$(", "`", "<(", ">(", "<<")):
@@ -926,7 +921,7 @@ class _TeamLine:
 
     def _operator_ok(self, t: str, nxt: str) -> bool:
         """The operator `t` before the word `nxt` keeps the rule."""
-        if t == "<":  # m2: no network read
+        if t == "<":  # no network read
             return not _wild(nxt) and not nxt.startswith(("/dev/tcp/", "/dev/udp/"))
         if t == ">&":
             return nxt in ("1", "2")
@@ -951,7 +946,7 @@ class _TeamLine:
             return f"{quoted([n])} (a command named by its path)"
         if row.cmd.bodies:
             return f"`{n}` with a heredoc or here-string"
-        if n == "git" and "cd" in self.names:  # F2: git where cd went
+        if n == "git" and "cd" in self.names:  # in which repo is unknown
             return "`git` after `cd` (use git -C <dir>)"
         return ""
 
@@ -978,7 +973,7 @@ class _TeamLine:
         return quoted(w) + hint
 
     def _race(self, row: _Row) -> str:
-        """F4: one cp / mv a line; any other write runs in a pipeline before it and
+        """One cp / mv a line; any other write runs in a pipeline before it and
         outside a loop (a pipeline's commands run at the same time)."""
         n: str = row.w[0]
         writes: bool = row.cmd.writes or n in ("tee", "mkdir", "touch")

@@ -58,10 +58,10 @@ PY_CALLS: frozenset[str] = frozenset({
 def code_of(args: list[str]) -> list[str] | None:
     """The code that a Python given these arguments runs from its command line: the
     -c argument (also -Ic, -c'...'); [] for a script, -m, - (stdin, judged as a body)
-    or none. The words after it are sys.argv, data (hunt finding 2: rk add "...
-    rmtree ..." was denied). None where the reading is not certain: an option it does
-    not know, a value that looks like an option (-W -c ...), - or --; the caller then
-    searches every word, as 0.2.10 did (crit1 F1: a value could hide the -c)."""
+    or none. The words after it are sys.argv, data (rk add "... rmtree ..."). None where
+    the reading is not certain: an option it does not know, a value that looks like an
+    option (-W -c ...), - or --; the caller then searches every word, as 0.2.10 did: a
+    value could hide the -c."""
     i: int = 0
     while i < len(args) and args[i][:1] == "-":
         kind, rest = _py_option(args[i])
