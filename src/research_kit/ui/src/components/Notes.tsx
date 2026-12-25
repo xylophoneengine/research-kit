@@ -100,7 +100,8 @@ const drafts = new Map<string, string>(); // new notes, by project and entry (DB
 // `typed`: something was typed, also if it says what the note said before
 type Edit = { text: string; base: string; typed?: boolean };
 const edits = new Map<string, Edit>();
-const untouched = (e: Edit): boolean => e.text === e.base; // says the same as at first
+// whether its box may go by itself: nothing is typed, or it says what the note says now
+const idle = (e: Edit, n: Note): boolean => !e.typed || e.text === n.text;
 const boxes = new Set<() => void>();
 const watchBoxes = (changed: () => void): (() => void) => {
   boxes.add(changed);
@@ -124,17 +125,17 @@ const leaveBox = (ev: React.KeyboardEvent): void => {
 };
 
 // the edit box of note `n`, with what is typed in it (`edits`, under `boxKey`)
-function EditForm({ n, boxKey, typed, onNotes }: { n: Note; boxKey: string; typed: Edit; onNotes: OnNotes }) {
+function EditForm({ n, boxKey, edit, onNotes }: { n: Note; boxKey: string; edit: Edit; onNotes: OnNotes }) {
   const w = useWrite(onNotes);
   // nothing typed in it yet: it follows the note
-  const { text, base } = typed.typed ? typed : { text: n.text, base: n.text };
+  const { text, base } = edit.typed ? edit : { text: n.text, base: n.text };
   // another window stored a new text since: saving would replace a text the user has not seen
   const clash = n.text !== base && n.text !== text.trim();
   const saved = (): void => {
     const now = edits.get(boxKey);
     if (!now) return;
     // what was typed on while it was on its way stays, as a change to what is stored now
-    const same = now.text === text || (!typed.typed && !now.typed);
+    const same = now.text === text || (!edit.typed && !now.typed);
     setEdit(boxKey, same ? null : { text: now.text, base: text.trim(), typed: true });
   };
   return (
@@ -142,7 +143,7 @@ function EditForm({ n, boxKey, typed, onNotes }: { n: Note; boxKey: string; type
       className="mt-1 space-y-1"
       onKeyDown={(ev) => {
         leaveBox(ev);
-        if (ev.key === "Escape" && untouched(typed)) setEdit(boxKey, null);
+        if (ev.key === "Escape" && idle(edit, n)) setEdit(boxKey, null);
       }}
       onSubmit={(ev) => {
         ev.preventDefault();
@@ -196,7 +197,7 @@ function NoteItem({
   useEffect(() => {
     // the entry was closed over a box in which nothing was changed: it does not open again
     const left = edits.get(key);
-    if (left && untouched(left)) setEdit(key, null);
+    if (left && idle(left, n)) setEdit(key, null);
   }, [key]);
   const w = useWrite(onNotes);
   const remove = (): void => {
@@ -240,7 +241,7 @@ function NoteItem({
         )}
       </div>
       {edit ? (
-        <EditForm n={n} boxKey={key} typed={edit} onNotes={onNotes} />
+        <EditForm n={n} boxKey={key} edit={edit} onNotes={onNotes} />
       ) : (
         <p className="break-words whitespace-pre-wrap">{n.text}</p>
       )}

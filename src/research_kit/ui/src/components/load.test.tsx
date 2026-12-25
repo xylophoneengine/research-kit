@@ -232,6 +232,8 @@ describe("Esc in a note's box leaves the box, the entry stays open (DB-374)", ()
     await advance(POLL_MS);
     type(editBox() as Element, "x");
     expect(editBox()?.value).toBe("x");
+    esc(editBox() as Element); // nor does it go by itself
+    expect(editBox()?.value).toBe("x");
     expect(warning()).toContain("theirs");
     await press(v, "cancel");
   });
@@ -288,6 +290,11 @@ describe("Esc in a note's box leaves the box, the entry stays open (DB-374)", ()
     await click(row("T-1"));
     expect(editBox()).toBeNull();
     expect(v.getByRole("button", { name: "remove" })).toBeTruthy();
+    await press(v, "edit");
+    elsewhere("theirs too");
+    await advance(POLL_MS);
+    await press(v, "save");
+    expect([editBox(), shown()?.includes("theirs too")]).toEqual([null, true]);
   });
 
   test("a viewer of an older rk, which does not know the field `was`: the text stays, the page says what to do", async () => {
