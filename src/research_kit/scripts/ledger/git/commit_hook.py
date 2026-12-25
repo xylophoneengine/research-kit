@@ -1,10 +1,12 @@
-"""git's commit-msg hook that adds the line `Task: T-n` to a commit (D-635, D-645).
+"""git's commit-msg hook that adds the line `Task: T-n` to a commit (D-635, D-645), and
+below it `Rk-Entry: T-n <id>` with the lasting id of that entry.
 
-HOOK takes the task from an id in the first line of the message or from the task branch
-t/T-n. It runs after the editor, needs sh and git only, never rk, and never stops a
-commit. rk keeps the text in the repo's common git folder (one per clone, all worktrees
-use it); the hook file git runs only calls it, so a newer kit renews the text and never
-a file of the user.
+HOOK takes the task from an id in the first line of the message, from the task branch
+t/T-n or from the messages of a squash, and the id from the ledger's weekly files. It
+runs after the editor, needs sh and git only, never rk, and never stops a commit. rk
+keeps the text in the repo's common git folder (one per clone, all worktrees use it);
+the hook file git runs only calls it, so a newer kit renews the text and never a file of
+the user.
 """
 
 from __future__ import annotations
@@ -23,6 +25,8 @@ MARK: str = "# research-kit: adds the Task: line (rk trail)"
 # a line that names the task, anywhere in the message; the same for grep -E and re (with
 # re.M), so that whoever reads commits finds what the hook left alone
 TASK_LINE: str = r"^Task: *(none|T-[1-9][0-9]*(, *T-[1-9][0-9]*)*) *$"
+# a line that names an entry by its lasting id, which no renumbering changes
+ENTRY_LINE: str = r"^Rk-Entry: [TS]-[1-9][0-9]* [0-9a-f]{16} *$"
 # scripts/githooks/commit-msg of the kit's own repo is this text (test_trail.py)
 HOOK: str = f"#!/bin/sh\n{MARK}\n" + r"""# No way out of it stops a commit.
 # What was typed stays byte for byte.
@@ -41,50 +45,102 @@ t=$(git config --type=path commit.template) && [ -f "$t" ] &&
 case "$text" in "$t"*) own=${text#"$t"} ;; *) own=$text ;; esac
 printf '%s\n' "$own" |
   grep -qvE '^(Signed-off-by: .*|[[:space:]]*)$' || exit 0
-# a typed line stays
-printf '%s\n' "$text" |
-  grep -qE '""" + TASK_LINE + r"""' && exit 0
+# the Task: lines, and the numbers in them
+tasks() { grep -E '""" + TASK_LINE + r"""'; }
+numbers() { grep -oE 'T-[1-9][0-9]*' | sort -u; }
+# the Rk-Entry: lines, `=` for each space: one word of the shell for a line
+entries() {
+  grep -E '""" + ENTRY_LINE + r"""' |
+    sed 's/ *$//; s/ /=/g' | sort -u
+}
+has=$(printf '%s\n' "$text" | entries)
+# git merge --squash joins the messages, each line indented by 4, in a file that is there
+# while this hook runs, also with -m, and gone after the commit
+squash=$(git rev-parse --git-path SQUASH_MSG)
+squash=$(sed -n 's/^    \([TR]\)/\1/p' "$squash" 2>/dev/null)
+joined=$(printf '%s\n' "$squash" | entries)
+# a typed line stays, and says all about the tasks
+typed=$(printf '%s\n' "$text" | tasks)
+ids=$(printf '%s\n' "$typed" | numbers)
+[ -n "$typed" ] && [ -z "$ids" ] && exit 0
 # git keeps `#` lines when no editor ran (GIT_EDITOR is `:`) or commit.cleanup says so
 case "$GIT_EDITOR:$(git config commit.cleanup)" in
   ::* | *:scissors | *:whitespace | *:verbatim) text=$all ;;
 esac
 # the words of the first line: T-5 and T-5-fix, not T-5x and X-T-5
-ids=$(printf '%s\n' "$text" | sed -n 1p | grep -oE '[A-Za-z0-9-]+' |
-  sed -n 's/^\(T-[1-9][0-9]*\)\(-.*\)*$/\1/p' | sort -u)
+first() {
+  printf '%s\n' "$text" | sed -n 1p | grep -oE '[A-Za-z0-9-]+' |
+    sed -n "s/^\($1-[1-9][0-9]*\)\(-.*\)*\$/\1/p" | sort -u
+}
 # t/T-5 and t/T-5-fix, not t/T-5x
 number() { sed -n 's,^t/\(T-[1-9][0-9]*\)\([^A-Za-z0-9].*\)*$,\1,p'; }
-if [ -z "$ids" ]; then
-  from=$(git symbolic-ref --short -q HEAD) || exit 0
-  ids=$(printf '%s\n' "$from" | number)
-  [ -n "$ids" ] || exit 0
-else  # git's own words for a merge name branches too
-  from=$(printf '%s\n' "$text" | sed -n '1s/^Merge //p' | grep -oE "t/T-[^' ]+")
+from=
+if [ -z "$typed" ]; then
+  ids=$(first T)
+  if [ -z "$ids" ]; then
+    from=$(git symbolic-ref --short -q HEAD)
+    ids=$(printf '%s\n' "$from" | number)
+  else  # git's own words for a merge name branches too
+    from=$(printf '%s\n' "$text" | sed -n '1s/^Merge //p' | grep -oE "t/T-[^' ]+")
+  fi
 fi
+stages=
+[ -n "$ids" ] || stages=$(first S)
+[ -n "$ids$stages$squash" ] || exit 0
+# The pm folders of the projects that the commit may be of, as "$@". A project in a
+# subfolder has a ledger of its own. Two levels: a search of the whole repo would slow
+# each commit, and git does not list a pm/ that is local only.
+main=$(git rev-parse --git-common-dir)/..
+set --
+for pm in "$main"/pm "$main"/*/pm "$main"/*/*/pm; do
+  [ -f "$pm/ledger.jsonl" ] || continue
+  # A commit is of the projects whose files it changes, as rk trail counts it; one that
+  # changes no file may be of any.
+  dir=${pm#"$main"/}
+  git diff --cached --quiet -- ":(top,literal)${dir%pm}" &&
+    ! git diff --cached --quiet && continue
+  set -- "$@" "$pm"
+done
+# no setting of the user puts a number or a colour into the lines
+seek() {
+  git -c grep.lineNumber=false -c grep.column=false -c color.grep=false grep -ahF "$@"
+}
+# The lines with the text $1 in the files of the newest 31 weeks of the project $pm. All
+# at once: two entries may have one number, and the older line tells of the second one.
+lines() {
+  (
+    CDPATH= cd -P "$pm/ledger" 2>/dev/null || exit
+    unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+    text=$1
+    set -- $(ls -d [0-9][0-9][0-9][0-9]/[0-9][0-9]-W[0-9][0-9]-ledger.jsonl 2>/dev/null |
+      sort -r | head -31)
+    [ $# = 0 ] || seek --no-index -e "$text" -- "$@"
+  )
+}
 # Two entries had the number of a branch, and one got another since: a line in the
 # ledger says so. A branch that got its name before that line was here, or is a copy of
 # one from elsewhere, may be of either one: no Task: line, but a word on stdout, which git
 # shows. It was here when the commit that the branch started from has it; without a
 # ledger in that commit (pm/ is not in git), and for a new name, its time decides.
 # time=new number=entry of each such line: two computers may both have repaired one
-# entry, and of three, two may have given one number to two entries
+# entry, and of three, two may have given one number to two entries. The entry stands in
+# `lines`, in a ledger of weekly files in `ids`.
 moves() {
   grep -F "\"ev\": \"renumber\", \"id\": \"$n\"," | sed -n \
-    's/^{"ts": "\([^" ]*\)".*"to": "\(T-[0-9]*\)", "lines": \["\(.\{8\}\).*/\1=\2=\3/p'
+    -e 's/^{"ts": "\([^" ]*\)".*"to": "\([TS]-[0-9]*\)", "lines": \["\(.\{8\}\).*/\1=\2=\3/p' \
+    -e 's/^{"ts": "\([^" ]*\)".*"f": {"to": "\([TS]-[0-9]*\)"}.*"ids": {.*"'"$n"'": "\(.\{8\}\).*/\1=\2=\3/p'
 }
+left() {
+  { cat "$pm/ledger.jsonl"; lines "\"ev\": \"renumber\", \"id\": \"$n\","; } | moves
+}
+clear=" "
 for b in $from; do
   n=$(printf '%s\n' "$b" | number)
-  main=$(git rev-parse --git-common-dir)/..
-  # A project in a subfolder has a ledger of its own. Two levels: a search of the whole
-  # repo would slow each commit, and git does not list a pm/ that is local only.
-  for file in "$main"/pm "$main"/*/pm "$main"/*/*/pm; do
-    file=$file/ledger.jsonl
-    moved=$(cat "$file" 2>/dev/null | moves)
+  [ -n "$n" ] || continue
+  clear="$clear$n "
+  for pm in "$@"; do
+    moved=$(left)
     [ -n "$moved" ] || continue
-    # A commit is of the projects whose files it changes, as rk trail counts it; one that
-    # changes no file may be of any.
-    dir=${file#"$main"/}; dir=${dir%pm/ledger.jsonl}
-    git diff --cached --quiet -- ":(top,literal)$dir" &&
-      ! git diff --cached --quiet && continue
     named=$(git log -g --date=unix --format='%gd %H %gs' "refs/heads/$b" -- |
       grep -E '^[^ ]+ [^ ]+ [Bb]ranch: (Created from|renamed) ' | sed -n 1p)
     start=
@@ -94,8 +150,10 @@ for b in $from; do
         case $named in *" Created from "*) start=${named#* }; start=${start%% *} ;; esac
         named=${named#*@\{}; named=${named%%\}*} ;;
     esac
-    start=${start:+$start:${file#"$main"/}}  # never `:pm/...`: git reads the index then
-    git cat-file -e "$start" 2>/dev/null && here=$(git show "$start" | moves) || start=
+    file=${pm#"$main"/}/ledger  # and never `:pm/...`: git reads the index then
+    [ -n "$start" ] && git cat-file -e "$start:$file.jsonl" 2>/dev/null &&
+      here=$(seek -e '"ev": "renumber"' "$start" -- ":(top,literal)$file.jsonl" \
+        ":(top,literal)$file" | moves) || start=
     may=
     for x in $moved; do
       if [ -n "$start" ]; then
@@ -113,14 +171,57 @@ for b in $from; do
     exit 0
   done
 done
-# The line goes below the last line of the text, after a blank line. It joins a last
-# paragraph of trailers (git's own rule for one), so that git still reads those. A line
-# like https://... is one to git before 2.56: beside others it does no harm, alone it is
-# text. To a newer git it is always text: url is empty then.
+# The Rk-Entry: line of the number $n, as `entries` has it; none unless exactly one entry
+# has the number. Once an entry left it, a message may mean that one: --amend, a rebase and
+# a squash bring old lines here again, and work goes on on old branches. Then none, unless
+# the number is that of a branch ($clear), which the loop above found to be of today's.
+entry() {
+  one=$(for pm in "$@"; do lines "\"$n\": \""; done | awk -v n="$n" '
+    { id = substr($0, index($0, "\"" n "\": \"") + length(n) + 5, 16) }
+    length(id) < 16 || id ~ /[^0-9a-f]/ { next }
+    index($0, "\"ev\": \"renumber\", \"id\": \"" n "\",") { gone[id] = 1 }
+    { all[id] = 1 }
+    END {
+      for (id in all) if (!(id in gone)) { k++; one = id }
+      if (k == 1) print one
+    }')
+  [ -n "$one" ] || return
+  case "$clear" in
+    *" $n "*) ;;
+    *) [ -z "$(for pm in "$@"; do left; done)" ] || return ;;
+  esac
+  echo "Rk-Entry:=$n=$one"
+}
+# A commit that names a stage and no task has the stage's line alone, a squash of many
+# tasks too. Else the ids that a squash joined stay as they are.
+add=
+for n in $stages; do
+  case "$has" in *":=$n="*) ;; *) add="$add $(entry "$@")" ;; esac
+done
+if [ -z "$(echo $add)" ]; then
+  if [ -z "$typed" ]; then
+    ids=$({ echo "$ids"; printf '%s\n' "$squash" | tasks; } | numbers)
+    stages=$(printf '%s\n' "$joined" | sed -n 's/^.*=\(S-.*\)=.*/\1/p' | sort -u)
+    for n in $ids; do add="$add Task:=$n"; done
+  fi
+  for n in $ids $stages; do
+    case "$has" in *":=$n="*) continue ;; esac
+    x=$(printf '%s\n' "$joined" | grep -F ":=$n=")
+    [ -n "$x" ] || x=$(entry "$@")
+    add="$add $x"
+  done
+fi
+add=$(echo $add)
+[ -n "$add" ] || exit 0
+# The lines go below the last Task: line that was typed, else below the last line of the
+# text, after a blank line. There they join a last paragraph of trailers (git's own rule
+# for one), so that git still reads those. A line like https://... is one to git before
+# 2.56: beside others it does no harm, alone it is text. To a newer git it is always text:
+# url is empty then.
 url=$(printf 'x\n\nhttps://a\n' | git interpret-trailers --parse)
 # First input: the text; second: the file. BINMODE: Windows' awk would drop each \r.
 printf '%s\n' "$text" |
-  awk -v BINMODE=3 -v ids="$(echo $ids)" -v cut="$cut" -v url="$url" '
+  awk -v BINMODE=3 -v add="$add" -v typed="${typed:+1}" -v cut="$cut" -v url="$url" '
   { s = $0; sub(/[ \t\r]+$/, "", s) }
   NR == FNR {
     if (s == "") { par = 1; good = bad = own = 0 }
@@ -132,16 +233,16 @@ printf '%s\n' "$text" |
     next
   }
   $0 ~ cut { diff = 1 }
-  !diff && s == last { at = FNR }
+  !diff && (typed ? s ~ /""" + TASK_LINE + r"""/ : s == last) { at = FNR }
   { line[FNR] = $0 }
   END {
     if (!at) exit 1
     for (i = 1; i <= FNR; i++) {
       print line[i]
       if (i != at) continue
-      if (!(par && good && (!bad || own && good * 3 >= bad))) print ""
-      n = split(ids, id, " ")
-      for (k = 1; k <= n; k++) print "Task: " id[k]
+      if (!typed && !(par && good && (!bad || own && good * 3 >= bad))) print ""
+      n = split(add, new, " ")
+      for (k = 1; k <= n; k++) { gsub(/=/, " ", new[k]); print new[k] }
     }
   }' - "$msg" > "$msg.rk" && mv -f "$msg.rk" "$msg" || rm -f "$msg.rk"
 exit 0
