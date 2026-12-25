@@ -722,6 +722,7 @@ def _of_ledger(below: list[str]) -> bool:
         not below
         or below[-1].endswith(".jsonl")
         or bool(re.fullmatch(r"\d{4}.*|.*[*?\[].*", below[0]))
+        or bool(hook.constants.SHELL_WORD.search(below[0]))
     )
 
 

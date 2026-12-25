@@ -145,7 +145,9 @@ for c in "sed -i '' 's/a/b/' src/pm/ledger/models.py" "mv /tmp/x src/pm/ledger/m
   t none Bash command "$c"
 done
 for c in "cp a.py src/pm/ledger/" 'cd "$X" && ln -s ../data/ledger ledger' "rm -r pm/ledger/*" \
-  "echo x >> pm/ledger/other.jsonl" 'cd "$D" && echo x >> "Copy of 12-W52-ledger.jsonl"'; do
+  "echo x >> pm/ledger/other.jsonl" 'cd "$D" && echo x >> "Copy of 12-W52-ledger.jsonl"' \
+  'mv pm/ledger/$Y /tmp/x' 'mv pm/ledger/{2025,2026} /tmp/x' 'cp -R /tmp/new/. pm/ledger/$Y' \
+  'cd "$X" && mv ../../ledger old' 'cd "$X" && mv ledger/ old'; do  # crit87, round 2: 2, 3
   t deny Bash command "$c"
 done
 # a project whose own folder is .../pm/ledger/: judged below its root (crit87 1b)

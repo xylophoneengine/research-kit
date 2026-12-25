@@ -160,13 +160,14 @@ def guarded_at(path: str, team: bool = False, root: str = "") -> str | None:
 def guarded_name(path: str, team: bool = False) -> str | None:
     """guarded_file of a file whose folder is not known, by its name alone: as if it lay
     where rk keeps its own (fails closed)."""
+    path = path.rstrip("/\\")
     name: str = ntpath.basename(path)
     # a weekly ledger file, or a sync service's copy of one, lies below pm/ledger/
     weekly: bool = bool(
         re.fullmatch(r".*\d\d-w\d\d-ledger.*\.jsonl[. ]*(:.*)?", name, re.I)
     )
     folder: str = "pm/ledger" if weekly else "pm"
-    if name.lower() == "ledger" and ntpath.dirname(path) not in ("", ".", ".."):
+    if name.lower() == "ledger" and re.search(r"[^./\\]", ntpath.dirname(path)):
         return None  # src/ledger: another folder of that name
     return hook.base.guarded_file(f"{folder}/{name}", team) or hook.base.guarded_file(
         f"pm/stages/s/{name}", team
