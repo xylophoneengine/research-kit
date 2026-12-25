@@ -1924,7 +1924,7 @@ def test_a_moved_entry_keeps_its_fixed_id() -> None:
             assert uid == model.line_key(other)
             assert ledger_book.entry_of(repo, given, uid) == "T-3"
             assert ledger_book.entry_of(repo, given, "0" * 16) == ""
-        about: list[Any] = ledger_book.lines_of(repo, "T-3")
+        about: list[Any] = ledger_book.lines_of(repo, ["T-3"])["T-3"]
         assert [ev["ev"] for _, ev in about] == ["add", "renumber"], about
 
 
@@ -2049,6 +2049,30 @@ def test_the_daily_calls_fetch_no_finished_entries() -> None:
             assert len(ledger_store.load(repo)) == 200 + closed
             counts.append([ledger_lines.fetched(repo, *c) for c in calls])
     assert counts[0] == counts[1], dict(zip(calls, zip(*counts)))
+
+
+def test_show_reads_the_ledger_once_for_all_its_entries() -> None:
+    """Three ids cost no more readings of the file than one."""
+    read: Any = ledger_store.read_events
+    counts: list[int] = []
+
+    def counted(repo: Path) -> Any:
+        """The lines, and one more reading."""
+        counts[-1] += 1
+        return read(repo)
+
+    with repo_dir() as repo:
+        fixture(repo)
+        ledger_store.load(repo)
+        ledger_store.read_events = counted
+        try:
+            for ids in (["T-1"], ["T-1", "D-1", "D-3"]):
+                counts.append(0)
+                with contextlib.redirect_stdout(io.StringIO()):
+                    assert ledger_cli.main(["show", *ids, "--repo", str(repo)]) == 0
+        finally:
+            ledger_store.read_events = read
+    assert counts == [1, 1], counts
 
 
 def test_show_counts_a_list_of_old_commits() -> None:

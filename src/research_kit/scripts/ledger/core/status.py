@@ -356,7 +356,8 @@ def planned_line(state: core.model.State) -> str:
 
 def render_status(state: core.model.State, now: datetime) -> str:
     """The text of pm/STATUS.md at the time `now`; a section without a line is left
-    out."""
+    out. `state` is the ledger as it is stored: with changes laid on top of the
+    index LAST_DECISIONS would still name the five from before them."""
 
     def items(entries: Iterable[core.model.Entry]) -> list[str]:
         """A line for each entry."""

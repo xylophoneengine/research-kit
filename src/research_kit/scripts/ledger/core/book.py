@@ -10,7 +10,7 @@ the open stages only. Nothing here writes a line of the ledger.
 from __future__ import annotations
 
 import json
-from collections.abc import ItemsView, Iterator, ValuesView
+from collections.abc import ItemsView, Iterable, Iterator, ValuesView
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -257,6 +257,11 @@ def entry_of(repo: Path, state: core.model.State, uid: str) -> str:
     return next((eid for eid, x in _uids_of(repo).items() if x == uid), "")
 
 
-def lines_of(repo: Path, eid: str) -> list[core.model.Line]:
-    """The lines about the entry `eid`, in the order of their times."""
-    return [(n, ev) for n, ev in core.store.read_events(repo) if ev["id"] == eid]
+def lines_of(repo: Path, ids: Iterable[str]) -> dict[str, list[core.model.Line]]:
+    """The lines about each entry of `ids`, in the order of their times. For all of
+    them at once, as each call reads the whole ledger."""
+    found: dict[str, list[core.model.Line]] = {eid: [] for eid in ids}
+    for n, ev in core.store.read_events(repo):
+        if (eid := str(ev["id"])) in found:
+            found[eid].append((n, ev))
+    return found

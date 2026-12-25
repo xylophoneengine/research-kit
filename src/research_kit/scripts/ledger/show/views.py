@@ -635,12 +635,12 @@ def cmd_show(a: argparse.Namespace) -> int:
                 print(line)
         return 0
     own: str = core.model.own_event(repo)
+    history: dict[str, Events] = core.book.lines_of(repo, [e.id for e in entries])
     for i, e in enumerate(entries):
         if i:
             print()
         notes: list[str] = viewer.notes.show_lines(repo, e.id, state)
-        events: Events = core.book.lines_of(repo, e.id)
-        print("\n".join(_show_lines(e, state, events, notes, own)))
+        print("\n".join(_show_lines(e, state, history[e.id], notes, own)))
     return 0
 
 
