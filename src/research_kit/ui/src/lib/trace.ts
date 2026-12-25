@@ -1,4 +1,4 @@
-// The trace's data (GET /api/trace; story.py `trace`) and the step from its list of nodes to
+// The trace's data (GET /api/trace; story/trace.py `trace`) and the step from its list of nodes to
 // the trees that the chart draws (T-546).
 import { cutTitles, fetchJson, formatRoute, ID_ONLY, parseRoute, type Entry } from "@/lib/ledger";
 
@@ -79,7 +79,7 @@ export function notDrawn(t: TraceData): string[] {
   return [...new Set(all.filter((c) => c.why === "node cap").map((c) => c.id))];
 }
 
-// ---- paths to entries outside the chart (D-712), by the rules of story.py ----
+// ---- paths to entries outside the chart (D-712), by the rules of story/trace.py ----
 const HUB = 12; // an entry with more links is not walked through
 const CHECKER = /^(crit|blind)\d*$/; // a critic's name
 const UP_LABELS: Record<string, string> = {
@@ -89,7 +89,7 @@ const DOWN_LABELS: Record<string, string> = {
   task: "BUILT BY", debt: "RAISED", deferred: "RAISED", decision: "DECIDED AFTER",
 };
 
-// story.py `_label`; it knows a review by the title as written
+// story/trace.py `_label`; it knows a review by the title as written
 function labelFor(up: boolean, parent: Entry, e: Entry): string {
   if (up) return UP_LABELS[e.type] ?? "EARLIER";
   const review = (e.written ?? e.title).toLowerCase().startsWith("review") || CHECKER.test(e.owner);
@@ -98,7 +98,7 @@ function labelFor(up: boolean, parent: Entry, e: Entry): string {
   return DOWN_LABELS[e.type] ?? "LATER";
 }
 
-// story.py `_graph`: the links both ways, without those that only record a supersede, and the
+// story/trace.py `_Graph`: the links both ways, without those that only record a supersede, and the
 // place of each entry in the ledger (the server sends them in the order of `first_line`)
 function graph(entries: Entry[]): { place: (id: string) => number; links: (id: string) => Set<string> } {
   const at = new Map(entries.map((e, i) => [e.id, i]));

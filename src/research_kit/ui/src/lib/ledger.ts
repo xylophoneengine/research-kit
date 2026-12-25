@@ -147,7 +147,7 @@ export function shownStatus(e: Entry): string {
   return e.shown ?? e.status;
 }
 
-// A session id as short as rk shows it (ledger.py short token, D-497): an opencode id
+// A session id as short as rk shows it (core/model.py `sid_token`, D-497): an opencode id
 // (`ses_` and 8 or more letters or digits) gives its last 8 characters, its head is
 // the same for every session; any other id gives its first 8.
 export function shortSid(sid: string): string {
@@ -228,7 +228,7 @@ export async function fetchJson<T>(path: string, init: RequestInit = {}): Promis
 // before a colon and a blank among the first 40 characters, move: with the colon right behind
 // them they leave for `about` ("DB-268: x" -> "x"); with words between they go behind the words,
 // where nothing is lost ("DF-8 dropped: x" -> "dropped (DF-8): x"). Words that begin with a
-// bracket, hold no letter or hold an id leave the title whole. ledger.py `title_lead` has the
+// bracket, hold no letter or hold an id leave the title whole. inputs.py `title_lead` has the
 // same rule.
 // Only the kit's own prefixes: "UTF-8: x" is no id, and the ids of a type that a project adds
 // are left whole.
@@ -777,7 +777,7 @@ const STAGE_RE = /^[0-9]{2,}[a-z]?-[a-z][a-z0-9]*-[A-Za-z0-9_.-]+$/;
 
 // The number a stage shows (board chip, stage order): the kit's forecast string as sent
 // (`~02`) for a planned stage ("" when `forecast` lacks it); else the code of its
-// title as the core reads it (ledger._matches): for an imported stage the title up
+// title as the core reads it (core/model.py `_is_called`): for an imported stage the title up
 // to the first "-" ("2026-retro" -> "2026"), for a kit-made one the NN[letter] code
 // when the title has the kit's stage form ("03b-paper-x" -> "03b"), else "".
 export function stageNumber(e: Entry, forecast: Record<string, string> | undefined): string {
@@ -897,7 +897,7 @@ export function claimText(events: Ev[], v: Ev): string {
 }
 
 // what an event did to its entry (of type `type`), in the words of the overview's strip
-// (story.py, _happened); a change that gives no status, or an open one, is "changed"
+// (story/overview.py `_happened`); a change that gives no status, or an open one, is "changed"
 const DID: Record<string, string> = {
   running: "started", done: "finished", dropped: "dropped", shelved: "put aside", superseded: "replaced",
 };
@@ -1146,7 +1146,7 @@ export function milestoneOf(e: Entry): string {
   return typeof m === "string" ? m : "";
 }
 
-// The day of a release as story.py `_releases` gives it: the entry's own `date`, else the
+// The day of a release as story/data.py `_releases` gives it: the entry's own `date`, else the
 // day of its last status event up to the (last) event that set the milestone, else the
 // day of that mark; entryDay when it has no mark event. Not the day it was added.
 export function releaseDay(e: Entry, events: Ev[]): string {
@@ -1204,7 +1204,7 @@ function unique(pairs: Iterable<[string, string]>): Map<string, string> {
 }
 
 // A stage's code is its title up to the first "-" ("07b-software-parser" -> "07b"),
-// the kit's rule (ledger._matches); a title without "-" has no code for the UI.
+// the kit's rule (core/model.py `_is_called`); a title without "-" has no code for the UI.
 export function stageCodeOf(title: string): string | undefined {
   const i = title.indexOf("-");
   return i > 0 ? title.slice(0, i) : undefined;

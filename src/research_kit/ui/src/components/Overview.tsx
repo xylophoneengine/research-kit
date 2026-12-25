@@ -1,7 +1,7 @@
 // The page the viewer opens on (T-522, D-637): what happened since the last visit, then the
 // stages on a time line, each folded to its head and one line (T-562); opened, its chapter
 // (Chapter.tsx), whose last line opens its thread, the way from its decisions to the work and
-// the proof. It draws what story.py computed.
+// the proof. It draws what ledger/story/ computed.
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowDownIcon, ArrowUpIcon, XIcon } from "lucide-react";
 import { BOX, ChapterLines, FEW, idCol, Line, Mark, Muted, TITLE } from "@/components/Chapter";

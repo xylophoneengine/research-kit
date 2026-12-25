@@ -152,7 +152,7 @@ test("a way with a link taken back, or an entry that is gone, is not drawn (crit
   expect(extend(t, es.slice(1), way)).toBe(t); // the entry: T-1
 });
 
-test("the labels of what came of it are the kit's (story.py `_label`)", () => {
+test("the labels of what came of it are the kit's (story/trace.py `_label`)", () => {
   const es = book(
     "D-1", "T-1 D-1", "T-2 T-1", "T-3 T-1", "T-4 T-1", "DB-1 T-1", "D-2 T-1", "F-1 T-1", "T-5 D-1",
     "T-6 T-1", "T-7 T-1", "T-8 T-1", "F-2 T-1",

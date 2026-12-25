@@ -1013,7 +1013,7 @@ test("status planned: own status, never open (T-45)", () => {
   expect(stageGroups(LP.entries, LP.entries).find((g) => g.key === "P-1")?.live).toBe(false);
 });
 
-// T-105 R4 (DB-73): `stageNumber` follows the core's rule (ledger._matches): an
+// T-105 R4 (DB-73): `stageNumber` follows the core's rule (core/model.py `_is_called`): an
 // imported stage (the payload marks it `extra.imported: true`) or one whose title has
 // the stage form shows its code, the title up to the first "-"; any other stage has none
 test("stageNumber: an imported stage shows its code, a title of no stage form does not (T-105, R4)", () => {

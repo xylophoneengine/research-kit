@@ -475,7 +475,7 @@ test("stages: a milestone entry is marked as a release in its block and on its c
   expect(txt(plain)).not.toContain("release");
 });
 
-// T-332 (DB-221 F3): the chip day is story.py's: the entry's own `date`, else the day of
+// T-332 (DB-221 F3): the chip day is that of story/data.py: the entry's own `date`, else the day of
 // its last status event up to the mark (not the day it was added, not the day of the
 // mark). A task added day 1, done day 2, marked day 3 -> day 2; a `date` wins; a status
 // set after the mark does not move it.

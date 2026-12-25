@@ -1,4 +1,4 @@
-// The overview's data (GET /api/story, GET /api/thread; story.py computes every state) and
+// The overview's data (GET /api/story, GET /api/thread; ledger/story/ computes every state) and
 // the pure parts of its page: which items of the strip show, and in which words (T-522).
 import { cutTitles, fetchJson } from "@/lib/ledger";
 
@@ -71,7 +71,7 @@ export const postVisit = (): Promise<unknown> =>
 
 // ---- the strip ----------------------------------------------------------------------
 
-// in the order they are read, what matters first: the one of `rk story` (story.py, _KINDS)
+// in the order they are read, what matters first: the one of `rk story` (story/overview.py `KINDS`)
 export const KINDS = ["release", "stage", "decision", "event", "dropped", "done", "other"] as const;
 export type Kind = (typeof KINDS)[number];
 export const KIND_WORD: Record<Kind, string> = {
