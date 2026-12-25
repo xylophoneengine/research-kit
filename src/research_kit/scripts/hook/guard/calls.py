@@ -100,6 +100,8 @@ def guard_delete(call: hook.base.Call, data: dict[str, object] | None) -> int:
         # opencode's default rules never ask, so the lead's run gets rk's ask (the
         # user's yes); ponytail: under --auto it runs unasked (named ceiling, D-485)
         if hook.base.is_opencode():
+            if _long(cmd):
+                return call.deny(_too_long("It names the waste helper", cmd))
             return call.deny(_waste_ask(cmd), "ask")
     if agent:
         return 0 if powershell else _team_line(call, data, cmd, cwd)
@@ -130,7 +132,7 @@ def _refuse(
             f"{got.why} A teammate/subagent gets no prompt: denied. "
             f"{hook.constants.TO_WASTE if got.waste else way}"
         )
-    if "\n" in cmd.strip() or len(cmd) > ASK_MAX:
+    if _long(cmd):
         return call.deny(_too_long(got.why, cmd))
     if got.kind == "unread":  # an unread line may delete: it can lose work (D-485)
         # opencode and Vibe deny it (no "approve it" clause there); Codex keeps it
@@ -141,14 +143,21 @@ def _refuse(
     return call.deny(got.why, "ask", got.loses)
 
 
+def _long(cmd: str) -> bool:
+    """Whether `cmd` is more than the user can judge at a glance."""
+    line: str = cmd.strip()
+    return "\n" in line or len(line) > ASK_MAX
+
+
 def _too_long(why: str, cmd: str) -> str:
-    """The refusal in place of an ask about `cmd`, which the user cannot judge at a
-    glance (DB-341: such an ask waited 47 minutes, and most were about words in a text).
-    It names the plain way for each part of a bundle."""
-    lines: int = cmd.strip().count("\n") + 1
+    """The refusal in place of an ask about a `_long` `cmd` (DB-341: such an ask waited
+    47 minutes, and most were about words in a text). It names the plain way for each
+    part of a bundle."""
+    line: str = cmd.strip()
+    lines: int = line.count("\n") + 1
     return (
         f"{why.rstrip('.')}. Nothing ran: rk does not ask the user about a call this "
-        f"long ({lines} lines, {len(cmd)} characters). Send its parts as calls of "
+        f"long ({lines} lines, {len(line)} characters). Send its parts as calls of "
         "their own. Write or change a file with your file tools, not in the shell; so "
         "too a commit message (then git commit -F <file>) and a script that only "
         "measures. Run each command, and each rk change, as one line. A command that "

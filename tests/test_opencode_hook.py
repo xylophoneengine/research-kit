@@ -810,9 +810,15 @@ def test_a_long_ask_is_refused_with_the_plain_way() -> None:  # T-781, DB-341
             assert cx.decision(out) == "deny" and plain_way(cx.reason(out), cmd), out
     edge: str = "git worktree remove x; echo "
     edge += "a" * (500 - len(edge))
-    for cmd, want in ((edge, "ask"), (edge + "a", "deny"), ("git branch -d x\n", "ask")):
+    for cmd, want in ((edge, "ask"), (edge + "\n", "ask"), (edge + "a", "deny"),
+                      ("git branch -d x\n", "ask")):
         out = cx.hook("pre-tool", cx.bash(r, cmd), "claude-code")
         assert cx.decision(out) == want, (len(cmd), out)
+    # opencode's own ask for the waste helper, also where a text only names it
+    waste: str = f'bash {shlex.quote(base.shipped("waste.sh"))} lead "old" '
+    for cmd in (waste + "a" * 500, "cat > n.md <<'E'\nuse waste.sh for it\nE\nmake"):
+        out = oc("pre-tool", oc_tool(r, "shell", {"command": cmd}))
+        assert cx.decision(out) == "deny" and plain_way(cx.reason(out), cmd), out
     # what asks nobody passes, however long: D-707
     for cmd in ("cat > /tmp/x.md <<'E'\n" + "text\n" * 400 + "E", "ls\n" * 50):
         assert cx.hook("pre-tool", cx.bash(r, cmd), "claude-code") == "", cmd[:60]
