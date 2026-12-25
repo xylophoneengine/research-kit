@@ -420,19 +420,29 @@ def by_time(events: list[Line]) -> list[Line]:
     """The lines in the order of their times, so that of two changes the later one
     counts wherever a git pull put it (D-655). As they stand in the file: lines of
     the same time; one whose time cannot be read, after all above it. A line that is
-    older than the add of its entry (a clock that is behind) comes after the add."""
+    older than the add of its entry (a clock that is behind) comes after the add, also
+    when it stands above it."""
     last: float = 0.0
-    added: dict[str, float] = {}  # id -> when it was added
-    timed: list[tuple[float, Line]] = []
-    for n, ev in events:
+    added: dict[str, tuple[float, int]] = {}  # id -> when it was added, and where
+    timed: list[tuple[float, int, Line]] = []
+    for place, (n, ev) in enumerate(events):
         own: float | None = time_of(ev)
         at: float = last if own is None else own
         last = max(last, at)
-        timed.append((at, (n, ev)))
+        timed.append((at, place, (n, ev)))
         if ev.get("ev") == "add":
-            added.setdefault(str(ev.get("id")), at)
-    timed.sort(key=lambda x: max(x[0], added.get(str(x[1][1].get("id")), 0.0)))
-    return [x for _, x in timed]
+            added.setdefault(str(ev.get("id")), (at, place))
+
+    def order(x: tuple[float, int, Line]) -> tuple[float, int, bool]:
+        """Where a line counts: its time, its place, and an add before the changes
+        that wait for it."""
+        at, place, (_, ev) = x
+        start, first = added.get(str(ev.get("id")), (0.0, 0))
+        if at < start:
+            at, place = start, max(place, first)
+        return at, place, ev.get("ev") != "add"
+
+    return [x for _, _, x in sorted(timed, key=order)]
 
 
 # ---- ids in the texts of an entry ---------------------------------------------------

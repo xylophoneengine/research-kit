@@ -685,6 +685,26 @@ def test_older_line_in_the_tail_rebuilds() -> None:  # D-654, D-655
             con.close()
 
 
+def test_change_above_its_add() -> None:  # DB-377
+    """A change that is older than the add of its entry and stands above it counts
+    right after the add, in new lines as in an index that is built anew."""
+    with repo_dir() as repo:
+        fixture(repo)
+        path: Path = repo / "pm" / "ledger.jsonl"
+        con: sqlite3.Connection = rkindex.open_index(repo)
+        early: dict[str, object] = ev(40, "set", "T-90", {"note": "early"})
+        try:
+            with path.open("a") as fh:
+                for x in (early, add(41, "T-90", "task", "its add", "open")):
+                    fh.write(json.dumps(x) + "\n")
+            rkindex.sync(con, repo)
+            got: dict[str, object] | None = rkindex.entry(con, "T-90")
+            assert got is not None and got["note"] == "early", got
+            assert dump(con) == fresh_dump(repo)
+        finally:
+            con.close()
+
+
 def test_index_goes_by_time() -> None:  # D-655
     """The rows are the same wherever git put the lines of the other computer: `line`,
     `first_line` and `last_line` number them by their times, from the start and in a

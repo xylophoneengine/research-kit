@@ -14016,9 +14016,14 @@ def test_order_of_times() -> None:  # D-655
             raw_line("T-1", "10:09", owner="nine again"),
             raw_add("T-2", "10:05", "y"),
             raw_line("T-2", "10:01", owner="clock behind", status="done"),
+            raw_line("T-3", "10:03", note="above its add"),  # DB-377
+            raw_line("T-3", "10:02", owner="above too"),
+            raw_add("T-3", "10:20", "z"),
         )
         state: dict[str, Entry] = STORE.load(repo)
-        one, two = state["T-1"], state["T-2"]
+        one, two, three = state["T-1"], state["T-2"], state["T-3"]
+        assert (three.owner, three.note) == ("above too", "above its add"), three
+        assert three.lines == [10, 8, 9], three
         assert (one.owner, one.note, one.desc) == (
             "nine again", "seven", "no time"
         ), one
