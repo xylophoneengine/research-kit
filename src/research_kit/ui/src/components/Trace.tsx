@@ -27,18 +27,25 @@ const LINK = "outline-none hover:bg-muted focus-visible:border-ring focus-visibl
 // left edge, its label and the legend. One look is one meaning and one entry of the legend
 // (D-678). The colours, `light dark`, were chosen with the dataviz skill's validator: 4.5:1 or
 // more on page and card, told apart with a red-green weakness within one chart.
-// `width` and `dash` are SVG's, in px; `twin`: two such strokes side by side
+// `width` and `dash` are SVG's, in px; `twin`: two such strokes side by side. A guess has the
+// colour of what it guesses, in a thin broken line: it never looks like a record (DB-364)
 type Look = { word: string; color: string; width: number; dash?: string; round?: boolean; twin?: boolean };
 // what only says the order in time
 const ORDER: Look = { word: "earlier / later", color: "text-muted-foreground", width: 2 };
+// the word on the box; not by its side of the root: a task that a decision or debt names is
+// drawn right of it though it may be older, and so are the older entries behind that task
+const WHEN: Record<string, string> = { FOLLOWS: "earlier", EARLIER: "earlier", THEN: "later", LATER: "later" };
 // in the order of the legend
 export const LOOKS: Record<string, Look> = {
   "BUILT BY": { word: "built by", color: "text-blue-600 dark:text-blue-400", width: 4 },
+  "BUILT BY?": { word: "built by? (guess)", color: "text-blue-600 dark:text-blue-400", width: 2, dash: "6 4" },
   "CHECKED BY": { word: "checked by", color: "text-green-700 dark:text-green-300", width: 2, twin: true },
   RAISED: { word: "raised", color: "text-red-600 dark:text-red-500", width: 4, dash: "7 4" },
   "BECAUSE OF": { word: "because of", color: "text-amber-900 dark:text-amber-500", width: 4, dash: "12 3 4 3" },
   "DECIDED AFTER": { word: "decided after", color: "text-violet-900 dark:text-[#b355fb]", width: 4, dash: "0.1 7", round: true },
   "RULED BY": { word: "ruled by", color: "text-fuchsia-700 dark:text-fuchsia-200", width: 4, dash: "18 5" },
+  REPAIRS: { word: "repairs", color: "text-cyan-900 dark:text-teal-600", width: 2, dash: "7 4", twin: true },
+  LINKED: { word: "linked", color: "text-neutral-600 dark:text-neutral-300", width: 2, dash: "2 4" },
   THEN: ORDER,
   FOLLOWS: ORDER,
   EARLIER: ORDER,
@@ -76,7 +83,7 @@ function Stroke({ look: { width, dash, round, twin }, down }: { look: Look; down
 const WIRE = "bg-muted-foreground";
 // a task is built or checked by what is finished; else its box says the plain word (A8)
 const FINISHED = new Set(["done", "staged"]);
-const UNFINISHED: Record<string, string> = { "BUILT BY": "work", "CHECKED BY": "review" };
+const UNFINISHED: Record<string, string> = { "BUILT BY": "work", "BUILT BY?": "work?", "CHECKED BY": "review" };
 // the row of headings stays on top while the chart scrolls under it; the area that scrolls has
 // no padding of its own, else the cards would show above the row
 const HEAD = "sticky top-0 z-10 bg-background pt-3 pb-1 text-xs font-semibold uppercase text-muted-foreground";
@@ -154,13 +161,11 @@ function Card({
   children,
   main,
   origin,
-  up,
   home,
 }: {
   home?: string; // the stage of the box in the middle: only another one is said
   n: Brief;
   rel?: string; // its relation to the card it is tied to
-  up?: boolean; // it stands left of that card
   date: string;
   selected: string | null;
   children?: ReactNode;
@@ -180,7 +185,7 @@ function Card({
   const plain = rel !== undefined && !FINISHED.has(n.status) ? UNFINISHED[rel] : undefined;
   const word = review
     ? n.by ? `checked by ${n.by}` : `checked in ${n.id}`
-    : plain ?? (look === ORDER ? (up ? "earlier" : "later") : rel?.toLowerCase());
+    : plain ?? (rel && (WHEN[rel] ?? rel.toLowerCase()));
   return (
     <div
       data-box
@@ -318,7 +323,7 @@ function Kids({
       el: (
         <>
           {up && under}
-          <Card n={n} rel={n.label} up={up} date={n.date} selected={selected} home={home}>
+          <Card n={n} rel={n.label} date={n.date} selected={selected} home={home}>
             {changed(n) && <span className="block text-xs text-muted-foreground">{changed(n)}</span>}
           </Card>
           {!up && under}

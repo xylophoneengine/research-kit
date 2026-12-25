@@ -168,11 +168,28 @@ test("the labels of what came of it are the kit's (story/trace.py `_label`)", ()
   const kids = ["T-2", "T-3", "T-4", "DB-1", "D-2", "F-1", "T-6", "T-7", "T-8", "F-2"].map((id) => ["T-1", id]);
   const t = extend(traced("D-1"), es, [["T-1"], ["T-5"], ...kids]);
   expect(Object.fromEntries(t.nodes.map((n) => [n.id, n.label]))).toEqual({
-    "T-1": "BUILT BY", "T-2": "THEN", "T-3": "CHECKED BY", "T-4": "CHECKED BY", "DB-1": "RAISED",
+    "T-1": "BUILT BY?", "T-2": "THEN", "T-3": "CHECKED BY", "T-4": "CHECKED BY", "DB-1": "RAISED",
     "D-2": "DECIDED AFTER", "F-1": "LATER", "T-5": "CHECKED BY", "T-6": "CHECKED BY", "T-7": "THEN",
     "T-8": "THEN", "F-2": "RAISED",
   });
   expect(t.nodes.every((n) => n.side === "down")).toBe(true);
+});
+
+test("who built it is what the ledger records, whatever its age; the side goes with it (DB-364)", () => {
+  const drawn = (es: Entry[], root: string, ...ids: string[]): string[] =>
+    extend(traced(root), es, ids.map((id) => [id])).nodes.map((n) => `${n.id} ${n.side} ${n.label}`);
+  const es = book("T-1", "D-1 T-1", "T-2 D-1", "T-3 D-1");
+  es[1].extra = { then: "T-1, T-2" };
+  expect(drawn(es, "D-1", "T-1", "T-2", "T-3")).toEqual(["T-1 down BUILT BY", "T-2 down BUILT BY", "T-3 down LINKED"]);
+  expect(drawn(es, "T-1", "D-1")).toEqual(["D-1 up RULED BY"]);
+  es[1].extra = { then: "later: with T-9, T-2" }; // recorded, but it names nobody
+  expect(drawn(es, "D-1", "T-1", "T-2")).toEqual(["T-1 up FOLLOWS", "T-2 down LINKED"]);
+  es[1].extra = {};
+  expect(drawn(es, "D-1", "T-2")).toEqual(["T-2 down BUILT BY?"]);
+  const debt = book("T-1", "DB-1", "T-2 DB-1");
+  debt[0].extra = { fixes: "DB-1" }; // the older task found the debt and repairs it; no link says so
+  expect(drawn(debt, "DB-1", "T-1", "T-2")).toEqual(["T-1 down BUILT BY", "T-2 down LINKED"]);
+  expect(drawn(debt, "T-1", "DB-1")).toEqual(["DB-1 up REPAIRS"]);
 });
 
 test("a deferred that led to the origin is its BECAUSE OF", () => {

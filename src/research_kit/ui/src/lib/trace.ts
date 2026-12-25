@@ -52,7 +52,8 @@ export const selectHref = (id: string, over: boolean): string =>
 // a card, the cards under it (away from the root) and, in words, what is not drawn there
 export type Twig = { n: TraceNode; kids: Twig[]; rest: string };
 
-const DOWN_ORDER = ["BUILT BY", "CHECKED BY", "THEN", "RAISED", "DECIDED AFTER"]; // as `rk trace` prints them
+// as `rk trace` prints them
+const DOWN_ORDER = ["BUILT BY", "BUILT BY?", "CHECKED BY", "LINKED", "THEN", "RAISED", "DECIDED AFTER"];
 const rank = (n: TraceNode): number => {
   const i = DOWN_ORDER.indexOf(n.label);
   return n.side === "up" ? -1 : i < 0 ? DOWN_ORDER.length : i;
@@ -86,16 +87,36 @@ const UP_LABELS: Record<string, string> = {
   deferred: "BECAUSE OF", debt: "BECAUSE OF", decision: "RULED BY", task: "FOLLOWS",
 };
 const DOWN_LABELS: Record<string, string> = {
-  task: "BUILT BY", debt: "RAISED", deferred: "RAISED", decision: "DECIDED AFTER",
+  task: "BUILT BY?", debt: "RAISED", deferred: "RAISED", decision: "DECIDED AFTER",
 };
 
+// the ids in `fixes` or `then` ("T-1, T-2"); none in "later: ..." and "nothing: ..."
+const idsIn = (v: string | boolean | undefined): string[] => {
+  const ids = String(v ?? "").split(", ");
+  return ids.every((id) => ID_ONLY.test(id)) ? ids : [];
+};
+
+// story/trace.py `_carries_out`: the ledger records that `task` repairs this debt or is what
+// this decision names
+const carriesOut = (task: Entry, e: Entry): boolean =>
+  idsIn(task.extra.fixes).includes(e.id) || (task.type === "task" && idsIn(e.extra.then).includes(task.id));
+
 // story/trace.py `_label`; it knows a review by the title as written
-function labelFor(up: boolean, parent: Entry, e: Entry): string {
-  if (up) return UP_LABELS[e.type] ?? "EARLIER";
+function labelFor(older: boolean, parent: Entry, e: Entry): string {
+  if (carriesOut(parent, e)) return e.type === "debt" ? "REPAIRS" : (UP_LABELS[e.type] ?? "EARLIER");
+  if (carriesOut(e, parent)) return "BUILT BY";
+  if (older) return UP_LABELS[e.type] ?? "EARLIER";
   const review = (e.written ?? e.title).toLowerCase().startsWith("review") || CHECKER.test(e.owner);
   if (e.type === "task" && review) return "CHECKED BY";
   if (e.type === "task" && parent.type === "task") return "THEN";
+  if (e.type === "task" && (parent.type === "debt" || parent.extra.then)) return "LINKED";
   return DOWN_LABELS[e.type] ?? "LATER";
+}
+
+// story/trace.py `_side`: where a neighbour of the root stands
+function sideOf(older: boolean, root: Entry, e: Entry): "up" | "down" {
+  if (carriesOut(e, root)) return "down";
+  return older || carriesOut(root, e) ? "up" : "down";
 }
 
 // story/trace.py `_Graph`: the links both ways, without those that only record a supersede, and the
@@ -104,7 +125,7 @@ function graph(entries: Entry[]): { place: (id: string) => number; links: (id: s
   const at = new Map(entries.map((e, i) => [e.id, i]));
   const nbr = new Map(entries.map((e) => [e.id, new Set<string>()]));
   for (const e of entries) {
-    for (const to of e.links) {
+    for (const to of [...e.links, ...idsIn(e.extra.fixes)]) {
       if (to === e.id || to === e.extra.supersedes || !nbr.has(to)) continue;
       nbr.get(e.id)?.add(to);
       nbr.get(to)?.add(e.id);
@@ -171,18 +192,18 @@ export function extend(t: EntryTrace, entries: Entry[], paths: string[][]): Entr
       const parent = path[i - 1] ?? t.root;
       const e = entries[place(id)];
       const p = entries[place(parent)];
-      const up = place(id) < place(t.root);
-      const side = up ? "up" : "down";
+      const older = place(id) < place(t.root);
+      const side = nodes.get(parent)?.side ?? sideOf(older, p, e); // no card: the parent is the root
       // every card that counted it among its "+ n more"
       for (const n of nodes.values()) {
-        if (n.more > 0 && n.side === side && links(n.id).has(id) && place(id) < place(n.id) === up) {
+        if (n.more > 0 && n.side === side && links(n.id).has(id) && place(id) < place(n.id) === older) {
           nodes.set(n.id, { ...n, more: n.more - 1 });
         }
       }
       added.add(id);
       nodes.set(id, {
         id, type: e.type, status: e.status, owner: e.owner, title: e.title, side, parent, more: 0,
-        depth: (nodes.get(parent)?.depth ?? 0) + 1, label: labelFor(up, p, e), date: e.created.slice(0, 10),
+        depth: (nodes.get(parent)?.depth ?? 0) + 1, label: labelFor(older, p, e), date: e.created.slice(0, 10),
       });
     }
   }

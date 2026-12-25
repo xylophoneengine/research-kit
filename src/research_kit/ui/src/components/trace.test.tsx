@@ -368,9 +368,12 @@ describe("relations told apart by looks, builder and check (T-561)", () => {
   test("one look, one meaning: no two entries of the legend share a colour or a line (D-678)", () => {
     const entries = [...new Set(Object.values(LOOKS))];
     expect(entries.map((l) => l.word)).toEqual([...new Set(Object.values(LOOKS).map((l) => l.word))]);
+    // but a guess, which has the colour of what it guesses and a line of its own (DB-364)
+    const sure = entries.filter((l) => l !== LOOKS["BUILT BY?"]);
+    expect(sure).toHaveLength(entries.length - 1);
     for (const shade of [0, 1]) {
-      const colours = entries.map((l) => l.color.split(" ")[shade] ?? l.color); // light, dark
-      expect(new Set(colours).size).toBe(entries.length);
+      const colours = sure.map((l) => l.color.split(" ")[shade] ?? l.color); // light, dark
+      expect(new Set(colours).size).toBe(sure.length);
     }
     expect(new Set(entries.map((l) => `${l.width} ${l.dash} ${!!l.twin}`)).size).toBe(entries.length);
   });
@@ -386,6 +389,25 @@ describe("relations told apart by looks, builder and check (T-561)", () => {
     expect(legend(v)).toEqual(["earlier / later"]);
     const word = (id: string): string | null | undefined => box(v, id).querySelector("[data-label]")?.textContent;
     expect(["T-478", "D-614", "T-480", "D-622"].map(word)).toEqual(["earlier", "earlier", "later", "later"]);
+  });
+
+  test("a guess, a repair and a plain link say so on the box and in the legend (DB-364)", async () => {
+    server.ledger.entries = server.ledger.entries.map((e) => (e.id === "T-480" ? { ...e, status: "running" } : e));
+    server.traces["T-481"] = traced("T-481", {
+      nodes: [
+        tnode("DB-291", "up", "T-481", "REPAIRS", { type: "debt" }),
+        tnode("T-478", "down", "T-481", "BUILT BY?"), tnode("T-480", "down", "T-481", "BUILT BY?", { status: "running" }),
+        tnode("D-622", "down", "T-481", "LINKED"),
+        // behind a task that is drawn right of the root though it is older
+        tnode("D-614", "down", "T-478", "FOLLOWS", { depth: 2 }),
+      ],
+    });
+    const v = await open("#/trace?root=T-481");
+    const word = (id: string): string | null | undefined => box(v, id).querySelector("[data-label]")?.textContent;
+    expect(["DB-291", "T-478", "T-480", "D-622", "D-614"].map(word)).toEqual(
+      ["repairs", "built by?", "work?", "linked", "earlier"],
+    );
+    expect(legend(v)).toEqual(["built by? (guess) / work?", "repairs", "linked", "earlier / later"]);
   });
 
   test("the only box of a side: one line in its look from end to end", async () => {
