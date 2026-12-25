@@ -33,6 +33,7 @@ LIST_EXTRA: tuple[str, ...] = (
     "legacy_id", "imported", "date", "milestone", "supersedes", "superseded_by",
     "fixes", "then",
 )
+BEHIND_S: float = 2.0  # how long an answer waits for a session that writes the index
 
 # ---- asking the index ---------------------------------------------------------------
 
@@ -40,12 +41,25 @@ LIST_EXTRA: tuple[str, ...] = (
 def indexed(repo: Path, ask: Callable[[sqlite3.Connection], _T]) -> _T:
     """What `ask` gives back from the index of `repo`. When the ledger cannot be read
     it is asked once more: another session may have written half of the last line."""
+    until: float = time.monotonic() + BEHIND_S
     try:
-        with contextlib.closing(search.index.open_index(repo)) as con:
-            return ask(con)
+        return _asked(repo, ask, until)
     except core.model.LedgerError:
         time.sleep(0.05)
+    return _asked(repo, ask, until)
+
+
+def _asked(
+    repo: Path, ask: Callable[[sqlite3.Connection], _T], until: float
+) -> _T:
+    """What `ask` gives back from an index that has caught up with the ledger; the page
+    would keep older rows until the next change. LedgerError when another session still
+    holds the index at `until`."""
     with contextlib.closing(search.index.open_index(repo)) as con:
+        while search.index.sync(con, repo) == "stale":
+            if time.monotonic() >= until:
+                raise core.model.LedgerError("the index is being rebuilt: ask again")
+            time.sleep(0.05)
         return ask(con)
 
 

@@ -25,15 +25,17 @@ export const EntryIndex = createContext<Index>({
 // true inside the trace layer: a link there shows its entry in the layer's pane (`te`)
 export const InOverlay = createContext(false);
 
+type AboutProps = { e: Entry; children: (a: { text: string; mark: string }) => React.ReactNode };
+
 // The text about an entry of the list, asked for while it is on screen and again when the
-// ledger changes; `children` draws it. For an entry that has one (`e.text`).
-export function AboutText({
-  e,
-  children,
-}: {
-  e: Entry;
-  children: (a: { text: string; mark: string }) => React.ReactNode;
-}) {
+// ledger changes; `children` draws it. For an entry that has one (`e.text`). Keyed: a table row
+// can come to stand for another entry, and then starts anew, without the text or the error of
+// the one before.
+export function AboutText(props: AboutProps) {
+  return <TextOf key={props.e.id} {...props} />;
+}
+
+function TextOf({ e, children }: AboutProps) {
   const load = useCallback(() => fetchEntry(e.id), [e.id]);
   const { data, error, reload } = useOfLedger(load, useContext(EntryIndex));
   const a = data && about(data.entry);

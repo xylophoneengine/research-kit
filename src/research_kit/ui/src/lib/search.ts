@@ -136,7 +136,8 @@ export function useMatched(
   const exact = last?.of ? last.ids : null;
   const found = useMemo(() => ({ text: inText, exact }), [inText, exact]);
   const error = (byText && text.error) || (byField && field.error) || null;
-  const searching = !error && (text.data?.of !== byText || field.data?.of !== byField);
+  const waits = (asked: string, m: Match): boolean => asked !== "" && m.data?.of !== asked;
+  const searching = !error && (waits(byText, text) || waits(byField, field));
   return { found, searching, error };
 }
 

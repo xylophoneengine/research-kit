@@ -98,6 +98,26 @@ describe("an entry", () => {
     expect(draft.value).toBe("half a thought");
   });
 
+  test("a new link above two open rows: no text stands under the name of another entry", async () => {
+    const four = entry("T-4", { desc: "why four" });
+    const three = entry("T-3", { desc: "why three" });
+    serve([{ ...ONE, links: ["T-3", "T-4"] }, TWO, three, four]);
+    const v = await open("#/list?e=T-1");
+    for (const id of ["T-3", "T-4"]) await click(v.getByRole("button", { name: `show description of ${id}` }));
+    const linked = (): (string | null)[] =>
+      [...within(v.getByRole("heading", { name: "links" }).parentElement as HTMLElement).getAllByRole("row")]
+        .map((r) => r.textContent).filter((t) => /T-\d/.test(t ?? ""));
+    expect(linked()).toEqual([expect.stringContaining("why three"), expect.stringContaining("why four")]);
+    const release = held("/api/entry?id=T-3");
+    await change([{ ...ONE, links: ["T-2", "T-3", "T-4"] }, TWO, three, four]);
+    expect(linked()).toEqual([
+      expect.not.stringContaining("why"), expect.not.stringContaining("why"), expect.stringContaining("why four"),
+    ]);
+    release();
+    await advance();
+    expect(linked()[1]).toContain("why three");
+  });
+
   test("no answer: the pane says so where the text would stand, and asks again on a click", async () => {
     serve([ONE, TWO]);
     server.failEntry = 1;
@@ -145,6 +165,23 @@ describe("an entry", () => {
   });
 });
 
+test("a server of an older rk, which knows no list: the page says what to do, not the server's error page", async () => {
+  serve([]);
+  const now = fetch;
+  vi.stubGlobal("fetch", async (path: string, init?: RequestInit): Promise<Response> =>
+    path === "/api/entries" ? new Response("<!DOCTYPE HTML><p>Not Found", { status: 404 }) : now(path, init));
+  const v = await open("#/list");
+  expect(v.getByRole("alert").textContent).toContain("start rk ui again");
+  expect(text()).not.toContain("DOCTYPE");
+});
+
+test("the header: the sort button, which not every tab has, stands behind the tabs (T-803)", async () => {
+  serve([entry("T-1")]);
+  const v = await open("#/list");
+  const sort = v.getByRole("button", { name: /^sort:/ });
+  expect(v.getByRole("tablist").compareDocumentPosition(sort)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+});
+
 describe("the search in what the list does not hold", () => {
   const file = (path: string): FullEntry["files"] => [{ path, old: "", status: "M", add: 1, del: 0, commit: "" }];
   const ES = [
@@ -162,6 +199,21 @@ describe("the search in what the list does not hold", () => {
     type(field(), "ladder");
     await advance(PAUSE);
     expect(rows()).toEqual(["T-2"]);
+  });
+
+  test("beside the hits by title it says that it still looks in the texts, and only until then", async () => {
+    serve([...ES, entry("T-4", { title: "lantern" })]);
+    const v = await open("#/list");
+    expect(v.queryByRole("status")).toBeNull();
+    const release = held("/api/match?text=lantern");
+    type(field(), "lantern");
+    await advance(PAUSE);
+    expect(rows()).toEqual(["T-4"]);
+    expect(v.getByRole("status").textContent).toContain("searching");
+    release();
+    await advance();
+    expect(rows().sort()).toEqual(["T-1", "T-4"]);
+    expect(v.queryByRole("status")).toBeNull();
   });
 
   test("a late answer to an older text does not replace the newer one's", async () => {

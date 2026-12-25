@@ -3640,7 +3640,8 @@ def test_a_line_half_written_is_read_again() -> None:
                 waits.append(seconds)
                 ledger.write_text(whole + line)
 
-            with mock.patch.object(viewer_entries, "time", mock.Mock(sleep=sleep)):
+            clock: mock.Mock = mock.Mock(wraps=time, sleep=sleep)
+            with mock.patch.object(viewer_entries, "time", clock):
                 status, got = get_json(base, path)
             assert status == 200 and len(waits) == 1, (path, status, got, waits)
 
@@ -4449,22 +4450,60 @@ def test_api_entry_after_the_ledger_changed() -> None:
 
 @contextlib.contextmanager
 def after_opening(*writes: Callable[[], object]) -> Iterator[list[Callable[[], object]]]:
-    """Each time the viewer has opened the index the next of `writes` runs: another
+    """Each time the viewer has the index up to date the next of `writes` runs: another
     session is quicker than the rest of the request. Gives those that have not run."""
     index: ModuleType = importlib.import_module(
         "research_kit.scripts.ledger.search.index"
     )
-    real: Callable[[Path], sqlite3.Connection] = index.open_index
+    real: Callable[[sqlite3.Connection, Path], str] = index.sync
     left: list[Callable[[], object]] = list(writes)
 
-    def opened(repo: Path) -> sqlite3.Connection:
-        con: sqlite3.Connection = real(repo)
+    def synced(con: sqlite3.Connection, repo: Path) -> str:
+        how: str = real(con, repo)
         if left:
             left.pop(0)()
-        return con
+        return how
 
-    with mock.patch.object(index, "open_index", opened):
+    with mock.patch.object(index, "sync", synced):
         yield left
+
+
+@contextlib.contextmanager
+def index_held(repo: Path) -> Iterator[sqlite3.Connection]:
+    """Another session writes the index of `repo`, until its connection rolls back."""
+    index: ModuleType = importlib.import_module(
+        "research_kit.scripts.ledger.search.index"
+    )
+    con: sqlite3.Connection = sqlite3.connect(
+        index.index_dir(repo) / index.INDEX_FILE, isolation_level=None,
+        check_same_thread=False,
+    )
+    with contextlib.closing(con):
+        con.execute("BEGIN IMMEDIATE")
+        yield con
+
+
+def test_no_old_rows_while_another_session_writes_the_index() -> None:
+    """The ledger has changed and another session holds the index: the answer waits for
+    it and is the new one; when that takes too long it says so."""
+    entries: ModuleType = importlib.import_module(
+        "research_kit.scripts.ledger.viewer.entries"
+    )
+    with story_running(LINEAGE) as (repo, base):
+        ledger: Path = repo / "pm" / "ledger.jsonl"
+        assert len(get_json(base, "/api/entries")[1]["entries"]) == 4
+        with ledger.open("a", encoding="utf-8") as f:
+            f.write(_add(9, "T-2", "task", "new", "open", "S-1") + "\n")
+        with index_held(repo) as con:
+            with mock.patch.object(entries, "BEHIND_S", 0.0):
+                for path in ("/api/entries", "/api/story"):
+                    status, got = get_json(base, path)
+                    assert status == 500 and set(got) == {"error"}, (path, got)
+            # past the time that SQLite itself waits
+            threading.Timer(0.6, con.rollback).start()
+            with mock.patch.object(entries, "BEHIND_S", 60.0):
+                got = get_json(base, "/api/entries")[1]
+        assert [e["id"] for e in got["entries"]][-1] == "T-2", got
 
 
 def test_an_entry_and_its_lines_are_of_one_moment() -> None:

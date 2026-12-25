@@ -270,7 +270,8 @@ export default function App() {
   return (
     <EntryIndex.Provider value={index}>
     <div className="flex h-screen flex-col text-sm">
-      {/* below 1024 px a second line, else seven tabs squeeze the project's name to one letter */}
+      {/* below 1024 px the tabs have a second line of their own, else they squeeze the project's
+          name to one letter. They keep their place on every tab (T-803) */}
       <header className="flex items-center gap-3 border-b px-3 py-2 max-lg:flex-wrap">
         <HoverCard openDelay={150} closeDelay={80}>
           <HoverCardTrigger asChild>
@@ -285,7 +286,8 @@ export default function App() {
             </HoverCardContent>
           )}
         </HoverCard>
-        <div className="relative w-full min-w-0 max-w-xs">
+        {/* starts from nothing and grows (flex-1): the first line never wraps because of it */}
+        <div className="relative min-w-0 max-w-xs flex-1 lg:min-w-40">
           <InputGroup>
             <InputGroupAddon>
               <SearchIcon />
@@ -335,7 +337,6 @@ export default function App() {
             />
           )}
         </div>
-        {sortTab && <SortMenu tab={sortTab} route={route} patch={patch} />}
         <Button
           variant="outline"
           size="sm"
@@ -348,20 +349,25 @@ export default function App() {
         >
           <RefreshCwIcon />
         </Button>
-        <Tabs
-          value={route.tab}
-          // crit3 m8: a note or item id does not follow to a tab that cannot show it
-          onValueChange={(v) => patch({ tab: v as Tab, e: keptSelection(v as Tab, route.e, notes, ids) })}
-        >
-          <TabsList>
-            {TABS.map((t) => (
-              <TabsTrigger key={t} value={t}>
-                {TAB_WORD[t] ?? t}
-              </TabsTrigger>
-            ))}
-            {route.tab === "trace" && <TabsTrigger value="trace">trace</TabsTrigger>}
-          </TabsList>
-        </Tabs>
+        {/* what comes and goes (the sort button, the tab trace) stands behind the tabs. The width
+            has room for all of it, so that the search and the name do not give way to it */}
+        <div className="flex shrink-0 items-center gap-3 max-lg:order-last max-lg:w-full lg:w-[34rem]">
+          <Tabs
+            value={route.tab}
+            // crit3 m8: a note or item id does not follow to a tab that cannot show it
+            onValueChange={(v) => patch({ tab: v as Tab, e: keptSelection(v as Tab, route.e, notes, ids) })}
+          >
+            <TabsList>
+              {TABS.map((t) => (
+                <TabsTrigger key={t} value={t}>
+                  {TAB_WORD[t] ?? t}
+                </TabsTrigger>
+              ))}
+              {route.tab === "trace" && <TabsTrigger value="trace">trace</TabsTrigger>}
+            </TabsList>
+          </Tabs>
+          {sortTab && <SortMenu tab={sortTab} route={route} patch={patch} />}
+        </div>
         <Button
           className="ml-auto"
           variant="outline"
@@ -454,6 +460,7 @@ export default function App() {
                   <>
                     <div className="px-3 py-1 text-xs text-muted-foreground">
                       {rows.length} of {ledger.entries.length} entries
+                      {rows.length > 0 && matched.searching && <span role="status"> searching...</span>}
                     </div>
                     <EntryTable
                       entries={rows}

@@ -222,7 +222,9 @@ export async function fetchJson<T>(path: string, init: RequestInit = {}): Promis
       const j: unknown = JSON.parse(text); // server sends {"error": "..."}
       if (j && typeof j === "object" && "error" in j) msg = String(j.error);
     } catch {
-      // not JSON: keep the raw text
+      // not JSON: the raw text; a 404 of that kind: the server does not know the address. rk was
+      // updated while it ran on, and it hands out the new page
+      if (res.status === 404) msg = "this viewer runs an older rk: end it and start rk ui again";
     }
     throw new Error(msg || `HTTP ${res.status}`);
   }
