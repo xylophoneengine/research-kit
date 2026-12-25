@@ -4352,7 +4352,7 @@ SMALL_FAULTS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
             "python3 -c \"from os import remove; remove = f()\"",
             # a file that is only written, and read by what runs none
             STARTS + "ruff check x.py", STARTS + "chmod +x x.py", STARTS + "rk doctor",
-            STARTS + "python3 -m py_compile x.py",
+            STARTS + "python3 -m py_compile x.py", STARTS + "python3 -m mypy x.py",
             STARTS + "uv run python -m ruff check x.py", NAMES + "uv run pytest -q x.py",
         ),
         (
@@ -4383,7 +4383,8 @@ SMALL_FAULTS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
             _py("import os\nos.system('rm d')", "cat <<'EOF' | python3 -"),
             STARTS + "python3 x.py", STARTS + "uv run python x.py",
             STARTS + "python3 -m py_compile x.py && python3 x.py",
-            STARTS + "sh x.sh python3 -m py_compile x.py",
+            STARTS + "sh x.sh python3 -m py_compile x.py", STARTS + "python3 -m",
+            STARTS + "find . -exec python3 -m py_compile {} \\; -exec python3 {} \\;",
         ),
     ),
     "what node and perl code starts": (
@@ -4401,6 +4402,7 @@ SMALL_FAULTS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
             "node -e 'require(\"child_process\").execSync(\"git commit -m \\\"a; rm b\\\"\")'",
             "node -e 'require(\"child_process\").execSync(\"grep -E \\\"mv|rm|cp\\\" a\")'",
             "perl -e 'system(\"git commit -m \\\"a; rm b\\\"\")'",
+            "perl -e \"system('grep a\\|rm f')\"",  # '...' of Perl: the shell gets \|
         ),
         (
             "node -e \"require('child_process').execSync('rm -rf d')\"",
@@ -4418,6 +4420,7 @@ SMALL_FAULTS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
             "perl -e 'chdir \"a\" and system(\"rm d\")'", "perl -e 'print `rm d`'",
             "perl -e 'chdir(\"a\") && system(\"rm d\")'",
             "perl -e 'for (@ARGV) { system(\"rm $_\") }' a",
+            "perl -e \"system('find . \\( -name a -o -name b \\) -delete')\"",
         ),
     ),
     # T-755: { } or ( ) before or behind the |

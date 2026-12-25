@@ -26,6 +26,7 @@ class Language(NamedTuple):
     deletes: str  # it deletes (DB-135; also an argument of a script: every word)
     runs: tuple[str, ...]  # it starts a program: group 1 holds the texts it begins with
     needs: str = ""  # `runs` count only in code that names this
+    raw: str = ""  # the quote whose text keeps its backslashes, but those of \\ and \'
 
 
 # '...', "..." or `...`
@@ -46,6 +47,7 @@ PERL: Language = Language(
         rf"(?:system|exec)\b\s*(?:\(\s*)?((?:{TEXT}[\s,]*)+)",
         r"(?:^|[;=]|\b(?:print|return)\b)\s*(`[^`]*`)",
     ),
+    raw="'",
 )
 # options that take the next word as their value (after_options)
 SSH_ARG: frozenset[str] = frozenset(f"-{c}" for c in "BbcDEeFIiJLlmOoPpQRSWw")
@@ -168,15 +170,20 @@ def _started(code: str, lang: Language) -> list[str]:
     lines: list[str] = []
     for pattern in lang.runs if lang.needs in code else ():
         for call in re.finditer(pattern, code, re.S):
-            words: list[str] = [_unquoted(t) for t in re.findall(TEXT, call[1], re.S)]
+            words: list[str] = [
+                _unquoted(t, t[0] == lang.raw)
+                for t in re.findall(TEXT, call[1], re.S)
+            ]
             lines.append(words[0] if len(words) == 1 else shlex.join(words))
     return lines
 
 
-def _unquoted(text: str) -> str:
-    """What the quoted `text` (TEXT) stands for: "a \\"b; c\\"" holds a quoted b; c."""
+def _unquoted(text: str, raw: bool) -> str:
+    """What the quoted `text` (TEXT) stands for: "a \\"b; c\\"" holds a quoted b; c.
+    `raw`: only \\\\ and \\' lose a backslash, so that the shell gets \\( as it is."""
     return re.sub(
-        r"\\(.)", lambda m: "\n" if m[1] == "n" else m[1], text[1:-1], flags=re.S
+        r"\\([\\'])" if raw else r"\\(.)", lambda m: "\n" if m[1] == "n" else m[1],
+        text[1:-1], flags=re.S,
     )
 
 

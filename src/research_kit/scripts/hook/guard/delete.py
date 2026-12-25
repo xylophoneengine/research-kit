@@ -59,11 +59,16 @@ from research_kit.scripts.hook import guard
 # (spawnSync("git", ["-C", d, "clean"])), one that Python starts with a line from a
 # variable, .split(), shlex.split(), % or .format(), with os.exec*, or under a name of
 # its own, os under another name (import os as o; o.remove(f)), a Python file that the
-# line writes with a heredoc and runs without naming Python (./x.py, uv run x.py) when
-# it starts the delete as a program, what a loop prints into a shell (done | sh), and
-# commands that overwrite (>, cp, mv) pass.
+# line writes with a heredoc and runs without naming Python (./x.py, uv run x.py) or
+# names only in a text (tmux new -d 'python3 x.py') when it starts the delete as a
+# program, what a loop prints into a shell (done | sh), and commands that overwrite (>,
+# cp, mv) pass.
 
 SHELL_C: re.Pattern[str] = re.compile(r"-[A-Za-z]*c[A-Za-z]*")  # -c, -lc, -xc
+# modules that read the Python files they are given and run none (python3 -m ...)
+PY_READERS: frozenset[str] = frozenset(
+    {"black", "mypy", "py_compile", "pyflakes", "ruff"}
+)
 PYDEL: re.Pattern[str] = re.compile(
     r"rmtree|os\.remove|os\.unlink|os\.rmdir|\.unlink\(|\.rmdir\("
 )
@@ -201,17 +206,19 @@ class _Line:
 
 
 def _reads_code(argv: list[str], win: bool) -> bool:
-    """A Python with a module that reads the files it is given and runs none of them:
+    """One Python, with a module that reads the files it is given and runs none of them:
     python3 -m py_compile x.py, uv run python -m ruff check x.py."""
-    k: int = next(
-        (
-            k for k, w in enumerate(argv)
-            if guard.shell.is_py(guard.shell.command_name(w, win), win)
-        ),
-        len(argv),
+    pys: list[int] = [
+        k for k, w in enumerate(argv)
+        if guard.shell.is_py(guard.shell.command_name(w, win), win)
+    ]
+    if len(pys) != 1:  # find -exec python3 -m py_compile {} \; -exec python3 {} \;
+        return False
+    flag, module = [*argv[pys[0] + 1:pys[0] + 3], "", ""][:2]
+    return (
+        flag == "-m" and module in PY_READERS
+        and not guard.shell.runs_code(argv[:pys[0]], win)
     )
-    reads: bool = argv[k + 1:k + 3] in (["-m", "py_compile"], ["-m", "ruff"])
-    return reads and not guard.shell.runs_code(argv[:k], win)
 
 
 def _from_here(flags: list[bool]) -> list[bool]:
