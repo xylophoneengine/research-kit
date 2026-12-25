@@ -15,7 +15,7 @@
 # refuses the repo root, nested repo roots, anything that is or is inside a .git, .claude,
 # .claude-plugin, .env or .env.* (not .env.example/.sample/.template; names compared
 # case-insensitively), a directory holding any of those, any .gitignore, pm/ itself, the
-# root's pm/ledger.jsonl, without git also a directory holding another project's ledger
+# root's pm/ledger.jsonl and pm/ledger/, without git also a directory holding another project's ledger
 # and everything whose root would be the home folder, the waste dirs and ledger, this
 # script's own package dir (research_kit/, the folder above tools/: rk's code, rules and
 # guides) or a dir holding it, a symlinked
@@ -144,6 +144,8 @@ for p in "$@"; do
   if [ -n "$why" ]; then fail "refusing $why"; continue; fi
   if [ "$abs" -ef "$root/pm" ]; then fail "refusing pm/ itself (holds the waste dir)"; continue; fi
   if [ "$abs" -ef "$root/pm/ledger.jsonl" ]; then fail "refusing the ledger (pm/ledger.jsonl)"; continue; fi
+  # the weekly files, and a sync service's copies of them, are the ledger too
+  if under "$abs" "$root/pm/ledger"; then fail "refusing the ledger (pm/ledger/)"; continue; fi
   if [ -d "$abs" ] && [ ! -L "$abs" ]; then
     sub="$(git -C "$abs" rev-parse --show-toplevel 2>/dev/null)" || sub=""
     if [ -n "$sub" ] && [ "$sub" -ef "$abs" ]; then fail "refusing a nested repo root"; continue; fi

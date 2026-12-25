@@ -374,11 +374,17 @@ def test_gitattributes_block() -> None:
         assert run(kit_setup.cmd_init, repo, ["paper"], "full", "user")[0] == 0
         ga: Path = repo / ".gitattributes"
         line: str = "pm/ledger.jsonl merge=union text eol=lf"
+        weeks: str = "pm/ledger/**/*.jsonl merge=union text eol=lf"
         record: str = "pm/stages/*/LEDGER.md merge=union"  # T-728
         text: str = ga.read_text()
         assert text == (
-            f"{kit_files.GI_START}\n{line}\n{record}\n{kit_files.GI_END}\n"
+            f"{kit_files.GI_START}\n{line}\n{weeks}\n{record}\n{kit_files.GI_END}\n"
         ), text
+        _g(repo, "init", "-q")
+        week: str = "pm/ledger/2026/12-W52-ledger.jsonl"
+        attr: str = _g(repo, "check-attr", "merge", "--", week)
+        assert attr.strip().endswith("merge: union"), attr
+        assert "pm/backups/" in (repo / ".gitignore").read_text()
         above: str = "*.png binary\n"
         ga.write_text(above + text.replace(line, "OLD") + "tail")
         before: dict[str, bytes | None] = snapshot(repo)
@@ -1849,7 +1855,10 @@ def test_local_switch_to_tracked() -> None:
         assert (repo / ".gitignore").read_text() == kit_files.gitignore_text(""), out
         line: str = "pm/ledger.jsonl merge=union text eol=lf"
         record: str = "pm/stages/*/LEDGER.md merge=union"  # T-728
-        want: str = f"{kit_files.GI_START}\n{line}\n{record}\n{kit_files.GI_END}\n"
+        weeks: str = "pm/ledger/**/*.jsonl merge=union text eol=lf"
+        want: str = (
+            f"{kit_files.GI_START}\n{line}\n{weeks}\n{record}\n{kit_files.GI_END}\n"
+        )
         assert (repo / ".gitattributes").read_text() == want
         assert _excl(repo).read_bytes() == excl, "the exclude file was changed"
         code, out = run(kit_sync.cmd_sync, repo, True, False)  # now a tracked repo
@@ -3906,6 +3915,8 @@ def test_guard_sees_a_copy_that_lands_on_the_ledger() -> None:
             "patch pm/ledger.jsonl fix.diff", "patch -o pm/ledger.jsonl a fix.diff",
             "sponge pm/ledger.jsonl < a", "awk -i inplace 1 pm/ledger.jsonl",
             "gawk --include=inplace 1 pm/ledger.jsonl",
+            "cp /tmp/x pm/ledger/2026/12-W52-ledger.jsonl", "cp -R x pm/ledger",
+            "cp /tmp/x pm/ledger/", "cp -t pm/ledger /tmp/x",
         ]
         missed: list[str] = [
             c for c in writes if judged(h, c, cwd=repo)[0] != "ledger"
@@ -3919,6 +3930,7 @@ def test_guard_sees_a_copy_that_lands_on_the_ledger() -> None:
             "rsync -t pm/ledger.jsonl host:backup/", "sort pm/ledger.jsonl -o a",
             "sort pm/ledger.jsonl", "curl -o pm/a.json http://x",
             "awk '{print $1}' pm/ledger.jsonl", "awk -i lib 1 pm/ledger.jsonl",
+            "cp -R pm/ledger /tmp/copy/", "cp a.md pm/ledger-notes/",
         ]
         wrong: list[tuple[str, tuple[str, str]]] = [
             (c, judged(h, c, cwd=repo)) for c in passes

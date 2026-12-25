@@ -13,20 +13,15 @@ import time
 from pathlib import Path
 from typing import NamedTuple
 
-from research_kit.scripts import hook
+from research_kit.scripts import hook, ledger
 from research_kit.scripts.hook import guard
-from research_kit.scripts.ledger import git
 
 # ---- constants: the commit guard ----------------------------------------------------
 
-# the file no commit holds alone, as git names it (Commits.commit).
-# ponytail: a ledger in a subfolder of the git repo is not watched; compare with that
-# folder's name when a project keeps one there
-LEDGER_FILE: str = "pm/ledger.jsonl"
 COMMIT_DENY: str = (
-    "This commit would hold only pm/ledger.jsonl. The ledger is never committed "
-    "alone: leave it as it is and commit it together with the next work commit. If a "
-    "git pull stops over it, run the same pull with --autostash."
+    "This commit would hold only the ledger (pm/ledger.jsonl, pm/ledger/). The ledger "
+    "is never committed alone: leave it as it is and commit it together with the next "
+    "work commit. If a git pull stops over it, run the same pull with --autostash."
 )
 COMMIT_TIME: float = 3.0  # seconds all git calls of the commit guard share on a line
 # what a commit that names no task adds to the call (Commits._task, D-645); an id in
@@ -231,6 +226,26 @@ def _add_paths(words: list[str]) -> tuple[list[str], bool] | None:
 # ---- the commit guard ---------------------------------------------------------------
 
 
+def _is_ledger(name: str) -> bool:
+    """Whether the file `name`, as git names it, is part of the ledger, which no commit
+    holds alone."""
+    # ponytail: a ledger in a subfolder of the git repo is not watched; compare with
+    # that folder's name when a project keeps one there
+    return name == ledger.constants.LEDGER_REL or name.startswith(
+        f"{ledger.core.parts.DIR_REL}/"
+    )
+
+
+def _ledger_alone(files: set[str], tree: dict[str, str]) -> bool:
+    """Whether a commit of `files` would hold the ledger and nothing else, and does not
+    only take it out of git (`tree`: the changes in the repo)."""
+    return (
+        bool(files)
+        and all(map(_is_ledger, files))
+        and any(tree.get(n, "")[:1] != "D" for n in files)
+    )
+
+
 class _Held(NamedTuple):
     """What a git commit would hold, without what an earlier one of the line took."""
 
@@ -267,7 +282,7 @@ class Commits:
             c.argv[1:3] != ["add", "stage"]  # it may write the stage's folder
         ):
             self.logged = True
-            self.taken.discard(LEDGER_FILE)
+            self.taken -= set(filter(_is_ledger, self.taken))
         elif self._may_change(name, c.argv, win):
             self.unsure = True
         for f in guard.effects.written_files(c, win):
@@ -332,7 +347,9 @@ class Commits:
         ):
             return None
         place: tuple[str, str] | None = self._place(cwd)
-        if place is None or not os.path.isfile(os.path.join(place[0], LEDGER_FILE)):
+        if place is None or not os.path.isfile(
+            os.path.join(place[0], ledger.constants.LEDGER_REL)
+        ):
             return None
         tree: dict[str, str] | None = guard.effects.git_changes(
             self.call, cwd, [":/"], self.by
@@ -346,7 +363,7 @@ class Commits:
         return _Held(
             files,
             again=any(tree.get(n, "  ")[1] != " " for n in files - found[1]),
-            ledger=files == {LEDGER_FILE} and tree.get(LEDGER_FILE, "")[:1] != "D",
+            ledger=_ledger_alone(files, tree),
         )
 
     def _files(
@@ -384,13 +401,13 @@ class Commits:
         if got is None:
             return None
         out: set[str] = {n for n, xy in got.items() if xy[1] != " "}
-        if self.logged and LEDGER_FILE not in out:
+        if self.logged:
             rc, ls = guard.effects.git_out(
                 self.call, cwd, ["ls-files", "--full-name", "-z", "--", *paths], self.by
             )
             if rc != 0:
                 return None
-            out |= {LEDGER_FILE} & set(ls.split("\0"))
+            out |= set(filter(_is_ledger, ls.split("\0")))
         return out
 
     def _place(self, cwd: str) -> tuple[str, str] | None:
@@ -425,7 +442,7 @@ class Commits:
         if not first or re.search(rf"(?<![A-Za-z0-9-]){TASK_ID}", first):
             return
         # for TASK_LINE, which has no copy here
-        if re.search(git.commit_hook.TASK_LINE, text, re.M):
+        if re.search(ledger.git.commit_hook.TASK_LINE, text, re.M):
             return
         place: tuple[str, str] | None = None if self.switched else self._place(cwd)
         if place is None or hook.base.ledger_root(place[0]) is None:

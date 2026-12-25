@@ -160,7 +160,10 @@ def guarded_name(path: str, team: bool = False) -> str | None:
     """guarded_file of a file whose folder is not known, by its name alone: as if it lay
     where rk keeps its own (fails closed)."""
     name: str = ntpath.basename(path)
-    return hook.base.guarded_file(f"pm/{name}", team) or hook.base.guarded_file(
+    # a weekly ledger file, or a sync service's copy of one, lies below pm/ledger/
+    weekly: bool = bool(re.match(r"\d\d-w\d\d-ledger.*\.jsonl", name, re.I))
+    folder: str = "pm/ledger" if weekly else "pm"
+    return hook.base.guarded_file(f"{folder}/{name}", team) or hook.base.guarded_file(
         f"pm/stages/s/{name}", team
     )
 

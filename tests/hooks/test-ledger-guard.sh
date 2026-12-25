@@ -116,6 +116,28 @@ t deny Write file_path "$R/pm//ledger.jsonl"
 t deny Edit file_path "$R/pm/./ledger.jsonl"
 t deny Write file_path "$R//pm/.//./STATUS.md"
 
+# the weekly files: everything below pm/ledger/ and the folder itself, whatever the name.
+# The shell lines are only judged, never run
+W="pm/ledger/2026/12-W52-ledger.jsonl"
+for f in "$W" "pm/ledger/2026/12-W52-ledger (conflicted copy) [2].jsonl" pm/ledger pm/ledger/2026 \
+  'PM\Ledger\2026\12-W52-ledger.jsonl' "pm/ledger./2026/x.jsonl"; do
+  t deny Edit file_path "$R/$f"; t deny Write file_path "$R/$f"
+done
+for f in src/pm/ledger.py pm/ledger-notes/x.md pm/ledgers/x.jsonl; do t none Edit file_path "$R/$f"; done
+for c in "echo x > $W" "echo x >> $W" "sed -i '' 's/a/b/' $W" "mv $W /tmp/old" "mv /tmp/new $W" \
+  "cp /tmp/x $W" "echo x >> 'pm/ledger/2026/12-W52-ledger (conflicted copy) [2].jsonl'" \
+  "mv pm/ledger /tmp/old" "cp -R x pm/ledger" "cd pm/ledger/2026 && echo x >> 12-W52-ledger.jsonl" \
+  'cd "$D" && echo x >> 12-W52-ledger.jsonl' 'cd "$D" && echo x >> "12-w52-ledger (1).jsonl"' \
+  "rm $W" "rm -r pm/ledger"; do
+  t deny Bash command "$c"
+done
+for c in "grep x $W" "cat $W | head" "cp -R pm/ledger /tmp/copy/" "cp $W /tmp/copy.jsonl" \
+  "echo x >> src/pm/ledger.py" "echo x > pm/ledger-notes/a" 'cd "$D" && echo x >> notes-ledger.jsonl'; do
+  t none Bash command "$c"
+done
+case "$(reason Edit file_path "$R/$W")" in
+  *"pm/ledger/"*) ;; *) echo "FAIL weekly file reason does not name pm/ledger/"; fail=1;; esac
+
 # generated stage record pm/stages/<one folder>/LEDGER.md: denied in every spelling
 t deny Edit file_path "$R/pm/stages/03b/LEDGER.md"
 t deny Write file_path "$R/pm/stages/03b/LEDGER.md"
@@ -487,7 +509,7 @@ c() {
     jq -r '.hookSpecificOutput | select(.permissionDecision) | "\(.permissionDecision) \(.permissionDecisionReason)"')"
   case "$1:$got" in
     none:) ;;
-    deny:"deny "*"only pm/ledger.jsonl"*"next work commit"*) ;;
+    deny:"deny "*"only the ledger (pm/ledger.jsonl, pm/ledger/)"*"next work commit"*) ;;
     *) echo "FAIL want=$1 got=${got:-none} in $2: $3"; fail=1;;
   esac
 }
@@ -619,6 +641,27 @@ op rebaseexec rebase --exec false HEAD~1
 git -C "$O" format-patch -1 side --stdout > "$C/side.patch"; op am am "$C/side.patch"
 cp -R "$O" "$C/noop"; echo more >> "$C/noop/pm/ledger.jsonl"  # the control: none of them
 c deny noop 'git add pm/ledger.jsonl && git commit --no-edit'
+# the weekly files are the ledger too: alone refused, with work passed, only deletions pass
+week() { local f; for f in "$@"; do mkdir -p "$C/weeks/pm/ledger/2026"; echo >> "$C/weeks/pm/ledger/2026/$f"; done; }
+cp -R "$B" "$C/weeks"; week 12-W51-ledger.jsonl 12-W52-ledger.jsonl
+git -C "$C/weeks" add -A; git -C "$C/weeks" commit -qm weeks
+wk() { cp -R "$C/weeks" "$C/$1"; }  # a copy to change
+wk three; for f in pm/ledger.jsonl pm/ledger/2026/12-W51-ledger.jsonl pm/ledger/2026/12-W52-ledger.jsonl; do echo >> "$C/three/$f"; done
+c deny three 'git commit -am x'
+c deny three 'git add pm && git commit -m x'
+wk newweek; echo >> "$C/newweek/pm/ledger/2026/12-W53-ledger.jsonl"
+c deny newweek 'git add pm/ledger && git commit -m x'
+c none newweek 'git commit -am x'
+wk work; echo >> "$C/work/pm/ledger/2026/12-W52-ledger.jsonl"; echo >> "$C/work/a.txt"
+c none work 'git commit -am x'
+c deny work 'git add pm/ledger && git commit -m x'
+wk gone; git -C "$C/gone" rm -rq --cached pm/ledger
+c none gone 'git commit -m x'
+wk logged
+c deny logged 'rk add decision t --owner user --desc d && git commit -am log'
+c deny logged 'rk close T-1 --note n --desc d && git add pm && git commit -m log'
+wk loggedwork; echo >> "$C/loggedwork/a.txt"
+c none loggedwork 'rk close T-1 --note n --desc d && git add a.txt pm && git commit -m x'
 # a git that is slow is asked once, not once per git add (a clean filter that sleeps)
 rp slow pm/ledger.jsonl; echo '* filter=nap' > "$C/slow/.git/info/attributes"
 git -C "$C/slow" config filter.nap.clean 'sleep 6; cat'

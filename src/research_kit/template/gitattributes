@@ -1,2 +1,3 @@
 pm/ledger.jsonl merge=union text eol=lf
+pm/ledger/**/*.jsonl merge=union text eol=lf
 pm/stages/*/LEDGER.md merge=union

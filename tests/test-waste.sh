@@ -278,6 +278,18 @@ exists nogit_own_ledger "$r/pm/ledger.jsonl"
 r="$T/gitledger"; mkrepo "$r" pm; : > "$r/pm/ledger.jsonl"
 run no git_own_ledger c t "$r/pm/ledger.jsonl"
 exists git_own_ledger "$r/pm/ledger.jsonl"
+# the weekly files and their folders are the ledger too; pm/backups/ is not
+for kind in git nogit; do
+  r="$T/weeks-$kind"; mkdir -p "$r/pm/ledger/2026" "$r/pm/backups"; : > "$r/pm/ledger.jsonl"
+  if [ "$kind" = git ]; then mkrepo "$r" pm; fi
+  w="pm/ledger/2026/12-W52-ledger.jsonl"; k="pm/ledger/2026/12-W52-ledger (conflicted copy).jsonl"
+  : > "$r/$w"; : > "$r/$k"; echo o > "$r/pm/backups/old.jsonl"
+  for f in pm/ledger pm/ledger/2026 "$w" "$k"; do
+    run no "weeks_$kind $f" c t "$r/$f"
+    exists "weeks_$kind" "$r/$f"
+  done
+  run ok "weeks_${kind}_backups" c t "$r/pm/backups"
+done
 # a folder find cannot read all of: a hit counts all the same, and no hit proves nothing
 if [ -n "$X" ]; then
   echo "left out: unreadable folders (on Windows chmod takes no right to read away)"

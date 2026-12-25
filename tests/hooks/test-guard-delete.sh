@@ -1018,6 +1018,10 @@ for c in 'echo x >> pm/ledger.jsonl' "sed -i '' 's/open/done/' pm/ledger.jsonl" 
   'sudo tee pm/ledger.jsonl < x' 'echo x 1> pm/ledger.jsonl'; do
   t deny "$c"; ta deny "$c"
 done
+# the weekly files and their folder are deleted no more than the one file (judged only)
+for c in 'rm pm/ledger.jsonl' 'rm -r pm/ledger' 'rm pm/ledger/2026/12-W52-ledger.jsonl'; do
+  t deny "$c"; ta deny "$c"
+done
 reason="$(jq -n --arg c 'echo x >> pm/ledger.jsonl' '{tool_input:{command:$c}}' | "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecisionReason')"
 case "$reason" in "pm/ledger.jsonl and pm/STATUS.md are written only by the ledger tool"*"doctor"*) ;;
   *) echo "FAIL ledger write reason: $reason"; fail=1;; esac

@@ -655,7 +655,8 @@ GUARDED: dict[str, str] = {
         "pm/ledger.jsonl and pm/STATUS.md are written only by the ledger tool: "
         "{rk} <add|start|close|drop|shelve|reopen|set|supersede|reref|"
         "stage-close|import> ... STATUS.md is regenerated after every write "
-        "(render rebuilds it). A broken ledger line: run doctor "
+        "(render rebuilds it), and everything in pm/ledger/ is the ledger too. A "
+        "broken ledger line: run doctor "
         "({rk} doctor), it names the line; {fix}" + SCRATCH_COPY
     ),
     "notes": (
@@ -686,14 +687,18 @@ GUARDED: dict[str, str] = {
 
 
 def guarded_file(file_path: str, team: bool = False) -> str | None:
-    """"ledger" for pm/ledger.jsonl or pm/STATUS.md, "notes" for the viewer
+    """"ledger" for pm/ledger.jsonl, pm/STATUS.md and the folder pm/ledger with all
+    below it (a sync service's copies belong to the ledger too), "notes" for the viewer
     stores pm/viewer-notes.jsonl and pm/inbox.jsonl (DF-3), "record" for
     pm/stages/<one folder>/LEDGER.md; when `team` (a teammate's file tool, D-692)
     also "config" for pm/config.json and "gitfile" for a worktree's .git file, which
     leads rk to that config; else None. Any spelling of the path counts
     (`_spelled_out`)."""
     parts: list[str] = _spelled_out(file_path)
-    if parts[-2:] in (["pm", "ledger.jsonl"], ["pm", "status.md"]):
+    if (
+        parts[-2:] in (["pm", "ledger.jsonl"], ["pm", "status.md"])
+        or ("pm", "ledger") in zip(parts, parts[1:])
+    ):
         return "ledger"
     if parts[-2:] in (["pm", "viewer-notes.jsonl"], ["pm", "inbox.jsonl"]):
         return "notes"
