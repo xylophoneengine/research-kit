@@ -19,7 +19,6 @@ import {
   byType,
   entryDay,
   stageGroups,
-  eventDay,
   evMeta,
   exactHit,
   facets,
@@ -36,7 +35,6 @@ import {
   earlierTitles,
   orderStages,
   stageNumber,
-  touches,
   sortDefault,
   sortGroups,
   STATUSES,
@@ -49,7 +47,7 @@ import {
 } from "./ledger";
 
 const base = {
-  note: "", links: [], refs: [], started: "", extra: {}, lines: [],
+  links: [], extra: {},
   created: "2026-11-13T09:00:00+01:00", updated: "2026-11-13T09:00:00+01:00",
 };
 const t1: Entry = { ...base, id: "T-1", type: "task", title: "first", status: "running",
@@ -58,16 +56,11 @@ const t2: Entry = { ...base, id: "T-2", type: "task", title: "second", status: "
   owner: "", stage: "S-1" };
 const d1: Entry = { ...base, id: "D-1", type: "decision", title: "pick one",
   status: "done", owner: "user", stage: "", links: ["T-1", "X-9"],
-  note: "see T-1 and UTF-8, AB-12 <b>",
-  extra: { source: "old.md", legacy_id: "D-07", date: "2026-10-01" } };
+  extra: { legacy_id: "D-07", date: "2026-10-01" } };
 const s1: Entry = { ...base, id: "S-1", type: "stage", title: "stage one",
   status: "open", owner: "lead", stage: "" };
-const addOfD1: Ev = { line: 3, ts: "2026-11-13T10:00:00+01:00", who: "lead",
-  ev: "add", id: "D-1", f: {} };
-const setOfT1: Ev = { line: 4, ts: "2026-11-13T12:05:00+01:00", who: "lead",
-  ev: "set", id: "T-1", f: { status: "running" } };
 const L: Ledger = {
-  repo: "/r", entries: [t1, t2, d1, s1], events: [addOfD1, setOfT1],
+  repo: "/r", entries: [t1, t2, d1, s1],
   types: { task: "T", stage: "S", decision: "D" },
 };
 const route = parseRoute;
@@ -82,13 +75,31 @@ test("route round trip", () => {
 });
 test("matches", () => {
   expect(matches(d1, "d-07")).toBe(true);      // legacy id
-  expect(matches(d1, "OLD.MD")).toBe(true);    // source
-  expect(matches(d1, "utf-8")).toBe(true);     // note
+  expect(matches(d1, "PICK")).toBe(true);      // title
   expect(matches(d1, "zzz")).toBe(false);
-  // text mode also searches the description (CX1, T-141); id mode does not
-  const withDesc: Entry = { ...d1, desc: "Rotate the Quokka keys" };
-  expect(matches(withDesc, "quokka")).toBe(true);
-  expect(matches(withDesc, "quokka", true)).toBe(false);
+  expect(matches(d1, "pick", true)).toBe(false); // id mode
+});
+test("a text or a path that only the server can look up: its ids fit, with the other filters", () => {
+  const rows = (h: string, found: lib.Found): string[] => ids(visible(L, route(h), [], found)).sort();
+  // the description, the note and the source of an entry (CX1, T-141)
+  expect(rows("#/list?q=pick", { text: ["T-2"], exact: null })).toEqual(["D-1", "T-2"]);
+  expect(rows("#/list?q=pick&type=task", { text: ["T-2"], exact: null })).toEqual(["T-2"]);
+  // File and Commit: the server alone decides, and nothing fits before its answer
+  expect(rows("#/list?file=a.py", { text: [], exact: ["T-1", "D-1"] })).toEqual(["D-1", "T-1"]);
+  expect(rows("#/list?file=a.py&q=pick", { text: [], exact: ["T-1", "D-1"] })).toEqual(["D-1"]);
+  expect(rows("#/list?commit=b1f&status=done", { text: [], exact: ["T-1", "D-1"] })).toEqual(["D-1"]);
+  expect(rows("#/list?commit=b1f", { text: [], exact: null })).toEqual([]);
+  expect(rows("#/list?commit=%20&file=%20&status=all", { text: [], exact: null })).toHaveLength(4); // blank: not in use
+});
+test("what is asked of the server: the text, the path as typed or as a whole, the commit", () => {
+  const asked = (q: string): Record<string, string> => Object.fromEntries(new URLSearchParams(q));
+  expect(asked(lib.textQuery(route("#/list?q=%20a%26b%20c%20")))).toEqual({ text: "a&b c" });
+  expect(lib.textQuery(route("#/list?q=T-1&idonly=1"))).toBe("");
+  expect(asked(lib.exactQuery(route("#/list?file=a%20b%26c.md&commit=b1f")))).toEqual({ file: "a b&c.md", commit: "b1f" });
+  const only = route("#/list?file=src%2Fa.ts&whole=1");
+  expect(asked(lib.exactQuery(only))).toEqual({ file: "src/a.ts", whole: "1" });
+  expect(asked(lib.exactQuery({ ...only, file: "src/a" }))).toEqual({ file: "src/a" }); // another text: parts again
+  expect(lib.exactQuery(route("#/list?file=%20&whole=1&commit=%20"))).toBe("");
 });
 test("id-only search: id or label prefix, terms split on spaces and commas", () => {
   const t12: Entry = { ...base, id: "T-12", type: "task", title: "twelve", status: "open",
@@ -196,9 +207,10 @@ test("visible: default status only without a query (Review Focus 1)", () => {
 });
 test("exact id match comes first (search ranking)", () => {
   const t3: Entry = { ...base, id: "T-3", type: "task", title: "third", status: "open",
-    owner: "x", stage: "", note: "relates to D-1" };
+    owner: "x", stage: "" };
   const L3: Ledger = { ...L, entries: [t3, d1] };
-  expect(ids(visible(L3, route("#/board?q=d-1")))).toEqual(["D-1", "T-3"]);
+  // the note of T-3 names D-1
+  expect(ids(visible(L3, route("#/board?q=d-1"), [], { text: ["T-3", "D-1"], exact: null }))).toEqual(["D-1", "T-3"]);
   expect(ids(pinExact([t3, d1], "D-1"))).toEqual(["D-1", "T-3"]);
 });
 test("backlinks and unknown links (Review Focus 3)", () => {
@@ -214,10 +226,8 @@ test("linkify links only existing ids, keeps text raw (Review Focus 2)", () => {
   expect(linkify("see T-1 and UTF-8, AB-12 <b>", new Set(["T-1"]))).toEqual(
     ["see ", { id: "T-1" }, " and UTF-8, AB-12 <b>"]);
 });
-test("age and eventDay", () => {
+test("age", () => {
   expect(age(t1, new Date("2026-11-13T14:05:00+01:00"))).toBe("2h");  // from started 12:05
-  expect(eventDay(addOfD1, d1)).toBe("2026-10-01");
-  expect(eventDay(setOfT1, t1)).toBe("2026-11-13");
 });
 
 const st = (id: string, title: string): Entry => ({ ...base, id, type: "stage", title, status: "open", owner: "", stage: "" });
@@ -257,7 +267,7 @@ test("typeClasses: seven distinct builtin colours, one fallback for declared typ
 });
 
 test("evMeta: kit, sid cut to 8, rules; parts omitted when absent, none for empty rules", () => {
-  const ev: Ev = { line: 1, ts: "2026-11-13", who: "lead", ev: "add", id: "T-1", f: {} };
+  const ev: Ev = { ts: "2026-11-13", who: "lead", ev: "add", id: "T-1", f: {} };
   expect(evMeta({ ...ev, kit: "0.2.0", sid: "abcdef0123456789", rules: { "AGENTS.md": "2026-11-14a", "pm/k.md": "x" } }))
     .toBe("kit=0.2.0 sid=abcdef01 rules=AGENTS.md:2026-11-14a,pm/k.md:x");
   expect(evMeta({ ...ev, kit: "0.2.0", sid: "abc" })).toBe("kit=0.2.0 sid=abc");
@@ -268,7 +278,7 @@ test("evMeta: kit, sid cut to 8, rules; parts omitted when absent, none for empt
 // S-6 R10: Ev.ev takes "claim" (a type check: tsc, in `npm run build`); the label of a
 // claimed stage is its shown status and the first 8 characters of the session id
 test("shownLabel: a claimed stage reads `running <sid8>`, any other entry its shown status (R10)", () => {
-  const claim: Ev = { line: 5, ts: "2026-11-20T09:02:00+01:00", who: "lead", ev: "claim", id: "S-1",
+  const claim: Ev = { ts: "2026-11-20T09:02:00+01:00", who: "lead", ev: "claim", id: "S-1",
     f: { session: "aaaaaaaa-session-a" } };
   expect(evMeta(claim)).toBe("");
   const claimed: Entry = { ...s1, claim: "aaaaaaaa-session-a", shown: "running" };
@@ -506,9 +516,11 @@ test("stageNumber / orderStages: opened and planned stages in one order by numbe
   expect(s.map((e) => e.id)).toEqual(["S-1", "S-2", "S-3", "S-4", "S-5", "S-6", "S-7", "S-8", "S-9"]); // input untouched
 });
 
+// a line of the ledger; `_n`: its place, for the reader
+const ev = (_n: number, ts: string, e: "add" | "set", id: string, f: Record<string, unknown>): Ev =>
+  ({ ts, who: "lead", ev: e, id, f });
+
 test("earlierTitles: one line per earlier name of an entry, newest first (T-52)", () => {
-  const ev = (line: number, ts: string, e: "add" | "set", id: string, f: Record<string, unknown>): Ev =>
-    ({ line, ts, who: "lead", ev: e, id, f });
   const evs = [
     ev(1, "2026-11-10T09:00:00+01:00", "add", "S-2", { title: "paper-b", status: "planned" }),
     ev(2, "2026-11-11T09:00:00+01:00", "set", "S-2", { status: "planned", note: "x" }),
@@ -528,8 +540,6 @@ test("earlierTitles: one line per earlier name of an entry, newest first (T-52)"
 // R7c (T-96): a planned stage renamed before its open keeps that earlier name; the open
 // itself (title and status open in one event) is no rename
 test("earlierTitles: a rename before the open stays, the open does not (T-96)", () => {
-  const ev = (line: number, ts: string, e: "add" | "set", id: string, f: Record<string, unknown>): Ev =>
-    ({ line, ts, who: "lead", ev: e, id, f });
   const evs = [
     ev(1, "2026-11-10T09:00:00+01:00", "add", "S-4", { title: "paper-x", status: "planned" }),
     ev(2, "2026-11-11T09:00:00+01:00", "set", "S-4", { title: "paper-y" }),
@@ -543,8 +553,6 @@ test("earlierTitles: a rename before the open stays, the open does not (T-96)", 
 // from the titles. A task, an imported stage or an NN stage renamed and reopened in one
 // event (`rk set --title X --status open`) keeps its earlier title.
 test("earlierTitles: a rename with status open is no stage-open unless the title becomes a stage title (T-103, F2)", () => {
-  const ev = (line: number, ts: string, e: "add" | "set", id: string, f: Record<string, unknown>): Ev =>
-    ({ line, ts, who: "lead", ev: e, id, f });
   const evs = [
     ev(1, "2026-11-10T09:00:00+01:00", "add", "T-1", { title: "fix parser", status: "done" }),
     ev(2, "2026-11-12T09:00:00+01:00", "set", "T-1", { title: "fix parser v2", status: "open" }),
@@ -600,40 +608,18 @@ test("board column order: default, normOrder, moveCol, dropCol (T-124, C3)", () 
   expect(o).toEqual(["a", "b", "c", "d"]); // inputs are not changed
 });
 
-// T-126 D4: the file filter ("entries" button): a route param, applied by visible()
-test("file filter: route round trip, touches (files, old path, refs), visible (T-126, D4)", () => {
+// T-126 D4: the file filter ("entries" button): a route param; which entries it leaves is the
+// server's answer (tests/test_ui.py, test_api_match)
+test("file filter: route round trip (T-126, D4)", () => {
   const f = (path: string, o: Partial<lib.FileChange> = {}): lib.FileChange =>
     ({ path, old: "", status: "M", add: 1, del: 0, commit: "", ...o });
-  const a: Entry = { ...t1, id: "T-1", files: [f("src/a.ts")] };
-  const b: Entry = { ...t2, id: "T-2", files: [f("src/b.ts", { status: "R", old: "src/a.ts" })] };
-  const c: Entry = { ...d1, id: "D-1", refs: ["src/a.ts:12"] };
-  const d: Entry = { ...s1, id: "S-9", refs: ["src/a.tsx"] }; // another file with the same prefix
-  const LF: Ledger = { ...L, entries: [a, b, c, d, t1] };
   expect(route("#/list?file=src%2Fa.ts").file).toBe("src/a.ts");
   expect(route("#/list").file).toBe("");
   expect(formatRoute({ ...route("#/list"), file: "src/a b.ts" })).toBe("#/list?file=src%2Fa%20b.ts");
-  expect(touches(a, "src/a.ts")).toBe(true);
-  expect(touches(b, "src/a.ts")).toBe(true); // the old path of a rename
-  expect(touches(c, "src/a.ts")).toBe(true); // a ref with :line
-  expect(touches(d, "src/a.ts")).toBe(true); // T-559: the path contains the text
-  expect(touches(d, "src/a.ts:")).toBe(false);
-  expect(touches(a, " src/a.ts ")).toBe(true); // pasted with blanks
-  expect(touches({ ...t1 }, "src/a.ts")).toBe(false); // an old ledger: no files field
-  expect(touches(t1, "")).toBe(true);
-  // DB-313 point 2: a line number at the end and `./` at the start are left out
-  expect(touches(a, "src/a.ts:12")).toBe(true);
-  expect(touches(a, " ./src ")).toBe(true);
-  const e: Entry = { ...t1, files: [f("data/run:2/out.csv"), f("notes:v2")], refs: ["C:/x/y.py"] };
-  expect([touches(e, "C:/x"), touches(e, "run:2/out"), touches(e, "notes:v2"), touches(e, ":2/out")])
-    .toEqual([true, true, true, true]);
   // the "entries" link asks for one path as a whole
-  expect([a, b, c, d].map((x) => touches(x, "src/a.ts", true))).toEqual([true, true, true, false]);
-  expect(touches(a, "a.ts", true)).toBe(false);
   const only = "#/list?status=all&file=src%2Fa.ts&whole=1";
   expect(formatRoute(route(only))).toBe(only);
-  expect(ids(visible(LF, route(only))).sort()).toEqual(["D-1", "T-1", "T-2"]);
   expect(formatRoute({ ...route(only), file: "src/a" })).toBe("#/list?status=all&file=src%2Fa");
-  expect(ids(visible(LF, route("#/list?status=all&file=src%2Fa.ts"))).sort()).toEqual(["D-1", "S-9", "T-1", "T-2"]);
   expect(lib.fileStat(f("x"))).toBe("+1 -0");
   expect(lib.fileStat(f("x", { add: -1, del: -1 }))).toBe("binary");
 });
@@ -661,36 +647,27 @@ test("cardStage: chip, tooltip, planned, dimming (T-133)", () => {
 
 // T-133 (D-143): the card's date line by column
 test("cardDate: word and day by column (T-133)", () => {
-  const ev = (line: number, ts: string, e: "add" | "set", id: string, f: Record<string, unknown>): Ev =>
-    ({ line, ts, who: "lead", ev: e, id, f });
-  const e = (o: Partial<Entry>): Entry => ({ ...t2, created: "2026-11-05T09:00:00+01:00", ...o });
+  const e = (o: Partial<Entry>): Entry =>
+    ({ ...t2, created: "2026-11-05T09:00:00+01:00", status_at: "2026-11-08T10:00:00+01:00", ...o });
   const none = new Map<string, Entry>();
-  const events = [
-    ev(1, "2026-11-06T10:00:00+01:00", "set", "T-2", { status: "running" }),
-    ev(2, "2026-11-07T10:00:00+01:00", "set", "T-2", { status: "staged" }),
-    ev(3, "2026-11-08T10:00:00+01:00", "set", "T-2", { status: "running" }), // the last one counts
-    ev(4, "2026-11-09T10:00:00+01:00", "set", "T-2", { status: "done" }),
-    ev(5, "2025-12-24T10:00:00+01:00", "add", "T-6", { status: "done" }),
-    ev(6, "2026-11-20T10:00:00+01:00", "add", "T-7", { status: "done" }), // an imported add: no close
-  ];
-  const d = (x: Entry): string => cardDate(x, events, none);
+  const d = (x: Entry): string => cardDate(x, none);
   expect(d(e({ status: "open" }))).toBe("created 2026-11-05");
   expect(d(e({ status: "planned" }))).toBe("created 2026-11-05");
   expect(d(e({ status: "open", type: "deferred" }))).toBe("created 2026-11-05"); // the deferred column
   expect(d(e({ status: "running" }))).toBe("started 2026-11-08");
-  expect(d(e({ status: "staged" }))).toBe("staged 2026-11-07");
-  expect(d(e({ status: "done" }))).toBe("closed 2026-11-09");
-  expect(d(e({ id: "T-6", status: "done" }))).toBe("closed 2025-12-24"); // an `add` closes a direct entry
-  expect(d(e({ id: "T-8", status: "dropped" }))).toBe("closed 2026-11-05"); // no event: created
-  expect(d(e({ id: "T-9", status: "running", started: "2026-11-12T12:00:00+01:00" }))).toBe("started 2026-11-12"); // midday: the same local day in any zone (DB-189)
-  expect(d(e({ id: "T-7", status: "done", extra: { imported: true, date: "2026-03-02" } }))).toBe("closed 2026-03-02");
-  expect(d(e({ id: "T-7", status: "done", created: "" }))).toBe("closed 2026-11-20"); // no day, but an event
-  expect(d(e({ id: "T-8", status: "done", created: "" }))).toBe("closed"); // no day at all
-  // an open entry shown as shelved with its stage: the stage's shelve event
-  const stg: Entry = { ...s1, id: "S-4", status: "shelved" };
-  const st = new Map([[stg.id, stg]]);
-  const more = [...events, ev(7, "2026-11-15T10:00:00+01:00", "set", "S-4", { status: "shelved" })];
-  expect(cardDate(e({ stage: "S-4", shown: "shelved" }), more, st)).toBe("closed 2026-11-15");
+  expect(d(e({ status: "staged" }))).toBe("staged 2026-11-08");
+  expect(d(e({ status: "done" }))).toBe("closed 2026-11-08");
+  const bare = (o: Partial<Entry>): Entry => e({ status_at: undefined, ...o }); // the server knows no day
+  expect(d(bare({ status: "dropped" }))).toBe("closed 2026-11-05"); // created
+  expect(d(bare({ status: "running", started: "2026-11-12T12:00:00+01:00" }))).toBe("started 2026-11-12"); // midday: the same local day in any zone (DB-189)
+  expect(d(bare({ status: "done", extra: { imported: true, date: "2026-03-02" } }))).toBe("closed 2026-03-02");
+  expect(d(e({ status: "done", created: "" }))).toBe("closed 2026-11-08"); // no day, but a status day
+  expect(d(bare({ status: "done", created: "" }))).toBe("closed"); // no day at all
+  // a claimed stage shows running and is stored open: the day of the open is no start
+  expect(d(e({ type: "stage", status: "open", shown: "running", claim: "aaaaaaaa-1" }))).toBe("started 2026-11-05");
+  // an open entry shown as shelved with its stage: the stage's day
+  const stg: Entry = { ...s1, id: "S-4", status: "shelved", status_at: "2026-11-15T10:00:00+01:00" };
+  expect(cardDate(e({ stage: "S-4", shown: "shelved" }), new Map([[stg.id, stg]]))).toBe("closed 2026-11-15");
 });
 
 // R3 (D-108, D-112, I3, I4): default per column, a hand choice wins, the old stored value
@@ -723,26 +700,20 @@ test("stageSpan: a planned stage shows its queue place, no dates (T-96, R4)", ()
     ({ key: stage?.id ?? "", stage, items: [], first: "", last: "", live: false, ...o });
   const ps = vst("S-2", "planned", "paper-b");
   const q = ["S-3", "S-2", "S-4"];
-  // (T-105) the third argument is the ledger's events (R18); a planned stage ignores them
-  expect(lib.stageSpan(grp(ps, { first: "2026-11-02", last: "2026-11-09" }), q, [])).toBe("queue 2 of 3");
-  expect(lib.stageSpan(grp({ ...ps, id: "S-3" }), q, [])).toBe("queue 1 of 3");
-  expect(lib.stageSpan(grp({ ...ps, id: "S-4" }), q, [])).toBe("queue 3 of 3");
-  expect(lib.stageSpan(grp({ ...ps, id: "S-8" }, { first: "2026-11-02" }), q, [])).toBe(""); // not in the queue
-  expect(lib.stageSpan(grp(ps, { first: "2026-11-02" }), undefined, [])).toBe(""); // older kit: no plan
-  // the unstaged group has no stage and no events: the days of its entries, as before
-  expect(lib.stageSpan(grp(null, { first: "2026-11-02", last: "2026-11-09" }), q, [])).toBe("2026-11-02 to 2026-11-09");
+  expect(lib.stageSpan(grp({ ...ps, status_at: "2026-11-02" }, { first: "2026-11-02", last: "2026-11-09" }), q)).toBe("queue 2 of 3");
+  expect(lib.stageSpan(grp({ ...ps, id: "S-3" }), q)).toBe("queue 1 of 3");
+  expect(lib.stageSpan(grp({ ...ps, id: "S-4" }), q)).toBe("queue 3 of 3");
+  expect(lib.stageSpan(grp({ ...ps, id: "S-8" }, { first: "2026-11-02" }), q)).toBe(""); // not in the queue
+  expect(lib.stageSpan(grp(ps, { first: "2026-11-02" }), undefined)).toBe(""); // older kit: no plan
+  // the unstaged group has no stage: the days of its entries, as before
+  expect(lib.stageSpan(grp(null, { first: "2026-11-02", last: "2026-11-09" }), q)).toBe("2026-11-02 to 2026-11-09");
   // (T-105) the spans of the other stages: see "stageSpan: opened to closed" below
 });
 
-// T-105 R18 (DB-76, D-121): the span of a stage is opened to closed, read from the stage's
-// own events: opened = the stage-open event (status open with the title moving into stage
-// form, as earlierTitles knows it), else the created date; done: the last event that set
-// done; open: now; shelved or dropped: the event that set that status. The last update is
-// not in it. Assumed signature: `stageSpan(g, queue, events)`, `events` = the ledger's
-// events (all of them; the function picks those of `g.stage`).
-test("stageSpan: opened to closed, from the stage's own events (T-105, R18)", () => {
-  const ev = (line: number, ts: string, e: "add" | "set", id: string, f: Record<string, unknown>): Ev =>
-    ({ line, ts, who: "lead", ev: e, id, f });
+// T-105 R18 (DB-76, D-121): the span of a stage is opened to closed: opened = when a planned
+// stage was opened, else the created date; closed = when it got its status; open: now. The
+// last update is not in it. Both moments come from the server (tests/test_ui.py).
+test("stageSpan: opened to closed, not to the last update (T-105, R18)", () => {
   const at = (d: string): string => `2026-11-${d}T09:00:00+01:00`;
   const q = ["S-9"];
   // the group as the timeline builds it: an entry of the stage is newer than any close
@@ -752,55 +723,25 @@ test("stageSpan: opened to closed, from the stage's own events (T-105, R18)", ()
     if (!g) throw new Error("no group");
     return g;
   };
-  const stg = (id: string, status: string, title: string, created = at("02")): Entry =>
-    ({ ...vst(id, status, title), created, updated: at("20") });
-  const span = (stage: Entry, evs: Ev[]): string => lib.stageSpan(group(stage), q, evs);
-  const born = ev(1, at("02"), "add", "S-1", { title: "01-software-a", status: "open" });
-  // done: to the close, not to the later update of the stage or of its entries
-  expect(span(stg("S-1", "done", "01-software-a"), [born, ev(2, at("09"), "set", "S-1", { status: "done" })])).toBe(
-    "2026-11-02 to 2026-11-09",
-  );
-  // reopened and closed again: the last close; reopened and not closed: now
-  const reopen = [
-    born, ev(2, at("09"), "set", "S-1", { status: "done" }), ev(3, at("12"), "set", "S-1", { status: "open" }),
-  ];
-  expect(span(stg("S-1", "done", "01-software-a"), [...reopen, ev(4, at("15"), "set", "S-1", { status: "done" })])).toBe(
-    "2026-11-02 to 2026-11-15",
-  );
-  expect(span(stg("S-1", "open", "01-software-a"), reopen)).toBe("2026-11-02 to now");
-  // opened from planned: from the stage-open event, not from the created date
-  const planned = ev(5, at("05"), "add", "S-2", { title: "paper-q", status: "planned" });
-  const opened = ev(6, at("10"), "set", "S-2", { title: "04-paper-q", status: "open" });
-  expect(span(stg("S-2", "open", "04-paper-q", at("05")), [planned, opened])).toBe("2026-11-10 to now");
-  expect(
-    span(stg("S-2", "done", "04-paper-q", at("05")), [planned, opened, ev(7, at("18"), "set", "S-2", { status: "done" })]),
-  ).toBe("2026-11-10 to 2026-11-18");
-  // another stage's events, and a reopen with no title move, are no stage-open
-  const other = ev(8, at("30"), "set", "S-3", { title: "05-paper-z", status: "open" });
-  expect(span(stg("S-2", "open", "04-paper-q", at("05")), [planned, opened, other])).toBe("2026-11-10 to now");
-  // shelved and dropped: to the date of that status
-  const born4 = ev(9, at("02"), "add", "S-4", { title: "02-paper-b", status: "open" });
-  expect(span(stg("S-4", "shelved", "02-paper-b"), [born4, ev(10, at("08"), "set", "S-4", { status: "shelved" })])).toBe(
-    "2026-11-02 to 2026-11-08",
-  );
-  expect(span(stg("S-4", "dropped", "02-paper-b"), [born4, ev(11, at("09"), "set", "S-4", { status: "dropped" })])).toBe(
-    "2026-11-02 to 2026-11-09",
-  );
-  // (DB-77 L1/F1) an imported stage: its add (import day Nov 17, date Mar 02) is no close;
-  // a later status event is
-  const imp = (status: string): Entry => ({
-    ...stg("S-6", status, "2026-retro", "2026-03-02T09:00:00+01:00"), extra: { imported: true, date: "2026-03-02" },
-  });
-  const impAdd = ev(13, at("17"), "add", "S-6", { title: "2026-retro", status: "done", date: "2026-03-02" });
-  expect(span(imp("done"), [impAdd])).toBe("2026-03-02");
-  expect(span(imp("done"), [impAdd, ev(14, at("19"), "set", "S-6", { status: "done" })])).toBe("2026-03-02 to 2026-11-19");
-  expect(span(imp("open"), [{ ...impAdd, f: { ...impAdd.f, status: "open" } }])).toBe("2026-03-02 to now");
-  // a planned stage keeps its queue place, with or without events
-  expect(span(stg("S-9", "planned", "paper-y"), [ev(12, at("05"), "add", "S-9", { title: "paper-y", status: "planned" })])).toBe(
-    "queue 1 of 1",
-  );
+  const stg = (status: string, o: Partial<Entry> = {}): Entry =>
+    ({ ...vst("S-1", status, "01-software-a"), created: at("02"), updated: at("20"), ...o });
+  const span = (stage: Entry): string => lib.stageSpan(group(stage), q);
+  // done, shelved, dropped: to that day, not to the later update of the stage or of its entries
+  for (const status of ["done", "shelved", "dropped"]) {
+    expect(span(stg(status, { status_at: at("09") })), status).toBe("2026-11-02 to 2026-11-09");
+  }
+  expect(span(stg("open", { status_at: at("12") }))).toBe("2026-11-02 to now");
+  // opened from planned: from that day, not from the created date
+  expect(span(stg("open", { opened_at: at("10"), status_at: at("10") }))).toBe("2026-11-10 to now");
+  expect(span(stg("done", { opened_at: at("10"), status_at: at("18") }))).toBe("2026-11-10 to 2026-11-18");
+  // (DB-77 L1/F1) an imported stage: no close known, or one that came later
+  const imp = (status: string, status_at?: string): Entry =>
+    stg(status, { created: "2026-03-02T09:00:00+01:00", extra: { imported: true, date: "2026-03-02" }, status_at });
+  expect(span(imp("done"))).toBe("2026-03-02");
+  expect(span(imp("done", at("19")))).toBe("2026-03-02 to 2026-11-19");
+  expect(span(imp("open"))).toBe("2026-03-02 to now");
   // no usable start date: no date
-  expect(span(stg("S-5", "open", "01-x-y", ""), [])).toBe("no date");
+  expect(span(stg("open", { created: "" }))).toBe("no date");
 });
 
 // R10 (I4): what a reveal reaches. (T-105: the stateless `revealKey` and its assertions
@@ -1034,8 +975,6 @@ test("stageNumber: an imported stage shows its code, a title of no stage form do
 // the same entry (the last `status` they set). A planned stage that is opened is the
 // stage-open; a done stage that is renamed to a stage title and reopened keeps its name
 test("earlierTitles: the status before the event decides what stage-open is (T-105, R6)", () => {
-  const ev = (line: number, ts: string, e: "add" | "set", id: string, f: Record<string, unknown>): Ev =>
-    ({ line, ts, who: "lead", ev: e, id, f });
   const evs = [
     ev(1, "2026-11-10T09:00:00+01:00", "add", "S-1", { title: "paper-q", status: "planned" }),
     ev(2, "2026-11-12T09:00:00+01:00", "set", "S-1", { title: "04-paper-q", status: "open" }),
@@ -1117,28 +1056,11 @@ const localDay = (ts: string): string => {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 };
 
-test("B6: eventDay is the browser's local day (the detail pane's clock); an imported add keeps its date", () => {
-  // 23:30 at -10:00 is the next day in most zones east of it
-  const late: Ev = { ...setOfT1, ts: "2026-11-13T23:30:00-10:00" };
-  expect(eventDay(late, t1)).toBe(localDay(late.ts));
-  expect(eventDay(addOfD1, d1)).toBe("2026-10-01");
-});
-
-test("B6/B11: logRows: newest first by default, oldest first on request; day and time in local time", () => {
-  const evs: Ev[] = [
-    { ...setOfT1, line: 1, ts: "2026-11-13T09:00:00+01:00" },
-    { ...setOfT1, line: 2, ts: "2026-11-14T09:00:00+01:00" },
-    { ...setOfT1, line: 3, ts: "2026-11-13T10:00:00+01:00" },
-    { ...setOfT1, line: 4, id: "X-9" }, // not among the entries: left out
-  ];
-  const lines = (oldest: boolean): number[] => lib.logRows([t1], evs, oldest).map((r) => r.v.line);
-  expect(lines(false)).toEqual([2, 3, 1]);
-  expect(lines(true)).toEqual([1, 3, 2]);
-  const r = lib.logRows([t1], evs, false)[0];
-  expect(r.day).toBe(localDay(evs[1].ts));
-  expect(r.time).toBe(lib.fmtTs(evs[1].ts).slice(11));
-  // an add placed by extra.date has no time of day
-  expect(lib.logRows([d1], [addOfD1], false)[0].time).toBe("");
+test("B6: a log line has the detail pane's time; an add that stands on the entry's own date has none", () => {
+  const ts = "2026-11-14T09:00:00+01:00";
+  expect(lib.logTime(ev(1, ts, "set", "D-1", {}), d1)).toBe(lib.fmtTs(ts).slice(11));
+  expect(lib.logTime(ev(1, ts, "add", "T-1", {}), t1)).toBe(lib.fmtTs(ts).slice(11));
+  expect(lib.logTime(ev(1, ts, "add", "D-1", {}), d1)).toBe("");
 });
 
 test("DB-125 m14: the linked filter counts a note on a superseded entry under its successors, as grouping does", () => {
@@ -1255,17 +1177,22 @@ test("DB-189: day slices are the local day, not the writer's: tsDay, entryDay, e
   expect(lib.tsDay("2026-11-13")).toBe("2026-11-13");
   expect(lib.tsDay("not a time")).toBe("");
   expect(entryDay({ ...base, id: "T-5", type: "task", title: "t", status: "open", owner: "", stage: "", created: late })).toBe(localDay(late));
-  const ev = (line: number, ts: string, f: Record<string, unknown>): Ev => ({ line, ts, who: "lead", ev: "set", id: "S-2", f });
-  const evs = [ev(1, "2026-11-10T09:00:00+01:00", { title: "a" }), ev(2, late, { title: "b" })];
+  const evs = [
+    ev(1, "2026-11-10T09:00:00+01:00", "set", "S-2", { title: "a" }), ev(2, late, "set", "S-2", { title: "b" }),
+  ];
   expect(earlierTitles(evs, "S-2")).toEqual([{ title: "a", until: localDay(late) }]);
   // a closed stage's last day is its update day, in local time
   const st: Entry = { ...base, id: "S-2", type: "stage", title: "02-x", status: "done", owner: "", stage: "", updated: late };
   expect(stageGroups([st], [st])[0].last).toBe([localDay(base.created), localDay(late)].sort().pop());
-  // the board card's day: the day of the last status event, local
-  const t: Entry = { ...base, id: "T-6", type: "task", title: "t", status: "done", owner: "", stage: "" };
-  const done: Ev = { line: 3, ts: late, who: "lead", ev: "set", id: "T-6", f: { status: "done" } };
+  // the board card's day: the day it got its status, local; a release's day too
+  const t: Entry = {
+    ...base, id: "T-6", type: "task", title: "t", status: "done", owner: "", stage: "", status_at: late, released_at: late,
+  };
   const day = localDay(late);
-  expect(cardDate(t, [done], new Map())).toBe(`closed ${day}`);
+  expect(cardDate(t, new Map())).toBe(`closed ${day}`);
+  expect(lib.releaseDay(t)).toBe(day);
+  expect(lib.releaseDay({ ...t, extra: { date: "2026-10-01" } })).toBe("2026-10-01"); // a date of its own
+  expect(lib.releaseDay({ ...t, released_at: undefined })).toBe(entryDay(t));
 });
 
 test("DB-186: the notes grouping counts a note on an entry of a stage under that stage, as the linked=<stage> filter picks it", () => {
@@ -1302,11 +1229,9 @@ test("DB-198: a note on a stage and on one of its tasks counts under what supers
 test("DB-198: stageSpan's open and close days are the local day, not the writer's (DB-189)", () => {
   // 23:30 at -10:00 is the next day east of it; the span reads the local clock like the detail pane
   const late = "2026-11-13T23:30:00-10:00";
-  const st: Entry = { ...base, id: "S-1", type: "stage", title: "01-x", status: "done", owner: "", stage: "", created: late, updated: late };
-  const ev = (line: number, f: Record<string, unknown>, kind: Ev["ev"]): Ev => ({ line, ts: late, who: "lead", ev: kind, id: "S-1", f });
-  const evs = [ev(1, { title: "01-x", status: "open" }, "add"), ev(2, { status: "done" }, "set")];
+  const st: Entry = { ...base, id: "S-1", type: "stage", title: "01-x", status: "done", owner: "", stage: "", created: late, updated: late, opened_at: late, status_at: late };
   const day = localDay(late);
-  expect(lib.stageSpan(stageGroups([st], [st])[0], undefined, evs)).toBe(`${day} to ${day}`);
+  expect(lib.stageSpan(stageGroups([st], [st])[0], undefined)).toBe(`${day} to ${day}`);
 });
 
 test("DB-257: a session id is shown by rk's token rule (D-497): an opencode id by its last 8, any other by its first 8", () => {
@@ -1320,57 +1245,26 @@ test("DB-257: a session id is shown by rk's token rule (D-497): an opencode id b
   expect(lib.shortSid("")).toBe("");
   // every place that cut the id goes through it
   expect(lib.shownLabel({ ...s1, claim: oc, shown: "running" })).toBe("running Q3kLm8Xz");
-  expect(evMeta({ line: 1, ts: "2026-11-20T09:02:00+01:00", who: "lead", ev: "claim", id: "S-1", f: {}, sid: oc })).toBe("sid=Q3kLm8Xz");
-  const claim = (line: number, session: string): Ev =>
-    ({ line, ts: "2026-11-20T09:02:00+01:00", who: "lead", ev: "claim", id: "S-1", f: { session } });
-  expect(lib.claimText([], claim(1, oc))).toBe("claimed by Q3kLm8Xz");
-  expect(lib.claimText([claim(1, oc)], claim(2, ""))).toBe("unclaimed by Q3kLm8Xz");
-  expect(lib.unclaimInfo({ ...s1, claim: "", unclaimed: oc }, [claim(2, "")])?.by).toBe("Q3kLm8Xz");
-});
-
-// after a pull the events stand in the order of their times, each with its line number in the file
-test("T-522: who held a stage goes by the order of the events, not by their line numbers", () => {
-  const claim = (line: number, session: string): Ev =>
-    ({ line, ts: "2026-11-20T09:02:00+01:00", who: "lead", ev: "claim", id: "S-1", f: { session } });
-  const evs = [claim(9, "aaaaaaaa-1"), claim(2, ""), claim(1, "bbbbbbbb-1")];
-  expect(lib.claimText(evs, evs[1])).toBe("unclaimed by aaaaaaaa");
-});
-
-test("T-522: a release's day goes by the order of the events, not by their line numbers", () => {
-  const ev = (line: number, day: string, f: Record<string, unknown>): Ev =>
-    ({ line, ts: `2026-11-${day}T12:00:00+01:00`, who: "lead", ev: "set", id: "T-1", f });
-  const e: Entry = { ...t1, extra: { milestone: "1.0" } };
-  const evs = [ev(9, "10", { status: "done" }), ev(3, "12", { milestone: "1.0" }), ev(1, "14", { status: "open" })];
-  expect(lib.releaseDay(e, evs)).toBe("2026-11-10"); // when it was finished, neither the mark nor what came later
+  const claim = (session: string, o: Partial<Ev> = {}): Ev =>
+    ({ ts: "2026-11-20T09:02:00+01:00", who: "lead", ev: "claim", id: "S-1", f: { session }, ...o });
+  expect(evMeta(claim("", { sid: oc }))).toBe("sid=Q3kLm8Xz");
+  expect(lib.claimText(claim(oc))).toBe("claimed by Q3kLm8Xz");
+  expect(lib.claimText(claim("", { held: oc }))).toBe("unclaimed by Q3kLm8Xz");
+  expect(lib.claimText(claim("", { held: "" }))).toBe("unclaimed");
+  expect(lib.unclaimInfo({ ...s1, claim: "", unclaimed: oc }, [claim("")])?.by).toBe("Q3kLm8Xz");
 });
 
 // T-559: the exact fields of "More filters"
 describe("exact fields (T-559)", () => {
-  const f = (path: string, commit = "", old = ""): lib.FileChange =>
-    ({ path, old, status: "M", add: 1, del: 0, commit });
   const made = (id: string, o: Partial<Entry> = {}): Entry => ({ ...t2, id, title: id, stage: "", ...o });
-  const a = made("T-1", { status: "done", commits: ["b1fa970"], created: "2026-12-01T12:00:00+01:00" });
-  const b = made("T-2", { files: [f("src/Vectors.py", "ABC1234")], created: "2026-12-10T23:30:00+01:00" });
-  const c = made("T-3", { links: ["T-1"], refs: ["docs/a b&c.md:3"], created: "2026-12-22T00:30:00+01:00" });
+  const a = made("T-1", { status: "done", created: "2026-12-01T12:00:00+01:00" });
+  const b = made("T-2", { created: "2026-12-10T23:30:00+01:00" });
+  const c = made("T-3", { links: ["T-1"], created: "2026-12-22T00:30:00+01:00" });
   const d = made("T-4", { extra: { imported: true, date: "2026-11-05" }, created: "2026-12-10T12:00:00+01:00" });
   const LF: Ledger = { ...L, entries: [a, b, c, d] };
-  const got = (q: string): string[] => ids(visible(LF, route(`#/list?${q}`))).sort();
-
-  test("commit: from the start of the hash, any case, either way round", () => {
-    expect(got("commit=b1f")).toEqual(["T-1"]);
-    expect(got("commit=B1FA970")).toEqual(["T-1"]);
-    expect(got(`commit=b1fa970${"0".repeat(33)}`)).toEqual(["T-1"]);
-    expect(got("commit=abc1")).toEqual(["T-2"]); // the commit of a file
-    expect(got(`commit=abc1234${"f".repeat(33)}`)).toEqual(["T-2"]);
-    expect(got("commit=1fa970")).toEqual([]); // not from the start; a file without a commit matches nothing
-  });
-
-  test("file: the path or a ref contains the text, any case", () => {
-    expect(got("file=vectors.py")).toEqual(["T-2"]);
-    expect(got("file=A%20B%26C")).toEqual(["T-3"]);
-    expect(got("file=nothing.py")).toEqual([]);
-    expect(lib.touches(made("T-9", { files: [f("new.ts", "", "src/Old.ts")] }), "old")).toBe(true);
-  });
+  // `exact`: what the server found for File and Commit (its rules: tests/test_ui.py, test_api_match)
+  const got = (q: string, exact: string[] | null = null): string[] =>
+    ids(visible(LF, route(`#/list?${q}`), [], { text: [], exact })).sort();
 
   test("linked to: both directions, any case, not the entry itself", () => {
     expect(got("linked=t-1")).toEqual(["T-3"]);
@@ -1391,14 +1285,14 @@ describe("exact fields (T-559)", () => {
   });
 
   test("two fields: an entry must fit both", () => {
-    expect(got("file=vectors&commit=abc")).toEqual(["T-2"]);
-    expect(got("file=vectors&commit=b1f")).toEqual([]);
+    expect(got("file=vectors&linked=T-1", ["T-2", "T-3"])).toEqual(["T-3"]);
+    expect(got("file=vectors&from=2026-12-11", ["T-2"])).toEqual([]);
   });
 
   test("a field in use shows done entries; a chosen status wins", () => {
     expect(got("")).toEqual(["T-2", "T-3", "T-4"]);
-    expect(got("commit=b1f")).toEqual(["T-1"]);
-    expect(got("commit=b1f&status=open")).toEqual([]);
+    expect(got("commit=b1f", ["T-1"])).toEqual(["T-1"]);
+    expect(got("commit=b1f&status=open", ["T-1"])).toEqual([]);
     for (const q of ["commit=a", "file=a", "linked=T-1", "from=2026-12-01", "to=2026-12-01"]) {
       expect(lib.statusFilter(route(`#/list?${q}`))).toBeNull();
     }
@@ -1520,7 +1414,7 @@ describe("own titles", () => {
 
 describe("what the search found (T-563)", () => {
   const l: Ledger = {
-    repo: "/r", events: [], types: { task: "T" },
+    repo: "/r", types: { task: "T" },
     entries: [
       { ...t1, id: "T-1", title: "lantern a", status: "open" },
       { ...t1, id: "T-2", title: "other", status: "open" },

@@ -1,7 +1,10 @@
 // The search field's proposals while typing (T-554): ids and labels, then titles, then
 // what GET /api/find (rk's own lookup, by meaning where it can) finds.
-import { useEffect, useMemo, useState } from "react";
-import { labelOf, type Entry } from "@/lib/ledger";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  exactQuery, fetchMatch, labelOf, textQuery, type Entry, type Found as Matched, type Ledger, type Route,
+} from "@/lib/ledger";
+import { useOfLedger } from "@/useLedger";
 
 export type Group = { heading: string; rows: Entry[] };
 
@@ -98,6 +101,44 @@ function useFind(q: string): Found | null {
 }
 
 const NONE_FOUND: string[] = []; // one array, so that the views do not compute anew
+
+// `v` as it stood PAUSE_MS after its last change: what is typed is asked for in the pauses
+export function useSettled(v: string): string {
+  const [settled, setSettled] = useState(v);
+  useEffect(() => {
+    const timer = setTimeout(() => setSettled(v), PAUSE_MS);
+    return () => clearTimeout(timer);
+  }, [v]);
+  return settled;
+}
+
+type Match = { data: { of: string; ids: string[] } | null; error: string | null };
+
+// GET /api/match with `query`, "" asks nothing; the last answer stays until the next one is there
+function useMatch(query: string, ledger: Ledger | null): Match {
+  const of = useSettled(query);
+  const load = useCallback(async () => ({ of, ids: of ? await fetchMatch(of) : NONE_FOUND }), [of]);
+  return useOfLedger(load, ledger);
+}
+
+// What the server finds for the search field and the fields File and Commit in what the list
+// does not hold (`visible`); `on` false: nothing is asked. A text's answer counts for that very
+// text only, as the proposals do; the fields keep the last one while the next is typed.
+export function useMatched(
+  ledger: Ledger | null, route: Route, on: boolean,
+): { found: Matched; searching: boolean; error: string | null } {
+  const byText = on ? textQuery(route) : "";
+  const byField = on ? exactQuery(route) : "";
+  const text = useMatch(byText, ledger);
+  const field = useMatch(byField, ledger);
+  const inText = text.data?.of === byText ? text.data.ids : NONE_FOUND;
+  const last = field.error && field.data?.of !== byField ? null : field.data; // no answer: not the old one's
+  const exact = last?.of ? last.ids : null;
+  const found = useMemo(() => ({ text: inText, exact }), [inText, exact]);
+  const error = (byText && text.error) || (byField && field.error) || null;
+  const searching = !error && (text.data?.of !== byText || field.data?.of !== byField);
+  return { found, searching, error };
+}
 
 // the three groups for `text` (empty ones left out); `on` false: nothing is asked. `order`,
 // for the views behind the field (T-563): every id in the order of the groups, uncut

@@ -4314,14 +4314,16 @@ LIFE: list[str] = [
     _new(_at(8), "S-1", "stage", "software-a", "planned", queue="1"),
     _new(_at(8, 21), "S-2", "stage", "02-software-b", "open"),
     _new(_at(9), "T-1", "task", "parse", "open", stage="S-1", desc="reads Plain text",
-         note="an agent's note", files=[FILE_A, FILE_B], commits=["abc1234"]),
+         note="an agent's note", files=[FILE_A, FILE_B], commits=["abc1234"],
+         fixes="DB-1", source="the Audit"),
     _raw(_at(10), "set", "S-1", status="open", title="01-software-a"),
     _raw(_at(11), "set", "T-1", status="running"),
     _raw(_at(12), "set", "T-1", status="done", milestone="1.0"),
     _raw(_at(13), "set", "T-1", note="later"),
     _raw(_at(14), "set", "S-1", status="done"),
     _new(_at(15), "D-1", "decision", "old rule", "done", imported=True,
-         date="2026-10-01", refs=["src/a.py:7"], legacy_id="W1"),
+         date="2026-10-01", refs=["src/a.py:7", "out/run:2/x.csv"],
+         legacy_id="W1", then="T-1"),
     _raw(_at(9, 21), "claim", "S-2", session="aaaaaaaa-1"),
     _raw(_at(10, 21), "claim", "S-2", session=""),
     _new(_at(11, 21), "S-3", "stage", "software-c", "planned", queue="2"),
@@ -4364,8 +4366,40 @@ def test_api_entries_is_a_short_list() -> None:
     assert (es["T-1"]["released_at"], es["T-1"]["status_at"]) == (_at(12), _at(12))
     assert "status_at" not in es["D-1"], es["D-1"]  # the day of the import
     assert es["D-1"]["extra"] == {
-        "imported": True, "date": "2026-10-01", "legacy_id": "W1"}, es["D-1"]
+        "imported": True, "date": "2026-10-01", "legacy_id": "W1", "then": "T-1",
+    }, es["D-1"]
+    assert es["T-1"]["extra"] == {"milestone": "1.0", "fixes": "DB-1"}, es["T-1"]
     assert es["T-2"]["shown"] == "planned", es["T-2"]
+    # which text there is to ask for: the description before the note
+    assert [es[x].get("text") for x in ("T-1", "T-3", "T-2")] == ["desc", "note", None]
+
+
+def test_api_entries_says_since_when() -> None:
+    """The last line that gave the status counts, by the time of the lines and not by
+    their place in the file; an import is no close, a later line is; only a planned
+    stage is opened."""
+    lines: list[str] = [
+        _new(_at(8), "S-1", "stage", "01-software-a", "open"),
+        _raw(_at(9), "set", "S-1", status="done"),
+        _raw(_at(10), "set", "S-1", status="open"),
+        _raw(_at(11), "set", "S-1", status="done"),
+        _raw(_at(12), "set", "S-1", note="later"),
+        _new(_at(8), "S-2", "stage", "software-b", "done"),
+        _raw(_at(9), "set", "S-2", status="open", title="02-software-b"),
+        _new(_at(8), "D-1", "decision", "rule", "done", imported=True, date="2026-10-01"),
+        _raw(_at(13), "set", "D-1", status="done"),
+        _new(_at(8), "T-1", "task", "ship", "open"),
+        _raw(_at(12), "set", "T-1", milestone="1.0"),
+        _raw(_at(10), "set", "T-1", status="done"),
+        _raw(_at(14), "set", "T-1", status="open"),
+    ]
+    with story_running(lines) as (_repo, base):
+        got: dict[str, Any] = get_json(base, "/api/entries")[1]
+    es: dict[str, dict[str, Any]] = {e["id"]: e for e in got["entries"]}
+    assert {i: e.get("status_at") for i, e in es.items()} == {
+        "S-1": _at(11), "S-2": _at(9), "D-1": _at(13), "T-1": _at(14)}, es
+    assert not [i for i, e in es.items() if "opened_at" in e], es
+    assert es["T-1"]["released_at"] == _at(10), es["T-1"]
 
 
 def test_api_entry_is_the_whole_entry_with_its_lines() -> None:
@@ -4494,12 +4528,15 @@ def test_api_match() -> None:
         for query, want in (
             ("text=plain+TEXT", ["T-1"]), ("text=LATER", ["T-1"]),  # desc, note
             ("text=w1", ["D-1"]), ("text=computer", ["T-3", "T-4"]),
-            ("text=nowhere", []),
+            ("text=nowhere", []), ("text=audit", ["T-1"]),  # the source
             ("file=A.py", ["T-1", "D-1"]), ("file=./src/a.py:9", ["T-1", "D-1"]),
             ("file=old.md", ["T-1"]), ("file=a.py&whole=1", []),
+            ("file=+src/a.py+", ["T-1", "D-1"]), ("file=run:2/X", ["D-1"]),
             ("file=src/a.py&whole=1", ["T-1", "D-1"]),
             ("commit=beef", ["T-1"]), ("commit=ABC1234567", ["T-1"]),
             ("commit=c1234", []), ("text=rule&file=a.py", ["D-1"]),
+            ("commit=beef123" + "0" * 33, ["T-1"]), ("file=a.py:", ["D-1"]),
+            ("file=b.MD&commit=beef", ["T-1"]), ("file=x.csv&commit=beef", []),
         ):
             assert get_json(base, "/api/match?" + query) == (200, {"ids": want}), query
         for bad in ("", "text=", "text=+", "whole=1", "file=a&whole=2", "text=a&text=b",

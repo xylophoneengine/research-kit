@@ -7,6 +7,7 @@ import { ArrowDownIcon, ArrowUpIcon, XIcon } from "lucide-react";
 import { BOX, ChapterLines, FEW, idCol, Line, Mark, Muted, TITLE } from "@/components/Chapter";
 import { Multi } from "@/components/Filters";
 import { IdLink, Linked } from "@/components/IdLink";
+import { LoadError } from "@/components/LoadError";
 import { StatusBadge } from "@/components/StatusBadge";
 import { ROW, Rows, TEXT_BUTTON, useCut } from "@/components/Rows";
 import { Button } from "@/components/ui/button";
@@ -86,17 +87,6 @@ function useStory(ledger: Ledger): { data: Story | null; error: string | null; r
     if (opened.current) void reload();
   }, [ledger, reload]);
   return { data, error, reload };
-}
-
-function LoadError({ what, error, retry }: { what: string; error: string; retry: () => void }) {
-  return (
-    <p role="alert" className="text-sm">
-      could not load {what}: {error}{" "}
-      <button type="button" className="text-primary hover:underline" onClick={retry}>
-        try again
-      </button>
-    </p>
-  );
 }
 
 // an entry as its id and its title

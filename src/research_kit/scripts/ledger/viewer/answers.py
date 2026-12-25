@@ -125,7 +125,7 @@ def _stamp(paths: list[Path]) -> str:
 
 def head(repo: Path) -> dict[str, str]:
     """/api/head (B1): a few stat calls the open viewer polls, so it fetches
-    /api/ledger or /api/notes again only when what they read has changed."""
+    /api/entries or /api/notes again only when what they read has changed."""
     kinds: Path = repo / "pm" / "kinds"
     lp: list[Path] = [repo / ledger.constants.LEDGER_REL]
     lp += sorted(kinds.glob("*.md")) if kinds.is_dir() else []

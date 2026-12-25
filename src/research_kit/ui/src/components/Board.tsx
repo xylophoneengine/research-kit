@@ -17,7 +17,6 @@ import {
   sortBy,
   underStages,
   type Entry,
-  type Ev,
   type SortKey,
 } from "@/lib/ledger";
 
@@ -180,7 +179,6 @@ function saveOrder(order: string[]): void {
 export function Board({
   entries,
   all,
-  events,
   sort,
   desc,
   statusFilter,
@@ -192,7 +190,6 @@ export function Board({
   forecast: Record<string, string> | undefined; // the kit's plan.forecast, for the stage order
   entries: Entry[];
   all: Entry[];
-  events: Ev[]; // the ledger's, for the date of a card
   sort: SortKey;
   desc: boolean;
   statusFilter: string[] | null;
@@ -223,7 +220,7 @@ export function Board({
   };
   const stages = useMemo(() => new Map(all.filter((e) => e.type === "stage").map((e) => [e.id, e])), [all]);
   const stageOf = (e: Entry): Tag => cardStage(e, stages);
-  const dateOf = (e: Entry): string => cardDate(e, events, stages);
+  const dateOf = (e: Entry): string => cardDate(e, stages);
   const sel = statusFilter && narrowed(statusFilter);
   const pass = (s: string): boolean => !sel || sel.length === 0 || sel.includes(s);
   const cols = order.filter((c) =>

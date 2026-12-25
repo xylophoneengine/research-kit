@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  fetchHead, fetchLedger, fetchNotes, LIVE_START, loadFailed, makeProbe, nextLoad,
+  fetchEntries, fetchHead, fetchNotes, LIVE_START, loadFailed, makeProbe, nextLoad,
   type Head, type Ledger, type LiveState, type NotesData,
 } from "@/lib/ledger";
 
@@ -48,6 +48,19 @@ export function useFetched<T>(load: () => Promise<T>): {
   return { data, error, reload, set };
 }
 
+// The same for data that belongs to the ledger: asked for at once, and again when `load` or
+// `ledger` (a new object on every reload of the list) changes; null: it is not there yet.
+export function useOfLedger<T>(
+  load: () => Promise<T>,
+  ledger: object | null,
+): { data: T | null; error: string | null; reload: () => Promise<boolean> } {
+  const { data, error, reload } = useFetched(load);
+  useEffect(() => {
+    if (ledger) void reload();
+  }, [ledger, reload]);
+  return { data, error, reload };
+}
+
 // B1: the first load, then a probe of GET /api/head every POLL_MS while the page is
 // visible, and at once on focus or when the page shows again; a part is fetched again
 // only when its stamp changed (nextLoad), or when its last reload failed (loadFailed;
@@ -55,11 +68,12 @@ export function useFetched<T>(load: () => Promise<T>): {
 // reload replaces the data in place: nothing remounts, so a typed draft, the selection,
 // filters (the route) and scroll stay. One probe at a time; it times out (makeProbe).
 // ponytail: while agents append every few seconds, each probe that sees a new stamp
-// refetches and refolds the whole 1-2 MB ledger, so up to one full load per POLL_MS.
+// refetches the whole list (0.8 MB for 2000 entries), so up to one per POLL_MS, and what is
+// open of the ledger with it (useOfLedger).
 // Two more cost cases (DB-192): a part that keeps failing with unchanged files is
 // refetched every RETRY_PROBES probes (6 s); a timed-out probe loads both parts once, and
-// both again on the next good probe (nextLoad). Upgrade path if that hurts: fetch only the events after the last seen line (a
-// `since` query on /api/ledger) and fold them in, or poll slower while nothing is typed.
+// both again on the next good probe (nextLoad). Upgrade path if that hurts: only the
+// entries that changed (a `since` query on /api/entries), or the list in pages.
 export function useLive(reloadLedger: () => Promise<boolean>, reloadNotes: () => Promise<boolean>): void {
   useEffect(() => {
     let state: LiveState = LIVE_START;
@@ -94,7 +108,7 @@ export function useLedger(): {
   error: string | null;
   reload: () => Promise<boolean>;
 } {
-  const { data, error, reload } = useFetched(fetchLedger);
+  const { data, error, reload } = useFetched(fetchEntries);
   return { ledger: data, error, reload };
 }
 

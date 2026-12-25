@@ -1,0 +1,255 @@
+// @vitest-environment jsdom
+// The page loads the list first (D-751): what else it asks for and when, what a change of
+// the ledger asks for again, and what stands there when an answer is late, fails or never comes.
+import { act, cleanup, fireEvent, render, within, type RenderResult } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import App from "@/App";
+import { entry, newServer, stubFetch, type FakeServer } from "@/lib/fakeServer";
+import type { Ev, FullEntry, Note } from "@/lib/ledger";
+import { POLL_MS } from "@/useLedger";
+
+const TS = "2026-11-27T10:00:00+01:00";
+const PAUSE = 300; // longer than the pause after which typed text is asked for
+
+let server: FakeServer;
+const serve = (entries: FullEntry[], events: Ev[] = []): void => {
+  server = newServer(entries);
+  server.ledger.events = events;
+  stubFetch(server);
+};
+beforeEach(() => {
+  vi.useFakeTimers({ now: new Date("2026-12-22T17:00:00+01:00") });
+  Element.prototype.scrollIntoView = (): void => {};
+  localStorage.clear();
+});
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+const advance = (ms = 0): Promise<unknown> => act(() => vi.advanceTimersByTimeAsync(ms));
+const open = async (hash: string): Promise<RenderResult> => {
+  location.hash = hash;
+  const v = render(<App />);
+  await advance();
+  return v;
+};
+const click = async (el: Element): Promise<void> => {
+  fireEvent.click(el);
+  await advance();
+};
+const type = (el: Element, value: string): void => void fireEvent.change(el, { target: { value } });
+const row = (id: string): Element => document.querySelector(`tbody [data-row="${id}"]`) as Element;
+const rows = (): (string | null)[] =>
+  [...document.querySelectorAll("tbody [data-row]")].map((r) => r.getAttribute("data-row"));
+const text = (): string => document.body.textContent ?? "";
+// what was asked for since the last call, without the probes
+const asked = (): string[] => server.log.splice(0).filter((p) => p !== "/api/head");
+// the ledger gets `entries` (and `events`), and the page's next probe sees it
+const change = async (entries: FullEntry[], events: Ev[] = server.ledger.events): Promise<void> => {
+  server.ledger = { ...server.ledger, entries, events };
+  server.head = { ...server.head, ledger: server.head.ledger + "+" };
+  await advance(POLL_MS);
+};
+const held = (path: string): (() => void) => {
+  let release: () => void = () => {};
+  server.hold[path] = new Promise((r) => {
+    release = r;
+  });
+  return release;
+};
+
+describe("an entry", () => {
+  const ONE = entry("T-1", { desc: "why one", links: ["T-2"] });
+  const TWO = entry("T-2", { desc: "why two" });
+
+  test("the first load asks for no entry; a click asks for that one, its title stands at once", async () => {
+    serve([ONE, TWO]);
+    await open("#/list");
+    expect(asked().sort()).toEqual(["/api/entries", "/api/notes"]);
+    const release = held("/api/entry?id=T-1");
+    await click(row("T-1"));
+    const pane = document.querySelector("[data-detail]") as HTMLElement;
+    expect(pane.querySelector("h2")?.textContent).toBe("title T-1");
+    expect(pane.textContent).toContain("loading...");
+    expect(pane.textContent).not.toContain("no description"); // not known yet
+    release();
+    await advance();
+    expect(document.querySelector("[data-detail]")).toBe(pane);
+    expect(pane.querySelector("[data-desc]")?.textContent).toBe("why one");
+    expect(pane.textContent).not.toContain("loading...");
+    expect(asked()).toEqual(["/api/entry?id=T-1"]); // the linked entry only when its row is opened
+  });
+
+  test("a change of the ledger asks for the list and what is open; what a person has open and typed stays", async () => {
+    serve([ONE, TWO, entry("T-3")]);
+    const v = await open("#/list?e=T-1");
+    await click(v.getByRole("button", { name: "show description of T-2" }));
+    const draft = v.getByLabelText("new note on T-1") as HTMLTextAreaElement;
+    type(draft, "half a thought");
+    asked();
+    await change([{ ...ONE, desc: "why one, anew" }, { ...TWO, desc: "why two, anew" }, entry("T-3")]);
+    expect(asked().sort()).toEqual(["/api/entries", "/api/entry?id=T-1", "/api/entry?id=T-2"]);
+    expect(document.querySelector("[data-desc]")?.textContent).toBe("why one, anew");
+    expect(v.getByRole("button", { name: "hide description of T-2" })).toBeTruthy();
+    expect(text()).toContain("why two, anew");
+    expect(v.getByLabelText("new note on T-1")).toBe(draft);
+    expect(draft.value).toBe("half a thought");
+  });
+
+  test("no answer: the pane says so where the text would stand, and asks again on a click", async () => {
+    serve([ONE, TWO]);
+    server.failEntry = 1;
+    const v = await open("#/list?e=T-1");
+    const alert = within(document.querySelector("[data-detail]") as HTMLElement).getByRole("alert");
+    expect(alert.textContent).toContain("entry read failed");
+    expect(text()).not.toContain("no description");
+    await click(v.getByRole("button", { name: "try again" }));
+    expect(document.querySelector("[data-desc]")?.textContent).toBe("why one");
+    expect(v.queryByRole("alert")).toBeNull();
+  });
+
+  test("no answer after a change: the text from before stays, with a word that it may be old", async () => {
+    serve([ONE, TWO]);
+    const v = await open("#/list?e=T-1");
+    server.failEntry = 1;
+    await change([{ ...ONE, desc: "anew" }, TWO]);
+    expect(document.querySelector("[data-desc]")?.textContent).toBe("why one");
+    expect(v.getByRole("alert").textContent).toContain("entry read failed");
+  });
+
+  test("an entry that left the ledger while it was open is no longer shown", async () => {
+    serve([ONE, TWO]);
+    await open("#/list?e=T-1");
+    await change([TWO]);
+    expect(text()).toContain("no such entry: T-1");
+    expect(text()).not.toContain("why one");
+  });
+
+  test("a click on a group of notes goes to the notes once the text above them is there", async () => {
+    const note: Note = { id: "N-1", text: "x", links: ["T-1"], author: "user", created: TS, updated: TS, history: [] };
+    serve([ONE, TWO]);
+    server.notes = { notes: [note], inbox: [] };
+    const seen: (string | undefined)[] = [];
+    Element.prototype.scrollIntoView = function (this: Element): void {
+      if (this.matches("[data-notes]")) seen.push(document.querySelector("[data-desc]")?.textContent ?? undefined);
+    };
+    await open("#/notes?group=item");
+    const release = held("/api/entry?id=T-1");
+    await click(row("T-1"));
+    expect(seen).toEqual([]);
+    release();
+    await advance();
+    expect(seen).toEqual(["why one"]);
+  });
+});
+
+describe("the search in what the list does not hold", () => {
+  const file = (path: string): FullEntry["files"] => [{ path, old: "", status: "M", add: 1, del: 0, commit: "" }];
+  const ES = [
+    entry("T-1", { desc: "a lantern", files: file("a.py") }), entry("T-2", { note: "a ladder", files: file("b.py") }),
+    entry("T-3"),
+  ];
+  const field = (): Element => document.querySelector("header input") as Element;
+
+  test("a word in a description or a note finds its entry", async () => {
+    serve(ES);
+    await open("#/list");
+    type(field(), "lantern");
+    await advance(PAUSE);
+    expect(rows()).toEqual(["T-1"]);
+    type(field(), "ladder");
+    await advance(PAUSE);
+    expect(rows()).toEqual(["T-2"]);
+  });
+
+  test("a late answer to an older text does not replace the newer one's", async () => {
+    serve(ES);
+    await open("#/list");
+    const release = held("/api/match?text=lantern");
+    type(field(), "lantern");
+    await advance(PAUSE);
+    type(field(), "ladder");
+    await advance(PAUSE);
+    release();
+    await advance(PAUSE);
+    expect(server.calls["/api/match?text=lantern"]).toBe(1); // the held one was asked
+    expect(rows()).toEqual(["T-2"]);
+  });
+
+  test("a search that fails is said, and is no `no entry fits`", async () => {
+    serve(ES);
+    server.failMatch = 1;
+    const v = await open("#/list?file=a.py");
+    await advance(PAUSE);
+    expect(v.getByRole("alert").textContent).toContain("match failed");
+    expect(rows()).toEqual([]);
+  });
+
+  test("an answer is asked for anew when the ledger changes", async () => {
+    serve(ES);
+    await open("#/list?file=a.py");
+    await advance(PAUSE);
+    expect(rows()).toEqual(["T-1"]);
+    await change([...ES.slice(0, 2), entry("T-3", { files: file("a.py") })]);
+    expect(rows().sort()).toEqual(["T-1", "T-3"]);
+  });
+});
+
+describe("the log", () => {
+  const SID = "aaaaaaaa-1111";
+  const line = (n: number, o: Partial<Ev> = {}): Ev => ({
+    ts: new Date(Date.parse(TS) + n * 60_000).toISOString(), who: "lead", ev: "set", id: "T-1", f: { n: `line${n};` }, ...o,
+  });
+  const lines = (): string[] => text().match(/line\d+;/g) ?? [];
+  const MANY = Array.from({ length: 450 }, (_, i) => line(i));
+
+  test("the newest 200 lines, 200 more on a click, from the other end on a click", async () => {
+    serve([entry("T-1")], MANY);
+    const v = await open("#/timeline");
+    expect([lines().length, lines()[0]]).toEqual([200, "line449;"]);
+    await click(v.getByRole("button", { name: "show 200 more" }));
+    expect([lines().length, lines()[399]]).toEqual([400, "line50;"]);
+    await change([entry("T-1")], [...MANY, line(450)]); // the piece on screen stays as long
+    expect([lines().length, lines()[0]]).toEqual([400, "line450;"]);
+    await click(v.getByRole("button", { name: "show 200 more" }));
+    expect(lines().length).toBe(451);
+    expect(v.queryByRole("button", { name: "show 200 more" })).toBeNull();
+    await click(v.getByRole("button", { name: "order: newest first" }));
+    expect(lines()[0]).toBe("line0;");
+  });
+
+  test("a filter: the lines of the entries that fit; none fits: nothing is asked for", async () => {
+    serve(
+      [entry("T-1"), entry("T-2", { owner: "sr1" })],
+      [line(1), line(2, { id: "T-2" })],
+    );
+    await open("#/timeline?owner=sr1");
+    expect(lines()).toEqual(["line2;"]);
+    cleanup();
+    asked();
+    await open("#/timeline?owner=nobody");
+    expect(lines()).toEqual([]);
+    expect(asked().filter((p) => p.startsWith("/api/log"))).toEqual([]);
+  });
+
+  test("no answer: it says so and asks again on a click", async () => {
+    serve([entry("T-1")], [line(1)]);
+    server.failLog = 1;
+    const v = await open("#/timeline");
+    expect(v.getByRole("alert").textContent).toContain("log read failed");
+    await click(v.getByRole("button", { name: "try again" }));
+    expect(lines()).toEqual(["line1;"]);
+  });
+
+  test("what a line did: added, claimed and unclaimed by whom, and what was set (DB-112 F4, D-217, B2)", async () => {
+    serve([entry("S-1", { type: "stage" })], [
+      line(1, { id: "S-1", ev: "add", f: {} }), line(2, { id: "S-1", ev: "claim", f: { session: SID } }),
+      line(3, { id: "S-1", ev: "claim", f: { session: "" }, held: SID }), line(4, { id: "S-1", f: { owner: "sr1" } }),
+    ]);
+    await open("#/timeline");
+    for (const what of ["added", " claimed by aaaaaaaa", "unclaimed by aaaaaaaa", "owner=sr1"]) expect(text()).toContain(what);
+    expect(text()).not.toContain("session");
+  });
+});

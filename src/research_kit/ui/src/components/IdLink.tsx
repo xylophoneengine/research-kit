@@ -1,9 +1,13 @@
-import { createContext, useContext } from "react";
+import { createContext, useCallback, useContext } from "react";
+import { LoadError } from "@/components/LoadError";
 import { StatusBadge } from "@/components/StatusBadge";
 import { TypeBadge } from "@/components/TypeBadge";
 import { typeClasses } from "@/lib/typeColor";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
-import { about, formatRoute, labelOf, linkify, NEW_SEARCH, parseRoute, shownStatus, type Entry } from "@/lib/ledger";
+import {
+  about, fetchEntry, formatRoute, labelOf, linkify, NEW_SEARCH, parseRoute, shownStatus, type Entry,
+} from "@/lib/ledger";
+import { useOfLedger } from "@/useLedger";
 
 // provided once by App: id -> entry (hover preview, link colour) and stage
 // code -> stage id (see stageCodes), label -> entry id (see labelIndex)
@@ -21,8 +25,27 @@ export const EntryIndex = createContext<Index>({
 // true inside the trace layer: a link there shows its entry in the layer's pane (`te`)
 export const InOverlay = createContext(false);
 
+// The text about an entry of the list, asked for while it is on screen and again when the
+// ledger changes; `children` draws it. For an entry that has one (`e.text`).
+export function AboutText({
+  e,
+  children,
+}: {
+  e: Entry;
+  children: (a: { text: string; mark: string }) => React.ReactNode;
+}) {
+  const load = useCallback(() => fetchEntry(e.id), [e.id]);
+  const { data, error, reload } = useOfLedger(load, useContext(EntryIndex));
+  const a = data && about(data.entry);
+  return (
+    <>
+      {error && <LoadError what={e.id} error={error} retry={() => void reload()} className="" />}
+      {a ? children(a) : !error && <span role="status">loading...</span>}
+    </>
+  );
+}
+
 function Preview({ e }: { e: Entry }) {
-  const a = about(e);
   return (
     <div className="space-y-1 text-xs">
       <div className="flex flex-wrap items-center gap-1">
@@ -35,10 +58,16 @@ function Preview({ e }: { e: Entry }) {
       <div className="text-muted-foreground">
         owner {e.owner || "-"} · stage {e.stage || "-"}
       </div>
-      {a && (
+      {e.text && (
         <div className="break-words whitespace-pre-wrap text-muted-foreground">
-          {a.mark && <span className="font-medium">{a.mark} </span>}
-          {a.text.length > 200 ? a.text.slice(0, 200) + "…" : a.text}
+          <AboutText e={e}>
+            {(a) => (
+              <>
+                {a.mark && <span className="font-medium">{a.mark} </span>}
+                {a.text.length > 200 ? a.text.slice(0, 200) + "…" : a.text}
+              </>
+            )}
+          </AboutText>
         </div>
       )}
     </div>

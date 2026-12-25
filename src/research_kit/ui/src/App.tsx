@@ -41,7 +41,7 @@ import {
   type Route,
   type Tab,
 } from "@/lib/ledger";
-import { useProposals } from "@/lib/search";
+import { useMatched, useProposals } from "@/lib/search";
 import { ArrowLeftIcon, ArrowRightIcon, MoonIcon, RefreshCwIcon, SearchIcon, SunIcon, XIcon } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { applyTheme, initialTheme, storeTheme, type Theme } from "@/theme";
@@ -197,7 +197,11 @@ export default function App() {
   const proposing = !!ledger && !ownTab && focused && !shut && route.q.trim() !== "";
   // T-563: looked up once, for the proposals and for what the views behind the field show
   const found = useProposals(ledger?.entries ?? [], route.q, route.idOnly, route.exact, !!ledger && !ownTab);
-  const rows = useMemo(() => (ledger ? visible(ledger, route, found.order) : []), [ledger, route, found.order]);
+  const matched = useMatched(ledger, route, !whole && !ownTab);
+  const rows = useMemo(
+    () => (ledger ? visible(ledger, route, found.order, matched.found) : []),
+    [ledger, route, found.order, matched.found],
+  );
   const field = useRef<HTMLInputElement>(null);
   // a text typed into the empty field is a new search: the exact fields are emptied with it
   const search = (q: string): Partial<Route> =>
@@ -257,11 +261,12 @@ export default function App() {
       pendingNotes.current = id;
       go(id);
     };
-  useEffect(() => {
+  // once the entry is loaded: what stands above the notes has its height then
+  const onSettled = (): void => {
     if (!notesTarget(pendingNotes.current, route.e)) return;
     pendingNotes.current = null;
     scrollNotes();
-  }, [route.e]);
+  };
   return (
     <EntryIndex.Provider value={index}>
     <div className="flex h-screen flex-col text-sm">
@@ -436,7 +441,12 @@ export default function App() {
             vertical={paneBelow(route.tab)}
             left={
               <>
-                {route.tab === "overview" && <Overview ledger={ledger} ids={ids} />}
+                {matched.error && (
+                  <p role="alert" className="px-3 py-1 text-destructive">
+                    could not search the texts and files: {matched.error}
+                  </p>
+                )}
+                {route.tab === "overview" &&<Overview ledger={ledger} ids={ids} />}
                 {route.tab === "trace" && (
                   <Trace key={route.root} root={route.root} selected={route.e} ledger={ledger} ids={ids} />
                 )}
@@ -455,7 +465,10 @@ export default function App() {
                       onSelect={select}
                       onStep={onStep}
                     />
-                    {rows.length === 0 && filtered(route) && (
+                    {rows.length === 0 && matched.searching && (
+                      <p role="status" className="p-4 text-center text-muted-foreground">searching...</p>
+                    )}
+                    {rows.length === 0 && !matched.searching && filtered(route) && (
                       <div data-none className="flex items-center justify-center gap-2 p-4 text-muted-foreground">
                         no entry fits these filters
                         <Button variant="outline" size="sm" onClick={() => patch(NO_FILTERS)}>
@@ -473,7 +486,6 @@ export default function App() {
                     statusFilter={route.status}
                     forecast={ledger.plan?.forecast}
                     all={ledger.entries}
-                    events={ledger.events}
                     // the whole ledger, before the filters: the planned column stays put while filtering
                     planned={ledger.entries.filter((e) => shownStatus(e) === "planned").length}
                     selected={route.e}
@@ -484,7 +496,6 @@ export default function App() {
                   <Storyline
                     all={ledger.entries}
                     entries={rows}
-                    events={ledger.events}
                     ledgerIds={ids}
                     selected={route.e}
                     onSelect={select}
@@ -495,7 +506,7 @@ export default function App() {
                   />
                 )}
                 {route.tab === "timeline" && (
-                  <Log entries={rows} events={ledger.events} ledgerIds={ids} />
+                  <Log ledger={ledger} entries={rows} ledgerIds={ids} />
                 )}
                 {route.tab === "notes" &&
                   (route.group && !notesError ? (
@@ -556,6 +567,7 @@ export default function App() {
                       key={route.e}
                       ledger={ledger}
                       id={route.e}
+                      onSettled={onSettled}
                       notes={notes}
                       notesError={notesError}
                       onNotes={setNotes}

@@ -1,21 +1,29 @@
-// A fake rk-ui server for the DOM tests (DB-187): `fetch` answers GET /api/head, /api/ledger,
-// /api/notes, /api/story, /api/thread and /api/trace and POST /api/visit from this object,
-// counts the calls, and can be taken down or made to fail. The data of the overview (T-522)
-// has every key the kit sends.
+// A fake rk-ui server for the DOM tests (DB-187): `fetch` answers GET /api/head, /api/entries,
+// /api/entry, /api/log, /api/match, /api/notes, /api/story, /api/thread and /api/trace and
+// POST /api/visit from this object, counts the calls, and can be taken down or made to fail.
+// The data of the overview (T-522) has every key the kit sends. What the server works out of
+// the lines (`status_at`, `day`, `held`) a test writes itself: tests/test_ui.py has its rules.
 import { vi } from "vitest";
-import type { Entry, Head, Ledger, NotesData } from "@/lib/ledger";
+import type { Entry, Ev, FullEntry, Head, Ledger, LogLine, NotesData } from "@/lib/ledger";
 import type { Block, Chapter, Item, Row, Story, Thread, Work } from "@/lib/overview";
 import type { EntryTrace, TraceData, TraceNode } from "@/lib/trace";
 
+// the whole ledger as the server has it; the page gets it in pieces
+export type World = Omit<Ledger, "entries"> & { entries: FullEntry[]; events: Ev[] };
+
 export type FakeServer = {
   head: Head;
-  ledger: Ledger;
+  ledger: World;
   notes: NotesData;
   story: Story;
   threads: Record<string, Thread>; // by stage id, "" = outside a stage
   traces: Record<string, TraceData>; // by root: an entry id, a path or a commit
   down: boolean; // every request fails like a stopped server (fetch rejects)
-  failLedger: number; // the next n GET /api/ledger answer HTTP 500
+  failLedger: number; // the next n GET /api/entries answer HTTP 500
+  failEntry: number; // the same for GET /api/entry
+  failLog: number; // the same for GET /api/log
+  failMatch: number; // the same for GET /api/match
+  hold: Record<string, Promise<void>>; // by path as asked: that answer waits for this
   failNotes: number; // the next n GET /api/notes answer HTTP 500
   failStory: number; // the same for GET /api/story
   failThread: number; // the same for GET /api/thread
@@ -73,13 +81,53 @@ export const traced = (
 });
 
 const base = {
-  note: "", links: [], refs: [], started: "", extra: {}, lines: [], owner: "x", stage: "",
+  note: "", links: [], refs: [], extra: {}, owner: "x", stage: "",
   created: "2026-11-13T09:00:00+01:00", updated: "2026-11-13T09:00:00+01:00",
 };
-export const entry = (id: string, o: Partial<Entry> = {}): Entry =>
+export const entry = (id: string, o: Partial<FullEntry> = {}): FullEntry =>
   ({ ...base, id, type: "task", title: `title ${id}`, status: "open", ...o });
 
-export function newServer(entries: Entry[] = [entry("T-1")]): FakeServer {
+// `e` as the list has it
+export function listed({ note, desc, refs: _r, files: _f, branch: _b, commits: _c, ...e }: FullEntry): Entry {
+  return { ...e, ...(desc ? { text: "desc" } : note ? { text: "note" } : {}) };
+}
+
+// what EntryPane needs to show entry `id` as loaded, for a test without a server
+export function opened(world: World, id: string): { ledger: Ledger; e: FullEntry; events: Ev[] } {
+  const { events, entries, ...rest } = world;
+  return {
+    ledger: { ...rest, entries: entries.map(listed) },
+    e: entries.find((x) => x.id === id) as FullEntry,
+    events: events.filter((v) => v.id === id),
+  };
+}
+
+// the ids that GET /api/match finds: enough of the rules for the page's tests
+function matching(entries: FullEntry[], p: URLSearchParams): string[] {
+  const want = (k: string): string => (p.get(k) ?? "").toLowerCase();
+  const paths = (e: FullEntry): string[] => [...(e.files ?? []).flatMap((f) => [f.path, f.old]), ...e.refs];
+  const hashes = (e: FullEntry): string[] => [...(e.commits ?? []), ...(e.files ?? []).map((f) => f.commit)];
+  const has = (of: string[], k: string): boolean => !want(k) || of.some((x) => x.toLowerCase().includes(want(k)));
+  return entries
+    .filter((e) => has([e.id, e.title, e.desc ?? "", e.note], "text") && has(hashes(e), "commit"))
+    .filter((e) => // a ref may go on with a line number
+      p.get("whole") ? paths(e).some((x) => x.replace(/:\d+$/, "") === p.get("file")) : has(paths(e), "file"))
+    .map((e) => e.id);
+}
+
+// one piece of the log, by time alone
+function logOf(world: World, p: URLSearchParams): { events: LogLine[]; total: number } {
+  const ids = p.get("ids")?.split(",");
+  const dir = p.get("order") === "oldest" ? 1 : -1;
+  const all = world.events
+    .filter((v) => !ids || ids.includes(v.id))
+    .map((v): LogLine => ({ ...v, day: v.ts.slice(0, 10), ...(v.ev === "add" ? { f: {} } : {}) }))
+    .sort((a, b) => dir * a.ts.localeCompare(b.ts));
+  const skip = Number(p.get("skip"));
+  return { events: all.slice(skip, skip + Number(p.get("limit"))), total: all.length };
+}
+
+export function newServer(entries: FullEntry[] = [entry("T-1")]): FakeServer {
   return {
     head: { ledger: "1", notes: "1" },
     ledger: { repo: "/r", entries, events: [], types: { task: "T" } },
@@ -89,6 +137,10 @@ export function newServer(entries: Entry[] = [entry("T-1")]): FakeServer {
     traces: {},
     down: false,
     failLedger: 0,
+    failEntry: 0,
+    failLog: 0,
+    failMatch: 0,
+    hold: {},
     failNotes: 0,
     failStory: 0,
     failThread: 0,
@@ -97,7 +149,7 @@ export function newServer(entries: Entry[] = [entry("T-1")]): FakeServer {
     backend: "bm25+vec",
     failFind: 0,
     holdFind: {},
-    calls: { "/api/head": 0, "/api/ledger": 0, "/api/notes": 0 },
+    calls: { "/api/head": 0, "/api/entries": 0, "/api/notes": 0 },
     log: [],
   };
 }
@@ -136,14 +188,43 @@ export function stubFetch(s: FakeServer): void {
       s.notes = { ...s.notes, notes: s.notes.notes.filter((n) => n.id !== id) };
       return answer(200, s.notes);
     }
-    if (path === "/api/ledger") {
+    const [route, query = ""] = path.split("?");
+    const asked = new URLSearchParams(query);
+    const world = s.ledger; // as of the request, also when the answer is held back
+    await s.hold[path];
+    if (route === "/api/entries") {
       if (s.failLedger > 0) {
         s.failLedger -= 1;
         return answer(500, { error: "ledger read failed" });
       }
-      return answer(200, s.ledger);
+      const { events: _, entries, ...rest } = world;
+      return answer(200, { ...rest, entries: entries.map(listed) });
     }
-    const [route, query = ""] = path.split("?");
+    if (route === "/api/entry") {
+      if (s.failEntry > 0) {
+        s.failEntry -= 1;
+        return answer(500, { error: "entry read failed" });
+      }
+      const id = asked.get("id") ?? "";
+      const e = world.entries.find((x) => x.id === id);
+      return e
+        ? answer(200, { entry: e, events: world.events.filter((v) => v.id === id) })
+        : answer(404, { error: `no such entry ${id}` });
+    }
+    if (route === "/api/log") {
+      if (s.failLog > 0) {
+        s.failLog -= 1;
+        return answer(500, { error: "log read failed" });
+      }
+      return answer(200, logOf(world, asked));
+    }
+    if (route === "/api/match") {
+      if (s.failMatch > 0) {
+        s.failMatch -= 1;
+        return answer(500, { error: "match failed" });
+      }
+      return answer(200, { ids: matching(world.entries, asked) });
+    }
     if (route === "/api/visit") return answer(200, { stored: true });
     if (route === "/api/story") {
       if (s.failStory > 0) {

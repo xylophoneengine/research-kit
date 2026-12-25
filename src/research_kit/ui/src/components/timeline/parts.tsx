@@ -1,13 +1,12 @@
 import { StatusBadge as SharedBadge } from "@/components/StatusBadge";
 import { IdLink } from "@/components/IdLink";
-import type { Entry, Ev, SortKey } from "@/lib/ledger";
+import type { Entry, SortKey } from "@/lib/ledger";
 
 // props of every timeline variant: `all` supplies the stages, `entries` is
 // the filtered list the variants show
 export type TimelineProps = {
   all: Entry[];
   entries: Entry[];
-  events: Ev[];
   ledgerIds: Set<string>;
   selected: string | null; // the entry open in the detail pane
   onSelect: (id: string) => void;

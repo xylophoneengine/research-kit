@@ -67,8 +67,8 @@ const chips = (): string[] => [...document.querySelectorAll("[data-filter]")].ma
 const row = (): HTMLElement => $('[role="option"][data-advanced]');
 
 describe("the panel", () => {
-  test("stands closed; opens with the focus in the first field; typing narrows at once", async () => {
-    await open();
+  test("stands closed; opens with the focus in the first field; typing narrows, after a word that it looks", async () => {
+    const v = await open();
     expect(panel()).toBeNull();
     await click(button("More filters"));
     expect(document.activeElement).toBe(box("commit"));
@@ -78,6 +78,9 @@ describe("the panel", () => {
       "start of its hash", "part of its path", "an id, such as T-12",
     ]);
     await type(box("commit"), "b1f");
+    expect(v.getByRole("status").textContent).toBe("searching..."); // not "no entry fits"
+    expect($("[data-none]")).toBeNull();
+    await advance(300); // the server knows the commits
     expect(rows()).toEqual(["T-1"]); // done, shown without a status choice
     expect(location.hash).toBe("#/list?commit=b1f");
     expect(chips()).toEqual(["commit: b1f \u2715"]);
@@ -221,6 +224,7 @@ describe("the row Advanced search", () => {
     expect(header().value).toBe("");
     expect(panel()).toBeNull();
     expect(chips()).toEqual(["commit: b1fa970 \u2715"]);
+    await advance(300);
     expect(rows()).toEqual(["T-1"]);
   });
 

@@ -4,12 +4,11 @@
 import { act, cleanup, fireEvent, render, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import App from "@/App";
-import { EntryDetail } from "@/components/EntryDetail";
+import { EntryPane } from "@/components/EntryDetail";
 import { EntryIndex, IdLink } from "@/components/IdLink";
 import { NotesTab } from "@/components/Notes";
-import { Log } from "@/components/timeline/Log";
-import { entry, newServer, stubFetch, traced } from "@/lib/fakeServer";
-import { neighbour, noteGroups, TABS, type Entry, type Ev, type Ledger, type Note } from "@/lib/ledger";
+import { entry, listed, newServer, opened, stubFetch, traced } from "@/lib/fakeServer";
+import { neighbour, noteGroups, TABS, type Ev, type FullEntry, type Note } from "@/lib/ledger";
 import { POLL_MS } from "@/useLedger";
 
 beforeEach(() => {
@@ -44,7 +43,7 @@ test("a typed note draft survives a live reload in which the entry gets its firs
     await vi.advanceTimersByTimeAsync(POLL_MS);
   });
 
-  expect(server.calls["/api/ledger"]).toBe(2); // the reload did happen
+  expect(server.calls["/api/entries"]).toBe(2); // the reload did happen
   expect(v.getByRole("tab", { name: "Diff" })).toBeTruthy(); // and the pane shows the trace
   const after = v.getByLabelText("new note on T-1") as HTMLTextAreaElement;
   expect(after).toBe(draft); // the same element: the pane did not remount
@@ -54,13 +53,10 @@ test("a typed note draft survives a live reload in which the entry gets its firs
 // T-545: the history of T-1, one table row per event: [time, who and what, the fields]
 const historyOf = (...events: Partial<Ev>[]): HTMLElement[] => {
   const es = [entry("T-1"), entry("D-1", { type: "decision" }), entry("S-1", { type: "stage" })];
-  const ledger: Ledger = {
-    repo: "/r", types: { task: "T" }, entries: es,
-    events: events.map((v, i) => ({
-      line: i + 1, ts: "2026-11-27T10:00:00+01:00", who: "lead", ev: "set", id: "T-1", f: {}, ...v,
-    })),
-  };
-  const v = render(<EntryDetail ledger={ledger} id="T-1" />);
+  const own = events.map((v): Ev => ({
+    ts: "2026-11-27T10:00:00+01:00", who: "lead", ev: "set", id: "T-1", f: {}, ...v,
+  }));
+  const v = render(<EntryPane {...opened({ repo: "/r", types: { task: "T" }, entries: es, events: own }, "T-1")} />);
   return [...v.container.querySelectorAll<HTMLElement>("tbody tr")];
 };
 const linksIn = (el: Element): (string | null)[] => [...el.querySelectorAll("a")].map((a) => a.textContent);
@@ -118,8 +114,12 @@ test("history: a long value is cut, its rest is one click away", () => {
 });
 
 // T-545, note 10: the lists of linked entries, refs and files are tables
-const paneOf = (es: Entry[]): HTMLElement =>
-  render(<EntryDetail ledger={{ repo: "/r", types: { task: "T" }, events: [], entries: es }} id="T-1" />).container;
+const paneOf = (es: FullEntry[]): HTMLElement => {
+  const server = newServer(es);
+  stubFetch(server); // the text of a linked entry is asked for when its row is opened
+  return render(<EntryPane {...opened(server.ledger, "T-1")} />).container;
+};
+const click = (b: HTMLElement): Promise<void> => act(async () => void fireEvent.click(b));
 const section = (c: HTMLElement, name: string): HTMLElement =>
   within(c).getByRole("heading", { name }).parentElement as HTMLElement;
 const cellsOf = (el: Element): Element[][] => [...el.querySelectorAll("tbody tr")].map((tr) => [...tr.children]);
@@ -129,26 +129,26 @@ const LINKED = [
   entry("T-10", { title: "ten, see D-2" }), entry("D-2", { type: "decision", title: "two", status: "done", note: "PASS on tip" }),
 ];
 
-test("links: ids in a column by type, then by number; status, title and the opened description beside it", () => {
+test("links: ids in a column by type, then by number; status, title and the opened description beside it", async () => {
   const rows = cellsOf(section(paneOf(LINKED), "links"));
   expect(rows.map((r) => r.length)).toEqual([2, 2, 2, 2]);
   expect(rows.map((r) => r[0].querySelector("a")?.textContent ?? r[0].textContent)).toEqual(["D-2", "T-9", "T-10", "X-9 unknown"]);
   expect(rows.map((r) => r[1].textContent)).toEqual(["done two", "open nine", "open ten, see D-2", ""]);
   const b = within(rows[1][0] as HTMLElement).getByRole("button", { name: "show description of T-9" });
   expect([b.getAttribute("aria-expanded"), b.title]).toEqual(["false", "show description"]);
-  fireEvent.click(b);
+  await click(b);
   expect([b.getAttribute("aria-expanded"), b.title]).toEqual(["true", "hide description"]);
   expect(rows[1][1].textContent).toBe("open ninewhy nine"); // for people; the agent's note is not repeated here
   expect(rows[1][0].textContent).not.toContain("why nine");
-  fireEvent.click(b);
+  await click(b);
   expect(rows[1][1].textContent).toBe("open nine");
 });
 
-test("links: an entry without a description opens the agent's note, and says that it is one", () => {
+test("links: an entry without a description opens the agent's note, and says that it is one", async () => {
   const [two] = cellsOf(section(paneOf(LINKED), "links"));
   const b = within(two[0] as HTMLElement).getByRole("button", { name: "show agent note of D-2" });
   expect(b.title).toBe("show agent note");
-  fireEvent.click(b);
+  await click(b);
   expect(two[1].textContent).toBe("done twoagent note PASS on tip");
 });
 
@@ -164,10 +164,11 @@ test("the card of an id: the description, else the agent's note, marked; with ne
     unobserve(): void {}
     disconnect(): void {}
   });
-  const card = async (o: Partial<Entry>): Promise<string> => {
+  const card = async (o: Partial<FullEntry>, failEntry = 0): Promise<string> => {
     const e = entry("T-9", { title: "nine", ...o });
+    stubFetch({ ...newServer([e]), failEntry });
     const v = render(
-      <EntryIndex.Provider value={{ entries: new Map([[e.id, e]]), codes: new Map(), labels: new Map() }}>
+      <EntryIndex.Provider value={{ entries: new Map([[e.id, listed(e)]]), codes: new Map(), labels: new Map() }}>
         <IdLink id="T-9" ledgerIds={new Set(["T-9"])} />
       </EntryIndex.Provider>,
     );
@@ -184,6 +185,7 @@ test("the card of an id: the description, else the agent's note, marked; with ne
   expect(await card({ note: "sha ok" })).toBe(head + "agent note sha ok");
   expect(await card({})).toBe(head);
   expect(await card({ desc: "x".repeat(300) })).toBe(head + "x".repeat(200) + "…");
+  expect(await card({ desc: "why nine" }, 1)).toContain("entry read failed"); // in the place of the text
 });
 
 test("linked from: the same table, in the same order", () => {
@@ -266,20 +268,20 @@ test("value: HTML in a list, a path or an object stays text", () => {
   expect(f.textContent?.split(evil).length).toBe(10);
 });
 
-test("value: the timeline log draws it the same way", () => {
-  const ev = (f: Record<string, unknown>): Ev => ({ line: 1, ts: "2026-11-27T10:00:00+01:00", who: "lead", ev: "set", id: "T-1", f });
-  const es = [entry("T-1"), entry("D-1", { type: "decision" })];
-  const v = render(<Log entries={es} events={[ev({ links: ["T-1", "D-1"], refs: ["a/b.md"], stage: "" })]} ledgerIds={new Set(["T-1", "D-1"])} />);
+test("value: the timeline log draws it the same way", async () => {
+  const server = newServer([entry("T-1"), entry("D-1", { type: "decision" })]);
+  const f = { links: ["T-1", "D-1"], refs: ["a/b.md"], stage: "" };
+  server.ledger.events = [{ ts: "2026-11-27T10:00:00+01:00", who: "lead", ev: "set", id: "T-1", f }];
+  stubFetch(server);
+  location.hash = "#/timeline";
+  const v = render(<App />);
+  await act(async () => {});
   expect(v.container.textContent).toContain("links=D-1, T-1refs=a/b.mdstage=none");
   expect(v.getByRole("button", { name: "a/b.md" })).toBeTruthy();
 });
 
 test("the refs of an entry: a path is copied by a click, an address is a link", () => {
-  const ledger: Ledger = {
-    repo: "/r", types: { task: "T" }, events: [],
-    entries: [entry("T-1", { refs: ["a/b.md:12", "http://127.0.0.1/x"] })],
-  };
-  const v = render(<EntryDetail ledger={ledger} id="T-1" />);
+  const v = within(paneOf([entry("T-1", { refs: ["a/b.md:12", "http://127.0.0.1/x"] })]));
   expect(v.getByRole("button", { name: "a/b.md:12" }).title).toBe("copy path");
   expect(v.getByRole("link", { name: "http://127.0.0.1/x" }).getAttribute("rel")).toBe("noopener noreferrer");
 });
@@ -481,7 +483,7 @@ test("a note begun is still there after other entries, and in the trace layer, u
 // DB-313 point 1: the link beside a file lists that file's entries; a typed part of a path
 // goes on finding parts
 test("\"entries\" beside a file finds exactly this path, the File field finds parts of one (DB-313)", async () => {
-  const file = (path: string): Entry["files"] => [{ path, old: "", status: "M", add: 1, del: 0, commit: "" }];
+  const file = (path: string): FullEntry["files"] => [{ path, old: "", status: "M", add: 1, del: 0, commit: "" }];
   const server = newServer([
     entry("T-1", { files: file("README.md") }),
     entry("T-2", { files: file("docs/README.md") }),
@@ -492,20 +494,20 @@ test("\"entries\" beside a file finds exactly this path, the File field finds pa
   location.hash = "#/list?status=all&e=T-1";
   const v = render(<App />);
   await act(async () => {});
-  const listed = (): string[] =>
+  const shown = (): string[] =>
     [...v.container.querySelectorAll("[data-row]")].map((r) => r.getAttribute("data-row") as string).sort();
-  await act(async () => {
-    fireEvent.click(v.getByRole("button", { name: "entries" }));
-  });
-  expect(listed()).toEqual(["T-1", "T-3"]);
+  const pause = (): Promise<unknown> => act(() => vi.advanceTimersByTimeAsync(300)); // the server is asked then
+  await click(v.getByRole("button", { name: "entries" }));
+  await pause();
+  expect(shown()).toEqual(["T-1", "T-3"]);
   const chip = (): string | null | undefined => v.container.querySelector('[data-filter="file"]')?.textContent;
   expect(chip()).toContain("only this file: README.md");
   await act(async () => {
     fireEvent.click(v.getByRole("button", { name: /^More filters/ }));
   });
   fireEvent.change(v.getByLabelText("File"), { target: { value: "README.m" } });
-  await act(async () => {});
-  expect(listed()).toEqual(["T-1", "T-2", "T-3", "T-4"]);
+  await pause();
+  expect(shown()).toEqual(["T-1", "T-2", "T-3", "T-4"]);
   expect(location.hash).not.toContain("whole");
   expect(chip()).toMatch(/^file: README\.m /);
 });

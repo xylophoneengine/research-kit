@@ -14,7 +14,6 @@ import {
   stageGroups,
   stageSpan,
   type Entry,
-  type Ev,
   type Group,
   type RevealState,
   type SortKey,
@@ -54,7 +53,7 @@ function save(v: number): void {
 
 // A vertical path of stage blocks; an open stage drops one branch of entry
 // cards per type from the path. No time scale.
-export function Storyline({ all, entries, events, ledgerIds, selected, onSelect, sort, desc, queue, forecast }: TimelineProps) {
+export function Storyline({ all, entries, ledgerIds, selected, onSelect, sort, desc, queue, forecast }: TimelineProps) {
   const groups = useMemo(
     () => sortGroups(stageGroups(all, entries, forecast), sort, desc),
     [all, entries, sort, desc, forecast],
@@ -106,7 +105,6 @@ export function Storyline({ all, entries, events, ledgerIds, selected, onSelect,
               sort={sort}
               desc={desc}
               queue={queue}
-              events={events}
               ledgerIds={ledgerIds}
               onSelect={onSelect}
             />
@@ -134,7 +132,6 @@ function Block({
   sort,
   desc,
   queue,
-  events,
   ledgerIds,
   onSelect,
 }: {
@@ -144,7 +141,6 @@ function Block({
   sort: SortKey;
   desc: boolean;
   queue: string[] | undefined;
-  events: Ev[]; // the ledger's events: the span reads the stage's own (R18)
   ledgerIds: Set<string>;
   onSelect: (id: string) => void;
 }) {
@@ -203,7 +199,7 @@ function Block({
         : g.live
           ? "live"
           : "closed";
-  const span = stageSpan(g, queue, events);
+  const span = stageSpan(g, queue);
   return (
     <div ref={root} className="relative pb-5 pl-5">
       <span data-dot={dot} className={"absolute top-2 -left-[5px] size-2.5 rounded-full " + DOTS[dot]} />
@@ -243,7 +239,7 @@ function Block({
           {[...(g.stage ? [g.stage] : []), ...g.items]
             .filter((e) => milestoneOf(e))
             .map((e) => {
-              const day = releaseDay(e, events); // as rk story dates it (DB-221 F3)
+              const day = releaseDay(e); // as rk story dates it (DB-221 F3)
               return (
                 <span key={e.id} data-release={milestoneOf(e)} className={RELEASE + " px-1.5 text-[10px] whitespace-nowrap"}>
                   release {milestoneOf(e)}

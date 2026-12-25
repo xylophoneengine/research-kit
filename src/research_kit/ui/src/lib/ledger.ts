@@ -3,26 +3,37 @@
 export type FileChange = {
   path: string; old: string; status: "A" | "M" | "D" | "R"; add: number; del: number; commit: string;
 };
+// what the list (GET /api/entries) says of an entry; what is empty is left out of the second half
 export type Entry = {
-  // from a kit with human descriptions and file tracing (0.2.8); all absent in older ledgers
-  desc?: string; files?: FileChange[]; branch?: string; commits?: string[];
   // cutTitles: the title as written where `title` differs, and the ids that left it
   written?: string; about?: string[];
   id: string; type: string; title: string; status: string;
-  owner: string; stage: string; note: string; links: string[]; refs: string[];
-  created: string; updated: string; started: string;
-  extra: Record<string, string | boolean>; lines: number[];
+  owner: string; stage: string; links: string[];
+  created: string; updated: string;
+  extra: Record<string, string | boolean>; // only the keys that the page reads outside the opened entry
   shown?: string; // the kit's status to display (an open entry of a planned stage: planned); see shownStatus
+  started?: string;
   claim?: string; // full session id, empty when unclaimed
   unclaimed?: string; // an open stage rk stage-unclaim freed: the old holder's session id (0.2.10)
+  text?: "desc" | "note"; // which text about it there is to ask for (see `about`)
+  status_at?: string; // when it got its status; none for one that an import brought with it
+  opened_at?: string; // when a planned stage was opened
+  released_at?: string; // the moment of a release that has no date of its own
+};
+// an opened entry (GET /api/entry)
+export type FullEntry = Entry & {
+  note: string; refs: string[];
+  // from a kit with human descriptions and file tracing (0.2.8); absent in older ledgers
+  desc?: string; files?: FileChange[]; branch?: string; commits?: string[];
 };
 export type Ev = {
-  line: number; ts: string; who: string; ev: "add" | "set" | "claim" | "renumber";
+  ts: string; who: string; ev: "add" | "set" | "claim" | "renumber";
   id: string; f: Record<string, unknown>;
   kit?: string; sid?: string; rules?: Record<string, string>;
+  held?: string; // a claim that was given up: the session that had it, "" for none
 };
 export type Ledger = {
-  repo: string; entries: Entry[]; events: Ev[];
+  repo: string; entries: Entry[];
   types: Record<string, string>;
   // from the kit: planned stage ids in queue order and their `~NN` strings;
   // missing from an older kit
@@ -121,22 +132,16 @@ const DATE_WORD: Record<string, string> = {
 };
 
 // A board card's date line, "<word> YYYY-MM-DD": created (open, planned, deferred),
-// started, staged, or closed (done, dropped, shelved, superseded), the day of the last
-// event that set the column's status. An entry shown with its stage's status (open in a
-// shelved stage) takes the stage's event. Without such an event (an imported entry's own
-// `add` is none: it carries the import day) the day it was created (entryDay), for a
-// running one its `started`.
-export function cardDate(e: Entry, events: Ev[], stages: Map<string, Entry>): string {
+// started, staged, or closed (done, dropped, shelved, superseded), the day it got the
+// column's status (`status_at`). An entry shown with its stage's status (open in a shelved
+// stage) takes the stage's day. Without one (an import, a claimed stage: it shows running
+// and is stored open) the day it was created (entryDay), for a running one its `started`.
+export function cardDate(e: Entry, stages: Map<string, Entry>): string {
   const word = DATE_WORD[boardCol(e)] ?? "closed";
   const shown = shownStatus(e);
   const src = shown !== e.status ? (stages.get(e.stage) ?? e) : e;
-  const ev = events
-    .filter((x) => x.id === src.id && x.f.status === shown && !(x.ev === "add" && src.extra.imported === true))
-    .pop();
-  const day =
-    word === "created"
-      ? entryDay(e)
-      : (ev && tsDay(ev.ts)) || (word === "started" && tsDay(e.started)) || entryDay(e);
+  const at = src.status === shown ? tsDay(src.status_at ?? "") : "";
+  const day = word === "created" ? entryDay(e) : at || (word === "started" && tsDay(e.started ?? "")) || entryDay(e);
   return day ? `${word} ${day}` : word;
 }
 
@@ -285,11 +290,42 @@ export function cutTitles<T>(v: T): T {
   return o as T;
 }
 
-export function fetchLedger(): Promise<Ledger> {
-  return fetchJson<Ledger>("/api/ledger").then(cutTitles);
+// the list: every entry without its texts, files and events, which are asked for one by one
+export function fetchEntries(): Promise<Ledger> {
+  return fetchJson<Ledger>("/api/entries").then(cutTitles);
 }
 
-// B1: GET /api/head, the server's stamp of the files behind /api/ledger and /api/notes
+export type Opened = { entry: FullEntry; events: Ev[] }; // its own events, the earliest first
+export function fetchEntry(id: string): Promise<Opened> {
+  return fetchJson<Opened>("/api/entry?id=" + encodeURIComponent(id)).then(cutTitles);
+}
+
+export type LogLine = Ev & { day: string }; // the day it stands under; `f` is empty for an `add`
+export type LogPiece = { events: LogLine[]; total: number };
+const MOST_LINES = 1000; // the server gives no more at once
+
+// the first `n` lines of the log; `ids`: only those of these entries, null = of all
+export async function fetchLog(ids: string[] | null, n: number, oldest: boolean): Promise<LogPiece> {
+  // ponytail: the ids stand in the address, which the server takes up to 64 KB (about 8000 ids);
+  // a filter that leaves more gets its error text. Send the filters themselves when a ledger gets there
+  const of = `order=${oldest ? "oldest" : "newest"}${ids ? `&ids=${ids.join(",")}` : ""}`;
+  const out: LogPiece = { events: [], total: 0 };
+  do {
+    const limit = Math.min(MOST_LINES, n - out.events.length);
+    const got = await fetchJson<LogPiece>(`/api/log?skip=${out.events.length}&limit=${limit}&${of}`);
+    out.events.push(...got.events);
+    out.total = got.total;
+    if (got.events.length < limit) break;
+  } while (out.events.length < n);
+  return out;
+}
+
+// the ids of the entries that hold what `query` names (`text`, `file`, `whole`, `commit`)
+export function fetchMatch(query: string): Promise<string[]> {
+  return fetchJson<{ ids: string[] }>("/api/match?" + query).then((got) => got.ids);
+}
+
+// B1: GET /api/head, the server's stamp of the files behind the ledger and the notes
 export type Head = { ledger: string; notes: string };
 // a probe that has not answered after this long counts as failed (DB-188 F4)
 export const HEAD_TIMEOUT_MS = 5000;
@@ -325,7 +361,7 @@ export type LiveState = { last: Head | null; down: boolean; retry: Partial<Recor
 export const LIVE_START: LiveState = { last: null, down: false, retry: {} };
 const BOTH: (keyof Head)[] = ["ledger", "notes"];
 // a part whose reload failed is fetched again on every 3rd probe (6 s), sooner when its
-// stamp changes; not on every probe, which would refetch a 1-2 MB ledger every 2 s
+// stamp changes; not on every probe, which would refetch the whole list every 2 s
 export const RETRY_PROBES = 3;
 
 // One poll step: what to fetch again after probe answer `got` (null: the probe failed).
@@ -631,7 +667,7 @@ export function diffNow<T>(stored: { key: string; state: T } | undefined, key: s
 
 // what the entry's diff is made of: a ledger reload that changes it (a new commit, a
 // branch, files) gives a fresh Diff tab (DB-108 F8)
-export function diffKey(e: Entry): string {
+export function diffKey(e: FullEntry): string {
   return JSON.stringify([e.commits ?? [], e.branch ?? "", (e.files ?? []).map((f) => [f.path, f.old, f.commit])]);
 }
 
@@ -884,16 +920,11 @@ export function storedLine(e: Entry, stage: Entry | undefined): string {
 }
 
 // a claim line in words (DB-112 F4): `claimed by <sid8>`; an empty session is rk
-// stage-unclaim (D-217): `unclaimed by <sid8>` of the last session that claimed the stage before it
-export function claimText(events: Ev[], v: Ev): string {
+// stage-unclaim (D-217): `unclaimed by <sid8>` of the session that held the stage before it
+export function claimText(v: Ev): string {
   const session = typeof v.f.session === "string" ? v.f.session : "";
   if (session) return `claimed by ${shortSid(session)}`;
-  // earlier = before it in the list: a line's number is its place in the file, not in time
-  const k = events.findIndex((x) => x.line === v.line);
-  const held = (k < 0 ? events : events.slice(0, k))
-    .filter((x) => x.id === v.id && x.ev === "claim" && x.f.session)
-    .pop()?.f.session;
-  return typeof held === "string" ? `unclaimed by ${shortSid(held)}` : "unclaimed";
+  return v.held ? `unclaimed by ${shortSid(v.held)}` : "unclaimed";
 }
 
 // what an event did to its entry (of type `type`), in the words of the overview's strip
@@ -902,8 +933,8 @@ const DID: Record<string, string> = {
   running: "started", done: "finished", dropped: "dropped", shelved: "put aside", superseded: "replaced",
 };
 const DONE: Record<string, string> = { decision: "decided", stage: "closed", event: "happened" };
-export function evText(events: Ev[], v: Ev, type: string): string {
-  if (v.ev === "claim") return claimText(events, v);
+export function evText(v: Ev, type: string): string {
+  if (v.ev === "claim") return claimText(v);
   if (v.ev !== "set") return v.ev === "add" ? "added" : "renumbered";
   const status = String(v.f.status ?? "");
   return (status === "done" && DONE[type]) || DID[status] || "changed";
@@ -930,6 +961,7 @@ export function unclaimInfo(e: Entry, events: Ev[]): { by: string; ts: string; r
 
 // idOnly: the query is a list of ids / labels (split on spaces and commas);
 // an entry matches when its id or label starts with a term (equals it with `exact`).
+// Else a text in what the list holds; the server looks in the rest (`Found`).
 export function matches(e: Entry, q: string, idOnly = false, exact = false): boolean {
   const n = q.trim().toLowerCase();
   if (!n) return true;
@@ -939,33 +971,23 @@ export function matches(e: Entry, q: string, idOnly = false, exact = false): boo
     const label = labelOf(e).toLowerCase();
     return terms.some((t) => exact ? id === t || label === t : id.startsWith(t) || label.startsWith(t));
   }
-  const hay = [e.id, ...(e.about ?? []), e.title, e.written, e.desc, e.note, e.extra.legacy_id, e.extra.source];
+  const hay = [e.id, ...(e.about ?? []), e.title, e.written, e.extra.legacy_id];
   return hay.some((h) => typeof h === "string" && h.toLowerCase().includes(n));
 }
 
-// Did the entry touch `path`: one of its files (as new path or, for a rename, old
-// path) or one of its refs contains the text, in any case; `./` at its start and a line
-// number at its end are left out. `whole`: the file or ref is this very path (a ref may
-// go on with `:line` or `#part`)
-export function touches(e: Entry, path: string, whole = false): boolean {
-  const files = (e.files ?? []).flatMap((f) => [f.path, f.old]);
-  if (whole) {
-    return files.includes(path) || e.refs.some((r) => r === path || r.startsWith(`${path}:`) || r.startsWith(`${path}#`));
-  }
-  const p = path.trim().replace(/^(\.\/)+/, "").replace(/(.):\d+$/, "$1").toLowerCase();
-  if (!p) return true;
-  return [...files, ...e.refs].some((s) => s.toLowerCase().includes(p));
-}
+// What the server found in the texts, files and commits, which the list does not hold: an
+// entry in `text` fits as one whose title holds the search text; `exact` alone decides what
+// fits the fields File and Commit, null = no answer yet
+export type Found = { text: string[]; exact: string[] | null };
 
-// one of the entry's commits, or of its files, starts with the text; or the text starts
-// with it (the ledger holds 7 characters, a user may paste 40)
-function holdsCommit(e: Entry, commit: string): boolean {
-  const c = commit.trim().toLowerCase();
-  if (!c) return true;
-  return [...(e.commits ?? []), ...(e.files ?? []).map((f) => f.commit)]
-    .map((h) => h.toLowerCase())
-    .some((h) => h !== "" && (h.startsWith(c) || c.startsWith(h)));
-}
+const MOST_TEXT = 500; // characters that the server takes
+const given = (key: string, v: string): string[] =>
+  v.trim() ? [`${key}=${encodeURIComponent(v.trim().slice(0, MOST_TEXT))}`] : [];
+
+// the two questions behind Found, as addresses for fetchMatch; "" = nothing to ask
+export const textQuery = (r: Route): string => (r.idOnly ? "" : given("text", r.q).join("&"));
+export const exactQuery = (r: Route): string =>
+  [...given("file", r.file), ...(r.file.trim() && r.file === r.whole ? ["whole=1"] : []), ...given("commit", r.commit)].join("&");
 
 // the entry links to the id `want` or is linked from it, as the pane's "links" and
 // "linked from" show them; the entry `want` itself is not in the list. The dash may be
@@ -1040,8 +1062,10 @@ export const searchOrders = (r: Route): boolean =>
 
 // `order`: every id the search found for this very text, in the order of its proposals
 // (T-563, useProposals): they fit like the entries that hold the text
-export function visible(l: Ledger, r: Route, order: string[] = []): Entry[] {
+export function visible(l: Ledger, r: Route, order: string[] = [], found: Found = { text: [], exact: null }): Entry[] {
   const q = r.q.trim();
+  const inText = new Set(found.text);
+  const exact = exactQuery(r) ? new Set(found.exact) : null;
   const at = new Map<string, number>();
   if (q) order.forEach((id, i) => at.has(id) || at.set(id, i));
   const st = statusFilter(r);
@@ -1057,11 +1081,10 @@ export function visible(l: Ledger, r: Route, order: string[] = []): Entry[] {
       (sStage.length === 0 || e.type !== "stage" || e.stage !== "") && // a stage entry is never "-" (see backlog)
       pick(sStage, e.stage) &&
       pick(sOwner, e.owner) &&
-      touches(e, r.file, r.file !== "" && r.file === r.whole) &&
-      holdsCommit(e, r.commit) &&
+      (!exact || exact.has(e.id)) &&
       isLinked(e, back, r.linked) &&
       madeIn(e, r.from, r.to) &&
-      (matches(e, q, r.idOnly, r.exact) || at.has(e.id)),
+      (matches(e, q, r.idOnly, r.exact) || at.has(e.id) || inText.has(e.id)),
   );
   // the sort (header click and menu alike) applies on the list and board tabs; the others keep the default order
   let s = r.tab === "list" || r.tab === "board" ? sortBy(sortDefault(out, l.types), r.sort, r.desc) : sortDefault(out, l.types);
@@ -1135,10 +1158,11 @@ export function labelOf(e: Entry): string {
 
 // what to show of an entry beside its title: the description, written for people; without one
 // the note, written by an agent for agents, and the mark that says so; undefined: neither
-export function about(e: Entry | undefined): { text: string; mark: string } | undefined {
-  if (e?.desc) return { text: e.desc, mark: "" };
-  return e?.note ? { text: e.note, mark: "agent note" } : undefined;
+export function about(e: FullEntry): { text: string; mark: string } | undefined {
+  if (e.desc) return { text: e.desc, mark: "" };
+  return e.note ? { text: e.note, mark: NOTE_MARK } : undefined;
 }
+export const NOTE_MARK = "agent note";
 
 // the release an entry marks (`rk set ID --milestone NAME`): extra.milestone, "" when none
 export function milestoneOf(e: Entry): string {
@@ -1146,17 +1170,12 @@ export function milestoneOf(e: Entry): string {
   return typeof m === "string" ? m : "";
 }
 
-// The day of a release as story/data.py `_releases` gives it: the entry's own `date`, else the
-// day of its last status event up to the (last) event that set the milestone, else the
-// day of that mark; entryDay when it has no mark event. Not the day it was added.
-export function releaseDay(e: Entry, events: Ev[]): string {
+// The day of a release as story/data.py `release` gives it: the entry's own `date`, else the
+// day it was finished before it was marked; entryDay without either
+export function releaseDay(e: Entry): string {
   const d = e.extra.date;
   if (typeof d === "string" && DAY_RE.test(d)) return d;
-  const own = events.filter((v) => v.id === e.id);
-  const k = own.findLastIndex((v) => "milestone" in v.f);
-  if (k < 0) return entryDay(e);
-  const settled = own.slice(0, k + 1).filter((v) => typeof v.f.status === "string").pop();
-  return tsDay((settled ?? own[k]).ts);
+  return tsDay(e.released_at ?? "") || entryDay(e);
 }
 
 function num(id: string): number {
@@ -1323,35 +1342,10 @@ export function age(e: Entry, now: Date): string {
   return `${Math.floor(secs / 86400)}d`;
 }
 
-// the day of an event: an imported add's extra.date, else its local day (fmtTs, the
-// detail pane's clock, B6)
-export function eventDay(ev: Ev, entry: Entry | undefined): string {
-  const d = ev.ev === "add" ? entry?.extra.date : undefined;
-  return typeof d === "string" ? d : fmtTs(ev.ts).slice(0, 10); // not tsDay: an odd ts shows as it is
-}
-
-// The timeline log's rows: the events of `entries`, newest day first (oldest first with
-// `oldest`, B11), within a day by time; `time` is the local HH:MM as in the detail pane
-// (B6), "" for an add placed by extra.date (no meaningful time of day).
-export function logRows(
-  entries: Entry[],
-  events: Ev[],
-  oldest: boolean,
-): { v: Ev; e: Entry; day: string; time: string }[] {
-  const by = new Map(entries.map((e) => [e.id, e]));
-  const ms = (s: string): number => {
-    const t = Date.parse(s);
-    return Number.isNaN(t) ? 0 : t;
-  };
-  const dir = oldest ? 1 : -1;
-  return events
-    .flatMap((v) => {
-      const e = by.get(v.id);
-      if (!e) return [];
-      const placed = v.ev === "add" && typeof e.extra.date === "string";
-      return [{ v, e, day: eventDay(v, e), time: placed ? "" : fmtTs(v.ts).slice(11) }];
-    })
-    .sort((a, b) => dir * (a.day < b.day ? -1 : a.day > b.day ? 1 : ms(a.v.ts) - ms(b.v.ts)));
+// The time of a line of the log: the local HH:MM as in the detail pane (B6), "" for an add
+// that stands on the entry's own date (no meaningful time of day)
+export function logTime(v: Ev, e: Entry): string {
+  return v.ev === "add" && typeof e.extra.date === "string" ? "" : fmtTs(v.ts).slice(11);
 }
 
 // kit, sid and rules of an event as one line ("" when it has none); mirrors show/views.py `_meta`
@@ -1422,32 +1416,26 @@ export function stageGroups(all: Entry[], entries: Entry[], forecast?: Record<st
   return items.has("") ? [...stages, make("", null)] : stages;
 }
 
-// The span text of a stage block (R18): opened to closed, read from the stage's own
-// events (`events` = the ledger's). A planned stage has no dates: `queue <k> of <n>`
-// (its 1-based place in the kit's `queue`), "" when the queue lacks it (older kit).
-// Opened: the day of its stage-open event (stageOpens), else its own day (entryDay).
-// To: `now` while live; else the day of the last event that set its status (done,
-// shelved, dropped, ...), the group's last day when no event did. The last update is
-// not in it (the detail pane has it). An imported stage's own `add` is no close (it
-// carries the import day): without a later status event the span is the start alone
-// (DB-77 L1/F1). The unstaged group: the days of its entries.
+// The span text of a stage block (R18): opened to closed. A planned stage has no dates:
+// `queue <k> of <n>` (its 1-based place in the kit's `queue`), "" when the queue lacks it.
+// Opened: the day a planned stage was opened (`opened_at`), else its own day (entryDay).
+// To: `now` while live; else the day it got its status (`status_at`: done, shelved,
+// dropped, ...), else the group's last day. The last update is not in it (the detail pane
+// has it). An imported stage that nothing closed since: the start alone (DB-77 L1/F1). The
+// unstaged group: the days of its entries.
 // "no date" without a start day.
-export function stageSpan(g: Group, queue: string[] | undefined, events: Ev[]): string {
+export function stageSpan(g: Group, queue: string[] | undefined): string {
   const st = g.stage;
   if (st?.status === "planned") {
     const k = queue?.indexOf(st.id) ?? -1;
     return queue && k >= 0 ? `queue ${k + 1} of ${queue.length}` : "";
   }
   if (!st) return g.first ? `${g.first} to ${g.last}` : "no date";
-  const own = events.filter((ev) => ev.id === st.id);
-  const day = (ev: Ev | undefined): string => (ev ? tsDay(ev.ts) : "");
-  const start = day([...stageOpens(own)].pop()) || entryDay(st);
+  const start = tsDay(st.opened_at ?? "") || entryDay(st);
   if (!start) return "no date";
   if (g.live) return `${start} to now`;
-  // an imported stage's `add` sets its status on the import day: that is no close
-  const imported = st.extra.imported === true;
-  const closed = day(own.filter((ev) => ev.f.status === st.status && !(imported && ev.ev === "add")).pop());
-  if (imported && !closed) return start; // no close known (g.last holds the import day)
+  const closed = tsDay(st.status_at ?? "");
+  if (st.extra.imported === true && !closed) return start; // no close known (g.last holds the import day)
   return `${start} to ${closed || g.last || start}`;
 }
 

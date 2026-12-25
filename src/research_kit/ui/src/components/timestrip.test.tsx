@@ -5,7 +5,7 @@ import { act, cleanup, render, type RenderResult } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import App from "@/App";
 import { entry, newServer, stubFetch, traced, type FakeServer } from "@/lib/fakeServer";
-import type { Entry } from "@/lib/ledger";
+import type { FullEntry } from "@/lib/ledger";
 
 const advance = (ms = 0): Promise<void> => act(async () => {
   await vi.advanceTimersByTimeAsync(ms);
@@ -18,12 +18,12 @@ const go = (hash: string): Promise<void> => act(async () => {
 
 // local times: the words on the cards do not depend on the zone of the test machine
 const at = (day: number, minute: number): string => new Date(2026, 0, day, 9, minute).toISOString();
-const task = (n: number, o: Partial<Entry> = {}): Entry =>
+const task = (n: number, o: Partial<FullEntry> = {}): FullEntry =>
   entry(`T-${n}`, { stage: "S-9", status: "done", created: at(5, n - 100), ...o });
 const FORTY = Array.from({ length: 40 }, (_, i) => task(101 + i));
 
 let server: FakeServer;
-const serve = (entries: Entry[]): void => {
+const serve = (entries: FullEntry[]): void => {
   server = newServer([entry("S-9", { type: "stage", title: "a stage", status: "open", created: at(1, 0) }), ...entries]);
   for (const e of server.ledger.entries) server.traces[e.id] = traced(e.id);
   stubFetch(server);

@@ -4,9 +4,10 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import App from "@/App";
-import { EntryDetail } from "@/components/EntryDetail";
+import { EntryPane } from "@/components/EntryDetail";
 import { NoteFilters } from "@/components/Filters";
 import { InboxTab, ItemDetail, NoteDetail, NoteGroupsTab, NotesTab } from "@/components/Notes";
+import { opened, type World } from "@/lib/fakeServer";
 import {
   byId,
   enterHit,
@@ -23,7 +24,7 @@ import {
   notesTarget,
   parseLinks,
   parseRoute,
-  type Entry,
+  type FullEntry,
   type InboxItem,
   type Ledger,
   type Note,
@@ -31,12 +32,12 @@ import {
 } from "@/lib/ledger";
 
 const base = {
-  note: "", links: [], refs: [], started: "", extra: {}, lines: [], owner: "x", stage: "",
+  note: "", links: [], refs: [], extra: {}, owner: "x", stage: "",
   created: "2026-11-13T09:00:00+01:00", updated: "2026-11-13T09:00:00+01:00",
 };
-const entry = (id: string, status: string, o: Partial<Entry> = {}): Entry =>
+const entry = (id: string, status: string, o: Partial<FullEntry> = {}): FullEntry =>
   ({ ...base, id, type: "task", title: `title ${id}`, status, ...o });
-const LEDGER: Ledger = {
+const LEDGER: World = {
   repo: "/r",
   entries: [
     entry("T-1", "open"),
@@ -44,7 +45,7 @@ const LEDGER: Ledger = {
     entry("D-2", "done", { type: "decision" }),
     entry("T-2", "done"),
   ],
-  events: [{ line: 1, ts: "2026-11-13T09:00:00+01:00", who: "lead", ev: "add", id: "T-1", f: {} }],
+  events: [{ ts: "2026-11-13T09:00:00+01:00", who: "lead", ev: "add", id: "T-1", f: {} }],
   types: { task: "T", decision: "D" },
 };
 const note = (id: string, author: string, text: string, links: string[], created: string): Note =>
@@ -83,7 +84,7 @@ afterEach(() => {
 const txt = (s: string): string => s.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
 const detail = (notes: NotesData | null, error: string | null = null, id = "T-1"): string =>
   renderToStaticMarkup(
-    <EntryDetail ledger={LEDGER} id={id} notes={notes} notesError={error} onNotes={() => {}} />,
+    <EntryPane {...opened(LEDGER, id)} notes={notes} notesError={error} onNotes={() => {}} />,
   );
 // T-193: the notes and inbox tabs as App renders them: rows from noteRows / itemRows of a route
 const ENTRIES = byId(LEDGER);
@@ -388,7 +389,7 @@ test("D-210 detail: the successor lists the notes of the entries it supersedes, 
   expect(lis.map(([id]) => id)).toEqual(["N-2"]);
   expect(txt(lis[0][1])).toContain("from D-1");
   // a chain: D-3 supersedes D-2, which superseded D-1
-  const chain: Ledger = {
+  const chain: World = {
     ...LEDGER,
     entries: [
       ...LEDGER.entries.filter((e) => e.id !== "D-2"),
@@ -397,7 +398,7 @@ test("D-210 detail: the successor lists the notes of the entries it supersedes, 
     ],
   };
   const three = renderToStaticMarkup(
-    <EntryDetail ledger={chain} id="D-3" notes={DATA} notesError={null} onNotes={() => {}} />,
+    <EntryPane {...opened(chain, "D-3")} notes={DATA} notesError={null} onNotes={() => {}} />,
   );
   expect(noteLis(three).map(([id]) => id)).toEqual(["N-2"]);
   expect(txt(noteLis(three)[0][1])).toContain("from D-1");

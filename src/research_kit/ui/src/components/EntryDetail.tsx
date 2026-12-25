@@ -1,4 +1,4 @@
-import { useContext, useEffect, useMemo, useState } from "react";
+import { useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { SearchIcon } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -6,13 +6,13 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { StageChapter } from "@/components/Chapter";
 import { DiffView } from "@/components/DiffView";
 import { StatusBadge } from "@/components/StatusBadge";
-import { EntryIndex, IdLink, InOverlay, Linked } from "@/components/IdLink";
+import { AboutText, EntryIndex, IdLink, InOverlay, Linked } from "@/components/IdLink";
+import { LoadError } from "@/components/LoadError";
 import { EntryNotes } from "@/components/Notes";
 import { MORE, Rows, useCut } from "@/components/Rows";
 import { TypeBadge } from "@/components/TypeBadge";
 import { count } from "@/lib/overview";
 import {
-  about,
   age,
   backlinks,
   byId,
@@ -22,11 +22,13 @@ import {
   evMeta,
   evText,
   fetchDiff,
+  fetchEntry,
   fileStat,
   fmtTs,
   ID_ONLY,
   loadDiff,
   nat,
+  NOTE_MARK,
   parseRoute,
   pausedReason,
   shortSid,
@@ -39,13 +41,14 @@ import {
   supersededBy,
   unclaimInfo,
   type DiffResponse,
-  type Entry,
   type FileChange,
+  type FullEntry,
   type Ev,
   type Ledger,
   type NotesData,
 } from "@/lib/ledger";
 import { traceHref } from "@/lib/trace";
+import { useOfLedger } from "@/useLedger";
 
 // cut at 80 characters, but never inside an id (T-20 would be a different entry)
 function cut80(s: string): number {
@@ -210,7 +213,7 @@ function History({ events, type, ids, own }: { events: Ev[]; type: string; ids: 
         <div className="@container">
           <div className="@md:flex @md:gap-4">
             <div className="shrink-0 @md:w-36">
-              {v.who} <span className="font-semibold">{evText(events, v, type)}</span>
+              {v.who} <span className="font-semibold">{evText(v, type)}</span>
             </div>
             {v.ev !== "claim" && <Fields ev={v} ids={ids} own={own} />}
           </div>
@@ -373,22 +376,49 @@ function DetailTabs({
   );
 }
 
-export function EntryDetail({
-  ledger,
-  id,
-  onFile,
-  notes = null,
-  notesError = null,
-  onNotes,
-}: {
+type PaneProps = {
   ledger: Ledger;
-  id: string;
   onFile?: (path: string) => void;
   // the viewer notes (DF-3); the Notes section shows when `onNotes` is given
   notes?: NotesData | null;
   notesError?: string | null;
   onNotes?: (d: NotesData) => void;
-}) {
+};
+
+// The pane of entry `id`: at once what the list says of it, the rest when it is loaded; again
+// after a change of the ledger, what was there stays until then. `onSettled`: the first answer,
+// or why there is none, is on screen.
+export function EntryDetail({ id, onSettled, ...props }: PaneProps & { id: string; onSettled?: () => void }) {
+  const { ledger } = props;
+  const load = useCallback(() => fetchEntry(id), [id]);
+  const { data, error, reload } = useOfLedger(load, ledger);
+  const settled = data !== null || error !== null;
+  useEffect(() => {
+    if (settled) onSettled?.();
+  }, [settled]); // the first answer only
+  const row = useMemo(() => ledger.entries.find((e) => e.id === id), [ledger, id]);
+  if (!row) return <p className="p-4 text-sm">no such entry: {id}</p>;
+  return (
+    <EntryPane
+      {...props}
+      e={data?.entry ?? { ...row, note: "", refs: [] }}
+      events={data?.events ?? null}
+      missing={error && <LoadError what={id} error={error} retry={() => void reload()} className="mt-2 text-sm" />}
+    />
+  );
+}
+
+// `events` null: `e` is only what the list says; `missing`: why the rest, or its newest state, is not there
+export function EntryPane({
+  ledger,
+  e,
+  events,
+  missing,
+  onFile,
+  notes = null,
+  notesError = null,
+  onNotes,
+}: PaneProps & { e: FullEntry; events: Ev[] | null; missing?: React.ReactNode }) {
   const idx = useMemo(() => byId(ledger), [ledger]);
   const back = useMemo(() => backlinks(ledger), [ledger]);
   const ids = useMemo(() => new Set(idx.keys()), [idx]);
@@ -397,8 +427,7 @@ export function EntryDetail({
   const { codes } = useContext(EntryIndex);
   const over = useContext(InOverlay);
   const route = parseRoute(location.hash); // the open trace: its own entry needs no button
-  const e: Entry | undefined = idx.get(id);
-  if (!e) return <p className="p-4 text-sm">no such entry: {id}</p>;
+  const lines = events ?? [];
 
   const toggle = (k: string): void =>
     setOpen((o) => {
@@ -415,12 +444,12 @@ export function EntryDetail({
         rows={[...of].sort(nat)}
         first={["id", (x) => {
           const shown = open.has(`${sec}:${x}`);
-          const a = about(idx.get(x));
-          const does = `${shown ? "hide" : "show"} ${a?.mark || "description"}`;
+          const text = idx.get(x)?.text;
+          const does = `${shown ? "hide" : "show"} ${text === "note" ? NOTE_MARK : "description"}`;
           return (
             <>
               <span className="mr-1 inline-block w-3">
-                {a && (
+                {text && (
                   <button
                     type="button"
                     aria-expanded={shown}
@@ -439,14 +468,19 @@ export function EntryDetail({
         }]}
         main={["status, title and description", (x) => {
           const t = idx.get(x);
-          const a = about(t);
           return t && (
             <>
               <StatusBadge status={shownStatus(t)} /> <Linked text={t.title} ledgerIds={ids} own={own} />
-              {a && open.has(`${sec}:${x}`) && (
+              {t.text && open.has(`${sec}:${x}`) && (
                 <div className="mt-1 border-l pl-2 text-xs whitespace-pre-wrap">
-                  {a.mark && <span className="text-muted-foreground">{a.mark} </span>}
-                  <Linked text={a.text} ledgerIds={ids} own={own} />
+                  <AboutText e={t}>
+                    {(a) => (
+                      <>
+                        {a.mark && <span className="text-muted-foreground">{a.mark} </span>}
+                        <Linked text={a.text} ledgerIds={ids} own={own} />
+                      </>
+                    )}
+                  </AboutText>
                 </div>
               )}
             </>
@@ -462,11 +496,9 @@ export function EntryDetail({
   const gitTrace = !!e.branch || !!e.commits?.length;
   // the claim row (R17-R19): exactly when `claim` is set, the condition of the badge
   // `running <sid8>`; since = the last claim event of that session (events are in log order)
-  const claimTs: string | undefined = ledger.events
-    .filter((v) => v.id === e.id && v.ev === "claim" && v.f.session === e.claim)
-    .pop()?.ts;
+  const claimTs: string | undefined = lines.filter((v) => v.ev === "claim" && v.f.session === e.claim).pop()?.ts;
   // D-214: a stage rk stage-unclaim freed keeps the row: `unclaimed by <sid8> <when>: <reason>`
-  const un = unclaimInfo(e, ledger.events);
+  const un = unclaimInfo(e, lines);
   const claimRow: [string, React.ReactNode][] = e.claim
     ? [["claimed", `${shortSid(e.claim)} (session ${e.claim}${claimTs ? `, since ${fmtTs(claimTs)}` : ""})`]]
     : un
@@ -517,7 +549,7 @@ export function EntryDetail({
   ];
   // a stage's pause reason shows once: in the claim row while unclaimed (`unclaimed by ...:
   // <reason>`, blind10 6), nowhere after a retake (crit3 m7, as rk show)
-  const hideReason: boolean = un !== undefined || (!e.unclaimed && pausedReason(e, ledger.events));
+  const hideReason: boolean = un !== undefined || (!e.unclaimed && pausedReason(e, lines));
   for (const k of ["reason", "source", "legacy_id", "date"]) {
     const v = e.extra[k];
     if (typeof v !== "string" || (k === "reason" && hideReason)) continue;
@@ -539,7 +571,6 @@ export function EntryDetail({
     ]);
   }
   const from = back.get(e.id) ?? [];
-  const events = ledger.events.filter((v) => v.id === e.id);
   const stored = storedLine(e, stage); // "" when stored and shown status agree
   const isOrigin = (over ? route.trace : route.root) === e.id; // of the trace on screen
 
@@ -582,12 +613,15 @@ export function EntryDetail({
         <Linked text={e.title} ledgerIds={ids} own={own} quiet />
       </h2>
       {e.type === "stage" &&
-        earlierTitles(ledger.events, e.id).map((t) => (
+        earlierTitles(lines, e.id).map((t) => (
           <p key={t.until + t.title} className="text-xs text-muted-foreground">
             earlier: {t.title} (until {t.until})
           </p>
         ))}
-      {e.desc ? (
+      {missing}
+      {!events ? (
+        !missing && <p role="status" className="mt-2 text-sm text-muted-foreground">loading...</p>
+      ) : e.desc ? (
         <p data-desc className="mt-2 break-words whitespace-pre-wrap text-sm">
           <Linked text={e.desc} ledgerIds={ids} own={own} />
         </p>
@@ -604,18 +638,20 @@ export function EntryDetail({
         ))}
       </dl>
       {e.type === "stage" && <StageChapter sid={e.id} ledger={ledger} ids={ids} />}
-      <details data-note className="mt-4">
-        <summary className="cursor-pointer text-xs font-semibold uppercase text-muted-foreground">
-          agent note
-        </summary>
-        {e.note ? (
-          <p className="mt-1 break-words whitespace-pre-wrap text-sm">
-            <Linked text={e.note} ledgerIds={ids} own={own} />
-          </p>
-        ) : (
-          <p className="mt-1 text-sm text-muted-foreground">(no note)</p>
-        )}
-      </details>
+      {events && (
+        <details data-note className="mt-4">
+          <summary className="cursor-pointer text-xs font-semibold uppercase text-muted-foreground">
+            agent note
+          </summary>
+          {e.note ? (
+            <p className="mt-1 break-words whitespace-pre-wrap text-sm">
+              <Linked text={e.note} ledgerIds={ids} own={own} />
+            </p>
+          ) : (
+            <p className="mt-1 text-sm text-muted-foreground">(no note)</p>
+          )}
+        </details>
+      )}
       {(files.length > 0 || gitTrace) && (
         <Section title="Files">
           {files.length > 0 ? (
@@ -648,14 +684,16 @@ export function EntryDetail({
           ids={ids}
         />
       )}
-      <Section title="history">
-        <History events={events} type={e.type} ids={ids} own={own} />
-      </Section>
+      {events && (
+        <Section title="history">
+          <History events={events} type={e.type} ids={ids} own={own} />
+        </Section>
+      )}
     </>
   );
   return (
     <div className="p-4">
-      <DetailTabs key={`${ledger.repo}:${id}`} id={id} dkey={diffKey(e)} diffable={files.length > 0 || gitTrace}>
+      <DetailTabs key={`${ledger.repo}:${e.id}`} id={e.id} dkey={diffKey(e)} diffable={files.length > 0 || gitTrace}>
         {detail}
       </DetailTabs>
     </div>

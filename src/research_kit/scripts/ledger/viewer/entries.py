@@ -30,7 +30,8 @@ LIST_FIELDS: tuple[str, ...] = (
 )
 SET_FIELDS: tuple[str, ...] = ("started", "claim", "unclaimed")  # most have none
 LIST_EXTRA: tuple[str, ...] = (
-    "legacy_id", "imported", "date", "milestone", "supersedes", "superseded_by"
+    "legacy_id", "imported", "date", "milestone", "supersedes", "superseded_by",
+    "fixes", "then",
 )
 
 # ---- asking the index ---------------------------------------------------------------
@@ -92,10 +93,12 @@ def plan(state: core.model.State) -> Row:
 
 
 def _list_row(led: story.data.Ledger, e: core.model.Entry) -> Row:
-    """`e` in the list. What only some entries have is left out where it is empty."""
+    """`e` in the list. What only some entries have is left out where it is empty.
+    `text` names the field that tells what `e` is about, for the page to ask for."""
     release: story.shapes.MarkedRelease | None = story.data.release(led, e)
     rare: Row = {
         **{k: getattr(e, k) for k in SET_FIELDS},
+        "text": "desc" if e.desc else "note" if e.note else "",
         "status_at": _status_at(led, e),
         "opened_at": _opened_at(led.of[e.id]) if e.type == "stage" else "",
         "released_at": release["ts"] if release else "",
