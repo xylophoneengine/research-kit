@@ -293,7 +293,7 @@ def _is_newer(kit: object) -> bool:
 def fix_hint() -> str:
     """The hand-fix hint of a bad ledger line: HINT (it names Claude) under Claude
     Code only, else HINT_AGENT (DB-251; D-489: none too)."""
-    return HINT if harness.usable() == "claude-code" else HINT_AGENT
+    return HINT if harness.detect_loadable() == "claude-code" else HINT_AGENT
 
 
 def hint_for(kit: object) -> str:
@@ -680,7 +680,7 @@ def make_event(who: str, ev: str, eid: str, fields: dict[str, object]) -> Event:
     sid: str = session_id()
     if sid:
         out["sid"] = sid
-    out["harness"] = harness.stamp()
+    out["harness"] = harness.event_harness()
     return out
 
 

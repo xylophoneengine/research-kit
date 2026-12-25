@@ -177,7 +177,7 @@ def check_untracked(repo_dir: Path, pm: str | None) -> None:
 def in_claude_code() -> bool:
     """Whether rk runs in Claude Code (harness.py's one detection). CLAUDE.md is its
     file: for no other tool one is made."""
-    return harness.usable() == "claude-code"
+    return harness.detect_loadable() == "claude-code"
 
 
 def install_hook(repo_dir: Path) -> None:

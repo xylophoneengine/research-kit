@@ -141,7 +141,7 @@ def _g_stamps() -> str:
 def _sync_hint() -> str:
     """What the doctor tells the user to run for a rule file behind the kit
     (DB-227): the /rk-sync skill under Claude Code, else the plain command."""
-    return "/rk-sync" if harness.usable() == "claude-code" else "rk sync"
+    return "/rk-sync" if harness.detect_loadable() == "claude-code" else "rk sync"
 
 
 # ---- asking git ---------------------------------------------------------------------
