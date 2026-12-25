@@ -15,8 +15,7 @@ rest. `guide [<topic>] [--for <harness>]` prints a guide topic for the tool in u
   Parquet", "no web upload", "critics always run on the strongest model", a release =
   decisions; "compact first", "exp2 takes the parser", "yes, run the install" =
   events; "also fix the typo in the README" = an event when done at once, else a task;
-  "did the tests pass?" = no entry. Event receipts go in one line at the end of your
-  answer. The close calls: "Sorting old decisions" below.
+  "did the tests pass?" = no entry. The close calls: "Sorting old decisions" below.
 - **What follows from a decision** (`add decision` and `supersede` refuse without it):
   `--then T-5,DB-3` (existing tasks, debt, deferred items or stages, one per part of
   the decision), `--then-task "<title>"` (repeatable; makes the task in the same
