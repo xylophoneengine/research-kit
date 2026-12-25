@@ -61,14 +61,22 @@ def write(repo: Path, lines: Iterable[str], project: str = "") -> None:
     append(repo, *lines)
 
 
+def _lines(path: Path) -> list[str]:
+    """The lines of a file, split at line feeds only: a text may hold U+2028."""
+    data: bytes = path.read_bytes().removesuffix(b"\n")
+    if not data:
+        return []
+    return [x.removesuffix(b"\r").decode("utf-8") for x in data.split(b"\n")]
+
+
 def read(repo: Path) -> list[str]:
     """The lines of the ledger without the first line of each week's file; of weekly
     files in the order of their names, which is that of their dates."""
     if _marker(repo) is None:
-        return (repo / LEDGER).read_text(encoding="utf-8").splitlines()
+        return _lines(repo / LEDGER)
     return [
-        line.decode("utf-8")
+        line
         for name in sorted(parts.stats(repo))
-        for line in (repo / parts.DIR_REL / name).read_bytes().splitlines()
-        if not parts.projects(line)
+        for line in _lines(repo / parts.DIR_REL / name)
+        if not parts.projects(line.encode("utf-8"))
     ]

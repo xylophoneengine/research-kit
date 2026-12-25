@@ -5,6 +5,7 @@ python3 -I test_parts.py (PASS/FAIL per test)."""
 from __future__ import annotations
 
 import json
+import os
 import random
 import sys
 import tempfile
@@ -73,6 +74,10 @@ def test_old_lines_go_to_their_own_week() -> None:
 def test_both_forms_give_the_lines_back() -> None:
     """The helper of the suites: written and appended, then read."""
     lines: list[str] = sample()
+    lines.append(json.dumps(
+        {"ts": "2026-03-07T09:00:00+01:00", "f": {"note": "a\u2028b"}},
+        ensure_ascii=False,
+    ))
     for project in ("", PROJECT):
         with tempfile.TemporaryDirectory() as d:
             repo: Path = Path(d)
@@ -107,6 +112,73 @@ def test_a_newer_form_stops() -> None:
         assert "update research-kit" in str(e), e
     else:
         raise AssertionError("a form that needs a newer rk was read")
+
+
+def test_the_bytes_that_computers_share() -> None:
+    """Written out here: a change of any of them gives two computers other files or
+    other ids."""
+    first: bytes = (
+        b'{"ledger": "2759968089795531", "week": "2027-W01", '
+        b'"days": "2027-01-04 to 2027-01-10", "read me": "one line per change, '
+        b'the newest last; rk writes this file, nobody edits it"}\n'
+    )
+    marker: bytes = (
+        b'{"ts": "2027-01-01T00:00:00+00:00", "who": "rk", "ev": "form", "id": "E-1", '
+        b'"f": {"form": 2, "needs": 2, "ledger": "2759968089795531", '
+        b'"read me": "the ledger is in pm/ledger/, one file per week"}, '
+        b'"kit": "0.3.10"}\n'
+    )
+    old: bytes = (
+        b'{"ts": "2026-12-25T09:00:00+01:00", "who": "lead", "ev": "set", '
+        b'"id": "T-1", "f": {"status": "done"}}'
+    )
+    with_ids: bytes = old[:-1] + b', "ids": {"T-1": "7dc60da36263b0b7"}}'
+    summed: bytes = with_ids[:-1] + b', "sum": "3dd0fc06"}'
+    add: model.Event = {
+        "ts": "2026-12-25T09:00:00+01:00", "who": "lead", "ev": "add", "id": "T-1",
+        "f": {"type": "task", "title": "x", "status": "open"}, "on": "abcd1234",
+    }
+    assert parts.head(PROJECT, WEEK) == first
+    assert parts.marker(PROJECT) == marker
+    assert parts.with_ids(old, {"T-1": "7dc60da36263b0b7"}) == with_ids
+    assert parts.summed(json.loads(with_ids)) == summed
+    assert parts.sum_fits(summed) is True
+    assert parts.old_id(add) == "325e740ee75c25ba"
+    assert parts.week_name("2027-01-01T09:00:00+01:00") == "2026/12-W53-ledger.jsonl"
+
+
+def test_every_marker_line_counts() -> None:
+    """Two markers joined by git, in either order: one that needs a newer rk stops.
+    Half a marker does not hide the whole one."""
+    ours: bytes = parts.marker(PROJECT)
+    newer: bytes = ours.replace(b'"needs": 2', b'"needs": 3')
+    for raw in (ours + newer, newer + ours):
+        try:
+            parts.marker_of(raw)
+        except model.LedgerError:
+            continue
+        raise AssertionError(f"read, though one marker needs a newer rk: {raw!r}")
+    half: bytes = ours[:120] + b"\n"
+    for raw in (half + ours, ours + half):
+        assert parts.marker_of(raw) == parts.Marker(PROJECT, parts.FORM), raw
+
+
+def test_a_year_that_may_not_be_read_is_not_left_out() -> None:
+    """Where the system lets a folder be closed: not on Windows, not for root."""
+    with tempfile.TemporaryDirectory() as d:
+        year: Path = Path(d) / parts.DIR_REL / "2027"
+        year.mkdir(parents=True)
+        year.chmod(0)
+        try:
+            if os.access(year, os.R_OK):
+                return
+            try:
+                parts.stats(Path(d))
+            except PermissionError:
+                return
+            raise AssertionError("a closed year was left out")
+        finally:
+            year.chmod(0o755)
 
 
 def test_files_and_their_faults() -> None:
@@ -179,6 +251,9 @@ def test_a_wrong_sum_is_not_a_missing_one() -> None:
     assert parts.summed(json.loads(line)) == line
     assert parts.sum_fits(line.replace(b"T-1", b"T-7")) is False
     assert parts.sum_fits(sample()[2].encode()) is None
+    assert parts.sum_fits(line[:-2] + b"xx") is None
+    own: bytes = b'{"ev": "set", "f": {"a": "b", "sum": "1234567"}}'  # a field of f
+    assert parts.sum_fits(own) is None
 
 
 def test_a_new_number_keeps_the_history() -> None:
