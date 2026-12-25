@@ -95,13 +95,52 @@ def parse(raw: bytes) -> list[core.model.Line]:
 
 
 def files(repo: Path) -> list[Path]:
-    """The files that hold the ledger, for those who ask for size and time only."""
-    return [repo / ledger.constants.LEDGER_REL]
+    """The files that hold the ledger, for those who ask for size and time only: of
+    weekly files every one, a sync service's second copies too."""
+    main: Path = repo / ledger.constants.LEDGER_REL
+    folder: Path = repo / core.parts.DIR_REL
+    try:
+        return [main, *(folder / name for name in sorted(week_files(repo)))]
+    except core.model.LedgerError:  # who reads the ledger says it
+        return [main]
+
+
+def week_files(repo: Path) -> dict[str, tuple[int, int]]:
+    """The files of a weekly ledger with their size and time (`core.parts.stats`).
+    Refuses a folder that cannot be read, with its path and the reason."""
+    try:
+        return core.parts.stats(repo)
+    except OSError as err:
+        raise core.model.LedgerError(
+            f"{file_error(err)}: rk cannot read the ledger"
+        ) from None
+
+
+def weekly(repo: Path) -> str | None:
+    """The project of a ledger kept in weekly files, None for one in one file. The one
+    place that tells the two forms apart: by the marker in pm/ledger.jsonl."""
+    return _project(_one_file(repo)[0])
+
+
+def _project(raw: bytes) -> str | None:
+    """As `weekly`, from the bytes of pm/ledger.jsonl."""
+    found: core.parts.Marker | None = core.parts.marker_of(raw)
+    return None if found is None else found.project
 
 
 def read_file(repo: Path) -> tuple[bytes, int]:
-    """(the ledger file as it is at this moment, the time of its last change in ns).
-    Refuses one that cannot be read, with the path and the reason."""
+    """(the ledger as it is at this moment, the time of its last change in ns). Weekly
+    files come as one text of the old form, without the lines that do not count."""
+    raw, mtime = _one_file(repo)
+    if _project(raw) is None:
+        return raw, mtime
+    rows, changed = core.book.old_form(repo)
+    return b"".join(line + b"\n" for _, line in rows), max(mtime, changed)
+
+
+def _one_file(repo: Path) -> tuple[bytes, int]:
+    """(pm/ledger.jsonl, the time of its last change in ns). Refuses one that cannot be
+    read, with the path and the reason."""
     try:
         with (repo / ledger.constants.LEDGER_REL).open("rb") as fh:
             # before the bytes: a line written in between then counts as not read yet
@@ -114,8 +153,14 @@ def read_file(repo: Path) -> tuple[bytes, int]:
 
 
 def _read(repo: Path) -> list[core.model.Line]:
-    """The lines of the ledger file as it is at this moment (`parse`)."""
-    return parse(read_file(repo)[0])
+    """The lines of the ledger as it is at this moment (`parse`); those of weekly files
+    under the numbers that the index gives them."""
+    raw: bytes = _one_file(repo)[0]
+    if _project(raw) is None:
+        return parse(raw)
+    rows, _ = core.book.old_form(repo)
+    lines: list[core.model.Line] = parse(b"\n".join(line for _, line in rows))
+    return [(rows[n - 1][0], ev) for n, ev in lines]
 
 
 def read_events(repo: Path) -> list[core.model.Line]:

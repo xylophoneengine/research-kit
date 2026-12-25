@@ -199,11 +199,12 @@ def dump(con: sqlite3.Connection) -> dict[str, list[tuple[object, ...]]]:
             "SELECT * FROM meta WHERE key NOT IN ('built', 'mtime')"
         )
     )
-    if rkindex.backend(con) == "fts5":
-        out["fts"] = sorted(
-            tuple(r)
-            for r in con.execute("SELECT rowid, title, label, desc, note FROM fts")
+    if rkindex.backend(con) == "fts5":  # it keeps the words and not the texts
+        con.execute(
+            "CREATE VIRTUAL TABLE IF NOT EXISTS temp.words "
+            "USING fts5vocab(main, fts, instance)"
         )
+        out["fts"] = sorted(tuple(r) for r in con.execute("SELECT * FROM temp.words"))
     return out
 
 
@@ -245,7 +246,7 @@ def test_index_dir_rule() -> None:
         con: sqlite3.Connection = rkindex.open_index(repo)
         try:
             assert Path(db_file(con)).resolve() == (base / key / "ledger-2.sqlite")
-            assert con.execute("PRAGMA user_version").fetchone()[0] == 15
+            assert con.execute("PRAGMA user_version").fetchone()[0] == 16
             # 3: denied wordings are no link (crit1 N1); 4: a denial anywhere in
             # the clause, narrower "no longer" and "was D-n" (DB-138); 5: "instead
             # of", e.g., questions, conditions, quotes (DB-139..DB-143); 6: one
@@ -259,7 +260,7 @@ def test_index_dir_rule() -> None:
             # 13: the line numbers go by the times of the lines (D-655)
             # 14: a # in a folder name stays in the path of a ref
             # 15: the fixed id of an entry, two more kinds of links
-            assert rkindex.SCHEMA == 15
+            assert rkindex.SCHEMA == 16
             if os.name == "posix":
                 assert (base / key).stat().st_mode & 0o777 == 0o700
         finally:
@@ -1191,14 +1192,14 @@ def test_search_reads_because_and_rejected() -> None:
                 assert ids(search_query.search(con, "harbour")) == ["D-6"], fts
                 assert ids(search_query.search(con, "ferry")) == ["D-6"], fts
                 if rkindex.backend(con) == "fts5":  # as rk 0.3.8 left it
-                    con.execute("DELETE FROM fts")
+                    con.execute("INSERT INTO fts(fts) VALUES ('delete-all')")
                 con.execute("PRAGMA user_version = 11")
             finally:
                 con.close()
             con = rkindex.open_index(repo)
             try:
                 assert ids(search_query.search(con, "harbour")) == ["D-6"], fts
-                assert con.execute("PRAGMA user_version").fetchone()[0] == 15
+                assert con.execute("PRAGMA user_version").fetchone()[0] == 16
             finally:
                 con.close()
 
@@ -1786,7 +1787,7 @@ def test_another_field_of_an_entry_needs_another_schema() -> None:  # T-748
     alone: who changes the fields raises it, and then both values here."""
     names: str = " ".join(f.name for f in dataclasses.fields(model.Entry))
     assert (rkindex.SCHEMA, names) == (
-        15,
+        16,
         "id type title status owner stage note links refs created updated extra lines "
         "started desc files branch commits claim unclaimed",
     )
@@ -2279,7 +2280,7 @@ def test_damaged_table_is_built_anew() -> None:
         tables: list[str] = ["entries", "links", "files", "events", "shown", "vectors"]
         con: sqlite3.Connection = rkindex.open_index(repo)
         if rkindex.backend(con) == "fts5":
-            tables += ["fts_data", "fts_content"]
+            tables += ["fts_data", "fts_docsize"]
         con.close()
         bad: list[str] = []
         for table in tables:

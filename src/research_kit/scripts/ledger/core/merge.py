@@ -10,6 +10,7 @@ Nothing is deleted.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -19,7 +20,7 @@ from collections.abc import Iterable
 from pathlib import Path
 
 from research_kit.scripts import ledger
-from research_kit.scripts.ledger import core, git
+from research_kit.scripts.ledger import core, git, search
 
 TOLD_DAYS: int = 14  # a number that changed longer ago is no news (quiet new clones)
 LATER: str = "! "  # before a line in the told file that the user has yet to read
@@ -41,6 +42,10 @@ def untold(repo: Path) -> dict[str, str]:
     kept: set[str] = set(core.store.told_keys(path)) if path else set()
     out.update((k[len(LATER):], k) for k in sorted(kept) if k.startswith(LATER))
     try:
+        if core.store.weekly(repo) is not None:
+            if path is not None:
+                out.update(_untold_of_weeks(repo, kept, path.parent))
+            return out
         raw: bytes
         mtime: int
         raw, mtime = core.store.read_file(repo)
@@ -57,6 +62,34 @@ def told(repo: Path, keys: Iterable[str]) -> None:
     new: set[str] = {k for x in keys for k in x.split("\n") if k}
     waited: set[str] = {k for k in new if k.startswith(LATER)}
     core.store.keep_told(repo, new - waited, waited)
+
+
+def _untold_of_weeks(repo: Path, kept: set[str], folder: Path) -> dict[str, str]:
+    """As in `untold`, of weekly files: what is wrong with them, and the entries that
+    got another number in the last TOLD_DAYS days. {} when `folder` could not keep that
+    they were told."""
+    new: dict[str, str] = {}
+    since: float = time.time() - TOLD_DAYS * 86400
+    with contextlib.closing(search.index.exact(repo)) as con:
+        for said in search.partsindex.trouble(con):
+            digest: str = hashlib.sha256(said.encode("utf-8", "replace")).hexdigest()
+            new[said] = f"weekly {digest[:16]}"
+        for r in con.execute(
+            "SELECT DISTINCT entries.uid, id, json FROM moves JOIN entries "
+            "ON entries.uid = moves.uid WHERE at > ? ORDER BY first_line", (since,)
+        ):
+            e: core.model.Entry = core.model.Entry(**json.loads(r["json"]))
+            had: list[str] = core.model.numbers_before(e)
+            key: str = f"{r['uid'][:ledger.constants.ON_HEX]} {e.id}"
+            new[core.clashes.moved_line(had, e.title, e.id)] = key
+    new = {said: key for said, key in new.items() if key not in kept}
+    return new if new and _can_keep(folder) else {}
+
+
+def _can_keep(folder: Path) -> bool:
+    """Whether rk can write into `folder`, which it makes."""
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return os.access(folder, os.W_OK)
 
 
 def _untold_moves(raw: bytes, kept: set[str], folder: Path) -> dict[str, str]:
@@ -78,10 +111,9 @@ def _untold_moves(raw: bytes, kept: set[str], folder: Path) -> dict[str, str]:
     guessed: list[core.clashes.Guess] = _new_guesses(lines, moves, kept, since)
     if not new and not guessed:
         return {}
-    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if not os.access(folder, os.W_OK):
+    if not _can_keep(folder):
         return {}
-    state: core.model.State = core.model.fold(core.store.parse(raw))
+    state:core.model.State = core.model.fold(core.store.parse(raw))
     out: dict[str, str] = {}
     for key, now in new.items():
         if now in state:

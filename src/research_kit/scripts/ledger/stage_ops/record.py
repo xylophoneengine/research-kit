@@ -16,7 +16,7 @@ import time
 from pathlib import Path
 
 from research_kit.scripts import ledger
-from research_kit.scripts.ledger import core
+from research_kit.scripts.ledger import core, search
 
 Events = list[tuple[int, dict[str, object]]]  # the lines of the ledger, with numbers
 Spans = list[tuple[int, int]]  # (open line, close line) of each time a stage was open
@@ -25,7 +25,11 @@ OpenSpans = list[tuple[int, "int | None"]]  # the same, None while it is still o
 # line 2 of the record of a reopened stage: which close the record is of
 RECORD_MARK: str = "<!-- rk:stage-record {sid} close {end} -->"
 RECORD_MARK_RE: re.Pattern[str] = re.compile(
-    r"^<!-- rk:stage-record \S+ close [0-9]+ -->$", re.M
+    r"^<!-- rk:stage-record \S+ close .+ -->$", re.M
+)
+# two lines of the ledger in the window line: numbers, or their places in weekly files
+SPAN_RE: re.Pattern[str] = re.compile(
+    r"(?:\d{4}/.*?\.jsonl:)?\d+ to (?:\d{4}/.*?\.jsonl:)?\d+(?=, | \()"
 )
 WHY_FORMS: str = (  # T-508: what a stage needs when it opens
     "--why TEXT (one or two sentences, in the user's words when they gave a reason), "
@@ -174,6 +178,8 @@ class StageRecord:
         ]
         # the add line, or the stage-open of a planned add
         self.first: int = self.spans[0][0]
+        # weekly files: where the lines of `spans` stand (`core.book.places_of`)
+        self.places: dict[int, str] = {}
         # the lines are in the order of their times, not of their numbers
         at: dict[int, int] = {n: k for k, (n, _) in enumerate(upto)}
         self.window: list[dict[str, object]] = [
@@ -210,6 +216,10 @@ class StageRecord:
             f"rules at close: {_stamps(self.by_line[self.end])}",
         ]) + "\n"
 
+    def _at(self, line: int) -> str:
+        """How the record names a line of the ledger."""
+        return self.places.get(line, str(line))
+
     def _head(self) -> list[str]:
         """The lines above the entries. Only a reopened stage has the mark and the part
         that lists its reopens."""
@@ -217,7 +227,7 @@ class StageRecord:
             self._reopen(lo, closed)
             for (lo, _), (_, closed) in zip(self.spans[1:], self.spans)
         ]
-        mark: str = RECORD_MARK.format(sid=self.st.id, end=self.end)
+        mark: str = RECORD_MARK.format(sid=self.st.id, end=self._at(self.end))
         return [
             f"# Ledger of stage {self.st.id} {self.st.title} (generated)",
             *self._renamed(),
@@ -226,7 +236,7 @@ class StageRecord:
             f"Generated from {ledger.constants.LEDGER_REL} by rk.py when the stage was "
             "closed; frozen",
             "with the stage. Do not edit: hand edits are blocked.",
-            self._window_line(),
+            self.window_line(),
             *(_part(f"Reopened ({len(reopens)})", reopens) if reopens else []),
         ]
 
@@ -241,13 +251,13 @@ class StageRecord:
             out = [] if f["title"] == self.st.title else [line]
         return out
 
-    def _window_line(self) -> str:
+    def window_line(self) -> str:
         """The line that says when the stage was open: its times per span, not across
         the gaps."""
         if len(self.spans) == 1:
             return self.one_span_line()
         return "Window: ledger lines " + ", ".join(
-            f"{lo} to {hi} ({self.by_line[lo].get('ts')} to "
+            f"{self._at(lo)} to {self._at(hi)} ({self.by_line[lo].get('ts')} to "
             f"{self.by_line[hi].get('ts')})"
             for lo, hi in self.spans
         ) + "."
@@ -260,8 +270,8 @@ class StageRecord:
             else self.by_line[self.first].get("ts")
         )
         return (
-            f"Window: ledger lines {self.first} to {self.end}, {from_ts} to "
-            f"{self.st.updated}."
+            f"Window: ledger lines {self._at(self.first)} to {self._at(self.end)}, "
+            f"{from_ts} to {self.st.updated}."
         )
 
     def _reopen(self, line: int, closed: int) -> str:
@@ -273,13 +283,13 @@ class StageRecord:
             f": {core.model.cut_note(why)}" if isinstance(why, str)
             and why.strip() else ""
         )
-        since: str = f"close at line {closed}"
+        since: str = f"close at line {self._at(closed)}"
         if closed == self.first:  # imported not open: its add was no close
             status: object = fields_of(self.by_line[closed]).get("status")
-            since = f"import at line {closed} ({status})"
+            since = f"import at line {self._at(closed)} ({status})"
         return (
-            f"- line {line}, {str(ev.get('ts'))[:10]}, {ev.get('who')}, after the "
-            f"{since}{tail}"
+            f"- line {self._at(line)}, {str(ev.get('ts'))[:10]}, {ev.get('who')}, "
+            f"after the {since}{tail}"
         )
 
     def _seen(self, key: str) -> str:
@@ -324,9 +334,14 @@ def _stamps(ev: dict[str, object]) -> str:
     return ", ".join(f"{k} {v}" for k, v in sorted(rules.items()))
 
 
-def render_stage_record(events: Events, sid: str) -> str:
-    """The record of closed stage `sid` as of its close (`StageRecord`)."""
-    return StageRecord(events, sid).text()
+def render_stage_record(events: Events, sid: str, repo: Path | None = None) -> str:
+    """The record of closed stage `sid` as of its close (`StageRecord`); with the `repo`
+    of weekly files it names their lines as a person finds them."""
+    record: StageRecord = StageRecord(events, sid)
+    if repo is not None and core.store.weekly(repo) is not None:
+        ends: list[int] = [n for span in record.spans for n in span]
+        record.places = core.book.places_of(repo, ends)
+    return record.text()
 
 
 # ---- the file -----------------------------------------------------------------------
@@ -337,7 +352,8 @@ def is_current(text: str | None, events: Events, sid: str) -> bool:
     title at the close, a later one below it) and its mark are those of the record made
     now. One without the mark (a stage never reopened, or written by 0.2.3 and earlier)
     is known by its window line, whose form is frozen, so that a later change of the
-    record's wording does not make it stale."""
+    record's wording does not make it stale. Of weekly files only the times in the
+    window line count: the record may name the lines as the ledger in one file did."""
     if text is None:
         return False
     record: StageRecord = StageRecord(events, sid)
@@ -345,6 +361,9 @@ def is_current(text: str | None, events: Events, sid: str) -> bool:
     if _titles(text) != _titles(want):
         return False
     mark: re.Match[str] | None = RECORD_MARK_RE.search(text)
+    if record.end >> search.partsindex.RANK_BITS:  # so high in weekly files only
+        line: str = record.one_span_line() if mark is None else record.window_line()
+        return SPAN_RE.sub("", line) in SPAN_RE.sub("", text).split("\n")
     if mark is None:
         return record.one_span_line() in text.split("\n")
     now: re.Match[str] | None = RECORD_MARK_RE.search(want)
@@ -399,7 +418,7 @@ def write_stage_record(repo: Path, st: core.model.Entry) -> str:
     tmp: Path = folder / (ledger.constants.STAGE_RECORD + ".tmp")
     again: str = f"; then run rk stage-close {st.id} to write it"
     try:
-        text: str = render_stage_record(core.store.read_events(repo), st.id)
+        text: str = render_stage_record(core.store.read_events(repo), st.id, repo)
         have: str | None = _first_line(path)
         # its own record under any title (a rename between closes, bughunt M1)
         own: str = rf"# Ledger of stage {re.escape(st.id)} \S+ \(generated\)"

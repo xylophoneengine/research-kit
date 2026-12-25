@@ -152,6 +152,11 @@ def _lines(
     """The ledger lines of each of the entries `ids`, the earliest first, as far as the
     index knows them. LedgerError when another ledger has taken the place of the one
     that was indexed."""
+    if search.index.weekly(con):  # single lines, by where they stand
+        found: dict[str, list[core.model.Line]] = search.partsindex.lines_of(
+            con, repo, ids
+        )
+        return {eid: [ev for _, ev in own] for eid, own in found.items()}
     # what was written since belongs to the next answer: this one shows one state
     (size,) = con.execute("SELECT value FROM meta WHERE key = 'size'").fetchone()
     raw: bytes = core.store.read_file(repo)[0][:int(size)]

@@ -64,7 +64,7 @@ def on_field(ev: Mapping[str, object]) -> dict[str, str]:
     return {k: str(v) for k, v in on.items()} if isinstance(on, dict) else {}
 
 
-def _reread(ev: core.model.Event, now: dict[str, str]) -> core.model.Event:
+def reread(ev: core.model.Event, now: dict[str, str]) -> core.model.Event:
     """`ev` with other numbers (old -> new) wherever it names entries (`named_ids`)."""
 
     def new(x: object) -> object:
@@ -192,7 +192,7 @@ class _Moves:
                         guessed.append((n, ev, x, here, others))
             if entry in self.now:
                 new[x] = self.now[entry]
-        return _reread(ev, new) if new else ev
+        return reread(ev, new) if new else ev
 
     def _others(self, ev: core.model.Event, x: str, here: str) -> list[str]:
         """The entries beside `here` that the id `x` in the line `ev` may mean, by

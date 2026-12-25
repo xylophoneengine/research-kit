@@ -9,10 +9,11 @@ the open stages only. Nothing here writes a line of the ledger.
 
 from __future__ import annotations
 
+import contextlib
 import json
 from collections.abc import ItemsView, Iterable, Iterator, ValuesView
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from research_kit.scripts import ledger
 from research_kit.scripts.ledger import core, search
@@ -232,9 +233,15 @@ def uids(raw: bytes, events: list[core.model.Line]) -> dict[str, str]:
     line as it stands in the file, where a moved entry has its old number."""
     lines: list[bytes] = raw.removeprefix(core.parts.BOM).split(b"\n")
     return {
-        str(ev["id"]): core.parts.old_id(json.loads(lines[n - 1].strip()))
+        str(ev["id"]): _uid(json.loads(lines[n - 1].strip()))
         for n, ev in events if ev["ev"] == "add"
     }
+
+
+def _uid(add: core.model.Event) -> str:
+    """The fixed id of the entry that the line `add` made: the one it says itself, as
+    every line does that was written into weekly files."""
+    return core.parts.line_ids(add).get(str(add["id"])) or core.parts.old_id(add)
 
 
 def _uids_of(repo: Path) -> dict[str, str]:
@@ -260,8 +267,174 @@ def entry_of(repo: Path, state: core.model.State, uid: str) -> str:
 def lines_of(repo: Path, ids: Iterable[str]) -> dict[str, list[core.model.Line]]:
     """The lines about each entry of `ids`, in the order of their times. For all of
     them at once, as each call reads the whole ledger."""
+    if core.store.weekly(repo) is not None:
+        with contextlib.closing(search.index.exact(repo)) as con:
+            return search.partsindex.lines_of(con, repo, list(ids))
     found: dict[str, list[core.model.Line]] = {eid: [] for eid in ids}
     for n, ev in core.store.read_events(repo):
         if (eid := str(ev["id"])) in found:
             found[eid].append((n, ev))
     return found
+
+
+def places_of(repo: Path, numbers: Iterable[int]) -> dict[int, str]:
+    """Where a person finds the lines `numbers` of weekly files, each as
+    "2026/12-W52-ledger.jsonl:17"."""
+    with contextlib.closing(search.index.exact(repo)) as con:
+        return search.partsindex.places_of(con, numbers)
+
+
+# ---- weekly files as one ledger of the old form -------------------------------------
+
+
+def old_form(repo: Path) -> tuple[list[tuple[int, bytes]], int]:
+    """(the weekly ledger of `repo` as lines of the old form, each with its number in
+    the index; the time of the last change of a file in ns)."""
+    with contextlib.closing(search.index.exact(repo)) as con:
+        rows: list[tuple[int, bytes]] = search.partsindex.counted(con, repo)
+        moves: search.partsindex.Moves = search.partsindex.moved(con)
+        changed: int = con.execute(
+            "SELECT coalesce(max(mtime), 0) FROM parts"
+        ).fetchone()[0]
+    return _OldForm(rows, moves).lines(), changed
+
+
+class _New(NamedTuple):
+    """A line of a weekly file."""
+
+    n: int  # its number in the index
+    ev: core.model.Event
+    uid: str  # the entry it is about
+    before: bytes  # the line as it was in the old form; b"" for one written since
+
+    @classmethod
+    def read(cls, n: int, line: bytes) -> _New:
+        """The line `line`, which has the number `n`."""
+        ev: core.model.Event = json.loads(line)
+        before: bytes = core.parts.without_ids(line)
+        uid: str = core.parts.line_ids(ev)[str(ev["id"])]
+        return cls(n, ev, uid, b"" if before == line else before)
+
+
+class _OldForm:
+    """Lines of weekly files as an old ledger with the same entries. A line from before
+    the move comes back letter for letter. One written since gets the numbers of now,
+    the whole values, the `on` and the line keys that the old form needs, and keeps its
+    `ids`, so that its entry has the same fixed id for ever. So does an old line that
+    uses a number which no line gives any more: that one was in a file that is lost."""
+
+    # Known limit: when two computers gave one entry two new numbers in the same second,
+    # the text may show the other of the two than the index: the old form decides by the
+    # keys of its own lines, which nobody knows before the text is written.
+
+    def __init__(
+        self, rows: list[tuple[int, bytes]], moves: search.partsindex.Moves
+    ) -> None:
+        """`rows`: all lines that count, in their order; `moves`: `partsindex.moved`."""
+        self.rows: list[_New] = [_New.read(n, line) for n, line in rows]
+        self.adds: dict[str, _New] = {
+            x.uid: x for x in self.rows if x.ev["ev"] == "add"
+        }
+        self.had: dict[str, list[str]] = {  # entry -> its numbers, the lowest first
+            uid: [str(x.ev["id"])] for uid, x in self.adds.items()
+        }
+        for uid in moves.keys() & self.adds.keys():
+            numbers: list[str] = [moves[uid].now, *moves[uid].was.split(", ")]
+            self.had[uid] = sorted(numbers, key=core.model.num)
+        self.now: dict[str, str] = {  # also of entries whose add is lost
+            **{uid: had[0] for uid, had in self.had.items()},
+            **{uid: x.now for uid, x in moves.items()},
+        }
+        self.entry: dict[str, str] = {self.now[uid]: uid for uid in self.adds}
+        # entries whose old add does not say any more which entry it made: it has a
+        # number that no line moves, or somebody changed it by hand
+        self.lost: set[str] = {
+            uid for uid, x in self.adds.items() if x.ev["id"] not in self.had[uid]
+            or x.before and core.model.line_key(json.loads(x.before)) != uid
+        }
+        self.keys: dict[str, str] = {}  # entry -> line_key of its add
+        self.keys = {
+            uid: core.model.line_key(json.loads(self._line(x, _blank())))
+            for uid, x in self.adds.items()
+        }
+
+    def lines(self) -> list[tuple[int, bytes]]:
+        """(number in the index, line) of each. A line older than the add of its entry
+        comes right after it, as it counts."""
+        out: list[tuple[int, bytes]] = []
+        state: dict[str, core.model.Entry] = {}
+        for x in sorted(self.rows, key=self._order):
+            out.append((x.n, self._line(x, state.setdefault(x.uid, _blank()))))
+        return out
+
+    def _order(self, x: _New) -> tuple[int, bool]:
+        """Where the line counts."""
+        add: int = self.adds[x.uid].n
+        return max(x.n, add), x.n != add
+
+    def _stays(self, x: _New) -> bool:
+        """The line is from before the move, and the old form still reads it right."""
+        return bool(x.before) and all(
+            number in self.had[uid] and uid not in self.lost
+            if uid in self.had else number == self.now.get(uid, number)
+            for number, uid in core.parts.line_ids(x.ev).items()
+        )
+
+    def _line(self, x: _New, e: core.model.Entry) -> bytes:
+        """The line `x` in the old form. `e`, its entry as it is before the line, gets
+        what the line changes."""
+        now: dict[str, str] = {
+            number: self.now[uid]
+            for number, uid in core.parts.line_ids(x.ev).items() if uid in self.now
+        }
+        ev: core.model.Event = search.partsindex.under(x.ev, now)
+        f: dict[str, object] = core.parts.whole(ev, e)
+        if ev["ev"] in ("add", "set"):
+            core.model.apply_fields(e, f, x.n)
+        if self._stays(x):
+            return x.before
+        own: str = self.now[x.uid]
+        if x.ev["ev"] == "renumber":
+            own = str(x.ev["id"])
+            f = {**f, "lines": [self.keys[x.uid], *self._without_on(x)]}
+        elif x.ev["ev"] == "add":
+            had: list[str] = self.had[x.uid]
+            own = str(x.ev["id"]) if x.ev["id"] in had else had[0]
+        return self._as_old({**ev, "id": own, "f": f}, x.uid)
+
+    def _as_old(self, ev: core.model.Event, uid: str) -> bytes:
+        """The line `ev` about the entry `uid`, its fields as the old form has them. Its
+        `ids` do not come last: nobody takes it for a line from before the move."""
+        named: dict[str, str] = {
+            i: self.entry[i] for i in core.clashes.named_ids(ev) if i in self.entry
+        }
+        named[str(ev["id"])] = uid
+        first: tuple[str, ...] = ("ts", "who", "ev", "id")
+        gone: tuple[str, ...] = ("ids", "more", "less", "on", "sum")
+        line: core.model.Event = {k: ev[k] for k in first}
+        line["ids"] = named
+        line.update((k, v) for k, v in ev.items() if k not in first + gone)
+        on: dict[str, str] = {
+            i: self.keys.get(u, "")[:ledger.constants.ON_HEX]
+            for i, u in named.items() if (ev["ev"], ev["id"]) != ("add", i)
+        }
+        if on and ev["ev"] != "renumber":
+            line["on"] = on
+        return json.dumps(line).encode("ascii")
+
+    def _without_on(self, move: _New) -> list[str]:
+        """The line keys of the old lines that mean the entry which `move` gives another
+        number and, being older than `on`, do not say so."""
+        number: str = str(move.ev["id"])
+        own: tuple[tuple[str, str], ...] = (("add", number), ("renumber", number))
+        return [
+            core.model.line_key(json.loads(x.before)) for x in self.rows
+            if x.before and core.parts.line_ids(x.ev).get(number) == move.uid
+            and number not in core.clashes.on_field(x.ev)
+            and (x.ev["ev"], x.ev["id"]) not in own
+        ]
+
+
+def _blank() -> core.model.Entry:
+    """An entry without a value."""
+    return core.model.Entry("", "", "", "", "", "", "", [], [], "", "", {}, [])

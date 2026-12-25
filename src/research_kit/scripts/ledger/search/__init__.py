@@ -5,6 +5,7 @@
   hook_texts: what the hooks ask for: the session block, pointers, the stopped question
   index: the derived index in pm/.index
   lookup: what the commands and the hooks' texts share: a result line, claims
+  partsindex: how the index is filled from a ledger kept as one file per week
   query: what is asked of the index: ranked search, a file, a session
   semantic: rk semantic: the setup of search by meaning
   upkeep: rk index
@@ -25,6 +26,7 @@ if TYPE_CHECKING:  # for the type checker and the editor; Python itself skips it
         hook_texts,
         index,
         lookup,
+        partsindex,
         query,
         semantic,
         upkeep,

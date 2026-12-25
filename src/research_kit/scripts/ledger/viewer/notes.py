@@ -26,6 +26,7 @@ instructions.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -36,7 +37,7 @@ from pathlib import Path
 from typing import BinaryIO, TypedDict
 
 from research_kit.scripts import constants, ledger
-from research_kit.scripts.ledger import core, entry_ops, viewer
+from research_kit.scripts.ledger import core, entry_ops, search, viewer
 
 ITEM_TYPES: tuple[str, ...] = ("debt", "task", "deferred", "fetch")
 TEXT_MAX: int = 10000
@@ -144,8 +145,23 @@ def _event(
 def _entries(repo: Path) -> tuple[dict[str, str], set[tuple[str, str]]]:
     """({entry: its number}, {(entry, a number it had before)}), an entry by the start
     of its line key (core.clashes.numbers_in); nothing from a ledger that cannot be
-    read."""
+    read. Of weekly files also by the whole fixed id, which comes last: a new note keeps
+    that one, an older note has the start of it."""
     try:
+        if core.store.weekly(repo) is not None:
+            with contextlib.closing(search.index.exact(repo)) as con:
+                ids: list[tuple[str, str]] = [
+                    (r["uid"], r["id"])
+                    for r in con.execute("SELECT uid, id FROM entries")
+                ]
+                old: list[tuple[str, str]] = [
+                    (r["uid"], r["old"]) for r in con.execute("SELECT * FROM moves")
+                ]
+            size: int = ledger.constants.ON_HEX
+            return (
+                {**{uid[:size]: i for uid, i in ids}, **dict(ids)},
+                {(uid[:size], i) for uid, i in old},
+            )
         raw: bytes = core.store.read_file(repo)[0]
         return core.clashes.numbers_in(raw, ["add"])
     except core.model.LedgerError:
