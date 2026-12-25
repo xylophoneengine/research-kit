@@ -686,18 +686,21 @@ GUARDED: dict[str, str] = {
 }
 
 
-def guarded_file(file_path: str, team: bool = False) -> str | None:
-    """"ledger" for pm/ledger.jsonl, pm/STATUS.md and the folder pm/ledger with all
-    below it (a sync service's copies belong to the ledger too), "notes" for the viewer
+def guarded_file(file_path: str, team: bool = False, root: str = "") -> str | None:
+    """"ledger" for pm/ledger.jsonl, pm/STATUS.md and what rk reads of the folder
+    pm/ledger (_of_ledger), judged below `root`, the project's folder, when the path
+    lies in it, "notes" for the viewer
     stores pm/viewer-notes.jsonl and pm/inbox.jsonl (DF-3), "record" for
     pm/stages/<one folder>/LEDGER.md; when `team` (a teammate's file tool, D-692)
     also "config" for pm/config.json and "gitfile" for a worktree's .git file, which
     leads rk to that config; else None. Any spelling of the path counts
     (`_spelled_out`)."""
     parts: list[str] = _spelled_out(file_path)
-    if (
-        parts[-2:] in (["pm", "ledger.jsonl"], ["pm", "status.md"])
-        or ("pm", "ledger") in zip(parts, parts[1:])
+    top: list[str] = _spelled_out(root) if root else []
+    inside: list[str] = parts[len(top):] if parts[:len(top)] == top else parts
+    if parts[-2:] in (["pm", "ledger.jsonl"], ["pm", "status.md"]) or any(
+        inside[k:k + 2] == ["pm", "ledger"] and _of_ledger(inside[k + 2:])
+        for k in range(len(inside))
     ):
         return "ledger"
     if parts[-2:] in (["pm", "viewer-notes.jsonl"], ["pm", "inbox.jsonl"]):
@@ -709,6 +712,17 @@ def guarded_file(file_path: str, team: bool = False) -> str | None:
     if parts[-4:-2] == ["pm", "stages"] and parts[-1] == "ledger.md":
         return "record"
     return None
+
+
+def _of_ledger(below: list[str]) -> bool:
+    """Whether `below`, the parts of a path under pm/ledger/, may be the ledger's: the
+    folder, a year, a pattern or any *.jsonl; a program's own module of that name is
+    not."""
+    return (
+        not below
+        or below[-1].endswith(".jsonl")
+        or bool(re.fullmatch(r"\d{4}.*|.*[*?\[].*", below[0]))
+    )
 
 
 def _spelled_out(file_path: str) -> list[str]:

@@ -401,7 +401,8 @@ class Commits:
         if got is None:
             return None
         out: set[str] = {n for n, xy in got.items() if xy[1] != " "}
-        if self.logged:
+        # with a changed ledger file among them, more of them change no answer
+        if self.logged and not any(map(_is_ledger, out)):
             rc, ls = guard.effects.git_out(
                 self.call, cwd, ["ls-files", "--full-name", "-z", "--", *paths], self.by
             )

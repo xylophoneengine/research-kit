@@ -149,10 +149,11 @@ def _in_place(name: str, argv: list[str]) -> bool:
     )
 
 
-def guarded_at(path: str, team: bool = False) -> str | None:
-    """guarded_file of `path`, or of the file that its links lead to."""
-    return hook.base.guarded_file(path, team) or hook.base.guarded_file(
-        os.path.realpath(path), team
+def guarded_at(path: str, team: bool = False, root: str = "") -> str | None:
+    """guarded_file of `path`, or of the file that its links lead to; `root`: the
+    project's folder, where it is known."""
+    return hook.base.guarded_file(path, team, root) or hook.base.guarded_file(
+        os.path.realpath(path), team, root and os.path.realpath(root)
     )
 
 
@@ -161,8 +162,12 @@ def guarded_name(path: str, team: bool = False) -> str | None:
     where rk keeps its own (fails closed)."""
     name: str = ntpath.basename(path)
     # a weekly ledger file, or a sync service's copy of one, lies below pm/ledger/
-    weekly: bool = bool(re.match(r"\d\d-w\d\d-ledger.*\.jsonl", name, re.I))
+    weekly: bool = bool(
+        re.fullmatch(r".*\d\d-w\d\d-ledger.*\.jsonl[. ]*(:.*)?", name, re.I)
+    )
     folder: str = "pm/ledger" if weekly else "pm"
+    if name.lower() == "ledger" and ntpath.dirname(path) not in ("", ".", ".."):
+        return None  # src/ledger: another folder of that name
     return hook.base.guarded_file(f"{folder}/{name}", team) or hook.base.guarded_file(
         f"pm/stages/s/{name}", team
     )

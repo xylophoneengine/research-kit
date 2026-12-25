@@ -372,9 +372,9 @@ def _file_guard(call: hook.base.Call, data: dict[str, object], root: str) -> int
     settings; any other file gets recall's pointers."""
     path: str = hook.base.file_path(data)
     # a symlink to a guarded file or a linked folder
-    what: str | None = guard.effects.guarded_at(path) if path else None
+    what: str | None = guard.effects.guarded_at(path, root=root) if path else None
     if what is None and path:
-        own: str | None = guard.effects.guarded_at(path, True)
+        own: str | None = guard.effects.guarded_at(path, True, root)
         what = own if own and call.teammate(data) else None
     if what:
         return call.deny(hook.base.guarded_reason(what))

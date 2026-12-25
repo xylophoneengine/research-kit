@@ -135,6 +135,25 @@ for c in "grep x $W" "cat $W | head" "cp -R pm/ledger /tmp/copy/" "cp $W /tmp/co
   "echo x >> src/pm/ledger.py" "echo x > pm/ledger-notes/a" 'cd "$D" && echo x >> notes-ledger.jsonl'; do
   t none Bash command "$c"
 done
+# a program's own module or folder of that name is not the ledger (crit87 1a, 1c)
+for f in src/pm/ledger/models.py src/pm/ledger/sub/a.py; do
+  t none Edit file_path "$R/$f"; t none Write file_path "$R/$f"
+done
+for c in "sed -i '' 's/a/b/' src/pm/ledger/models.py" "mv /tmp/x src/pm/ledger/models.py" \
+  'cd "$X" && cp -R src/ledger out' 'cd "$X" && mv src/ledger src/books' \
+  'cd "$D" && echo x >> 12-w52-ledger-report.jsonl.md'; do
+  t none Bash command "$c"
+done
+for c in "cp a.py src/pm/ledger/" 'cd "$X" && ln -s ../data/ledger ledger' "rm -r pm/ledger/*" \
+  "echo x >> pm/ledger/other.jsonl" 'cd "$D" && echo x >> "Copy of 12-W52-ledger.jsonl"'; do
+  t deny Bash command "$c"
+done
+# a project whose own folder is .../pm/ledger/: judged below its root (crit87 1b)
+P="$(mktemp -d)/pm/ledger"; mkdir -p "$P/pm"; : > "$P/pm/ledger.jsonl"
+for f in README.md data.jsonl 2026/notes.md; do CLAUDE_PROJECT_DIR="$P" t none Edit file_path "$P/$f"; done
+for f in pm/ledger.jsonl pm/ledger/2026/12-W52-ledger.jsonl; do
+  CLAUDE_PROJECT_DIR="$P" t deny Edit file_path "$P/$f"
+done
 case "$(reason Edit file_path "$R/$W")" in
   *"pm/ledger/"*) ;; *) echo "FAIL weekly file reason does not name pm/ledger/"; fail=1;; esac
 
@@ -781,6 +800,10 @@ asked() { # asked <number> <command> <hint|none>: how often it asks git where th
 }
 asked 1 'git commit -am x' hint; asked 1 'git add a.txt && git commit -m x && git commit -am y' hint
 asked 0 './test.sh && git commit -am "T-7: x"' none
+# the ledger is changed already: git is not asked which ledger files it tracks (crit87 3)
+: > "$CG/calls"
+(PATH="$(unixy "$CG"):$PATH"; c deny led 'rk close T-1 --note n --desc d && git add pm && git commit -am log'; exit "$fail") || fail=1
+[ "$(grep -c ls-files "$CG/calls")" = 0 ] || { echo "FAIL ls-files with a changed ledger: $(cat "$CG/calls")"; fail=1; }
 
 [ -s "$HUNG" ] && echo "note: $(($(wc -c <"$HUNG"))) waits ran out, though ten times as long (test-patient.py)"
 [ "$fail" = 0 ] && green=1 && echo "ledger guard tests ok"

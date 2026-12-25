@@ -3890,6 +3890,15 @@ def test_hook_input_nested_too_deep_stays_refused() -> None:
             assert rc == 71 and out.startswith("RecursionError in json_obj"), (rc, out)
 
 
+def test_guard_knows_the_name_of_a_week_file() -> None:
+    """The guard holds its own, looser pattern of the name that core.parts writes."""
+    h: ModuleType = _hook_module()
+    name: str = importlib.import_module(
+        "research_kit.scripts.ledger.core.parts"
+    ).week_name("2026-12-25")
+    assert h.hook.guard.effects.guarded_name(name) == "ledger", name
+
+
 def test_guard_sees_a_copy_that_lands_on_the_ledger() -> None:
     """A copy names the folder it writes to, not the file: the source's name gives it.
     Other files go into pm/ as before, and the ledger may be copied out."""
@@ -3916,7 +3925,7 @@ def test_guard_sees_a_copy_that_lands_on_the_ledger() -> None:
             "sponge pm/ledger.jsonl < a", "awk -i inplace 1 pm/ledger.jsonl",
             "gawk --include=inplace 1 pm/ledger.jsonl",
             "cp /tmp/x pm/ledger/2026/12-W52-ledger.jsonl", "cp -R x pm/ledger",
-            "cp /tmp/x pm/ledger/", "cp -t pm/ledger /tmp/x",
+            "cp /tmp/x pm/ledger/", "cp -t pm/ledger /tmp/x.jsonl",
         ]
         missed: list[str] = [
             c for c in writes if judged(h, c, cwd=repo)[0] != "ledger"
