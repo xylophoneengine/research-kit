@@ -26,7 +26,7 @@ FIELD_ALIAS: dict[str, str] = {"label": "legacy_id"}  # show prints it as label
 # fields of `show --field` that an entry has only when they were set
 MAY_BE_UNSET: tuple[str, ...] = (
     "label", "reason", "milestone", "pin", "then", "because", "rejected", "state",
-    "next", *ledger.constants.STAGE_FIELDS,
+    "next", "fixes", "fixed_by", *ledger.constants.STAGE_FIELDS,
 )
 
 Events = list[tuple[int, dict[str, object]]]  # (line in the file, event)
@@ -245,6 +245,7 @@ def field_lines(
     more["checked"] = core.status.proof(e)  # worked out, as show prints them
     if e.type == "decision":
         more["state"] = core.status.decision_state(state, e)
+    more.update({k.replace(" ", "_"): v for k, v in _repairs(state, e).items()})
     found: dict[str, object] = {**more, **fields}
     key: str = FIELD_ALIAS.get(name, name)
     if key not in found and name not in MAY_BE_UNSET:
@@ -348,7 +349,9 @@ def _extra_fields(
             **more,
             "state": core.status.decision_state(state, e),
         }
-    for k in ("checked", "changes"):  # changes: empty after a --commit-drop
+    more.update({k: ", ".join(v) for k, v in _repairs(state, e).items()})
+    # empty after a --commit-drop, a --fixes-drop, or for a debt no task names
+    for k in ("checked", "changes", "fixes", "fixed by"):
         if not more.get(k, True):
             del more[k]
     if e.type != "stage":
@@ -358,6 +361,21 @@ def _extra_fields(
         **{k: v for k, v in more.items() if k not in own},
         **core.stage.stage_texts(e),
     }
+
+
+def _repairs(state: core.model.State, e: core.model.Entry) -> dict[str, list[str]]:
+    """{field: entries with their status}: the debts that a task repairs, the tasks
+    that repair a debt; {} for any other entry."""
+
+    def words(entries: list[core.model.Entry]) -> list[str]:
+        """Each of `entries` as "T-5 staged"."""
+        return [f"{x.id} {core.status.shown_status(state, x)}" for x in entries]
+
+    if e.type == "task":
+        return {"fixes": words([state[i] for i in core.status.fixes(e) if i in state])}
+    if e.type == "debt":
+        return {"fixed by": words(core.status.repairers(state).get(e.id, []))}
+    return {}
 
 
 def _paused_reason(e: core.model.Entry, events: Events) -> bool:

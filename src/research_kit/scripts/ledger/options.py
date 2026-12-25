@@ -44,6 +44,15 @@ def link(p: argparse.ArgumentParser) -> None:
     )
 
 
+def fixes(p: argparse.ArgumentParser) -> None:
+    """The debts a task repairs."""
+    p.add_argument(
+        "--fixes", action="append", default=[], metavar="DB-n[,DB-n]",
+        help="on a task: the debts it repairs (repeatable); they are staged and closed "
+        "with it, once all tasks that repair them are as far",
+    )
+
+
 def place(p: argparse.ArgumentParser) -> None:
     """Where a planned stage stands in the queue."""
     one = p.add_mutually_exclusive_group()

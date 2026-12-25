@@ -1607,6 +1607,39 @@ def test_trace_main_cli() -> None:
     assert story.COMMANDS == ("story", "trace"), story.COMMANDS
 
 
+def test_trace_debt_and_its_tasks() -> None:  # DB-358, D-734
+    """A task that names a debt is below it and the debt above the task, whatever their
+    age; a task that only links it is LINKED, a review is a check."""
+    at: Callable[[int], str] = "2026-01-05T09:{:02}".format
+    lines: list[str] = [
+        add(at(0), "S-1", "stage", "01-software-x", "open", ""),
+        add(at(1), "T-1", "task", "found and fixed it", "done", "S-1",
+            links=["DB-1"], fixes="DB-1"),
+        add(at(2), "DB-1", "debt", "the fault", "open", "S-1", links=["T-1"]),
+        add(at(3), "T-2", "task", "the rest", "running", "S-1", fixes="DB-1"),
+        add(at(4), "T-3", "task", "beside it", "done", "S-1", links=["DB-1"]),
+        add(at(5), "T-4", "task", "Review: the fix", "done", "S-1", links=["DB-1"]),
+        add(at(6), "DB-2", "debt", "found by T-3", "open", "S-1", links=["T-3"]),
+    ]
+    with fixture(lines) as (_repo, con):
+        debt: dict[str, Any] = trace_mod.trace(con, "DB-1", depth=1)
+        task: dict[str, Any] = trace_mod.trace(con, "T-1", depth=1)
+        only: dict[str, Any] = trace_mod.trace(con, "T-3", depth=1)
+    assert {(n["id"], n["side"], n["label"]) for n in debt["nodes"]} == {
+        ("T-1", "down", "BUILT BY"), ("T-2", "down", "BUILT BY"),
+        ("T-3", "down", "LINKED"), ("T-4", "down", "CHECKED BY"),
+    }, debt["nodes"]
+    heads: list[str] = [
+        x.strip() for x in trace_mod.render_trace(debt).splitlines()
+        if x.startswith("  ") and not x.startswith("   ") and x.isupper()
+    ]
+    assert heads == ["BUILT BY", "WORK", "CHECKED BY", "LINKED"], heads
+    assert {(n["id"], n["side"], n["label"]) for n in task["nodes"]} == {
+        ("DB-1", "up", "REPAIRS")}, task["nodes"]
+    assert {(n["id"], n["side"], n["label"]) for n in only["nodes"]} == {
+        ("DB-1", "up", "BECAUSE OF"), ("DB-2", "down", "RAISED")}, only["nodes"]
+
+
 # ---- the overview: strip, chapters, threads (T-521) -------------------------
 
 

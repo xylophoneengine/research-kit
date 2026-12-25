@@ -38,6 +38,8 @@ class NewEntry:
     then_task: list[str] = field(default_factory=list)
     because: str | None = None
     rejected: str | None = None
+    # a task
+    fixes: list[str] = field(default_factory=list)
     # an event
     commit: list[str] = field(default_factory=list)
     next: str | None = None

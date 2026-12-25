@@ -21,10 +21,10 @@ class Set(entry_ops.steps.Change):
     one_entry = (
         "label", "title", "note_replace", "status", "before", "after", "desc", "then",
         "then_task", "because", "rejected", "type", "correction", "ref_drop", "commit",
-        "commit_drop",
+        "commit_drop", "fixes_drop",
     )
     shared: tuple[str, ...] = (  # DB-92 Q2
-        "note", "ref", "link", "owner", "stage", "pin", "milestone",
+        "note", "ref", "link", "owner", "stage", "pin", "milestone", "fixes",
     )
 
     def __init__(self, a: argparse.Namespace) -> None:
@@ -46,7 +46,7 @@ class Set(entry_ops.steps.Change):
                 "--note, --note-replace, --desc, --link, --commit, --commit-drop, "
                 "--ref, --ref-drop, --before, --after, --pin, --no-pin, --milestone, "
                 "--type; on a decision --then, --then-task, --because or --rejected; "
-                "on a stage --correction)"
+                "on a task --fixes or --fixes-drop; on a stage --correction)"
             )
         if a.correction is not None:
             new.correction = ledger.inputs.one_line(a.correction, "--correction")
@@ -92,8 +92,11 @@ class Set(entry_ops.steps.Change):
         return [x for o in super().own_values() if (x := named.get(o, o))]
 
     def check_several(self, state: core.model.State) -> list[str]:
-        """Also a bad --stage: one line, not one per id."""
+        """Also a bad --fixes and a bad --stage: one line, not one per id."""
         bad: list[str] = super().check_several(state)
+        bad += ledger.inputs.refusal(
+            lambda: entry_ops.repairs.named(state, self.a.fixes, "--fixes")
+        )
         if self.a.stage is not None:
             bad += ledger.inputs.refusal(
                 lambda: core.model.resolve(state, self.a.stage, stage=True)
@@ -112,6 +115,7 @@ class Set(entry_ops.steps.Change):
         ):
             f.update(step(state, e))
         tasks: list[entry_ops.steps.Fields] = self._decision(state, e, f)
+        f.update(self._repairs(state, e, f))
         f.update(self._work(state, e))
         f.update(self._refs(e))
         self.keys[e.id] = ["label" if k == "legacy_id" else k for k in f]
@@ -289,6 +293,16 @@ class Set(entry_ops.steps.Change):
             )
         return tasks
 
+    def _repairs(
+        self, state: core.model.State, e: core.model.Entry, f: entry_ops.steps.Fields
+    ) -> entry_ops.steps.Fields:
+        """--fixes and --fixes-drop, with the links that --link gives in `f`."""
+        links: object = f.get("links", e.links)
+        return entry_ops.repairs.set_fields(
+            state, e, self.values.fixes, self.values.fixes_drop,
+            links if isinstance(links, list) else [],
+        )
+
     def _work(
         self, state: core.model.State, e: core.model.Entry
     ) -> entry_ops.steps.Fields:
@@ -338,6 +352,7 @@ class Set(entry_ops.steps.Change):
                 f"updated {e.id}: {', '.join(keys)}{tail}" if keys
                 else f"unchanged {e.id}{tail}"
             )
+            self.debts.say(e.id)
             entry_ops.decisions.say_then(state, e, self.a)
             if self.full and "title" in keys:
                 print(ledger.constants.TITLE_CUT)
@@ -483,6 +498,11 @@ def set_options(p: argparse.ArgumentParser) -> None:
     p.add_argument(
         "--ref-drop", action="append", default=[], metavar="PATH",
         help="removes this ref (exactly as shown by show); the history keeps it",
+    )
+    ledger.options.fixes(p)
+    p.add_argument(
+        "--fixes-drop", action="append", default=[], metavar="DB-n",
+        help="on a task: it does not repair this debt after all; the link stays",
     )
     ledger.options.place(p)
     pins = p.add_mutually_exclusive_group()

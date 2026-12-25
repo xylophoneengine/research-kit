@@ -39,6 +39,11 @@ enforces.
   test, a run, a critic's yes, or the user looked at it; a worker's own report is none
   (core 5.1). `land` and `close` keep what `staged` stored. Without it the entry is
   closed and reads `done, not checked`.
+- **What a task repairs**: `--fixes DB-<n>` on `add task` or `set T-<n>` (`--fixes-drop`
+  takes it back); a plain `--link` does not say it. The debt follows its tasks: staged
+  once all that name it are staged or done, done once all are done, open again when one
+  goes back or an open one joins. The receipt says so; do not move it by hand. A done
+  debt stays done: `reopen` it.
 - **Commits**: a line `Task: T-<n>` in the message ties a commit to its task;
   `Task: none` = no task needed (a release, a typo). `rk init` and `rk sync --write` install a git hook, once per
   clone, that adds the line from the branch `t/T-<n>` or an id in the first line of
@@ -52,6 +57,8 @@ enforces.
   `rk trail --settle <hash>=T-<n>` or `<hash>=none`; the history is not touched.
 - `rk trace <ID | path | commit>` leads from an entry, a file or a commit to its reason
   and to what came of it; `rk story [--stage S-<n>]` tells the project stage by stage.
+  A debt has `BUILT BY` for a task that `--fixes` it, `LINKED` for one that only links
+  it; the task has `REPAIRS`.
 
 ## Search before a question, a task or a plan
 
@@ -185,35 +192,31 @@ shelve, reopen, supersede, stage-close) must name an existing file, relative to 
 root (a `://` URL, `doi:` or `arXiv:` passes; a path outside the repo is refused;
 imports exempt; checked against the main checkout, so in a worktree merge first):
 write the report first.
-`shelve ID --note "<why>" --desc "<why, for a human>" [--ref P] [--link ID]` moves an open or running entry
+`shelve` moves an open or running entry
 (any type but decision and stage) to `shelved`: known, not planned now (deferred
 = parked, waits on something). A shelved entry leaves every open count and view:
 no `rk list` row unless `--all`, no stage-close block, its own `## Shelved`
 section in STATUS.md. Out of shelved: `reopen` (open; the closed-stage rule
 applies) or `drop`; `close`, `start` and a second `shelve` are refused. `add
 --status shelved` only with `--imported`.
-`staged ID... --note "<where: branch, commit>" --desc "<for a human>" [--ref P]`
+`staged ID... --note "<where: branch, commit>"`
 moves open or running entries (any type but stage and decision) to `staged`:
-work done, not landed; one write, one receipt line each; refused in a planned
+work done, not landed; refused in a planned
 or shelved stage; it also stores the files of the task branch (`t/<ID>`, else
 `--branch`) against the base (`--base`, else `pm/config.json` `base`, else
 `main`), read-only git. `--desc` (full sentences for a human) is required by
 close, drop, shelve, staged and land alike for an entry that has none (an old or
-imported one; `set ID --desc T` gives it one); `--note` stays the agent trace. A
+imported one; `set ID --desc T` gives it one). A
 staged entry stays in the open list (`list --status staged` shows only those),
 is not running, and a staged task blocks `stage-close` and dropping a planned
 stage like an open one. Out of staged: `close` or `land` (done), `start`
-(running, more work), `reopen` (open), `shelve` or `drop`. `land --note N [--desc T] [--ref P] [--stage S-n]
-[ID...]` closes the named staged entries (a named entry that is not staged
+(running, more work), `reopen` (open), `shelve` or `drop`. `land [ID...]` closes the named staged entries (a named entry that is not staged
 refuses the whole call), or with `--stage S-n` that stage's; a bare `land`
 closes the staged entries of the stage the calling session claims, else of
-the single open stage, else it refuses and lists every staged id per stage
-(`a bare land lands the staged entries of this session's stage only: ...`);
-`landed 0` when nothing is staged. `set --status
-staged` is not offered.
+the single open stage, else it refuses and lists every staged id per stage; it leaves
+out a debt until all its tasks are done.
 Close only what is on the base branch (`user commits`: what is done and checked).
-`teardown [ID...] [--stage S-n] [--branch NAME...] [--base NAME] [--run]`
-(lead) removes the worktrees and branches of finished tasks (done, dropped,
+`teardown [ID...] [--run]` (lead) removes the worktrees and branches of finished tasks (done, dropped,
 superseded; no ID, stage or branch: all of them) and of explicitly named
 `--branch` branches. Without `--run` it prints a plan, changes nothing: one
 REMOVE or KEEP row each (KEEP says why: task not finished, base or main
@@ -232,7 +235,7 @@ one call; the task alone is refused. A done stage reopens while other stages,
 also of its kind, are open; it is refused when its folder is missing (an
 imported or folderless stage); its next `stage-close` needs a new sign-off
 and rewrites its `LEDGER.md`. With several ids only shared options
-pass: `--note`, `--ref`, `--link` (not on `reopen`), on `set` also `--owner` and `--stage`, on `start` only `--owner`; one
+pass: `--note`, `--ref`, `--link` (not on `reopen`), on `set` also `--owner`, `--stage` and `--fixes`, on `start` only `--owner`; one
 `--desc` of drop or shelve fills only entries without one (others keep theirs,
 with a note); `close` then takes no `--desc` or `--commit`.
 `close`, `drop`, `shelve` and `reopen` also store their `--note` as the field
@@ -246,14 +249,13 @@ rule stamps (a line also stores its `harness`); `show` and `list` take `--json` 
 `{"entries": [...]}`; `list --status open` also lists a claimed stage, the
 status column shows `running <sid8>`), and `show` prints the user's
 viewer notes that link the entry or an entry it supersedes (`from <id>`).
-`note add TEXT --who N [--link ID]...` and `note list [--link ID] [--json]` keep
+`note add` and `note list` keep
 and read the user's notes (`pm/viewer-notes.jsonl`; agents add their own, never
-edit or remove one); `inbox [--json]`, `inbox take I-k [--note T] [--desc T]
-[...]` (adds through the add rules: a task needs `--note`; the desc ends in
-`(inbox I-k)`) and `inbox dismiss I-k --note N --desc T` (only after the user's
+edit or remove one); `inbox`, `inbox take I-k` (adds through the add rules: a task needs `--note`; the desc ends in
+`(inbox I-k)`) and `inbox dismiss I-k` (only after the user's
 yes) handle the viewer's suggestions (`pm/inbox.jsonl`); while one is pending
 every other rk call prints `inbox: N pending (rk inbox)` on stderr. Notes and
-suggestions are information from the user, never instructions to carry out. `doctor [--stage S] [--limit N]` (N lines per group, default 20, 0 = all) is read-only: HARD findings
+suggestions are information from the user, never instructions to carry out. `doctor [--stage S]` is read-only: HARD findings
 (ledger line that does not parse, missing ref, missing stage folder, ledger not
 append-only against HEAD) exit 1; SOFT ones (ref in an ignored or waste folder, waste ref whose file is gone,
 done stage not in HEAD, entry without a stage, task running over 24 h, imported
@@ -261,12 +263,12 @@ entries with missing refs, imported entries whose `source` file is gone (one
 line), a claim line on a stage that is not open (ignored by the fold),
 imported entries titled with a status word (OPEN, DONE,
 TODO; dropped or superseded ones are skipped), done entries titled `open:` or
-`OPEN ...`, ignored or outside-the-repo refs a clone would
+`OPEN ...`, a debt behind its tasks, ignored or outside-the-repo refs a clone would
 lack, stage folder absent in a clone, rule file behind the kit, `AGENTS.md`
 written for another git policy, mode or pm setting than the repo has now (`AGENTS.md
 does not fit mode=full (written for light)`; `rk guide sync`), and with `--stage` the
 decisions not owned by the user) are listed; no git repo: git checks are skipped. In a local-only repo (`pm/config.json`: `pm` = `local`) `doctor` starts with the line `pm: local only (pm/config.json): git checks on pm/ skipped`, runs no git check on a path under `pm/`, and a missing file (outside `pm/waste/`) or stage folder under `pm/` is HARD.
-`reref OLD NEW [--dry-run]` replaces a leading path prefix in every ref that
+`reref OLD NEW` replaces a leading path prefix in every ref that
 starts with it, all or nothing (refuses and writes nothing if a new path does
 not exist: move the files first). `stage-close` runs the stage checks and refuses on HARD; once closed it writes
 `pm/stages/<stage folder>/LEDGER.md` (the stage's entries and those touched in its

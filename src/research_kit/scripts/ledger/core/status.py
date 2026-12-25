@@ -6,6 +6,7 @@ A part of the ledger store: __init__.py lists all of them.
 from __future__ import annotations
 
 import math
+import re
 import sys
 from collections.abc import Iterable
 from datetime import datetime
@@ -16,6 +17,9 @@ from research_kit.scripts import ledger
 from research_kit.scripts.ledger import core
 
 RECENT_DECISIONS: int = 5
+CHECKER_RE: re.Pattern[str] = re.compile(r"^(crit|blind)\d*$")  # a critic's name
+STEPS: tuple[str, ...] = ("open", "staged", "done")  # of a repair; running is open
+GIVEN_UP: tuple[str, ...] = ("dropped", "shelved", "superseded")
 # the sections of STATUS.md for what is open, by type; one that the project declares
 # itself comes after them
 OPEN_SECTIONS: dict[str, str] = {
@@ -71,6 +75,57 @@ def unproved(e: core.model.Entry) -> str:
     if proof(e) != ledger.constants.NOT_CHECKED:
         return ""
     return f" ({ledger.constants.NOT_CHECKED})"
+
+
+# ---- which tasks repair a debt ------------------------------------------------------
+
+
+def is_review(e: core.model.Entry) -> bool:
+    """Whether `e` is a task that checks others: by its title or by its owner."""
+    return e.type == "task" and bool(
+        e.title.lower().startswith("review") or CHECKER_RE.match(e.owner)
+    )
+
+
+def fixes(e: core.model.Entry) -> list[str]:
+    """The debts that task `e` says it repairs; [] for any other entry."""
+    return core.model.ids_of(e.extra.get("fixes")) if e.type == "task" else []
+
+
+def repairers(state: core.model.State) -> dict[str, list[core.model.Entry]]:
+    """{debt: the tasks that say they repair it}; a task that was given up repairs
+    nothing."""
+    out: dict[str, list[core.model.Entry]] = {}
+    for e in state.values():
+        if e.status not in GIVEN_UP:
+            for i in fixes(e):
+                out.setdefault(i, []).append(e)
+    return out
+
+
+def step(e: core.model.Entry) -> int:
+    """How far the work on `e` is, as a place in STEPS."""
+    return STEPS.index(e.status) if e.status in STEPS else 0
+
+
+def repaired(tasks: list[core.model.Entry]) -> str:
+    """The status that `tasks`, which repair one debt, say it has: that of the one that
+    is least far; "open" without a task."""
+    return STEPS[min(map(step, tasks), default=0)]
+
+
+def repaired_by(tasks: list[core.model.Entry]) -> str:
+    """Why a debt is staged or done that `tasks` repair."""
+    return f"repaired by {', '.join(t.id for t in tasks)}"
+
+
+def repair_command(debt: core.model.Entry, tasks: list[core.model.Entry]) -> str:
+    """The command that makes `debt` by hand staged or done, as `tasks` say it is."""
+    cmd: str = "land" if debt.status == "staged" else "close"
+    if repaired(tasks) == "staged":
+        cmd = "staged"
+    desc: str = "" if debt.desc else ' --desc "<for a human>"'
+    return f'rk {cmd} {debt.id} --note "{repaired_by(tasks)}"{desc}'
 
 
 # ---- the queue of the planned stages ------------------------------------------------

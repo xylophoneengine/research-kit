@@ -20,7 +20,7 @@ from research_kit.scripts.ledger import core
 # do the records at the end of each sentence of `result` (`records_match`)
 ID_FIELDS: tuple[str, ...] = ("stage", "supersedes", "superseded_by", "follows")
 ID_LISTS: tuple[str, ...] = (  # several ids as text, "T-5, DB-3" (`ids_of`)
-    "then", "why_from", "turns", "signed_off"
+    "then", "fixes", "why_from", "turns", "signed_off"
 )
 # the command that gives an entry a status, where rk set does not
 ENDS_WITH: dict[str, str] = {"done": "close", "dropped": "drop", "shelved": "shelve"}

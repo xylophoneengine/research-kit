@@ -85,7 +85,9 @@ class Start(entry_ops.steps.Change):
 
     def receipt(self, state: core.model.State) -> None:
         """One line per entry, and how its work ends."""
-        print("\n".join(self.said))
+        for i, line in zip(self.ids, self.said):  # `change` said one of each
+            print(line)
+            self.debts.say(i)
         if any(x.startswith("started ") for x in self.said):
             print(  # stderr: the receipts stay pinned
                 "note: running ends with rk staged, then rk land (work on a branch), "
@@ -146,6 +148,7 @@ class Move(entry_ops.steps.Change):
                 f"{self.verb} {e.id}: {core.model.cut_note(self.note)}"
                 f"{entry_ops.add.in_stage(e)}{core.status.unproved(e)}"
             )
+            self.debts.say(e.id)
 
 
 def _say_keeps_desc(eid: str) -> None:
@@ -531,9 +534,15 @@ def _bare_land(state: core.model.State, sid: str) -> list[str]:
     """The staged entries a `land` without ids lands (D-240): those of stage
     `sid` (--stage), else of the stage the calling session claims, else of the
     single open stage. Without such a stage it refuses and lists every staged
-    id per stage, unless nothing is staged (landed 0)."""
+    id per stage, unless nothing is staged (landed 0). A debt that waits for its
+    tasks is left out: it lands with the last of them, here or later."""
+    theirs: dict[str, list[core.model.Entry]] = core.status.repairers(state)
+    waiting: set[str] = {
+        i for i, tasks in theirs.items() if core.status.repaired(tasks) != "done"
+    }
     staged: list[core.model.Entry] = sorted(
-        (e for e in state.values() if e.status == "staged"), key=lambda x: x.lines[0]
+        (e for e in state.values() if e.status == "staged" and e.id not in waiting),
+        key=lambda x: x.lines[0],
     )
     scope: str = sid or ledger.inputs.default_stage(state, "task", False)
     if scope or not staged:
@@ -751,7 +760,12 @@ def _supersede_options(p: argparse.ArgumentParser) -> None:
 
 
 def run(a: argparse.Namespace) -> int:
-    """The command `a.cmd`: changes all its entries in one write, or none."""
+    """The command `a.cmd`: changes all its entries in one write, or none; the debts
+    that its tasks repair go with them."""
     change: entry_ops.steps.Change = CHANGES[a.cmd](a)
-    change.receipt(core.store.append(change.repo, change.events))
+    state: core.model.State = core.store.append(
+        change.repo, lambda s: change.debts.follow(s, change.events(s))
+    )
+    change.receipt(state)
+    change.debts.ask(state)
     return 0

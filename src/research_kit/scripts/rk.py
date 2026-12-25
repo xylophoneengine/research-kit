@@ -40,7 +40,7 @@ imported entries are exempt):
       [--note TEXT] --desc TEXT [--link ID]... [--ref PATH]...
       [--status STATUS]
       [--then WHAT]... [--then-task TITLE]... [--because TEXT]
-      [--rejected TEXT]
+      [--rejected TEXT] [--fixes DB-n[,DB-n]]...
       [--imported --source FILE:LINE [--legacy-id OLD] [--date YYYY-MM-DD]]
       (--desc is required for every type and is for a human reader: full
       sentences, what was done, why, which files in words; --note is the agent
@@ -51,6 +51,9 @@ imported entries are exempt):
       stage), "later:<where it goes on>" or "nothing:<why>"; --then-task logs
       that task in the same write; --because is what triggered it, in the
       user's words where there are any; --rejected the options turned down)
+      (--fixes, on a task: the debts it repairs; a debt is staged and closed in
+      the same write as its tasks, once all that name it are as far, and goes
+      back to open with them)
       (title: one line; over 160 characters it is cut at the last word that
       fits and the full text heads the note (add, supersede, set --title; a
       stage or an import is refused); --link takes A,B too, alias --links;
@@ -133,7 +136,9 @@ imported entries are exempt):
       superseded decision;
       --status and --before/--after are for stages: shelved and
       dropped need --note; only stage-open opens, only stage-close closes;
-      several IDs take only --owner, --stage, --note, --link and --ref)
+      several IDs take only --owner, --stage, --note, --link, --ref and --fixes)
+      [--fixes DB-n[,DB-n]]... [--fixes-drop DB-n]...   (a task only: adds a debt
+      it repairs, or takes one out; the link stays)
       [--then WHAT]... [--then-task TITLE]... [--because TEXT]
       [--rejected TEXT]   (a decision only, one ID: replaces what is stored)
       [--correction TEXT]   (a stage only, one ID: adds a line beside its why and

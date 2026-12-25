@@ -24,7 +24,7 @@ from typing import TextIO
 
 from research_kit.scripts import agents, constants, harness, ledger
 from research_kit.scripts.hook import guard
-from research_kit.scripts.ledger import core, stage_ops
+from research_kit.scripts.ledger import core, entry_ops, stage_ops
 
 TEMPLATE: Path = Path(__file__).resolve().parents[2] / "template" / "task-brief.md"
 ROLES: dict[str, str] = {  # name prefix -> role (the roster of `rk guide team`)
@@ -293,6 +293,7 @@ def _write_and_start(
     (the brief's `rk show` lines show it before the start; brief-check marks it running
     anyway); a failed write or start takes the file away again."""
     started: list[str] = []
+    debts: entry_ops.repairs.Debts = entry_ops.repairs.Debts(who)
 
     def unwrite() -> None:
         """DB-269: no brief without its start. The file is this call's own ("x"
@@ -301,12 +302,16 @@ def _write_and_start(
         path.unlink(missing_ok=True)
 
     def start(state: core.model.State) -> list[dict[str, object]]:
-        """The event that starts the task, none when it runs."""
+        """The event that starts the task, none when it runs; a staged one is taken up
+        again, and the debts it repairs with it."""
         e: core.model.Entry = state[tid]
         if e.status == "running":
             return []
-        started.append(f"started {e.id}: {e.title}")
-        return [core.model.make_event(who, "set", e.id, {"status": "running"})]
+        events: list[dict[str, object]] = debts.follow(
+            state, [core.model.make_event(who, "set", e.id, {"status": "running"})]
+        )
+        started.extend([f"started {e.id}: {e.title}", *debts.lines(e.id)])
+        return events
 
     path.parent.mkdir(parents=True, exist_ok=True)
     fh: TextIO = path.open("x", encoding="utf-8", newline="\n")  # never overwrites
@@ -482,11 +487,14 @@ class NamedTasks:
         new: list[core.model.Entry] = [
             state[i] for i in ids if state[i].status in self.starts
         ]
-        self.started += [f"started {e.id}: {e.title}" for e in new]
-        return [
+        debts: entry_ops.repairs.Debts = entry_ops.repairs.Debts(self.who)
+        events: list[dict[str, object]] = debts.follow(state, [
             core.model.make_event(self.who, "set", e.id, {"status": "running"})
             for e in new
-        ]
+        ])
+        for e in new:
+            self.started += [f"started {e.id}: {e.title}", *debts.lines(e.id)]
+        return events
 
     def _ids(self, state: core.model.State) -> list[str]:
         """The ids the lines name, each once: every id, also in the middle of a line,

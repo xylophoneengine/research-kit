@@ -310,6 +310,24 @@ def test_stdout_lines_and_the_task_is_marked_running() -> None:
     assert "sr2-brief-T-1-r2.md" in p.stdout, p.stdout
 
 
+def test_a_fix_round_takes_the_debt_back() -> None:  # DB-358
+    """A staged task that gets a new brief runs again, and the debt it repairs is open
+    again with it."""
+    r: Path = repo("fix-round", [event(3, "DB-1", "debt", "a fault", "open", "S-1")])
+    for args in (
+        ["set", "T-1", "--fixes", "DB-1"],
+        ["staged", "T-1", "--note", "on t/T-1", "--checked", "ran it"],
+    ):
+        assert run([*args, "--repo", str(r)], TMP).returncode == 0, args
+    assert status_of(r, "DB-1") == "staged"
+    p: subprocess.CompletedProcess[str] = run(["task-brief", "T-1", "--to", "sr2"], r)
+    assert p.stdout.splitlines()[:2] == [
+        "started T-1: build the demo",
+        "  DB-1 back to open: T-1 repairs it and is running",
+    ], p
+    assert (status_of(r, "T-1"), status_of(r, "DB-1")) == ("running", "open")
+
+
 def test_the_brief_passes_rk_brief_check() -> None:
     for harness in ("claude-code", "codex", "none", "opencode", "vibe"):
         r: Path = repo(f"check-{harness}", [event(3, "T-2", "task", "other", "open")])

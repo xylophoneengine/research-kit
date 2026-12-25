@@ -9,7 +9,7 @@ import argparse
 from pathlib import Path
 
 from research_kit.scripts import ledger
-from research_kit.scripts.ledger import core
+from research_kit.scripts.ledger import core, entry_ops
 
 Fields = dict[str, object]  # what an event sets, or the event itself
 
@@ -31,6 +31,8 @@ class Change:
         self.who: str = core.model.valid_name(a.who, "--who")
         self.ids: list[str] = []  # the entries it changes
         self.said: list[str] = []  # lines for the receipt, found on the way
+        # those that its tasks repair; the receipt names them behind each task
+        self.debts: entry_ops.repairs.Debts = entry_ops.repairs.Debts(self.who)
 
     def events(self, state: core.model.State) -> list[Fields]:
         """The events of all entries, in the order they were named. One refusal refuses

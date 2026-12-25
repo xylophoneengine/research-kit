@@ -14,7 +14,6 @@ import os
 import re
 import sqlite3
 import sys
-from collections.abc import Callable
 from pathlib import Path
 
 from research_kit.scripts import ledger
@@ -25,7 +24,8 @@ TRACE_NODES: int = 30
 TRACE_LINES: int = 40
 TRACE_PER_PARENT: int = 3  # nodes shown under one parent from the second step on
 COMMIT_RE: re.Pattern[str] = re.compile(r"^[0-9a-fA-F]{7,40}$")
-# up: why an entry exists; down: what came of it. Label by the neighbour's type.
+# up: why an entry exists; down: what came of it. Label by the neighbour's type; the
+# pairs with a label of their own stand in `_label`
 UP_LABELS: dict[str, str] = {
     "deferred": "BECAUSE OF", "debt": "BECAUSE OF", "decision": "RULED BY",
     "task": "FOLLOWS",
@@ -35,13 +35,13 @@ DOWN_LABELS: dict[str, str] = {
     "decision": "DECIDED AFTER",
 }
 DOWN_ORDER: tuple[str, ...] = (
-    "BUILT BY", "WORK", "CHECKED BY", "REVIEW", "THEN", "RAISED", "DECIDED AFTER")
+    "BUILT BY", "WORK", "CHECKED BY", "REVIEW", "LINKED", "THEN", "RAISED",
+    "DECIDED AFTER")
 # how an entry names a path, by the kind of its row in the index
 PATH_LABELS: dict[str, str] = {
     "file": "CHANGED BY", "old": "RENAMED BY", "ref": "NAMED BY"}
 # nothing is built or checked by a task that is not finished: its heading in the text
 UNFINISHED_HEADS: dict[str, str] = {"BUILT BY": "WORK", "CHECKED BY": "REVIEW"}
-CHECKER_RE: re.Pattern[str] = re.compile(r"^(crit|blind)\d*$")  # a critic's name
 CHECKS_MAX: int = 3  # reviews named for a task, newest first
 FINISHED: tuple[str, ...] = ("done", "staged")  # built; a missing check is said
 # the tasks a title names: "T-6", "T-2..T-4", "T-120 to T-126", "T-309-T-316"
@@ -50,12 +50,6 @@ NAMED_RE: re.Pattern[str] = re.compile(
 
 
 # ---- reviews and holders ------------------------------------------------------------
-
-
-def _is_review(e: core.model.Entry) -> bool:
-    """Whether `e` is a task that checks others: by its title or by its owner."""
-    return e.type == "task" and bool(
-        e.title.lower().startswith("review") or CHECKER_RE.match(e.owner))
 
 
 def _named(title: str) -> set[str]:
@@ -70,7 +64,8 @@ def _named(title: str) -> set[str]:
 def _critic(owner: str) -> str:
     """`owner` if it names who looked: a review of the lead or the user's is mostly
     only kept by them."""
-    return owner if owner == "critic" or CHECKER_RE.match(owner) else ""
+    is_critic: bool = owner == "critic" or bool(core.status.CHECKER_RE.match(owner))
+    return owner if is_critic else ""
 
 
 def _holders(repo: Path) -> dict[str, list[str]]:
@@ -109,14 +104,14 @@ class _Graph:
             self._link(e)
 
     def _link(self, e: core.model.Entry) -> None:
-        """Notes the links of `e`, and as `named_in` the tasks that a review names in
-        its title. A link that only records a supersede is none: the chain is shown
-        inline."""
-        for dst in e.links:
+        """Notes the links of `e`, the debts it repairs among them, and as `named_in`
+        the tasks that a review names in its title. A link that only records a supersede
+        is none: the chain is shown inline."""
+        for dst in (*e.links, *core.status.fixes(e)):
             if dst in self.ents and dst not in (e.id, e.extra.get("supersedes")):
                 self.nbr[e.id].add(dst)
                 self.nbr[dst].add(e.id)
-        for t in _named(e.title) - {e.id} if _is_review(e) else ():
+        for t in _named(e.title) - {e.id} if core.status.is_review(e) else ():
             self.named_in.setdefault(t, set()).add(e.id)
 
     def age(self, eid: str) -> int:
@@ -137,7 +132,8 @@ class _Graph:
         return [
             {"id": r.id, "owner": r.owner, "status": r.status, "by": _critic(r.owner)}
             for r in (self.ents[i] for i in reversed(near))
-            if _is_review(r) and self.age(r.id) > self.age(e.id) and r.status in wanted
+            if core.status.is_review(r) and self.age(r.id) > self.age(e.id)
+            and r.status in wanted
         ]
 
     def built(self, eid: str) -> story.shapes.Proof:
@@ -153,7 +149,7 @@ class _Graph:
         text: str = core.status.proof(e)
         none: tuple[str, ...] = (
             ledger.constants.NOT_CHECKED, ledger.constants.NOT_RECORDED)
-        review: bool = _is_review(e)
+        review: bool = core.status.is_review(e)
         return {
             "built": ", ".join(self.holders.get(eid) or filter(None, [e.owner])),
             "checks": checks[:CHECKS_MAX],
@@ -194,14 +190,22 @@ def chain_of(ents: core.model.State, root: str) -> list[str]:
 # ---- the walk -----------------------------------------------------------------------
 
 
+def _repairs(task: core.model.Entry, debt: core.model.Entry) -> bool:
+    """Whether `task` says that it repairs `debt`."""
+    return debt.id in core.status.fixes(task)
+
+
 def _label(side: str, parent: core.model.Entry, n: core.model.Entry) -> str:
-    """What `n` is to `parent`, of which it is on `side`."""
+    """What `n` is to `parent`, of which it is on `side`. Only a task that says so has
+    repaired a debt; any other one is linked."""
     if side == "up":
-        return UP_LABELS.get(n.type, "EARLIER")
-    if _is_review(n):
+        return "REPAIRS" if _repairs(parent, n) else UP_LABELS.get(n.type, "EARLIER")
+    if _repairs(n, parent):
+        return DOWN_LABELS["task"]
+    if core.status.is_review(n):
         return "CHECKED BY"
-    if n.type == "task" and parent.type == "task":
-        return "THEN"
+    if n.type == "task":
+        return {"task": "THEN", "debt": "LINKED"}.get(parent.type, DOWN_LABELS["task"])
     return DOWN_LABELS.get(n.type, "LATER")
 
 
@@ -276,12 +280,19 @@ class _Walk:
         return out
 
     def _beyond(self, p: str, side: str) -> list[str]:
-        """The neighbours of `p` not reached yet: older ones up, newer ones down."""
-        age: Callable[[str], int] = self.graph.age
-        return [
-            n for n in self.graph.by_age(self.graph.nbr[p] - self.seen)
-            if (age(n) < age(p) if side == "up" else age(n) > age(p))
-        ]
+        """The neighbours of `p` not reached yet: older ones up, newer ones down; a debt
+        always above the task that repairs it, which often found it."""
+        e: core.model.Entry = self.graph.ents[p]
+
+        def above(i: str) -> bool:
+            """Whether entry `i` is on the way up from `p`."""
+            n: core.model.Entry = self.graph.ents[i]
+            if _repairs(e, n) or _repairs(n, e):
+                return _repairs(e, n)
+            return self.graph.age(i) < self.graph.age(p)
+
+        near: list[str] = self.graph.by_age(self.graph.nbr[p] - self.seen)
+        return [i for i in near if above(i) == (side == "up")]
 
     def reasons(self, i: str) -> None:
         """Adds the decisions and events behind entry `i` (a decision may have become an
@@ -324,14 +335,14 @@ def trace(
 
     Entry: `up` = what it links to and came from, `down` = what links to it, each
     side walked `depth` steps in time order (a neighbour created before a node is
-    upstream of it, after is downstream); the supersede chain inline; stages are
-    never walked. Path: the entries that name the file (changed it, renamed it or
-    cite it), newest first, each with the decisions and events behind it. Commit: the
-    entries that hold it or that its message names (`git.commits.of_commit`), each with
-    its own lineage of one step in `entries`. Caps: TRACE_NODES nodes, for an entry in
-    each direction; a node with more than HUB links is listed but not walked through
-    (`cut`). Raises KeyError for an id that is not in the ledger and a hash that git
-    does not know."""
+    upstream of it, after is downstream; a debt is upstream of the tasks that repair
+    it, whatever their age); the supersede chain inline; stages are never walked.
+    Path: the entries that name the file (changed it, renamed it or cite it), newest
+    first, each with the decisions and events behind it. Commit: the entries that hold
+    it or that its message names (`git.commits.of_commit`), each with its own lineage of
+    one step in `entries`. Caps: TRACE_NODES nodes, for an entry in each direction; a
+    node with more than HUB links is listed but not walked through (`cut`). Raises
+    KeyError for an id that is not in the ledger and a hash that git does not know."""
     graph: _Graph = _Graph(con, repo)
     if ledger.constants.ID_RE.match(root):
         if root not in graph.ents:

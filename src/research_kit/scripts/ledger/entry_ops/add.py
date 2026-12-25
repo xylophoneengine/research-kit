@@ -36,6 +36,10 @@ ONLY_SOME: dict[tuple[str, ...], str] = {
         "--why, --why-by and --from: a stage takes them when it opens (stage-open "
         "S-n, or add stage <kind>-<topic> --open)"
     ),
+    ("fixes",): (
+        "--fixes: only on a task, which names the debts it repairs (add task ... "
+        "--fixes DB-<n>)"
+    ),
     ("next",): "--next: only on add event, the next step for whoever goes on",
     ("before", "after"): (
         "--before/--after: only when a stage is planned (add stage "
@@ -103,10 +107,20 @@ class Kind:
 class Task(Kind):
     """Work to be done; its note says what comes out of it."""
 
+    def takes(self, new: ledger.request.NewEntry) -> set[str]:
+        """The debts it repairs."""
+        return {"fixes"}
+
     def check(self, new: ledger.request.NewEntry) -> None:
         """A task needs a note, unless it is history."""
         if not new.imported and not new.note.strip():
             raise core.model.LedgerError(TASK_NOTE)
+
+    def why(
+        self, new: ledger.request.NewEntry, state: core.model.State, links: list[str]
+    ) -> dict[str, object]:
+        """The debts it repairs, when some were named."""
+        return entry_ops.repairs.new_fields(state, new.fixes, links)
 
 
 class Decision(Kind):
@@ -518,6 +532,8 @@ def options(
     p.add_argument(
         "--milestone", default=None, metavar="NAME", help=ledger.options.MILESTONE
     )
+    # a task
+    ledger.options.fixes(p)
     # an event
     p.add_argument(
         "--commit", action="append", default=[],
@@ -552,10 +568,11 @@ def log(repo: Path, who: str, new: ledger.request.NewEntry) -> str:
     clean, kind = check(new, types, core.model.own_event(repo))
     made: list[str] = []
     said: list[str] = []
+    debts: entry_ops.repairs.Debts = entry_ops.repairs.Debts(who)
 
     def events(state: core.model.State) -> list[dict[str, object]]:
         """The events that add the entry to `state`: itself, the tasks that follow from
-        a decision, the claim of a stage that opens."""
+        a decision, the claim of a stage that opens, the debts it moves."""
         eid, f = build(clean, kind, state, types[new.type])
         made.append(eid)
         files, commits = git.reading.trace_commits(repo, new.commit)
@@ -567,7 +584,7 @@ def log(repo: Path, who: str, new: ledger.request.NewEntry) -> str:
         )
         event: dict[str, object] = core.model.make_event(who, "add", eid, f)
         if new.type != "stage" or new.imported:
-            return [event, *tasks]
+            return debts.follow(state, [event, *tasks])
         event["rules"] = core.config.rule_stamps(repo)
         if not new.open:
             return [event]
@@ -576,6 +593,9 @@ def log(repo: Path, who: str, new: ledger.request.NewEntry) -> str:
     state: core.model.State = core.store.append(repo, events)
     e: core.model.Entry = state[made[0]]
     print(f"logged {e.id}: {e.title}{_where(e, state)}")
+    debts.say(e.id)
+    if not new.imported:  # history asks nothing
+        debts.ask(state)
     _hints(e, state, new)
     if e.type == "stage" and not new.imported:
         _make_folders(repo, e, new)

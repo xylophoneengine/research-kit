@@ -125,6 +125,7 @@ G_STATUS_WORD: str = (
 G_DONE_OPEN: str = (
     "done entry whose title starts with 'open:' or 'OPEN ' (rk set ID --title TEXT)"
 )
+G_REPAIRED: str = "debt behind the tasks that repair it (the line has the command)"
 G_DECISIONS: str = "decisions of the stage not owned by user (for the sign-off)"
 G_HOOK: str = "commits of this clone get no Task: line by themselves"
 G_OLD_HOOK: str = "commit hook of an older rk (it still adds the Task: line)"
@@ -569,6 +570,21 @@ def _status_titles(look: Look) -> Iterator[Line]:
             yield G_DONE_OPEN, core.status.clip(f"{e.id} {e.title}")
 
 
+def _repaired_debts(look: Look) -> Iterator[Line]:
+    """Debts that are less far than all tasks that say they repair them."""
+    tasks: dict[str, list[core.model.Entry]] = core.status.repairers(look.state)
+    for e in look.entries:
+        if e.id not in tasks or e.status not in ledger.constants.OPEN_STATUSES:
+            continue
+        said: str = core.status.repaired(tasks[e.id])
+        if core.status.STEPS.index(said) > core.status.step(e):
+            # not clipped: the end of the line is the command
+            yield G_REPAIRED, (
+                f"{e.id} ({e.status}, its tasks: {said}): "
+                f"{core.status.repair_command(e, tasks[e.id])}"
+            )
+
+
 def _agent_decisions(look: Look) -> Iterator[Line]:
     """Decisions in the stage asked about that the user did not make, each with the
     user's decisions it links (does it narrow one?)."""
@@ -697,6 +713,7 @@ CHECKS: tuple[tuple[Callable[[Look], Iterator[Line]], bool], ...] = (
     (_late, False),
     (_long_running, False),
     (_status_titles, False),
+    (_repaired_debts, False),
     (_idle_claims, False),
     (_old_rules, True),
     (_commit_hook, True),

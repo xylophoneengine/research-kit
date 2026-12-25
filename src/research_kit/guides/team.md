@@ -288,7 +288,8 @@ stays stale elsewhere; an architect that routes or builds is a second lead.
    (`rk close T-<n> --note "<outcome>" --desc "<for a human: what was done, why, which files in words>" --checked "<the check that ran, the critic's yes>" --ref <report path>`; after a
    critic NO the task stays running; a task whose branch is not on the base branch yet is staged instead:
    `rk staged T-<n> --note "<branch, commit>" --desc "<same>" --checked "<same>" --ref <report path>`, landed
-   by id when its branch lands: `rk land T-<n>... --note "<merge commit>"`), and the review task with the verdicts
+   by id when its branch lands: `rk land T-<n>... --note "<merge commit>"`; the debts it
+   names with `--fixes` go with it), and the review task with the verdicts
    and the review file paths (`--ref`), then run the waste helper (`rk guide waste`;
    `waste.sh lead "<reason>" <paths>`) once for all of them, with the user's yes to that
    one call. Offer to stop teammates that will not be reused.

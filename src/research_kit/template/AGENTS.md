@@ -118,7 +118,7 @@ Local only here: nothing in `pm/` is committed (7).
   Under `user commits` the user commits it: name `pm/ledger.jsonl` when you list the files to commit.
 <!-- /rk:when -->
 - Fields: title = a short noun phrase to find the entry by, no reason or second clause; `--desc` = plain sentences for a human who was not there: what and why (required at every add but an event's, and at supersede); `--note` = the agent trace. A `--ref` names an existing repo file: write the report before the task closes on it. An entry that cannot go on without the user belongs to the user, whoever does the work; the note says who does it.
-- Lifecycle: `rk start` -> `rk staged` -> `rk land`, or `rk close`. All but `start` take `--checked "<how we know it worked: a test, a run, the user looked>"`; without it the entry reads "done, not checked". Close only what is on the base branch. Why: unlanded work must not read as finished or as untouched. Land by id (`rk land T-<n>... --note "<merge commit>"`); without an id: `rk guide ledger`.
+- Lifecycle: `rk start` -> `rk staged` -> `rk land`, or `close`. All but `start` take `--checked "<how we know: test, run, the user looked>"`; else it reads "done, not checked". Close only what is on the base branch. Why: unlanded work must not read as finished or untouched. A task names the debt it repairs: `--fixes DB-<n>`. Land by id (`rk land T-<n>... --note "<merge commit>"`; `rk guide ledger`).
 <!-- rk:when user -->
   Under `user commits` there is no task branch: close a task when its work is done and checked, without waiting for the user's commit.
 <!-- /rk:when -->

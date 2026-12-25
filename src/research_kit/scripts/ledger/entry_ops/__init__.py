@@ -4,6 +4,7 @@
   decisions: what follows from a decision
   importing: rk import, entries from files
   pins: rk pin, unpin
+  repairs: which debts a task repairs, and how they move with it
   setting: rk set
   steps: the steps of a command that changes entries
 """
@@ -21,6 +22,7 @@ if TYPE_CHECKING:  # for the type checker and the editor; Python itself skips it
         decisions,
         importing,
         pins,
+        repairs,
         setting,
         steps,
     )

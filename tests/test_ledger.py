@@ -7163,8 +7163,8 @@ def test_set_status_stage_transitions() -> None:
             "--status, --note, --note-replace, --desc, --link, --commit, "
             "--commit-drop, --ref, "
             "--ref-drop, --before, --after, --pin, --no-pin, --milestone, --type; "
-            "on a decision --then, --then-task, --because or --rejected; on a stage "
-            "--correction)\n"
+            "on a decision --then, --then-task, --because or --rejected; on a task "
+            "--fixes or --fixes-drop; on a stage --correction)\n"
             # --desc: DB-89; --commit: T-422; --type: D-641; --correction: T-508
             # --commit-drop: T-555
             # --pin, --no-pin, --milestone: T-222; --then and the rest: D-636
@@ -15399,6 +15399,377 @@ def test_add_done_takes_checked() -> None:
             out: str = raw_refused(repo, *argv)
             assert "--checked: only with --status done" in out, (argv, out)
         assert "placeholder" in raw_refused(repo, *done, "--checked", "<how>")
+
+
+# ---- a task names the debts it repairs (DB-358, D-734) -----------------------
+
+# what the tests below call a command: its arguments behind the ids
+MOVES: dict[str, tuple[str, ...]] = {
+    "start": (), "staged": ("--note", "on t/x", "--checked", "ran it"),
+    "land": ("--note", "merged", "--checked", "ran it"),
+    "close": ("--note", "ok", "--checked", "ran it"), "reopen": ("--note", "again"),
+    "drop": ("--note", "no", "--desc", "d"), "shelve": ("--note", "no", "--desc", "d"),
+}
+
+
+def do(repo: Path, line: str, *more: str) -> str:
+    """The command `line` ("staged T-1 T-2") with what MOVES gives it: its stdout and
+    stderr; it must exit 0."""
+    cmd, *rest = line.split()
+    return rk_run(repo, cmd, *rest, *MOVES.get(cmd, ()), *more)
+
+
+def with_debts(root: Path, debts: int, *tasks: str) -> Path:
+    """Stage S-1 open with DB-1 to DB-<debts>, and a task for each of `tasks`: what its
+    --fixes names, "" for a task without."""
+    repo: Path = new_repo(root)
+    assert lrun(repo, "add", "stage", "paper-x", "--open")[0] == 0
+    for n in range(debts):
+        do(repo, "add debt", f"fault {n + 1}", "--desc", "d")
+    for n, ids in enumerate(tasks):
+        do(repo, "add task", f"work {n + 1}", "--note", "n", "--desc", "d",
+           *(("--fixes", ids) if ids else ()))
+    return repo
+
+
+def words(repo: Path, *ids: str) -> str:
+    """The stored statuses of `ids`."""
+    state: dict[str, Entry] = STORE.load(repo)
+    return " ".join(state[i].status for i in ids)
+
+
+def test_fixes_is_stored_and_shown() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = with_debts(Path(d), 3, "DB-1,DB-2", "")
+        t: Entry = STORE.load(repo)["T-1"]
+        assert (t.extra["fixes"], t.links) == ("DB-1, DB-2", ["DB-1", "DB-2"]), t
+        assert "fixes" not in STORE.load(repo)["T-2"].extra
+        do(repo, "set T-2 --fixes DB-3 --fixes DB-1")
+        do(repo, "set T-1 --fixes DB-3 --fixes-drop DB-2")
+        t = STORE.load(repo)["T-1"]
+        assert t.extra["fixes"] == "DB-1, DB-3", t
+        assert t.links == ["DB-1", "DB-2", "DB-3"], "a link stays"
+        assert "unchanged" in do(repo, "set T-1 --fixes DB-3")
+        assert "\nfixes: DB-1 open, DB-3 open\n" in do(repo, "show T-1")
+        do(repo, "start T-2")
+        assert "\nfixed by: T-1 open, T-2 running\n" in do(repo, "show DB-1")
+        assert "fixed by" not in do(repo, "show DB-2")
+        assert do(repo, "show DB-1 --field fixed_by") == "T-1 open\nT-2 running\n"
+        assert do(repo, "show T-1 --field fixes") == "DB-1 open\nDB-3 open\n"
+        assert do(repo, "show T-1 DB-2 --field fixes") == (
+            "T-1:\nDB-1 open\nDB-3 open\nDB-2:\n")
+        (e,) = json.loads(do(repo, "show T-1 --json"))["entries"]
+        assert e["extra"]["fixes"] == "DB-1, DB-3", e
+        do(repo, "set T-1 --fixes-drop DB-1,DB-3")
+        assert "\nfixes:" not in do(repo, "show T-1")
+
+
+def test_fixes_refusals() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = with_debts(Path(d), 1, "DB-1", "")
+        task: tuple[str, ...] = ("add", "task", "x", "--note", "n", "--fixes")
+        for argv, want in (
+            (("set", "DB-1", "--fixes", "DB-1"),
+             "DB-1 is a debt: --fixes and --fixes-drop go on the task that repairs a "
+             "debt: rk set T-<n> --fixes DB-<n>"),
+            (("set", "T-2", "--fixes", "T-1"),
+             "--fixes T-1: T-1 is a task, and a task repairs a debt; name another "
+             "entry with --link T-1"),
+            ((*task, "S-1"), "--fixes S-1: S-1 is a stage, and"),
+            ((*task, "DB-9"), "DB-9"),
+            ((*task, ""), "--fixes needs the id of a debt: --fixes DB-<n>"),
+            (("set", "T-2", "--fixes-drop", "DB-1"),
+             "--fixes-drop DB-1: T-2 does not say that it repairs it (fixes: none)"),
+            (("add", "debt", "x", "--fixes", "DB-1"), "--fixes: only on a task"),
+        ):
+            assert want in (out := refused(repo, *argv)), (argv, out)
+        out: str = refused(repo, "set", "T-1", "T-2", "--fixes", "T-1")
+        assert out.count("a task repairs a debt") == 1, "said once, not per task"
+        do(repo, "set T-1 T-2 --fixes DB-1")  # shared by several
+        assert STORE.load(repo)["T-2"].extra["fixes"] == "DB-1"
+        assert lrun_exit(repo, "set", "T-1", "T-2", "--fixes-drop", "DB-1") != 0
+
+
+def test_a_debt_follows_its_task() -> None:
+    """One task, one debt: each command moves both in one write, the receipt says so in
+    a line behind the task, and the debt records why and how we know."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = with_debts(Path(d), 1, "DB-1")
+        steps: tuple[tuple[str, str, str], ...] = (
+            ("start", "open", ""),
+            ("staged", "staged", "  DB-1 staged with it (repaired by T-1)"),
+            ("start", "open", "  DB-1 back to open: T-1 repairs it and is running"),
+            ("staged", "staged", "  DB-1 staged with it (repaired by T-1)"),
+            ("land", "done", "  DB-1 landed with it (repaired by T-1)"),
+        )
+        for cmd, want, line in steps:
+            n: int = len(jl(repo))
+            out: list[str] = do(repo, f"{cmd} T-1").splitlines()
+            assert out[1:2] == ([line] if line else out[1:2]), (cmd, out)
+            assert sum("DB-1" in x for x in out) == bool(line), (cmd, out)
+            assert words(repo, "DB-1") == want, (cmd, words(repo, "DB-1"))
+            assert len(jl(repo)) == n + 1 + bool(line), cmd
+        e: Entry = STORE.load(repo)["DB-1"]
+        assert e.extra["reason"] == "repaired by T-1", e
+        assert e.extra["checked"] == "see T-1", e
+        assert e.note.splitlines()[-1] == "repaired by T-1", e.note
+        assert e.note.count("repaired by T-1") == 2, "not again when it lands"
+        assert not (e.commits or e.files or e.branch), e
+        # done stays done
+        out = do(repo, "reopen T-1").splitlines()
+        assert words(repo, "T-1", "DB-1") == "open done", out
+        assert sum("DB-1 stays done" in x and "rk reopen DB-1" in x for x in out) == 1
+        assert "DB-1" not in do(repo, "start T-1"), "said once, when it was reopened"
+
+
+def test_two_tasks_for_one_debt() -> None:
+    """In every order the debt is as far as the task that is least far."""
+    far: dict[str, int] = {"open": 0, "staged": 1, "done": 2}
+    path: tuple[str, ...] = ("staged", "land")
+    for order in sorted(set(itertools.permutations(("T-1", "T-1", "T-2", "T-2")))):
+        with tempfile.TemporaryDirectory() as d:
+            repo: Path = with_debts(Path(d), 1, "DB-1", "DB-1")
+            left: dict[str, Iterator[str]] = {t: iter(path) for t in ("T-1", "T-2")}
+            for t in order:
+                out: str = do(repo, f"{next(left[t])} {t}")
+                a, b, debt = words(repo, "T-1", "T-2", "DB-1").split()
+                assert far[debt] == min(far[a], far[b]), (order, a, b, debt)
+                assert out.count("DB-1") == 1, (order, out)
+            e: Entry = STORE.load(repo)["DB-1"]
+            assert (e.extra["reason"], e.extra["checked"]) == (
+                "repaired by T-1, T-2", "see T-1, T-2"), e
+    with tempfile.TemporaryDirectory() as d:  # what the lines say
+        repo = with_debts(Path(d), 1, "DB-1")
+        do(repo, "staged T-1")
+        out = do(repo, "add task", "work 2", "--note", "n", "--desc", "d",
+                 "--fixes", "DB-1")
+        want: str = "  DB-1 back to open: T-2 repairs it too and is open"
+        assert out.splitlines()[1] == want and words(repo, "DB-1") == "open", out
+        out = do(repo, "land T-1")
+        want = "  DB-1 stays open: T-2 repairs it too and is open"
+        assert out.splitlines()[1:] == [want], out
+        out = do(repo, "drop T-2")  # who gave up repairs nothing
+        assert out.splitlines()[1:] == ["  DB-1 closed (repaired by T-1)"], out
+        assert words(repo, "DB-1") == "done"
+
+
+def test_several_in_one_call() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = with_debts(Path(d), 3, "DB-1,DB-2", "DB-2")
+        out: list[str] = do(repo, "staged T-1 T-2").splitlines()
+        assert out == [
+            "staged T-1: on t/x (stage S-1)",
+            "  DB-1 staged with it (repaired by T-1)",
+            "staged T-2: on t/x (stage S-1)",
+            "  DB-2 staged with it (repaired by T-1, T-2)",
+        ], out
+        n: int = len(jl(repo))
+        out = do(repo, "land T-1 DB-1").splitlines()  # the debt named with its task
+        assert len(out) == 3 and len(jl(repo)) == n + 2, out
+        assert out[1] == "  DB-2 stays staged: T-2 repairs it too and is staged", out
+        e: Entry = STORE.load(repo)["DB-1"]
+        assert (e.status, e.extra["reason"]) == ("done", "merged"), e
+        assert words(repo, "DB-2") == "staged"
+
+
+def test_bare_land_and_debts() -> None:
+    """A bare land takes a debt with its tasks, never before the last of them."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = with_debts(Path(d), 2, "DB-1")
+        do(repo, "staged T-1 DB-2")
+        out: str = do(repo, "land")
+        assert words(repo, "T-1", "DB-1", "DB-2") == "done done done", out
+        assert "  DB-1 landed with it" in out and out.count("DB-1") == 1, out
+    with tempfile.TemporaryDirectory() as d:
+        repo = with_debts(Path(d), 1, "DB-1", "DB-1")
+        do(repo, "staged T-1 T-2")
+        do(repo, "set T-2 --stage", assert_other_stage(repo))
+        out = do(repo, "land --stage S-1")
+        assert words(repo, "T-1", "T-2", "DB-1") == "done staged staged", out
+        do(repo, "land T-2")
+        assert words(repo, "DB-1") == "done"
+
+
+def assert_other_stage(repo: Path) -> str:
+    """A second open stage in `repo`; its id."""
+    assert lrun(repo, "add", "stage", "software-y", "--open")[0] == 0
+    return "S-2"
+
+
+def test_ways_back_and_afterwards() -> None:
+    with tempfile.TemporaryDirectory() as d:  # closed without a branch
+        repo: Path = with_debts(Path(d), 1, "DB-1")
+        out: str = do(repo, "close T-1")
+        assert "  DB-1 closed with it (repaired by T-1)" in out, out
+    for cmd in ("drop", "shelve", "reopen"):  # the only one that repairs it
+        with tempfile.TemporaryDirectory() as d:
+            repo = with_debts(Path(d), 1, "DB-1")
+            do(repo, "staged T-1")
+            out = do(repo, f"{cmd} T-1")
+            why: str = "T-1 repairs it and is open" if cmd == "reopen" else (
+                "no task repairs it now")
+            assert f"  DB-1 back to open: {why}\n" in out, out
+            assert words(repo, "DB-1") == "open", cmd
+    for cmd, want in (("staged", "staged"), ("close", "done")):  # named afterwards
+        with tempfile.TemporaryDirectory() as d:
+            repo = with_debts(Path(d), 1, "")
+            do(repo, f"{cmd} T-1")
+            out = do(repo, "set T-1 --fixes DB-1")
+            assert words(repo, "DB-1") == want and "  DB-1 " in out, out
+            out = do(repo, "set T-1 --fixes-drop DB-1")
+            assert words(repo, "DB-1") == ("open" if want == "staged" else "done"), out
+    with tempfile.TemporaryDirectory() as d:  # a task logged when it was done
+        repo = with_debts(Path(d), 1)
+        do(repo, "add task", "x", "--note", "n", "--desc", "d", "--status", "done",
+           "--fixes", "DB-1")
+        e: Entry = STORE.load(repo)["DB-1"]
+        assert (e.status, e.extra["checked"]) == ("done", ""), "a task without proof"
+
+
+def test_debt_moved_by_hand_stays() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = with_debts(Path(d), 2, "DB-1", "")
+        do(repo, "staged DB-1")
+        do(repo, "start T-1")
+        do(repo, "set T-1 --note more")
+        do(repo, "staged T-2")
+        assert words(repo, "DB-1") == "staged", "its task said nothing new"
+        do(repo, "land T-2")
+        do(repo, "staged T-1")
+        assert words(repo, "DB-1") == "staged"
+        do(repo, "land T-1")
+        e: Entry = STORE.load(repo)["DB-1"]
+        assert (e.status, e.extra["checked"]) == ("done", "ran it"), "its own proof"
+        do(repo, "start DB-2")  # running stays running
+        do(repo, "add task", "x", "--note", "n", "--desc", "d", "--fixes", "DB-2")
+        do(repo, "start T-3")
+        assert words(repo, "DB-2") == "running"
+        do(repo, "staged T-3")
+        assert words(repo, "DB-2") == "staged"
+
+
+def test_debt_that_cannot_move() -> None:
+    """The task's command works; the receipt says why the debt stays and what to do."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = with_debts(Path(d), 0, "")
+        debt: str = add_bare(repo, "debt", "old")
+        do(repo, f"set T-1 --fixes {debt}")
+        out: str = do(repo, "staged T-1")
+        want: str = f'rk staged {debt} --note "repaired by T-1" --desc "<for a human>"'
+        assert f"  {debt} stays open: it has no desc; {want}\n" in out, out
+        assert words(repo, "T-1", debt) == "staged open"
+        assert f"{debt} (open, its tasks: staged): {want}" in do(repo, "doctor")
+    with tempfile.TemporaryDirectory() as d:
+        repo = with_debts(Path(d), 0, "")
+        assert lrun(repo, "add", "stage", "paper-z")[0] == 0  # planned
+        do(repo, "add debt x --desc d --stage S-2")
+        do(repo, "set T-1 --fixes DB-1")
+        out = do(repo, "staged T-1")
+        assert "  DB-1 stays open: " in out and "rk staged DB-1" in out, out
+        out = do(repo, "land T-1")  # a debt of any stage can be closed
+        assert words(repo, "T-1", "DB-1") == "done done", out
+
+
+def test_question_about_a_link() -> None:
+    ask: str = "note: only linked: does T-1 repair DB-1? If so: rk set T-1 --fixes DB-1"
+    for cmd in ("staged", "close"):
+        with tempfile.TemporaryDirectory() as d:  # either way round, once
+            repo: Path = with_debts(Path(d), 2, "")
+            do(repo, "set T-1 --link DB-1")
+            do(repo, "set DB-2 --link T-1")
+            out: str = do(repo, f"{cmd} T-1")
+            assert out.count("only linked") == 1, out
+            assert "T-1 repair DB-1, DB-2? If so: rk set T-1 --fixes DB-1,DB-2" in out
+            assert words(repo, "DB-1", "DB-2") == "open open", "nothing moves"
+            do(repo, "set T-1 --fixes DB-1,DB-2")
+            assert words(repo, "DB-1", "DB-2") in ("staged staged", "done done")
+    with tempfile.TemporaryDirectory() as d:  # from the debt
+        repo = with_debts(Path(d), 1, "", "")
+        do(repo, "close T-1")
+        do(repo, "set DB-1 --link T-1,T-2")  # T-2 is not finished
+        assert ask in (out := do(repo, "staged DB-1")), out
+        assert "T-2" not in out
+        do(repo, "set T-2 --fixes DB-1")  # its tasks are known now
+        assert "only linked" not in do(repo, "land DB-1")
+    with tempfile.TemporaryDirectory() as d:  # no question
+        repo = with_debts(Path(d), 2, "DB-1", "")
+        do(repo, "close DB-2")
+        do(repo, "set T-1 --link DB-2")
+        assert "only linked" not in do(repo, "close T-1"), "one named, one done"
+        do(repo, "add debt", "y", "--desc", "d")
+        do(repo, "add task", "Review: y", "--note", "n", "--desc", "d", "--link",
+           "DB-3")
+        assert "only linked" not in do(repo, "close T-3"), "a review repairs nothing"
+        assert "only linked" not in do(repo, "start T-2")
+
+
+def test_doctor_debt_behind_its_tasks() -> None:
+    """Two computers can leave a debt behind its tasks; only that way round, and never
+    for a plain link."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = with_debts(Path(d), 4, "", "", "")
+        do(repo, "set T-3 --link DB-4")
+        do(repo, "close T-1 T-3")
+        do(repo, "staged T-2 DB-3")
+
+        def named(_: object) -> list[dict[str, object]]:
+            """The tasks get their debts, as a merge would bring them: none moves."""
+            return [
+                MODEL.make_event("lead", "set", t, {"fixes": ids})
+                for t, ids in (("T-1", "DB-1, DB-3"), ("T-2", "DB-2"))
+            ]
+
+        STORE.append(repo, named)
+        out: str = do(repo, "doctor --limit 0")
+        for line in (
+            'DB-1 (open, its tasks: done): rk close DB-1 --note "repaired by T-1"',
+            'DB-2 (open, its tasks: staged): rk staged DB-2 --note "repaired by T-2"',
+            'DB-3 (staged, its tasks: done): rk land DB-3 --note "repaired by T-1"',
+        ):
+            assert line in out, (line, out)
+        assert "DB-4 (" not in out and "HARD" not in out, out
+        for line in ("close DB-1", "staged DB-2", "land DB-3"):
+            do(repo, line)
+        assert "its tasks:" not in do(repo, "doctor --limit 0")
+
+
+def test_fixes_follow_a_new_number() -> None:
+    """Both computers log DB-1 and a task that repairs it: each task keeps its debt."""
+    for how, a_first in itertools.product(HOWS, (True, False)):
+        with tempfile.TemporaryDirectory() as d, clock():
+            a, b = two_computers(Path(d))
+            for repo, who in ((a, "one"), (b, "two")) if a_first else (
+                (b, "one"), (a, "two")
+            ):
+                do(repo, "add debt", f"fault {who}", "--desc", "d")
+                do(repo, "add task", f"work {who}", "--note", "n", "--desc", "d",
+                   "--fixes", "DB-1")
+            push(a)
+            pull(b, how)
+            rk_run(b, "list")
+            push(b)
+            same_view(a, b)
+            got: dict[str, object] = {
+                e.title: (e.id, e.extra.get("fixes"))
+                for e in STORE.load(a).values() if e.type == "task"
+            }
+            assert got == {
+                "work one": ("T-1", "DB-1"), "work two": ("T-2", "DB-2")}, (how, got)
+            do(a, "staged T-2")
+            assert words(a, "DB-1", "DB-2") == "open staged"
+
+
+def test_brief_check_takes_a_debt_back() -> None:
+    """A task that a brief starts again takes its debt with it, as rk start does."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = with_debts(Path(d), 1, "DB-1")
+        do(repo, "staged T-1")
+        code, out = bcheck(repo, "DELIVERABLE: x\nTASK: T-1\n")
+        assert code == 0 and out == (
+            "started T-1: work 1\n"
+            "  DB-1 back to open: T-1 repairs it and is running\n"
+        ), out
+        assert words(repo, "T-1", "DB-1") == "running open"
 
 
 # ---- T-648: small faults of the ledger commands -----------------------------
