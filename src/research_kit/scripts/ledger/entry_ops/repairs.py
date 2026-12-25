@@ -267,7 +267,12 @@ class Debts:
         step: int = core.status.step(e)
         line: str = ""
         if turn.was == turn.to or core.status.STEPS[step] == turn.to:
-            if turn.by in turn.tasks and core.status.step(turn.by) > step:
+            if core.status.STEPS.index(turn.to) > step:  # a person took it back
+                line = (
+                    f"{e.id} stays {e.status}: its tasks were {turn.to} before; if it "
+                    f"is repaired: {core.status.repair_command(e, turn.tasks)}"
+                )
+            elif turn.by in turn.tasks and core.status.step(turn.by) > step:
                 line = waits(e, turn.tasks)
         elif turn.to != "open" and (hurdle := _hurdle(state, turn)):
             line = f"{e.id} stays {e.status}: {hurdle}"

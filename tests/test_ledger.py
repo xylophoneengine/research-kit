@@ -15784,6 +15784,21 @@ def test_landing_leaves_a_debt_that_was_taken_back() -> None:
                 ) in do(repo, "doctor --limit 0")
 
 
+def test_a_debt_behind_tasks_that_were_done_names_the_way() -> None:
+    """Reopened, its tasks say nothing new: it stays, and the receipt has the command."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = with_debts(Path(d), 2, "DB-1", "")
+        do(repo, "close T-1 T-2")
+        do(repo, "reopen DB-1")
+        for line, by in (("set T-1 --fixes DB-2", "T-1"),
+                         ("set T-2 --fixes DB-1", "T-1, T-2")):
+            assert (
+                "  DB-1 stays open: its tasks were done before; if it is repaired: "
+                f'rk close DB-1 --note "repaired by {by}"\n'
+            ) in (out := do(repo, line)), out
+        assert words(repo, "DB-1", "DB-2") == "open done"
+
+
 def test_question_about_a_link() -> None:
     ask: str = "note: only linked: does T-1 repair DB-1? If so: rk set T-1 --fixes DB-1"
     for cmd in ("staged", "close"):

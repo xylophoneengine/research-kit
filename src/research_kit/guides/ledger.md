@@ -43,7 +43,7 @@ rest. `guide [<topic>] [--for <harness>]` prints a guide topic for the tool in u
   once all are staged or done, done once all are done, open again when one goes back or
   an open one joins; do not move it by hand. Giving a task up (`drop`, `shelve`,
   `--fixes-drop`) never stages or closes its debt, nor does landing close one that was
-  reopened: the receipt names the command. A done debt stays done: `reopen` it.
+  taken back: the receipt names the command. A done debt stays done: `reopen` it.
 - **Commits**: a line `Task: T-<n>` in the message ties a commit to its task;
   `Task: none` = no task needed (a release, a typo). `rk init` and `rk sync --write` install a git hook, once per
   clone, that adds the line from the branch `t/T-<n>` or an id in the first line of
