@@ -66,7 +66,20 @@ def test_the_list_names_both_temp_folders() -> None:
     assert "\n" not in line + broken
 
 
+def test_a_fault_in_the_chain_does_not_stop_the_run() -> None:
+    """No bash, or a Python that fails, costs the answer (DB-361), not the list."""
+    with mock.patch.object(ci_suites, "bash", return_value="/no/such/bash"):
+        no_bash: str = ci_suites.chain()
+    with mock.patch.object(ci_suites, "CHAIN_PY", "raise SystemExit('broken')"):
+        no_python: str = ci_suites.chain()
+    assert no_bash.count("FileNotFoundError") == 2, no_bash
+    assert no_python.count("broken") == 2, no_python
+    assert "\n" not in no_bash + no_python
+
+
 if __name__ == "__main__":
+    test_a_fault_in_the_chain_does_not_stop_the_run()
+    print("PASS test_a_fault_in_the_chain_does_not_stop_the_run")
     test_the_list_names_both_temp_folders()
     print("PASS test_the_list_names_both_temp_folders")
     test_fail_colon_lines_are_counted_and_shown()

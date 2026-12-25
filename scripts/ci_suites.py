@@ -41,6 +41,25 @@ MXC_DLL: str = "processmodel.dll"
 MXC: tuple[str, ...] = (
     "CreateProcessSecurityEnvironment", "QueryProcessSecurityEnvironmentSupport"
 )
+# what Git's bash runs for chain(): "$0" is Python, $1 CHAIN_PY, $2 the folder of rk's
+# code. /proc/<pid>/winpid turns a pid of that shell into Windows' own
+CHAIN_SH: str = (
+    '"$0" -I -c "$1" "$2" "$PPID" "$$"'
+    ' "$(cat "/proc/$PPID/winpid" 2>/dev/null || echo none)"'
+    ' "$(cat "/proc/$$/winpid" 2>/dev/null || echo none)"'
+)
+# no slash in it: Git's bash rewrites an argument that looks like a path
+CHAIN_PY: str = """\
+import os, sys
+sys.path.insert(0, sys.argv[1])
+from research_kit.scripts import windows
+up = windows.parents()
+walk = [os.getpid()]
+while up.get(walk[-1], walk[-1]) not in walk:
+    walk.append(up[walk[-1]])
+print('$PPID {}, $$ {}, winpid of $PPID {}, of $$ {};'.format(*sys.argv[2:]),
+      'Python', os.getpid(), 'has parent', os.getppid(), 'and walks', *walk)
+"""
 
 
 def all_suites() -> list[str]:
@@ -179,6 +198,29 @@ def temps() -> str:
     return f"temp folders: Windows names {named}; Python uses {tempfile.gettempdir()}"
 
 
+def chain() -> str:
+    """The pids between this process and a Python that Git's bash starts, plainly and
+    before a pipe: as the shell counts them, as Windows does, and how far
+    windows.parents() leads upward (DB-361)."""
+    found: list[str] = []
+    for how, more in (("plain", ""), ("with | cat", " | cat")):
+        try:  # a file, not a pipe: see run_suite
+            with tempfile.TemporaryFile() as out:
+                subprocess.run(
+                    [bash(), "-c", CHAIN_SH + more, Path(sys.executable).as_posix(),
+                     CHAIN_PY, (ROOT / "src").as_posix()],
+                    stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
+                    timeout=60,
+                )
+                out.seek(0)
+                text: str = out.read().decode("utf-8", errors="replace")
+            said: str = " ".join(text.split())[-WIDTH:] or "nothing printed"
+        except Exception as e:  # whatever it is, the list of the suites must come out
+            said = f"no answer ({type(e).__name__})"
+        found.append(f"{how}: {said}")
+    return f"processes below {os.getpid()}: {'; '.join(found)}"
+
+
 def main(argv: list[str]) -> int:
     """Runs the suites named, or all; prints the table; 1 when one failed."""
     if argv and argv[0].startswith("-"):
@@ -196,7 +238,7 @@ def main(argv: list[str]) -> int:
             body += digest(suite, rc, seconds, text)
     report: str = "\n".join([
         system(), f"Python {platform.python_version()}",
-        *([mxc(), temps()] if sys.platform == "win32" else []),
+        *([mxc(), temps(), chain()] if sys.platform == "win32" else []),
         f"{failed} of {len(suites)} suites failed", "", *body,
     ])
     print(f"\n===== the list\n{report}", flush=True)
