@@ -165,6 +165,48 @@ describe("an entry", () => {
   });
 });
 
+describe("Esc in a note's box leaves the box, the entry stays open (DB-374)", () => {
+  const esc = (el: Element): void => void fireEvent.keyDown(el, { key: "Escape" });
+  const opened = async (): Promise<RenderResult> => {
+    serve([entry("T-1")]);
+    const note: Note = { id: "N-1", text: "x", links: ["T-1"], author: "user", created: TS, updated: TS, history: [] };
+    server.notes = { notes: [note], inbox: [] };
+    return open("#/list?e=T-1");
+  };
+
+  test("a stored note: as cancel does, but a changed text goes only after a question", async () => {
+    const v = await opened();
+    const ask = vi.fn(() => false);
+    vi.stubGlobal("confirm", ask);
+    const box = (): HTMLTextAreaElement | null => v.queryByLabelText("edit N-1") as HTMLTextAreaElement | null;
+    const edit = (): Promise<void> => click(v.getByRole("button", { name: "edit" }));
+    await edit();
+    esc(box() as Element);
+    expect([box(), ask.mock.calls.length]).toEqual([null, 0]);
+    await edit();
+    type(box() as Element, "half a thought");
+    esc(box() as Element);
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(box()?.value).toBe("half a thought");
+    ask.mockReturnValue(true);
+    esc(box() as Element);
+    expect(box()).toBeNull();
+    expect(location.hash).toBe("#/list?e=T-1");
+  });
+
+  test("a new note: its text stays in the box", async () => {
+    const v = await opened();
+    const box = v.getByLabelText("new note on T-1") as HTMLTextAreaElement;
+    box.focus();
+    type(box, "half a thought");
+    esc(box);
+    expect(document.activeElement).toBe(document.body);
+    expect(box.value).toBe("half a thought");
+    expect(location.hash).toBe("#/list?e=T-1");
+    type(box, ""); // the drafts outlive the page of a test
+  });
+});
+
 test("a server of an older rk, which knows no list: the page says what to do, not the server's error page", async () => {
   serve([]);
   const now = fetch;

@@ -255,8 +255,9 @@ export default function App() {
   useEffect(() => {
     const onKey = (ev: KeyboardEvent): void => {
       if (!isFind(ev) || ev.defaultPrevented) return;
-      // in the field already: the browser's own search; a dialog or a menu keeps the focus
-      if (document.activeElement === field.current || document.querySelector('[role="dialog"], [role="menu"]')) return;
+      if (document.querySelector('[role="dialog"], [role="menu"]')) return; // these keep the focus
+      // pressed once more in the field: the browser's own search; a key only held long is no wish for it
+      if (document.activeElement === field.current && !ev.repeat) return;
       ev.preventDefault();
       toField();
     };
@@ -305,11 +306,15 @@ export default function App() {
     } else if (proposing && ev.key === "Escape") {
       ev.preventDefault(); // the detail pane stays
       setShut(true);
-    } else if (ev.key === "Escape") {
-      // beside a wide field the icon is hidden and takes no focus: Esc goes on to the detail pane
-      icon.current?.focus();
-      if (document.activeElement === icon.current) ev.preventDefault();
     } else if (ev.key === "ArrowDown") setShut(false);
+  };
+  // Esc in the field or on its x, once the proposals are shut: it only leaves the field, the next
+  // one closes the detail pane. Beside a wide field the icon is hidden and takes no focus
+  const onLeaveKey = (ev: React.KeyboardEvent<HTMLElement>): void => {
+    if (ev.key !== "Escape" || ev.defaultPrevented) return;
+    ev.preventDefault();
+    if (ev.target instanceof HTMLElement) ev.target.blur();
+    icon.current?.focus();
   };
   // grouped by item: a group row (click or Up / Down) opens its entry at the Notes section;
   // only that row: a link followed inside the pane opens as anywhere else (blind10 5)
@@ -353,12 +358,11 @@ export default function App() {
           )}
         </HoverCard>
         {/* The place of the search takes what the name leaves (flex-1), whatever is in it, so that
-            nothing moves when the field opens or gets a text. Under 10rem the field is out of sight
-            until it has the focus, then it lies over the line; from 60rem on a long name gives way
-            to it. From 44 to 53rem it stays the icon: the room that the sort button gave up is the
-            name's. 70vw: the name ends before 30 % of the window */}
+            nothing moves when the field opens or gets a text. Under 10rem the icon stands for the
+            field (`search-field` in index.css); from 60rem on a long name gives way to it. From 44
+            to 53rem it stays the icon: the room that the sort button gave up is the name's */}
         <div className="@container relative flex h-8 min-w-16 max-w-xs flex-1 items-center gap-1 focus-within:z-50 min-[44rem]:max-[53rem]:max-w-16 min-[60rem]:min-w-40">
-          <div className="w-full rounded-lg bg-background @max-[10rem]:absolute @max-[10rem]:inset-y-0 @max-[10rem]:left-0 @max-[10rem]:z-10 @max-[10rem]:w-[min(20rem,calc(70vw-2rem))] @max-[10rem]:not-focus-within:pointer-events-none @max-[10rem]:not-focus-within:opacity-0">
+          <div className="search-field rounded-lg bg-background" onKeyDown={onLeaveKey}>
           <InputGroup>
             <InputGroupAddon>
               <SearchIcon />

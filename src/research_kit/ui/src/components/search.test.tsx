@@ -359,23 +359,44 @@ describe("the field shrunk to its icon", () => {
       const v = await open("#/list?q=lantern");
       expect(press(other)).toBe(true);
       expect(press({ ...own, shiftKey: true })).toBe(true);
+      expect(press({ ...own, altKey: true })).toBe(true);
+      expect(press({ key: "f", metaKey: true, ctrlKey: true })).toBe(true);
       expect(document.activeElement).toBe(document.body);
-      expect(press(own)).toBe(false);
+      expect(press({ ...own, key: "F" })).toBe(false); // caps lock
       const box = field(v);
       expect(document.activeElement).toBe(box);
       expect([box.selectionStart, box.selectionEnd]).toEqual([0, "lantern".length]);
+      expect(press({ ...own, repeat: true })).toBe(false); // the key held, not pressed once more
       expect(press(own)).toBe(true);
       cleanup();
     }
   });
 
-  test("under a dialog the find shortcut is left to the browser", async () => {
+  test("under a dialog or a menu the find shortcut is left to the browser, and so is a key already taken", async () => {
     on("Win32");
+    const find = { key: "f", ctrlKey: true };
     await open();
     press({ key: "k", ctrlKey: true });
     await advance();
     expect(document.querySelector('[role="dialog"]')).not.toBeNull();
-    expect(press({ key: "f", ctrlKey: true })).toBe(true);
+    expect(press(find)).toBe(true);
+    cleanup();
+    const w = await open();
+    await key(w.getByRole("button", { name: /^sort:/ }), "Enter");
+    expect(document.querySelector('[role="menu"]')).not.toBeNull();
+    expect(press(find)).toBe(true);
+    cleanup();
+    await open();
+    const take = (ev: Event): void => ev.preventDefault();
+    document.body.addEventListener("keydown", take);
+    press(find);
+    document.body.removeEventListener("keydown", take);
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  test("Tab does not stop at the icon: it goes to the field, which opens", async () => {
+    await open();
+    expect(icon().tabIndex).toBe(-1);
   });
 
   test("Esc closes the proposals, then the field, and only then the open entry", async () => {
@@ -392,12 +413,23 @@ describe("the field shrunk to its icon", () => {
     expect(location.hash).toBe("#/list?q=t55");
   });
 
-  test("beside a wide field, where the icon is hidden, Esc closes the entry as before", async () => {
+  test("beside a wide field, where the icon is hidden, Esc too leaves the field first, then closes the entry", async () => {
     const v = await open("#/list?e=T-31");
     icon().focus = (): void => {}; // what a browser does with a hidden button
     await act(async () => field(v).focus());
     press({ key: "Escape" });
+    expect(document.activeElement).toBe(document.body);
+    expect(location.hash).toBe("#/list?e=T-31");
+    press({ key: "Escape" });
     expect(location.hash).toBe("#/list");
+  });
+
+  test("Esc on the x inside the field closes the field, not the entry", async () => {
+    await open("#/list?e=T-31&q=t55");
+    await act(async () => clear()?.focus());
+    press({ key: "Escape" });
+    expect(document.activeElement).toBe(icon());
+    expect(location.hash).toContain("e=T-31");
   });
 
   test("a search that is on: the button is pressed and says the text, the x beside it clears it", async () => {

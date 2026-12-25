@@ -129,3 +129,26 @@
     @apply font-sans;
     }
 }
+
+/* The header's search field (T-808). Where its place is under 10rem wide, an icon stands there, and
+   the field is out of sight until it has the focus: then it lies over the line, so that nothing
+   moves. Out of sight by opacity: a field that is not displayed could not take the focus.
+   70vw: its place begins before 30 % of the window, so it ends inside */
+@layer components {
+  .search-field {
+    width: 100%;
+  }
+  @container (width < 10rem) {
+    .search-field {
+      position: absolute;
+      inset-block: 0;
+      left: 0;
+      z-index: 10;
+      width: min(20rem, 70vw - 2rem);
+    }
+    .search-field:not(:focus-within) {
+      opacity: 0;
+      pointer-events: none;
+    }
+  }
+}

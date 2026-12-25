@@ -117,6 +117,17 @@ function NoteItem({
       w.send("/api/notes/remove", { id: n.id }, onRemoved);
     }
   };
+  const cancel = (): void => {
+    setEditing(false);
+    setText(n.text);
+  };
+  // Esc is the cancel button, and the entry stays open (DB-374); it is easily pressed by mistake, so
+  // a changed text goes only after a question. The trace layer has taken the key: it keeps the box
+  const onEsc = (ev: React.KeyboardEvent): void => {
+    if (ev.key !== "Escape" || ev.defaultPrevented) return;
+    ev.preventDefault();
+    if (text === n.text || window.confirm(`Drop your changes to ${n.id}?`)) cancel();
+  };
   return (
     <li data-note={n.id} data-author={n.author} className="text-sm">
       <div className="flex flex-wrap items-baseline gap-x-2 text-xs text-muted-foreground">
@@ -158,6 +169,7 @@ function NoteItem({
       {editing ? (
         <form
           className="mt-1 space-y-1"
+          onKeyDown={onEsc}
           onSubmit={(ev) => {
             ev.preventDefault();
             w.send("/api/notes/edit", { id: n.id, text }, () => setEditing(false)); // links stay
@@ -171,10 +183,7 @@ function NoteItem({
             <button
               type="button"
               className={linkBtn}
-              onClick={() => {
-                setEditing(false);
-                setText(n.text);
-              }}
+              onClick={cancel}
             >
               cancel
             </button>
@@ -272,6 +281,11 @@ export function EntryNotes({
           placeholder="a note on this entry (only you can change it)"
           value={text}
           onChange={(ev) => setDraft(key, ev.target.value)}
+          onKeyDown={(ev) => {
+            if (ev.key !== "Escape" || ev.defaultPrevented) return;
+            ev.preventDefault(); // Esc only leaves the box: the entry stays open, the text too
+            ev.currentTarget.blur();
+          }}
         />
         <Button type="submit" size="sm" variant="outline" disabled={w.busy || !text.trim()}>
           add note
