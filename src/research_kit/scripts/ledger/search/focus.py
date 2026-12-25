@@ -219,7 +219,7 @@ def _focus_parts(
     running: list[str] = [
         line(
             r,
-            f"{r['owner']} " + search.lookup.age(
+            f"{r['owner']} " + core.status.age(
                 search.lookup.field(r, "started") or r["updated"], now
             ),
         )
@@ -337,7 +337,7 @@ def brief_options(
 
 def cmd_brief(a: argparse.Namespace) -> int:
     """rk brief: prints it, or nothing when there is nothing in force."""
-    with search.lookup.Opened(search.lookup.repo_of(a)) as con:
+    with search.lookup.Opened(ledger.inputs.repo_of(a)) as con:
         text: str = brief(con, search.lookup.sid_of(a), a.budget)[0]
     if text:
         print(text)
@@ -364,7 +364,7 @@ def cmd_focus(a: argparse.Namespace) -> int:
         print(f"rk focus: no session id ({ledger.constants.SID_NAMES} is not set); "
               "give --sid SID", file=sys.stderr)
         return 0
-    with search.lookup.Opened(search.lookup.repo_of(a)) as con:
+    with search.lookup.Opened(ledger.inputs.repo_of(a)) as con:
         text: str = focus(con, search.lookup.sid_of(a), compact=a.compact)
     if text:
         print(text)

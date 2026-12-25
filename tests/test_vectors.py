@@ -55,8 +55,8 @@ search_query: ModuleType = importlib.import_module(
 vectors: ModuleType = importlib.import_module(
     "research_kit.scripts.ledger.search.vectors"
 )
-recall: ModuleType = importlib.import_module(
-    "research_kit.scripts.ledger.search.lookup"
+search_commands: ModuleType = importlib.import_module(
+    "research_kit.scripts.ledger.search.commands"
 )
 
 MODEL: str = "leaf-ir-int8@abcd1234"
@@ -87,10 +87,10 @@ def stored(con: sqlite3.Connection) -> dict[str, tuple[int, str, bytes]]:
 
 
 def run(argv: list[str]) -> tuple[int, str]:
-    """recall.main with stdout caught."""
+    """A command of the lookup with stdout caught."""
     buf: io.StringIO = io.StringIO()
     with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
-        code: int = recall.main(argv)
+        code: int = search_commands.main(argv)
     return code, buf.getvalue()
 
 
@@ -343,7 +343,7 @@ def test_index_loads_nothing() -> None:
         "import importlib.util, sys\n"
         "s = importlib.util.spec_from_file_location('rk', sys.argv[1])\n"
         "rk = importlib.util.module_from_spec(s); s.loader.exec_module(rk)\n"
-        "from research_kit.scripts.ledger.search import lookup as m\n"
+        "from research_kit.scripts.ledger.search import commands as m\n"
         "for act in ('status', 'rebuild'):\n"
         "    assert m.main(['index', act, '--repo', sys.argv[2]]) == 0\n"
         "names = ('research_kit.scripts.ledger.search.vectors', "

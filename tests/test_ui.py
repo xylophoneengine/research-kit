@@ -4090,13 +4090,13 @@ def test_api_find() -> None:
     with story_running(LINEAGE) as (repo, base):
         status, got = get_json(base, "/api/find?q=plain+text+files")
         assert status == 200, (status, got)
-        recall: Any = importlib.import_module(
-            "research_kit.scripts.ledger.search.lookup"
+        commands: Any = importlib.import_module(
+            "research_kit.scripts.ledger.search.commands"
         )
         out: io.StringIO = io.StringIO()
         with contextlib.redirect_stdout(out):
-            rc: int = recall.main(["find", "--repo", str(repo), "--limit", "10",
-                                   "--json", "--", "plain", "text", "files"])
+            rc: int = commands.main(["find", "--repo", str(repo), "--limit", "10",
+                                     "--json", "--", "plain", "text", "files"])
         assert rc == 0, out.getvalue()
         assert got == json.loads(out.getvalue()), (got, out.getvalue())
         assert set(got) >= {"hits", "total", "backend"}, set(got)

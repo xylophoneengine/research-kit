@@ -101,7 +101,7 @@ def _tokenizer(
 ) -> tokenizers.CompiledTokenizer:
     """The model's tokenizer, which cuts at MAX_TOKENS; the last three are the classes
     of the tokenizers package."""
-    edit: tokenizers.Tokenizer =tokenizer.from_file(str(folder / "tokenizer.json"))
+    edit: tokenizers.Tokenizer = tokenizer.from_file(str(folder / "tokenizer.json"))
     edit.truncation = truncation(max_length=MAX_TOKENS)
     pad: Any = _json(folder / "special_tokens_map.json")["pad_token"]
     pad = pad["content"] if isinstance(pad, dict) else pad

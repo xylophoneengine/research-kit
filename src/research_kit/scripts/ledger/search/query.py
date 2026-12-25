@@ -78,9 +78,9 @@ _COLS: str = (
 )
 
 
-def _snapshot(fn: Callable[..., _T]) -> Callable[..., _T]:
+def snapshot(fn: Callable[..., _T]) -> Callable[..., _T]:
     """Run `fn(con, ...)` in one read transaction: its queries see one state
-    of the index while another session rebuilds it."""
+    of the index while another session logs an entry or rebuilds it."""
 
     @functools.wraps(fn)
     def run(con: sqlite3.Connection, *args: object, **kwargs: object) -> _T:
@@ -150,13 +150,8 @@ def _sets_scan(
     out: dict[str, tuple[set[int], set[int]]] = {t: (set(), set()) for t in ts}
     for r in con.execute("SELECT rid, title, label, json FROM entries"):
         d: dict[str, Any] = json.loads(r["json"])
-        head: set[str] = {
-            _stem(w)
-            for w
-            in ledger.search.index.WORD_RE.findall(
-                f"{r['title']} {r['label']}".lower()
-            )
-        }
+        title: str = f"{r['title']} {r['label']}".lower()
+        head: set[str] = {_stem(w) for w in ledger.search.index.WORD_RE.findall(title)}
         text: str = f"{d['desc']} {ledger.search.index.note_text(d)}".lower()
         body: set[str] = {_stem(w) for w in ledger.search.index.WORD_RE.findall(text)}
         for t, s in stems.items():
@@ -174,9 +169,9 @@ def _sets(
     query."""
     if not ts:
         return {}
-    return _sets_fts(con, ts) if ledger.search.index.backend(
-        con
-    ) == "fts5" else _sets_scan(con, ts)
+    if ledger.search.index.backend(con) == "fts5":
+        return _sets_fts(con, ts)
+    return _sets_scan(con, ts)
 
 
 def held(con: sqlite3.Connection, term: str) -> int:
@@ -363,7 +358,7 @@ def _match(
     return found
 
 
-@_snapshot
+@snapshot
 def search(
     con: sqlite3.Connection, text: str, *, types: tuple[str, ...] = (),
     inforce: bool = False, stage: str = "", ctx_stage: str = "", limit: int = 20,
@@ -436,7 +431,7 @@ def file_key(con: sqlite3.Connection, path: str) -> str:
     return ""
 
 
-@_snapshot
+@snapshot
 def about_file(
     con: sqlite3.Connection, path: str, *, inforce: bool = True
 ) -> list[Hit]:

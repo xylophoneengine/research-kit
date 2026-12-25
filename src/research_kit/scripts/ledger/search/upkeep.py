@@ -104,7 +104,7 @@ def _embed_index(con: sqlite3.Connection, setup: str) -> int:
 
 def cmd_index(a: argparse.Namespace) -> int:
     """rk index: path and drop, or the index brought up to date and what it holds."""
-    repo: Path = search.lookup.repo_of(a)
+    repo: Path = ledger.inputs.repo_of(a)
     folder: Path = search.index.index_dir(repo)
     if a.embed and a.action not in ("status", "rebuild"):
         raise search.lookup.RecallError("--embed goes with status or rebuild")

@@ -401,7 +401,7 @@ def warn_unmerged(
     when it has none and the entry records no files (merged: --commit records
     them, DB-101). Silent otherwise."""
     try:
-        bs: str = str(core.config.read_config(repo).get("base", "main"))
+        bs: str = git.commits.base_branch(repo)
     except core.model.LedgerError:
         return
     br: str = "" if skip_reason(repo) else _task_branch(repo, state, e)
@@ -574,7 +574,7 @@ class _Trace:
         br: str = _branch_of_work(self.repo, self.state, e, branch, base)
         if not br:
             return False
-        bs: str = base or str(core.config.read_config(self.repo).get("base", "main"))
+        bs: str = base or git.commits.base_branch(self.repo)
         if br != e.branch:
             self.f["branch"] = br
         diff: tuple[list[dict[str, object]], list[str]] | None = _branch_diff(

@@ -3107,11 +3107,11 @@ def test_help_usage_lists_recall_and_story_commands() -> None:
 
 def test_recall_command_names_match_the_modules() -> None:
     """rk.py keeps the names as literals (no module load for other commands):
-    they must equal recall.COMMANDS and story.COMMANDS."""
-    recall: ModuleType = importlib.import_module(
-        "research_kit.scripts.ledger.search.lookup"
+    they must equal search.commands.COMMANDS and story.COMMANDS."""
+    commands: ModuleType = importlib.import_module(
+        "research_kit.scripts.ledger.search.commands"
     )
-    assert rk.RECALL_COMMANDS == recall.COMMANDS, recall.COMMANDS
+    assert rk.RECALL_COMMANDS == commands.COMMANDS, commands.COMMANDS
     taken: set[str] = {*rk.ledger.constants.COMMANDS, *rk.NOTES_COMMANDS, "ui"}
     assert not {*rk.RECALL_COMMANDS, *rk.STORY_COMMANDS} & taken
     story: ModuleType = importlib.import_module(

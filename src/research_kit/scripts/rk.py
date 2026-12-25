@@ -358,7 +358,7 @@ from research_kit.scripts.ledger import core, git, search, story, viewer
 # ---- the commands of the other files ------------------------------------------------
 
 NOTES_COMMANDS: tuple[str, ...] = ("note", "inbox")  # dispatched to notes.py
-# dispatched to lookup.py and story.py; the names are their COMMANDS, kept as
+# dispatched to search/commands.py and story.py; the names are their COMMANDS, kept as
 # literals so no other command loads either file (test_rk pins the equality)
 RECALL_COMMANDS: tuple[str, ...] = (
     "find", "inforce", "brief", "focus", "index", "pin", "unpin"
@@ -437,7 +437,7 @@ def _lookup(argv: list[str]) -> int:
     """A command of the lookup or of the story."""
     rc: int = (
         story.story.main(argv) if argv[0] in STORY_COMMANDS
-        else search.lookup.main(argv)
+        else search.commands.main(argv)
     )
     _inbox_notice(argv[1:])
     return rc

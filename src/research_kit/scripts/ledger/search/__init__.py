@@ -1,9 +1,10 @@
 """Looking an entry up.
+  commands: the lookup commands, their parser and `main`
   find: rk find, rk inforce
   focus: rk brief, rk focus, the anchor after a compaction
   hook_texts: what the hooks ask for: the session block, pointers, the stopped question
   index: the derived index in pm/.index
-  lookup: the lookup commands, and what their files share: a result line, claims
+  lookup: what the commands and the hooks' texts share: a result line, claims
   query: what is asked of the index: ranked search, a file, a session
   semantic: rk semantic: the setup of search by meaning
   upkeep: rk index
@@ -18,6 +19,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:  # for the type checker and the editor; Python itself skips it
     from research_kit.scripts.ledger.search import (
+        commands,
         find,
         focus,
         hook_texts,

@@ -49,6 +49,9 @@ hook_session: ModuleType = importlib.import_module("research_kit.scripts.hook.se
 recall: ModuleType = importlib.import_module(
     "research_kit.scripts.ledger.search.lookup"
 )
+search_commands: ModuleType = importlib.import_module(
+    "research_kit.scripts.ledger.search.commands"
+)
 search_find: ModuleType = importlib.import_module(
     "research_kit.scripts.ledger.search.find"
 )
@@ -143,7 +146,7 @@ def led(repo: Path, *argv: str, sid: str = "") -> str:
 def rc(repo: Path, *argv: str, sid: str = "") -> tuple[int, str]:
     """A recall command in-process: (exit code, stdout)."""
     with env(**({SID_ENV: sid} if sid else {})):
-        return _run(recall.main, [*argv, "--repo", str(repo)])
+        return _run(search_commands.main, [*argv, "--repo", str(repo)])
 
 
 def ok(repo: Path, *argv: str, sid: str = "") -> str:
@@ -295,10 +298,10 @@ def test_rel_path_stays_inside_the_repo() -> None:
 
 
 def test_commands_and_budgets_are_the_frozen_ones() -> None:  # contracts 5, 7
-    assert recall.COMMANDS == (
+    assert search_commands.COMMANDS == (
         "find", "inforce", "brief", "focus", "index", "pin", "unpin"
     )
-    assert set(recall.HANDLERS) == set(recall.COMMANDS)
+    assert set(search_commands.HANDLERS) == set(search_commands.COMMANDS)
     assert (search_focus.FOCUS_BUDGET, search_focus.BRIEF_BUDGET,
             search_hook_texts.POINTER_BUDGET,
             search_hook_texts.FILE_BUDGET,
@@ -878,7 +881,7 @@ def find_stderr(repo: Path, *argv: str) -> tuple[str, str]:
     out: io.StringIO = io.StringIO()
     err: io.StringIO = io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-        code: int = recall.main(["find", *argv, "--repo", str(repo)])
+        code: int = search_commands.main(["find", *argv, "--repo", str(repo)])
     assert code == 0, (argv, out.getvalue(), err.getvalue())
     return out.getvalue(), err.getvalue()
 
@@ -2600,7 +2603,7 @@ def test_which_commands_are_a_search() -> None:  # D-640
             search_hook_texts.note_turn(repo, S1)
             with env(**{SID_ENV: S1}):
                 _run((story if argv[0] in story.COMMANDS else ledger if argv[0] in
-                      ("search", "show", "list") else recall).main,
+                      ("search", "show", "list") else search_commands).main,
                      [*argv, "--repo", str(repo)])
             assert search_hook_texts.may_ask(repo, S1) is counts, argv
 

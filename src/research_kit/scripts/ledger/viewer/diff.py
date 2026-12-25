@@ -121,16 +121,11 @@ def _diff_changes(raw: bytes) -> list[bytes]:
     return out
 
 
-def _base(repo: Path) -> str:
-    """The branch that work lands on."""
-    return str(core.config.read_config(repo).get("base", "main"))
-
-
 def _not_on_base(repo: Path, commits: list[str]) -> set[str]:
     """Those of `commits` that the base branch does not have; none when git cannot
     tell (no such branch here, an unreadable config)."""
     try:
-        base: str = _base(repo)
+        base: str = git.commits.base_branch(repo)
     except core.model.LedgerError:
         return set()
     r = git.reading.run_git(repo, [
@@ -280,7 +275,7 @@ class _Diff:
         if exists is None or exists.returncode != 0:
             self.notes.append(f"branch {branch} not found")
             return
-        base: str = _base(self.repo)
+        base: str = git.commits.base_branch(self.repo)
         self.source = "branch"
         paths: list[str] = _diff_paths(self.entry.files, self.skipped)
         if self.entry.files and not paths:

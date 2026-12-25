@@ -117,7 +117,7 @@ def cmd_pin(a: argparse.Namespace) -> int:
     """pin / unpin: one `set` event {"pin": true|false} per entry that changes;
     an unknown id refuses the whole call, an entry already in that state writes
     nothing. `pin --suggest` lists candidates instead (`_suggest`)."""
-    repo: Path = search.lookup.repo_of(a)
+    repo: Path = ledger.inputs.repo_of(a)
     if getattr(a, "suggest", False):
         if a.ids:
             raise search.lookup.RecallError(

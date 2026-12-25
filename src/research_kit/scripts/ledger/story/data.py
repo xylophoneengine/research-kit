@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import cast
 
 from research_kit.scripts import ledger
-from research_kit.scripts.ledger import core, git, story
+from research_kit.scripts.ledger import core, git, search, story
 
 CLOSED: tuple[str, ...] = ("done", "dropped", "superseded", "shelved")
 DAY_RE: re.Pattern[str] = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -255,6 +255,7 @@ def _since_release(led: Ledger) -> story.shapes.SinceRelease:
 # ---- the story as data --------------------------------------------------------------
 
 
+@search.query.snapshot
 def build(
     con: sqlite3.Connection, stage: str = "", since: str = "",
     repo: Path | None = None, visit: str = "", had: frozenset[str] | None = None,
@@ -269,14 +270,6 @@ def build(
     starts there; `had`: the ledger's lines at that visit (`lines_then`), None when
     they are not known. `repo`: where the ledger is, for what changed since a result
     was checked. Runs no git."""
-    if not con.in_transaction:
-        # another session may log an entry between two of the queries below: in one
-        # read transaction they all see the same state of the index
-        con.execute("BEGIN")
-        try:
-            return build(con, stage, since, repo, visit, had)
-        finally:
-            con.execute("ROLLBACK")
     led: Ledger = Ledger(con)
     digests: dict[str, story.shapes.Digest] = {
         s.id: _digest(led, s) for s in led.stages}

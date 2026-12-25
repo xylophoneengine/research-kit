@@ -1,19 +1,6 @@
-"""What the ledger says to the agent: the commands of the lookup, and what their
-files share: one result as a line, decisions that others replace, the stages and files
-that a command or a hook names.
-
-find.py has rk find and rk inforce, focus.py the session's brief and focus,
-hook_texts.py the functions the hooks call, upkeep.py rk index, entry_ops/pins.py rk pin
-and rk unpin.
-Reads go through the derived index (search/index.py); only `pin` / `unpin` write the
-ledger, as a plain `set` event with the boolean field `pin` (no new event type, so an
-older kit still reads the file). Run through rk.py:
-
-  rk find TEXT... [--type T] [--in-force] [--stage S] [--limit N] [--json] [--explain]
-  rk inforce [TEXT...] [--file PATH] [--stage S] [--pinned] [--limit N] [--json]
-  rk brief [--sid SID] [--budget N]      rk focus [--sid SID] [--compact]
-  rk pin ID... [--note WHY]              rk unpin ID... [--note WHY]
-  rk index [status | rebuild | drop | path] [--embed]
+"""What the commands of the lookup (search/commands.py) and the functions the hooks call
+(search/hook_texts.py) share: one result as a line, decisions that others replace, the
+stages and files that a command or a hook names. It uses none of the files that use it.
 """
 
 from __future__ import annotations
@@ -23,16 +10,12 @@ import json
 import os
 import posixpath
 import sqlite3
-from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 
-from research_kit.scripts.ledger import core, entry_ops, search, story
+from research_kit.scripts.ledger import core, search, story
 
-COMMANDS: tuple[str, ...] = (
-    "find", "inforce", "brief", "focus", "index", "pin", "unpin"
-)
 REASON_CLIP: int = 200  # why search by meaning failed
 ALL: int = 1_000_000  # "no limit" for search.query.search
 NEWER_NOTE: str = " (says it replaces {olds}; not formally superseded)"
@@ -69,13 +52,6 @@ class Opened:
         self.con.close()
 
 
-def repo_of(a: argparse.Namespace) -> Path:
-    """The project that --repo names, else the one around the current folder."""
-    if a.repo:
-        return core.model.find_repo(a.repo, explicit=True)
-    return core.model.find_repo(Path.cwd())
-
-
 def sid_of(a: argparse.Namespace) -> str:
     """The session that --sid names, else the calling one; '' when there is none."""
     given: str | None = getattr(a, "sid", None)
@@ -98,18 +74,6 @@ def clip(text: str, width: int) -> str:
 def error_line(e: Exception) -> str:
     """An error as one line, for a part that must not cost the whole answer."""
     return clip(str(e) or type(e).__name__, REASON_CLIP)
-
-
-def age(ts: str, now: datetime) -> str:
-    """'45m', '5h' or '3d' since `ts`; '?' when it is no timestamp."""
-    try:
-        then: datetime = datetime.fromisoformat(ts).astimezone()
-    except ValueError:
-        return "?"
-    mins: int = max(int((now - then).total_seconds() // 60), 0)
-    if mins < 60:
-        return f"{mins}m"
-    return f"{mins // 60}h" if mins < 24 * 60 else f"{mins // (24 * 60)}d"
 
 
 def when(ts: str, now: datetime) -> str:
@@ -443,7 +407,7 @@ def about_file(con: sqlite3.Connection, repo: Path, rel: str) -> tuple[str, list
     return key, found
 
 
-# ---- the commands -------------------------------------------------------------------
+# ---- the parser of one command ------------------------------------------------------
 
 
 def add_command(
@@ -454,48 +418,3 @@ def add_command(
     return commands.add_parser(
         name, parents=[common], allow_abbrev=False, description=text
     )
-
-
-def _parser() -> argparse.ArgumentParser:
-    """The parser of all commands of this file."""
-    common: argparse.ArgumentParser = argparse.ArgumentParser(
-        add_help=False, allow_abbrev=False
-    )
-    common.add_argument("--repo", type=Path, default=None)
-    common.add_argument("--who", default="lead")
-    p: argparse.ArgumentParser = argparse.ArgumentParser(
-        prog="rk", allow_abbrev=False
-    )
-    commands: argparse._SubParsersAction[argparse.ArgumentParser] = p.add_subparsers(
-        dest="cmd", required=True
-    )
-    for options in (
-        search.find.find_options, search.find.inforce_options,
-        search.focus.brief_options, search.focus.focus_options,
-        entry_ops.pins.pin_options,
-        search.upkeep.index_options,
-    ):
-        options(commands, common)
-    return p
-
-
-HANDLERS: dict[str, Callable[[argparse.Namespace], int]] = {
-    "find": search.find.cmd_find, "inforce": search.find.cmd_inforce,
-    "brief": search.focus.cmd_brief,
-    "focus": search.focus.cmd_focus, "pin": entry_ops.pins.cmd_pin,
-    "unpin": entry_ops.pins.cmd_pin, "index": search.upkeep.cmd_index,
-}
-
-
-def main(argv: list[str]) -> int:
-    """Runs the command in `argv`, prints what refuses it; the exit code."""
-    a: argparse.Namespace = _parser().parse_args(argv)
-    try:
-        return HANDLERS[a.cmd](a)
-    except (RecallError, core.model.LedgerError) as e:
-        print(f"error: {e}")
-        return 1
-    except sqlite3.Error as e:  # `rk index` asks the file itself: busy, read-only
-        print(f"error: the index: {e} (try again; `rk index drop` removes it, the "
-              "next command builds a new one)")
-        return 1

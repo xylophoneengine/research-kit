@@ -16,9 +16,11 @@ import sqlite3
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import TypeVar
 
 from research_kit.scripts.ledger import search
 
+_T = TypeVar("_T")
 # budgets in characters (design v2 3.7, frozen)
 POINTER_BUDGET: int = 600
 FILE_BUDGET: int = 500
@@ -71,18 +73,24 @@ LOOKUP: str = (
 # ---- the functions the hooks call: how they fail, what they mark --------------------
 
 
-def _silent(fn: Callable[..., str]) -> Callable[..., str]:
-    """`fn`, but '' when it raises: a hook never fails for the recall part."""
+def _silent(otherwise: _T) -> Callable[[Callable[..., _T]], Callable[..., _T]]:
+    """Makes a function give back `otherwise` when it raises: a hook never fails for
+    the recall part."""
 
-    @functools.wraps(fn)
-    def run(*args: object, **kwargs: object) -> str:
-        """`fn`, or ''."""
-        try:
-            return fn(*args, **kwargs)
-        except Exception:  # noqa: BLE001 - by contract (design 4.4)
-            return ""
+    def wrap(fn: Callable[..., _T]) -> Callable[..., _T]:
+        """`fn`, made so."""
 
-    return run
+        @functools.wraps(fn)
+        def run(*args: object, **kwargs: object) -> _T:
+            """`fn`, or `otherwise`."""
+            try:
+                return fn(*args, **kwargs)
+            except Exception:  # noqa: BLE001 - by contract (design 4.4)
+                return otherwise
+
+        return run
+
+    return wrap
 
 
 class Shown:
@@ -154,7 +162,7 @@ def _own_decisions(
     )
 
 
-@_silent
+@_silent(otherwise="")
 def session_block(
     repo: Path, sid: str, mode: str, budget: int, later: Shown | None = None
 ) -> str:
@@ -225,34 +233,29 @@ def note_search(repo: Path, sid: str) -> None:
     _note(repo, sid, SEARCHED)
 
 
-@_silent
-def _note(repo: Path, sid: str, key: str, *drop: str) -> str:
-    """Marks `key` for the session and takes back the marks `drop`; always ''."""
-    if sid:
-        # not open_index: its fallback in memory costs a build and keeps no mark
-        con: sqlite3.Connection = search.index.open_file(repo)
-        try:
-            con.executemany(
-                "DELETE FROM shown WHERE sid = ? AND key = ?", [(sid, k) for k in drop]
-            )
-            search.index.mark_shown(con, sid, [key])
-        finally:
-            con.close()
-    return ""
+@_silent(otherwise=None)
+def _note(repo: Path, sid: str, key: str, *drop: str) -> None:
+    """Marks `key` for the session and takes back the marks `drop`."""
+    if not sid:
+        return
+    # not open_index: its fallback in memory costs a build and keeps no mark
+    con: sqlite3.Connection = search.index.open_file(repo)
+    try:
+        con.executemany(
+            "DELETE FROM shown WHERE sid = ? AND key = ?", [(sid, k) for k in drop]
+        )
+        search.index.mark_shown(con, sid, [key])
+    finally:
+        con.close()
 
 
+@_silent(otherwise=True)
 def may_ask(repo: Path, sid: str) -> bool:
-    """False once per turn: the ledger holds decisions, and this session ran no
-    search since the user wrote. True whenever that cannot be known, also when the
+    """False once per turn, and noted: the ledger holds decisions, and this session ran
+    no search since the user wrote. True whenever that cannot be known, also when the
     stop cannot be noted (it would come again). Never raises."""
-    return not _stop(repo, sid)
-
-
-@_silent
-def _stop(repo: Path, sid: str) -> str:
-    """Notes that a question is stopped and gives a text; '' when it may be asked."""
     if not sid or _recall_off(repo):
-        return ""
+        return True
     with search.lookup.Opened(repo) as con:
         if (
             _forgetful(con)
@@ -261,9 +264,9 @@ def _stop(repo: Path, sid: str) -> str:
                 "SELECT 1 FROM entries WHERE type = 'decision' LIMIT 1"
             ).fetchone() is None
         ):
-            return ""
+            return True
         search.index.mark_shown(con, sid, [STOPPED])
-        return "stop" if search.index.shown(con, sid, [STOPPED]) else ""
+        return not search.index.shown(con, sid, [STOPPED])
 
 
 # ---- hooks: pointers ----------------------------------------------------------------
@@ -340,7 +343,7 @@ def _point(
     return keys
 
 
-@_silent
+@_silent(otherwise="")
 def pointers(
     repo: Path, sid: str, text: str, kind: str = "prompt",
     budget: int = POINTER_BUDGET, later: Shown | None = None,
@@ -389,13 +392,11 @@ def _candidates(
     weight of a pin."""
     gate: _Gate = _Gate(con, command)
     stage: str = search.query.claimed_stage(con, sid)
-    hits: list[search.lookup.Line] = [
-        search.lookup.from_hit(h)
-        for h
-        in search.query.search(con, text, ctx_stage=stage, limit=search.lookup.ALL)
-    ]
+    hits: list[search.query.Hit] = search.query.search(
+        con, text, ctx_stage=stage, limit=search.lookup.ALL
+    )
     return sorted(
-        (h for h in hits if gate.passes(h)),
+        (x for x in map(search.lookup.from_hit, hits) if gate.passes(x)),
         key=lambda h: h.pin * search.query.W_PIN * h.rel - h.score,
     )
 
@@ -452,7 +453,7 @@ def _untold(
     ]
 
 
-@_silent
+@_silent(otherwise="")
 def file_pointers(
     repo: Path, sid: str, path: str, budget: int = FILE_BUDGET,
     later: Shown | None = None,

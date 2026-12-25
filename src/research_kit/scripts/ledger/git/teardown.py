@@ -380,7 +380,7 @@ def _teardown_rows(
     for b in a.branch:
         if not ledger.constants.GITNAME_RE.match(b):
             raise core.model.LedgerError(f"--branch {b}: not a branch name")
-    cfg_base: str = str(core.config.read_config(repo).get("base", "main"))
+    cfg_base: str = git.commits.base_branch(repo)
     base: str = a.base or cfg_base
     skip: str = git.reading.skip_reason(repo)
     if skip:

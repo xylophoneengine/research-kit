@@ -15,6 +15,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+from research_kit.scripts import ledger
 from research_kit.scripts.ledger import core, search
 
 NO_MATCH: str = (
@@ -184,39 +185,44 @@ class _Found:
 # ---- rk find ------------------------------------------------------------------------
 
 
+@dataclass(frozen=True)
+class _Asked:
+    """What a search is asked for."""
+
+    text: str
+    types: tuple[str, ...] = ()  # only these; () for all but events
+    inforce: bool = False  # only decisions in force
+    stage: str = ""  # only this one: its id, title or code
+    sid: str = ""  # the session whose claimed stage ranks first
+
+
 def find_lines(
-    con: sqlite3.Connection, text: str, types: tuple[str, ...] = (),
-    inforce: bool = False, stage: str = "", sid: str = "",
-    semantic: Provider | None = None, events: bool = False,
+    con: sqlite3.Connection, asked: _Asked, semantic: Provider | None = None,
+    events: bool = False,
 ) -> list[search.lookup.Line]:
-    """The lines `rk find` and the viewer's search list, best first: the index
-    search (`stage`: a stage reference or '', `sid`: the session whose claimed
-    stage ranks first, `semantic`: the provider, only from `_blended`, `events`:
-    list the type event too), a replaced decision moved below its newest. The one
-    copy of these steps."""
+    """The matches, best first, a replaced decision moved below its newest.
+    `semantic`: the provider, only from `_blended`; `events`: list the type event
+    too."""
     hits: list[search.query.Hit] = search.query.search(
-        con, text,types=types, inforce=inforce,
-        stage=search.lookup.stage_ref(con, stage) if stage else "",
-        ctx_stage=search.query.claimed_stage(con, sid), limit=search.lookup.ALL,
-        semantic=semantic,
-        events=events,
+        con, asked.text, types=asked.types, inforce=asked.inforce,
+        stage=search.lookup.stage_ref(con, asked.stage) if asked.stage else "",
+        ctx_stage=search.query.claimed_stage(con, asked.sid), limit=search.lookup.ALL,
+        semantic=semantic, events=events,
     )
     return search.lookup.demote(con, [search.lookup.from_hit(h) for h in hits])
 
 
-def _events_left_out(con: sqlite3.Connection, text: str, stage: str = "") -> int:
-    """How many events the words of `text` match (D-641: a search skips them)."""
+def _events_left_out(con: sqlite3.Connection, asked: _Asked) -> int:
+    """How many events the words match (D-641: a search skips them)."""
     return len(search.query.search(
-        con, text, types=("event",),
-        stage=search.lookup.stage_ref(con, stage) if stage else "",
+        con, asked.text, types=("event",),
+        stage=search.lookup.stage_ref(con, asked.stage) if asked.stage else "",
         limit=search.lookup.ALL,
     ))
 
 
 def _blended(
-    repo: Path, con: sqlite3.Connection, text: str, types: tuple[str, ...] = (),
-    inforce_only: bool = False, stage: str = "", sid: str = "", events: bool = False,
-    quiet: bool = False,
+    repo: Path, con: sqlite3.Connection, asked: _Asked, events: bool, quiet: bool
 ) -> tuple[list[search.lookup.Line], str, str]:
     """(find_lines with the matches by meaning, the backend, why there are none:
     "" when they are in or nobody asked for them)."""
@@ -234,8 +240,7 @@ def _blended(
             raise
 
     found: list[search.lookup.Line] = find_lines(
-        con, text, types, inforce_only, stage, sid, guarded if provider else None,
-        events,
+        con, asked, guarded if provider else None, events
     )
     backend: str = search.index.backend(con)
     if any(x.meaning for x in found):
@@ -243,16 +248,24 @@ def _blended(
     return found, backend, failed[0] if failed else "" if provider else said
 
 
+def _search(repo: Path, asked: _Asked, limit: int, quiet: bool = False) -> _Found:
+    """The answer to `asked`, and how many events it left out: none in a project with
+    its own type `event`, or when the filters would drop them anyway. The one copy of
+    these steps, for rk find and the viewer. `quiet`: as for `_semantic`."""
+    with search.lookup.Opened(repo) as con:
+        own: bool = bool(core.model.own_event(repo))
+        lines, backend, why = _blended(repo, con, asked, own, quiet)
+        left: int = (
+            0 if own or asked.types or asked.inforce else _events_left_out(con, asked)
+        )
+    return _Found(lines, limit, backend, asked.text, left, why)
+
+
 def find_data(repo: Path, text: str, limit: int) -> dict[str, object]:
     """What `rk find --json --limit <limit> -- <text>` prints, returned (the
     viewer's /api/find); no type, stage or in-force filter."""
-    with search.lookup.Opened(repo) as con:
-        own: bool = bool(core.model.own_event(repo))
-        found, backend, _why = _blended(
-            repo, con, text, sid=core.model.session_id(), events=own, quiet=True
-        )
-        left: int = 0 if own else _events_left_out(con, text)
-        return _Found(found, limit, backend, events=left).as_json()
+    asked: _Asked = _Asked(text, sid=core.model.session_id())
+    return _search(repo, asked, limit, quiet=True).as_json()
 
 
 def find_options(
@@ -277,28 +290,24 @@ def find_options(
 
 def cmd_find(a: argparse.Namespace) -> int:
     """rk find: the ranked list, and how many events it left out."""
-    repo: Path = search.lookup.repo_of(a)
-    text: str = " ".join(a.text)
-    with search.lookup.Opened(repo) as con:
-        own: bool = bool(core.model.own_event(repo))
-        lines, backend, why = _blended(
-            repo, con, text, (a.type,) if a.type else (), a.in_force,
-            a.stage or "", search.lookup.sid_of(a), own,
-        )
-        search.hook_texts.note_search(repo, search.lookup.sid_of(a))
-        left: int = (
-            0 if own or a.type or a.in_force
-            else _events_left_out(con, text, a.stage or "")
-        )
-    found: _Found = _Found(lines, a.limit, backend, text, left, why)
+    repo: Path = ledger.inputs.repo_of(a)
+    asked: _Asked = _Asked(
+        " ".join(a.text), (a.type,) if a.type else (), a.in_force, a.stage,
+        search.lookup.sid_of(a),
+    )
+    found: _Found = _search(repo, asked, a.limit)
+    search.hook_texts.note_search(repo, asked.sid)
     if a.json:
         print(json.dumps(found.as_json()))
         return 0
     found.show("(--limit 0: all; --explain: matched terms)", a.explain)
-    if left:
-        what: str = "1 event also matches" if left == 1 else f"{left} events also match"
+    if found.events:
+        what: str = (
+            "1 event also matches" if found.events == 1
+            else f"{found.events} events also match"
+        )
         stage: str = f" --stage {a.stage}" if a.stage else ""
-        print(f"{what}: rk find {shlex.quote(text)} --type event{stage}")
+        print(f"{what}: rk find {shlex.quote(asked.text)} --type event{stage}")
     return 0
 
 
@@ -347,7 +356,7 @@ def _inforce_lines(
         return _inforce_file(con, repo, a)
     if a.text:
         what: str = " ".join(a.text)
-        hits: list[search.query.Hit] =search.query.search(
+        hits: list[search.query.Hit] = search.query.search(
             con, what, types=("decision",), inforce=True, stage=stage,
             ctx_stage=search.query.claimed_stage(con, search.lookup.sid_of(a)),
             limit=search.lookup.ALL,
@@ -364,7 +373,7 @@ def cmd_inforce(a: argparse.Namespace) -> int:
     """rk inforce: the decisions in force (`_inforce_lines`); then one `suspect:`
     line per listed decision that another one says it replaces, and one `same
     subject?:` line per group of listed decisions whose titles start alike."""
-    repo: Path = search.lookup.repo_of(a)
+    repo: Path = ledger.inputs.repo_of(a)
     with search.lookup.Opened(repo) as con:
         stage: str = search.lookup.stage_ref(con, a.stage) if a.stage else ""
         lines, what = _inforce_lines(con, repo, a, stage)
@@ -379,8 +388,9 @@ def cmd_inforce(a: argparse.Namespace) -> int:
         found.suspects = [p for p in search.query.suspects(con) if listed & {*p}]
         found.alike = [
             [*reversed(olds), new]  # the oldest first, the newest last
-            for new,
-            olds in search.lookup.older_ones(search.lookup.same_subject(con)).items()
+            for new, olds in search.lookup.older_ones(
+                search.lookup.same_subject(con)
+            ).items()
             if listed & {new, *olds}
         ]
     if a.json:
