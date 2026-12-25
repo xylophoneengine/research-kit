@@ -263,6 +263,11 @@ describe("relations told apart by looks, builder and check (T-561)", () => {
     // a critic is named, another keeper of a review is not; one that runs is no check yet
     expect(two.textContent).toContain("checked by crit38? (T-480), in D-614?");
     expect(two.textContent).toContain("review running: crit36? (T-4"); // T-4 is not in this ledger
+    // each "?" is explained where it stands, what is recorded is not called a guess
+    expect(within(two).getAllByTitle(/guess/).map((x) => x.textContent)).toEqual(
+      [expect.stringMatching(/^checked by/), expect.stringMatching(/^review running/)],
+    );
+    expect(within(box(v, "T-4")).getAllByTitle(/guess/)).toHaveLength(1); // the open review, not its checked text
     expect(two.textContent).not.toContain("not shown");
     expect(within(two).getByRole("link", { name: "T-480" }).getAttribute("href")).toBe("#/trace?root=T-481&e=T-480");
     expect(card(v, "T-478").querySelector("a, button")).toBeNull(); // no link in a link
@@ -313,6 +318,7 @@ describe("relations told apart by looks, builder and check (T-561)", () => {
     const v = await open("#/trace?root=T-481");
     const foot = (id: string): string | null | undefined => box(v, id).querySelector("[data-foot]")?.textContent;
     expect(["T-481", "T-478", "T-480"].map(foot)).toEqual(["reviewed by crit1?", "reviewed by crit1?", "a review?"]);
+    for (const id of ["T-481", "T-478", "T-480"]) expect(within(box(v, id)).getByTitle(/guess/)).toBeTruthy();
     for (const id of ["T-481", "T-478", "T-480"]) expect(box(v, id).textContent).not.toMatch(/built|check/);
     // under "checked by?": the lead keeps it, who looked is not said
     expect(box(v, "D-622").querySelector("[data-label]")?.textContent).toBe("checked in D-622?");

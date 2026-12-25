@@ -99,8 +99,9 @@ const FOOT = "px-2 pb-1.5 pl-3 text-xs break-words"; // below a box's link
 function Foot({ n, main }: { n: Brief; main: boolean }) {
   const { entries } = useContext(EntryIndex);
   const over = useContext(InOverlay);
-  const said = (text: string): ReactNode => (
-    <div data-foot className={FOOT}>
+  const guess = "\"?\": a guess from a review's title or owner; the ledger does not record who checked it";
+  const said = (text: string, title?: string): ReactNode => (
+    <div data-foot className={FOOT} title={title}>
       {text}
     </div>
   );
@@ -111,7 +112,7 @@ function Foot({ n, main }: { n: Brief; main: boolean }) {
   if (n.built === undefined && !n.review) return null;
   if (!FINISHED.has(n.status)) return n.owner ? said(`owner: ${n.owner}`) : null;
   // a review is known by its title or owner only: a guess, unlike the --checked text
-  if (n.review) return said(n.by ? `reviewed by ${n.by}?` : "a review?");
+  if (n.review) return said(n.by ? `reviewed by ${n.by}?` : "a review?", guess);
   // a critic is named with the review's id; of another owner's review only the id
   const review = (c: Check): ReactNode => {
     const id = <IdLink id={c.id} ledgerIds={new Set(entries.has(c.id) ? [c.id] : [])} />;
@@ -123,7 +124,7 @@ function Foot({ n, main }: { n: Brief; main: boolean }) {
     <div data-foot className={FOOT}>
       {n.built && <div>built by {n.built}</div>}
       {n.checks?.length ? (
-        <div>
+        <div title={guess}>
           checked{" "}
           {n.checks.map((c, i, all) => (
             <Fragment key={c.id}>
@@ -146,7 +147,7 @@ function Foot({ n, main }: { n: Brief; main: boolean }) {
         <div className="text-muted-foreground">no check recorded</div>
       )}
       {n.pending?.map((c) => (
-        <div key={c.id}>
+        <div key={c.id} title={guess}>
           review {c.status}: {review(c)}
         </div>
       ))}

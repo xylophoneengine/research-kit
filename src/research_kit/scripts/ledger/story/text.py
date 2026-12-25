@@ -149,7 +149,7 @@ def strip_rows(told: story.shapes.Story, full: bool = False) -> tuple[str, Rows]
     return _strip_head(st, year), [
         ("You were on", _on_lines(st, year)),
         ("Then", _then_lines(st, year, full)),
-        ("Next", _next_lines(st, year, full)),
+        ("Next", _next_lines(st, year)),
         ("Needs you", _needs_lines(st, full)),
     ]
 
@@ -165,13 +165,10 @@ def _dated(ts: str, year: str, text: str) -> str:
     return at + textwrap.shorten(text, TEXT_WIDTH - 15 - len(at), placeholder="...")
 
 
-def _step_lines(
-    steps: story.shapes.Steps, year: str, more: str, full: bool = False
-) -> list[str]:
-    """A line for each of the first STEPS_MAX of `steps` (`full`: of all it holds), and
-    how many more there are, which `more` lists."""
-    shown: list[story.shapes.Step] = (
-        steps["items"] if full else steps["items"][:story.overview.STEPS_MAX])
+def _step_lines(steps: story.shapes.Steps, year: str, more: str) -> list[str]:
+    """A line for each of the first STEPS_MAX of `steps`, and how many more there are,
+    which `more` lists."""
+    shown: list[story.shapes.Step] = steps["items"][:story.overview.STEPS_MAX]
     left: int = steps["total"] - len(shown)
     return [
         _dated(x["ts"], year, f"{x['id']}"
@@ -191,10 +188,13 @@ def _on_lines(st: story.shapes.Strip, year: str) -> list[str]:
     return lines or ["no task or debt is in work, none was finished yet"]
 
 
-def _next_lines(st: story.shapes.Strip, year: str, full: bool) -> list[str]:
-    """The next step of that note, then what waits to land and the open tasks."""
+def _next_lines(st: story.shapes.Strip, year: str) -> list[str]:
+    """The next step of that note, then what waits to land and the open tasks. No list
+    has the same entries: the line says what the closest one lacks."""
     lines: list[str] = [st["next"]] if st["next"] else []
-    lines += _step_lines(st["coming"], year, "rk story --full", full)
+    lines += _step_lines(
+        st["coming"], year, "rk list --type task; it leaves out staged debts and the "
+        "tasks of planned or shelved stages")
     return lines or ["nothing waits to land, no task is open but yours"]
 
 

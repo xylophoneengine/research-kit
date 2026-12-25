@@ -306,7 +306,7 @@ def _coming(led: story.data.Ledger) -> story.shapes.Steps:
     """What is built and waits to land, then the open tasks; of both first those of the
     open stages (of none: those outside a stage), in the order of rk list. What is the
     user's stands in `_needs`. All of them: no filter of the list names the same
-    entries, so text and page cut it and show the rest themselves."""
+    entries, so the page shows the rest itself."""
     stages: set[str] = {s.id for s in led.stages if s.status == "open"} or {""}
     found: list[core.model.Entry] = sorted(
         (e for e in led.state.values() if e.owner != "user" and (

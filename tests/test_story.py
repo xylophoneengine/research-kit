@@ -1291,8 +1291,18 @@ def test_trace_says_a_review_reviewed() -> None:  # T-561
         text: str = trace_mod.render_trace(tr)
         (own,) = [x for x in text.splitlines() if "T-1 task" in x]
         assert own.endswith(" | reviewed by crit1?"), text
-        assert trace_mod.GUESS_NOTE in text, text  # also where no label is a guess
         assert "built by" not in own and "check" not in own.split("|")[1], own
+
+
+def test_trace_explains_the_mark_of_a_review_alone() -> None:  # T-820
+    """No link, so no label: only the first line has a "?", and it is explained."""
+    with fixture([
+        add("2026-01-05T09:01", "T-1", "task", "review: all", "done", "", "crit1"),
+        add("2026-01-05T09:02", "T-2", "task", "the work", "done", "", "exp1"),
+    ]) as (_repo, con):
+        for root, marked in (("T-1", True), ("T-2", False)):
+            text: str = trace_mod.render_trace(trace_mod.trace(con, root))
+            assert (trace_mod.GUESS_NOTE in text) is marked, text
 
 
 def test_trace_names_the_three_newest_checks() -> None:  # T-561
@@ -2490,8 +2500,6 @@ def test_next_is_staged_then_open() -> None:
     assert ([x for x, _ in ids], total) == (["T-6", "T-2", "T-3", "T-1", "T-5"], 5)
     assert "T-6 waits to land" in text and "+2 more" in text, text
     assert "T-3" in text and "T-1" not in text, text
-    whole: str = story_text.render_text(make(lines), full=True)
-    assert "T-1: loose" in whole.split("\n  Next ")[1].split("\n  Needs you")[0], whole
     ids, total, _ = steps([
         *lines,
         add(t + "08", "DB-2", "debt", "repaired", "staged", "S-1"),
