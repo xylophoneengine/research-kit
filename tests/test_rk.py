@@ -4456,6 +4456,10 @@ SMALL_FAULTS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
             "echo case x in a|rm f", "(echo 'rm f' case x in y|sh)",
             "echo 'rm f' case x in y|sh", "echo a \\;; rm f; echo b",
             "for ((;;)); do rm f; done", "for ((;;i++)); do rm f; done",
+            # case as an argument or a file starts no pattern
+            "ls | xargs -a case -E in rm", "(ls | xargs -a case -E in rm)",
+            "echo $(ls | xargs -a case -E in rm)", "ls | xargs 2> case -E in rm",
+            "ls | xargs &> case -E in rm",
             "(echo 'case x in a'; rm f; echo 'b')", "(case $x in a) ;; esac; rm f)",
             "echo rm f | case $x in a|bash) bash;; esac",
             "echo rm f | case $x in a|eval) bash;; esac",
