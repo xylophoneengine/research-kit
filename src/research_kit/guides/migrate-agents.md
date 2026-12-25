@@ -169,26 +169,28 @@ part is enough: a second agent checks the list, not the user.
 
 1. **Read out** every done debt that no task names:
    `rk trail --older --json | grep -oE '"id": "DB-[0-9]+"' | grep -oE 'DB-[0-9]+' > <dir>/ids-debts.txt`,
-   then `WHOLE <dir>/ids-debts.txt <dir>/read-debts.txt`. More than one agent: cut it as in part 3, step 1.
+   then `WHOLE <dir>/ids-debts.txt <dir>/read-debts.txt`. More than one agent: cut it as in part 3, step 1,
+   but into `read-debts-<k>.txt`. Each writes `repairs-<k>.tsv` or `again-<k>.tsv`; `cat` joins them.
 2. **Look up.** One agent gets this brief. A fresh one of the strongest tier gets the same, with
    `again.tsv`, and hears nothing of the first list:
 
    ```
    Which task made the change that repaired each of these old debts of <repo>? A wrong task is worse than
-   none: never go by a date or by what fits. Read <dir>/read-debts.txt to its end, whole entries. Read more
-   with `rk show`, `git log` and `git show`. Look in this order until the words say it:
+   none: never go by a date or by what fits. Read <dir>/read-debts.txt to its end, whole entries, and no
+   .tsv file there. Read more with `rk show`, `git log`, `git show`. Look in this order until words say it:
    1. the debt's reason and checked, then its note: "fixed by T-4";
-   2. commits that name it: `git log --all --oneline -E --grep 'DB-7([^0-9]|$)'`, no squashed releases;
+   2. commits that name it, but not a whole release: `git log --all --oneline -E --grep 'DB-7([^0-9]|$)'`;
    3. tasks that link to it or name it in their title;
    4. a commit that it names, if that commit is the repair and no landing or merge;
    5. only a batch is named: the design in the stage's folder, from debt to requirement to task.
-   What misleads: a task that the debt links to mostly found it. A review, a look-up or a landing is no
-   repair. A reason copied to several debts may name the task of another one. "T5" may be a step of a plan.
-   Code taken away and a test written count as a repair; where the debt asks for a review or a live check,
-   the task that did it repaired it. Several tasks made the repair: name them all.
-   Write <dir>/repairs.tsv: one line per debt, each once, five fields with a tab between them:
-     DB-7, its tasks (T-4,T-9: lowest number first; - for none), sure or likely or none, where it
-     stands (an entry's field, a commit, a file), the words there (160 characters at most).
+   What misleads: a task that the debt links to mostly found it. A review, a look-up, a landing, a
+   follow-up, an example or a parent task without a commit is no repair. A reason copied to several debts
+   may name the task of another one. "T5" may be a step of a plan. Code taken away and a test written count
+   as a repair; where the debt asks for a review or a live check, the task that did it repaired it.
+   Write <dir>/repairs.tsv: one line per debt, each once, five fields, a tab (here <tab>) between them:
+     DB-7<tab>T-4,T-9<tab>sure<tab>commit 1a2b3c4<tab>DB-7: columns by name
+   All tasks that made the repair, lowest number first, - for none; sure, likely or none; where it stands
+   (an entry's field, a commit, a file); the words there, 160 characters at most.
    sure: a record or commit names the task for this repair, not only its title or its batch. likely: one
    step is your own conclusion. none: say what is missing.
    <end>
@@ -197,14 +199,19 @@ part is enough: a second agent checks the list, not the user.
    `cut -f1 <dir>/ids-debts.txt <dir>/repairs.tsv | sort | uniq -c | grep -v '^ *2 '`.
    Look up five quotes of each list yourself. One is not there: that list is made again.
 4. **What both call sure**, with the same tasks, is written:
-   `awk -F'\t' '$3 == "sure" {print $1 "\t" $2}' <dir>/repairs.tsv <dir>/again.tsv | sort | uniq -d > <dir>/both.tsv`.
-   Read its tasks: `cut -f2 <dir>/both.tsv | tr , '\n' | sort -u | xargs rk show --field title | paste - -`, and
-   the same with `--field status`. The line of a landing or a task not done goes out, that of a review or
-   look-up too, unless the debt asked for it. Then one line per task:
+   `awk -F'\t' '$3 == "sure" && $2 != "-" {print $1 "\t" $2}' <dir>/repairs.tsv <dir>/again.tsv | sort | uniq -d > <dir>/both.tsv`.
+   Read each debt with its tasks, as both agents may have trusted the same wrong words:
+   `tr ',\t' '\n\n' < <dir>/both.tsv | sort -u | xargs rk show --field title | paste - - > <dir>/titles.txt`,
+   `awk -F'\t' 'NR == FNR {name[$1] = $2; next} {print $1, name[$1 ":"]; n = split($2, t, ","); for (i = 1; i <= n; i++) print "  " t[i], name[t[i] ":"]}' <dir>/titles.txt <dir>/both.tsv`.
+   A line leaves `both.tsv` when a task does not fit the debt, is not done (`--field status` shows it), or
+   is a landing, a review or a look-up that the debt did not ask for. Then one line per task:
    `awk -F'\t' '{n = split($2, t, ","); for (i = 1; i <= n; i++) {s = d[t[i]]; d[t[i]] = s (s ? "," : "") $1}} END {for (x in d) print x, "--fixes", d[x]}' <dir>/both.tsv > <dir>/fixes.txt`,
-   then `xargs -L 1 rk set < <dir>/fixes.txt`. A wrong pair goes back: `rk set T-<n> --fixes-drop DB-<n>`.
-5. **All others stay as they are.** Tell the user how many, and name those that are likely or differ.
+   then `xargs -L 1 rk set < <dir>/fixes.txt`. The ledger has one new line for each line of `fixes.txt` now,
+   and none changes more than `fixes` and `links`.
+5. **All others stay as they are.** Tell the user how many debts got a task and how many not, which are
+   likely, differ or left in step 4, and the way back: `rk set T-<n> --fixes-drop DB-<n>`.
 
-Done: `rk trail --older` lists only these. A staged debt is not among them: it gets its task once it is done.
+Done: `rk trail --older` lists only these. A staged debt is not among them: whoever lands its repair runs
+`rk set T-<n> --fixes DB-<n>` while both are staged.
 
 Then save, and go on in `rk guide migrate`.

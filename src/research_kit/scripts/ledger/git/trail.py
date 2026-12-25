@@ -69,14 +69,17 @@ def _needs_reason(e: core.model.Entry, since: datetime | None, older: bool) -> b
     return _on_trail(e.created, since, older)
 
 
-def _is_repaired(e: core.model.Entry, since: datetime | None, older: bool) -> bool:
-    """Whether `e` is a debt that is done, since the trail started or any with `older`;
-    not an imported one. Its last change counts: an old debt may be repaired today."""
-    return (
-        (e.type, e.status) == ("debt", "done")
-        and not core.model.is_imported(e)
-        and _on_trail(e.updated, since, older)
-    )
+def _closed(events: list[core.model.Line]) -> dict[str, str]:
+    """{entry: when it last became done here}, from the lines of the ledger in the order
+    of their times; none for an entry that rk import brought in as done."""
+    out: dict[str, str] = {}
+    for _, ev in events:
+        f: object = ev["f"]
+        if not isinstance(f, dict) or f.get("status") != "done":
+            continue
+        if ev["ev"] != "add" or f.get("imported") is not True:
+            out[str(ev["id"])] = str(ev["ts"])
+    return out
 
 
 class Named(TypedDict):
@@ -115,7 +118,7 @@ class Counts(TypedDict):
 
 
 class Gaps(TypedDict):
-    """What the trail lacks, as `rk trail --json` prints it."""
+    """What the trail lacks, from the entries and git alone."""
 
     since: str  # when the trail started, "" for never
     base: str  # the base branch
@@ -125,9 +128,15 @@ class Gaps(TypedDict):
     gaps: list[Gap]
     to_do: list[ToDo]
     no_reason: list[Named]
-    no_repair: list[Named]
     nothing: int  # decisions with nothing to do
     decisions: int  # those of which this is recorded
+
+
+class Trail(Gaps):
+    """`Gaps` and what needs the lines of the ledger too: what `rk trail --json`
+    prints."""
+
+    no_repair: list[Named]
 
 
 def gaps(
@@ -136,9 +145,8 @@ def gaps(
     """What the trail lacks: `gaps` (commits without a task), `to_do` (decisions in
     force that are not carried out), `no_reason` (tasks without a decision, debt or
     event of their own or of a task they link, since the trail started unless
-    `older`), `no_repair` (debts that are done and that no task says it repairs, with
-    the same limit), and the counts. `stage`: only its decisions, tasks and debts; a
-    commit without a task has no stage."""
+    `older`), and the counts. `stage`: only its decisions and tasks; a commit without
+    a task has no stage."""
     found, why = git.commits.judged_commits(repo, state, older)
     since: datetime | None = git.commits.trail_since(repo)
     mine: list[core.model.Entry] = [
@@ -149,7 +157,6 @@ def gaps(
         if e.type == "decision" and e.status == "done"
     ]
     reasons: set[str] = _reasons(repo, state)
-    repaired: dict[str, list[core.model.Entry]] = core.status.repairers(state)
     how: list[str] = [c.source for c in found]
     states: list[str] = [s for _, s in decided]
     return {
@@ -173,13 +180,26 @@ def gaps(
             {"id": e.id, "title": e.title} for e in reversed(mine)  # newest first
             if _needs_reason(e, since, older) and e.id not in reasons
         ],
-        "no_repair": [
-            {"id": e.id, "title": e.title} for e in reversed(mine)
-            if _is_repaired(e, since, older) and e.id not in repaired
-        ],
         "nothing": states.count("nothing to do"),
         "decisions": len(states) - states.count(ledger.constants.NOT_RECORDED),
     }
+
+
+def _no_repair(
+    repo: Path, events: list[core.model.Line], state: core.model.State, older: bool,
+    stage: str,
+) -> list[Named]:
+    """The debts that are done and that no task says it repairs, newest first: closed
+    since the trail started, or any with `older`; of `stage` only, when given."""
+    since: datetime | None = git.commits.trail_since(repo)
+    closed: dict[str, str] = _closed(events)
+    repaired: dict[str, list[core.model.Entry]] = core.status.repairers(state)
+    return [
+        {"id": e.id, "title": e.title} for e in reversed(state.values())
+        if (e.type, e.status) == ("debt", "done") and stage in ("", e.stage)
+        and e.id not in repaired
+        and e.id in closed and _on_trail(closed[e.id], since, older)
+    ]
 
 
 def _block(head: str, lines: list[str]) -> list[str]:
@@ -191,8 +211,8 @@ def _block(head: str, lines: list[str]) -> list[str]:
     ] if lines else []  # fmt: skip
 
 
-def render(d: Gaps) -> str:
-    """`gaps` as text: the counts, then a block for each list that is not empty."""
+def render(d: Trail) -> str:
+    """The trail as text: the counts, then a block for each list that is not empty."""
     clip: Callable[[str], str] = core.status.clip
     n: Counts = d["counts"]
     text: str = f" ({n['text']} only named in the text)" if n["text"] else ""
@@ -358,9 +378,13 @@ def main(argv: list[str]) -> int:
             who: str = core.model.valid_name(a.who, "--who")
             print("\n".join(settle(repo, who, [_pair(x) for x in a.settle])))
             return 0
-        state: core.model.State = core.store.load(repo)
+        events: list[core.model.Line] = core.store.read_events(repo)
+        state: core.model.State = core.model.fold(events)
         stage: str = core.model.resolve(state, a.stage, stage=True) if a.stage else ""
-        data: Gaps = gaps(repo, state, a.older, stage)
+        data: Trail = {
+            **gaps(repo, state, a.older, stage),
+            "no_repair": _no_repair(repo, events, state, a.older, stage),
+        }
     except core.model.LedgerError as e:
         print(f"error: {e}", file=sys.stderr)
         return 1

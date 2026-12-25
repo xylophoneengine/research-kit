@@ -19,15 +19,15 @@ Claude Code: `/rk-migrate` runs this guide.
 
 **Short way**, for a ledger on 0.3.9 already (`rk search "bring the ledger up to rk"` prints a done task, or
 it began there): only part 6 is new. It needs an rk whose `rk set --help` names `--fixes`. `rk trail --older`
-shows no "repaired debts without a task": nothing to do. Else, after the user's yes: steps 1 and 3 of
-"Before", "Set up", part 6, "After". Task title: "old repaired debts get their task". From 0.2.x: all parts.
+shows no "repaired debts without a task": nothing to do. Else, after the user's yes: "Before", "Set up",
+part 6, "After". Task title: "bring the ledger up to rk, part 6". From 0.2.x: all parts.
 
 ## Before
 
 1. `rk --version` says 0.3.9 or later here and on every computer that uses this project (ask), else
    the user runs `uv tool upgrade research-kit` there and updates the plugin. An older rk may refuse
    the ledger afterwards.
-2. Begun on another day? `rk search "bring the ledger up to rk"` then prints a task, else nothing.
+2. Begun on another day? `rk search "bring the ledger up to rk"` then prints a task that is not done.
    If `git worktree list` shows a branch `rk-migrate` (way A), ask with `--repo <that folder>`.
    `rk show` the task the same way: its note says which parts are done. Go on with the next one.
 3. `git ls-files pm/ledger.jsonl` prints the name: way A. Nothing: way B.
@@ -61,8 +61,7 @@ A or B, how to go back, and for A the size of the worktree:
 
 Then ask (via {{ASK}}):
 
-- Which parts to do, several at once, as four options: 1 and 2 together, 3, 4, 5 and 6 together. Recommend
-  the first two, and 4 when a stage lacks its why.
+- Which parts to do, several at once, as four options: 1 with 2; 3; 4; 5 with 6. Recommend 1 with 2, and 4 when a stage lacks its why.
 - Search by meaning, unless it is on: `rk guide setup | grep -A 10 "search model:"` prints the question
   and its checks.
 <!-- rk:for claude-code codex opencode vibe -->
@@ -77,8 +76,8 @@ many again for its check.
 More than three: ask that too: a team (recommended), or single helpers, one part after the other. In a
 team several agents read at once, and this session keeps its room. Only on a yes: `rk guide team` and
 `rk guide brief`. Here seniors sort (part 3), draft (part 4) and look up (part 6), and a critic of the
-strongest tier takes the second looks. Parts 2, 3, 4 and 6 may run at once: the agents
-only write files into `<dir>`, this session alone writes the ledger.
+strongest tier takes the second looks. Parts 2, 3 and 4 may run at once, part 6 after
+part 2, which closes debts: the agents only write files into `<dir>`, this session alone writes the ledger.
 <!-- /rk:for -->
 
 ## Set up
