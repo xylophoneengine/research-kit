@@ -13353,6 +13353,33 @@ def test_every_reader_repairs() -> None:
         ], entries
 
 
+def test_a_refused_ledger_is_not_repaired() -> None:  # DB-354
+    """A number used twice in a ledger that has a broken line too: rk names that line
+    and writes nothing, whichever of the two entries is the later one."""
+    two: dict[str, object] = raw_add("T-2", "10:01", "sound")
+    no_status: list[dict[str, object]] = [
+        raw_line("T-2", at, "add", type="task", title="broken")
+        for at in ("10:00", "10:02")
+    ]
+    for lines, why in (
+        ((two, no_status[0]), "jsonl:3: an add needs type, title and status"),
+        ((two, no_status[1]), "jsonl:3: an add needs type, title and status"),
+        ((two, raw_add("T-2", "10:02", "other"), raw_line("T-9", "10:03", note="n")),
+         "jsonl:4: set on unknown id T-9"),
+    ):
+        for argv in (
+            ("list",), ("search", "sound"), ("doctor",), ("set", "T-1", "--note", "n")
+        ):
+            with tempfile.TemporaryDirectory() as d:
+                repo: Path = new_repo(Path(d))
+                old: bytes = write_lines(repo, raw_add("T-1", "09:00", "one"), *lines)
+                with env(**GIT_ENV):
+                    code, out = rk._inproc([*argv, "--repo", str(repo)], True)
+                assert code != 0 and why in out, (argv, code, out)
+                assert (repo / CONST.LEDGER_REL).read_bytes() == old, (argv, why)
+                assert "is now T-" not in out, (argv, out)
+
+
 def days_ago(days: float) -> str:
     return (datetime.now().astimezone() - timedelta(days=days)).isoformat()
 

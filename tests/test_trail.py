@@ -1655,6 +1655,37 @@ def test_hook_asks_in_a_project_below_the_top() -> None:  # T-722
             assert asks == (not line), (where, tracked, branch, err)
 
 
+def test_hook_asks_for_the_project_of_the_commit() -> None:  # T-736
+    """Two projects in one git repo, and only paper/ had T-1 twice. A commit that
+    changes files of code/ alone is none of paper/, as rk trail counts it: its line, no
+    question. One that changes files of paper/, or no file at all, may be."""
+    a, b, moved, _ = two_tasks()
+    for tracked in (True, False):
+        repo: Path = new_repo(f"whose-{tracked}", "main")
+        for name in ("code", "paper"):
+            (repo / name / "pm").mkdir(parents=True)
+            (repo / name / "pm/ledger.jsonl").write_text(json.dumps(b) + "\n")
+            if tracked:
+                git(repo, "add", f"{name}/pm/ledger.jsonl")
+        commit(repo, "start", **jan(1))
+        git(repo, "checkout", "-q", "-b", "t/T-1", **jan(3))
+        (repo / "paper/pm/ledger.jsonl").write_text(
+            "".join(json.dumps(x) + "\n" for x in (a, b, moved))
+        )
+        for k, (paths, asks) in enumerate((
+            (("code/x.txt",), False), (("paper/x.txt",), True),
+            (("code/x.txt", "paper/x.txt"), True), ((), True),
+        )):
+            for path in paths:
+                put(repo, path, f"{k}\n")
+            err: str = git(
+                repo, "commit", "--allow-empty", "-qm", "x", **jan(8)
+            ).stderr.decode()
+            case: tuple[object, ...] = (tracked, paths, err)
+            assert ("branch t/T-1 may be of T-1 or T-2 (both" in err) == asks, case
+            assert trailers(repo) == ("" if asks else "Task: T-1"), case
+
+
 def test_hook_goes_by_the_entry_that_moved() -> None:  # T-722, crit41 round 2
     """A branch starts at a commit with one repair, and a second one arrives later.
     When both moved the same entry, to one number or to two, the branch is clear. When

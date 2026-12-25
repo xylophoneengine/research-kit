@@ -56,6 +56,11 @@ for b in $from; do
     file=$file/ledger.jsonl
     moved=$(cat "$file" 2>/dev/null | moves)
     [ -n "$moved" ] || continue
+    # A commit is of the projects whose files it changes, as rk trail counts it; one that
+    # changes no file may be of any.
+    dir=${file#"$main"/}; dir=${dir%pm/ledger.jsonl}
+    git diff --cached --quiet -- ":(top,literal)$dir" &&
+      ! git diff --cached --quiet && continue
     named=$(git log -g --date=unix --format='%gd %H %gs' "refs/heads/$b" -- |
       grep -E '^[^ ]+ [^ ]+ [Bb]ranch: (Created from|renamed) ' | sed -n 1p)
     start=

@@ -119,34 +119,36 @@ def load(repo: Path) -> core.model.State:
 # ---- repairing a number that two entries have ---------------------------------------
 
 
-def _mend(fh: BinaryIO, raw: bytes, who: str) -> tuple[bytes, list[str]]:
-    """Under the ledger's lock: appends the renumber lines the ledger `raw` needs;
-    (the ledger now, their receipts)."""
-    new, said = core.clashes.repair_lines(core.model.numbered_lines(raw), who)
-    data: bytes = _line_bytes(raw, new)
-    if new:
-        write_whole(fh, data)
+def _mend(
+    fh: BinaryIO, raw: bytes, who: str
+) -> tuple[bytes, list[str], core.model.State]:
+    """Under the ledger's lock: appends the renumber lines the ledger `raw` needs; what
+    `repaired` gives. Writes nothing into a ledger that is refused with them too."""
+    both, said, state = repaired(raw, who)
+    if said:
+        write_whole(fh, both[len(raw):])
         os.fsync(fh.fileno())
-    return raw + data, said
+    return both, said, state
 
 
-def repaired(raw: bytes) -> tuple[bytes, list[str], core.model.State]:
-    """(the ledger `raw` with the renumber lines it needs behind it, their receipts,
-    its entries). Writes nothing; refuses a ledger with a broken line."""
-    new, said = core.clashes.repair_lines(core.model.numbered_lines(raw), "rk")
+def repaired(
+    raw: bytes, who: str = "rk"
+) -> tuple[bytes, list[str], core.model.State]:
+    """(the ledger `raw` with the renumber lines it needs behind it, by `who`, their
+    receipts, its entries). Writes nothing; refuses a ledger with a broken line."""
+    new, said = core.clashes.repair_lines(core.model.numbered_lines(raw), who)
     raw += _line_bytes(raw, new)
     return raw, said, core.model.fold(parse(raw))
 
 
 def repair_double(repo: Path, who: str) -> list[str]:
     """Give each entry a number of its own where two computers used one twice; a
-    receipt for each entry that moved. DuplicateId when a number stays double (two
-    add lines with one `line_key`, by hand)."""
+    receipt for each entry that moved. DuplicateId, and nothing written, when a number
+    stays double (two add lines with one `line_key`, by hand)."""
     with open_ledger(repo) as fh:
         try:
             fh.seek(0)
-            raw, said = _mend(fh, fh.read(), who)
-            state: core.model.State = core.model.fold(parse(raw))
+            _, said, state = _mend(fh, fh.read(), who)
             if said:
                 core.status.write_status(repo, state, after_write=True)
         finally:
@@ -607,7 +609,7 @@ class _Write:
         except core.model.DuplicateId:
             if not REPAIRS.on:
                 raise
-            self.raw, said = _mend(fh, self.raw, "rk")
+            self.raw, said, _ = _mend(fh, self.raw, "rk")
             REPAIRS.keep(said)
             return self._fold()
 
