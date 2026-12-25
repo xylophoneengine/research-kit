@@ -1,16 +1,17 @@
 # Ledger: the rk command reference
 
 The rules are core AGENTS.md 4.2 and 5.3; every option stands in `rk --help` and
-`rk <cmd> --help`. This page adds the rest. `rk guide` lists the guides
-(`--for <harness>`: for another tool), `rk caps` names your tool, its verb forms and its
-guards.
+`rk <cmd> --help`. This page adds the rest. `rk guide` lists the guides,
+`rk guide <topic> --for <harness>` prints one for another tool, `rk caps` names your tool, its
+verb forms and its guards.
 
 ## Calling `rk`
 
 - `rk` is the installed research-kit command. If it is not on PATH, the session start block
   prints a line `rk() { ...; }` with its path, or the install line.
-- A shell call keeps no shell state: start each call that uses `rk` with that line, joined to
-  the command by `;` (`rk() {...}; rk list`). `rk` in rule text means that command.
+- A shell call keeps no shell state: with the `rk()` line, start each call that uses `rk` with
+  that line, joined to the command by `;` (`rk() {...}; rk list`). `rk` in rule text means that
+  command.
 - Of all `rk` commands only `rk teardown --run` changes git state.
 
 ## Decisions and events
@@ -28,8 +29,8 @@ guards.
   - `--then T-5,DB-3`: existing tasks, debts, deferred items or stages, one per part of the
     decision;
   - `--then-task "<title>"` (repeatable): makes the task in the same write;
-  - `--then "later:<where it goes on>"`: name the entries as soon as they exist, at the latest
-    when the plan is made;
+  - `--then "later:<where it goes on>"`: put the entries in its place (`rk set D-<n> --then`) as
+    soon as they exist, at the latest when the plan is made;
   - `--then "nothing:<why>"`: only when nothing is left to do.
 - **What triggered it**: `--because "<text>"`, the user's own words where there are any.
   `--rejected "<text>"` (optional): the options turned down.
@@ -68,7 +69,7 @@ guards.
   carry out, tasks without a decision or debt, repaired debts without a task. It starts on the day
   the hook was installed; `--older` goes further back.
 - Settle a commit with `rk trail --settle <hash>=T-<n>` or `<hash>=none`; the history is not
-  touched. `git revert` runs no hook: settle that commit so.
+  touched. `git revert` runs no such hook: settle that commit so.
 - `rk trace <ID | path | commit>` leads from an entry, a file or a commit to its reason and to what
   came of it. A debt has `BUILT BY` for a task that `--fixes` it, `LINKED` for one that only links
   it; the task has `REPAIRS`.
@@ -132,7 +133,7 @@ guards.
 - `rk stage-open S-n --why T --why-by user|agent --from D-n [--follows S-m]` gives it the next NN and
   renames the folder. It refuses an NN folder that is there already: folders are never merged.
 - `rk add stage --open`, with the same three options, does both at once and uses an NN folder that is
-  there; the receipt says so.
+  there; the receipt says so. Both commands refuse without `--why`, `--why-by` and `--from`.
 - `--why`: one or two sentences, in the user's words when they gave a reason. When they only said
   yes, write it yourself and show it to them. `--why-by`: whose words these are.
 - `--from`: the decisions the stage comes from. None yet: first log the user's wish for the stage as
@@ -178,8 +179,8 @@ guards.
   `--stage S-n` closes that stage's. A bare `land` closes those of the stage that the session claims,
   else of the single open stage, else it refuses and lists every staged id per stage. A debt waits
   for the last of its tasks.
-- `close`, `drop`, `shelve`, `staged` and `land` need `--desc` for an entry that has none (an old or
-  imported one).
+- `close`, `drop`, `shelve`, `staged` and `land` need `--desc` (full sentences for a human) for an
+  entry that has none (an old or imported one; `rk set ID --desc T` gives it one).
 - `rk shelve` = known, not planned now (deferred = parked, waits on something). It takes an open or
   running entry of any type but decision and stage. The entry leaves every open count and view, blocks
   no stage close and stands under `## Shelved` in STATUS.md; `rk list --all` shows it.

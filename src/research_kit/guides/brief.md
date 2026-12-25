@@ -60,7 +60,7 @@ In this order:
    `Ready to commit:` line;
 4. how the teammate signals you (the verb DONE in your tool);
 5. never commit; `TO-WASTE:` lines; `DECIDED:` lines (you log each one); ESCALATE; the prefix
-   of its scratch files;
+   of its scratch files (it names the owner);
 6. the command rules: in a ledger repo it runs only a read-only or temp-folder line, a test
    run, a single `rk` command or a script in a temp folder, and hands the rest to you;
 7. where your tool has them, its own rules: file-name limits, how the guards treat a line, the
