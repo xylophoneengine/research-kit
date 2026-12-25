@@ -25,6 +25,9 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT: Path = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+from research_kit.scripts import windows  # noqa: E402
+
 GATE_TEST: str = "tests/test-release-check.sh"
 LIMIT_S: int = 1800  # a suite's time limit; two need over 600 s on GitHub's Windows
 # when all suites end: GitHub stops the job at 120 minutes (tests.yml), and then there
@@ -166,6 +169,16 @@ def mxc() -> str:
     return f"MXC: yes, {MXC_DLL} has {' and '.join(MXC)} (not called)"
 
 
+def temps() -> str:
+    """The temp folders that Windows names, as rk asks for them (TEMP, TMP, the
+    profile's), and the one Python uses; they differ on some machines (DB-368)."""
+    try:
+        named: str = ", ".join(windows.temp_folders()) or "nothing"
+    except Exception as e:  # whatever it is, the list of the suites must come out
+        named = f"no answer ({type(e).__name__}: {e})"
+    return f"temp folders: Windows names {named}; Python uses {tempfile.gettempdir()}"
+
+
 def main(argv: list[str]) -> int:
     """Runs the suites named, or all; prints the table; 1 when one failed."""
     if argv and argv[0].startswith("-"):
@@ -183,7 +196,7 @@ def main(argv: list[str]) -> int:
             body += digest(suite, rc, seconds, text)
     report: str = "\n".join([
         system(), f"Python {platform.python_version()}",
-        *([mxc()] if sys.platform == "win32" else []),
+        *([mxc(), temps()] if sys.platform == "win32" else []),
         f"{failed} of {len(suites)} suites failed", "", *body,
     ])
     print(f"\n===== the list\n{report}", flush=True)

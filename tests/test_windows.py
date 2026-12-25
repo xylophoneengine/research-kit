@@ -326,32 +326,46 @@ def test_a_row_of_the_process_list_is_read_by_name() -> None:
 
 
 def test_the_temp_folder_is_the_one_of_the_settings() -> None:
-    """TEMP and TMP as Windows expands them for the user; a name it does not know
-    stays as it is and counts as nothing. The token is closed each time."""
+    """TEMP and TMP as Windows expands them for the user, then the one in the user's
+    profile; a name it does not know stays as it is and counts as nothing. The token is
+    closed each time."""
     ended: list[object] = []
 
-    def told_by(settings: dict[str, str], token: int = 1, done: int = 1) -> list[str]:
-        """`temp_folders` on a Windows with these settings; `token`, `done`: what the
-        two calls return, 0 for a failure."""
+    def told_by(
+        settings: dict[str, str], token: int = 1, done: int = 1, profile: str = ""
+    ) -> list[str]:
+        """`temp_folders` on a Windows with these settings and this profile folder;
+        `token`, `done`: what the two calls return, 0 for a failure."""
         def expand(_: object, text: str, buffer: Any, size: int) -> int:
             """As ExpandEnvironmentStringsForUserW."""
             assert size == len(buffer) and 2 * size < 1 << 16  # bytes, in 16 bits
             buffer.value = settings.get(text.strip("%"), text)
             return done
 
+        def home(_: object, buffer: Any, size: Any) -> int:
+            """As GetUserProfileDirectoryW, whose size is a pointer to a number."""
+            assert size._obj.value == len(buffer)
+            buffer.value = profile
+            return int(profile != "")
+
         api: Any = mock.Mock(
             OpenProcessToken=lambda *_: token, CloseHandle=ended.append,
-            ExpandEnvironmentStringsForUserW=expand,
+            ExpandEnvironmentStringsForUserW=expand, GetUserProfileDirectoryW=home,
         )
         with answers(_api=lambda: api), \
-                mock.patch.dict(os.environ, dict.fromkeys(TEMP_NAMES, "/usr")):
+                mock.patch.dict(os.environ, dict.fromkeys(TEMP_NAMES, usr)):
             return windows.temp_folders()
 
-    assert told_by({"TEMP": "/d/t", "TMP": "/d/u"}) == ["/d/t", "/d/u"]
-    assert told_by({"TMP": "/d/u"}) == ["/d/u"]
-    assert told_by({}) == [] == told_by({"TEMP": "/d/t"}, done=0)
+    # abspath adds the drive on Windows: from Python 3.13 on, isabs refuses /d/t there
+    t, u, me, usr = (os.path.abspath(p) for p in ("/d/t", "/d/u", "/u/me", "/usr"))
+    assert told_by({"TEMP": t, "TMP": u}) == [t, u]
+    assert told_by({"TMP": u}) == [u]
+    assert told_by({}) == [] == told_by({"TEMP": t}, done=0)
     assert len(ended) == 4
-    assert told_by({"TEMP": "/d/t"}, token=0) == [] and len(ended) == 4
+    assert told_by({"TEMP": t}, token=0) == [] and len(ended) == 4
+    # as on GitHub's machine: the settings name another folder than the programs use
+    own: str = os.path.join(me, "AppData", "Local", "Temp")
+    assert told_by({"TEMP": t}, profile=me) == [t, own]
 
 
 def main() -> int:

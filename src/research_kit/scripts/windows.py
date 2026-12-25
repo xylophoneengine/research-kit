@@ -39,9 +39,12 @@ TOKEN_RIGHTS: int = 0x2 | 0x4 | 0x8
 
 
 def temp_folders() -> list[str]:
-    """The user's temp folders, TEMP and TMP of Windows' own settings; [] when Windows
-    does not say. Windows builds the user's variables anew for this: those of this
-    process, which its caller can set, count for nothing (DB-363)."""
+    """The user's temp folders: TEMP and TMP of Windows' own settings, then the one in
+    the user's profile; [] when Windows does not say. Windows builds the user's
+    variables anew for this: those of this process, which its caller can set, count for
+    nothing (DB-363). The profile's is asked for too, since the settings can name
+    another folder than the programs of the session use: a subfolder for each session,
+    or the system's own while the profile is not loaded (DB-368)."""
     import ctypes
 
     out: list[str] = []
@@ -63,6 +66,9 @@ def temp_folders() -> list[str]:
             )
             if done and os.path.isabs(text.value):  # an unknown name stays as it is
                 out.append(text.value)
+        size: ctypes.c_uint32 = ctypes.c_uint32(len(text))
+        if api.GetUserProfileDirectoryW(token, text, ctypes.byref(size)):
+            out.append(os.path.join(text.value, "AppData", "Local", "Temp"))
     finally:
         api.CloseHandle(token)
     return out
@@ -192,6 +198,7 @@ def _api() -> SimpleNamespace:
         (advapi32, "OpenProcessToken", whole, handle, number, pointer),
         (userenv, "ExpandEnvironmentStringsForUserW", whole, handle, ctypes.c_wchar_p,
          pointer, number),
+        (userenv, "GetUserProfileDirectoryW", whole, handle, pointer, pointer),
     ):
         if not hasattr(dll, name):  # Microsoft may take the one of ntdll away
             raise OSError(f"this Windows has no {name}")

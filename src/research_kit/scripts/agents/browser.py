@@ -236,9 +236,10 @@ def _new_file(path: str, repo: Path) -> Path:
         not os.path.isabs(path) or os.path.lexists(path) or not real.parent.is_dir()
         or real.exists() or not _in_temp(real) or repo.resolve() in real.parents
     ):
+        temps: str = " or ".join(map(str, agents.sandbox.temp_roots()))
         raise agents.sandbox.Refused(
-            "PATH must be a new file, given by its full path, in an existing "
-            "temp folder"
+            "PATH must be a new file, given by its full path, in an existing folder "
+            f"outside the repo and in a temp folder: {temps}"
         )
     return real
 

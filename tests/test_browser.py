@@ -41,7 +41,10 @@ model: ModuleType = importlib.import_module("research_kit.scripts.ledger.core.mo
 hook_constants: ModuleType = importlib.import_module(
     "research_kit.scripts.hook.constants")
 
-TMP: Path = Path(tempfile.mkdtemp(prefix="test_browser-")).resolve()
+# in a folder that rk accepts: on Windows the one Python uses may be another (DB-368)
+TMP: Path = Path(tempfile.mkdtemp(
+    prefix="test_browser-", dir=browser.agents.sandbox.temp_roots()[0]
+)).resolve()
 OUTSIDE: Path = Path(os.environ.get("SYSTEMROOT", "/usr"))  # no temp folder
 TEMP_NAMES: tuple[str, ...] = ("TMPDIR", "TEMP", "TMP")  # where Python looks for one
 PAGE: str = "https://example.org/paper"
@@ -408,7 +411,11 @@ def test_files_go_only_into_temp_folders() -> None:
     for path in paths:
         for ref in ([], ["@e1"]):
             err: str = b.refused("save", "p1", *ref, path)
-            assert "temp folder" in err or not path and "usage" in err, path
+            if path:  # it names each folder that would do
+                roots: list[Path] = browser.agents.sandbox.temp_roots()
+                assert all(str(t) in err for t in roots), (path, err)
+            else:
+                assert "temp folder" in err or "usage" in err, err
     # what the caller's environment names is no temp folder
     with mock.patch.dict(os.environ, dict.fromkeys(TEMP_NAMES, str(OUTSIDE))), \
             mock.patch.object(tempfile, "tempdir", None):

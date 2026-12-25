@@ -8,6 +8,7 @@ from __future__ import annotations
 import sys
 import tempfile
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
@@ -50,7 +51,24 @@ def test_a_suite_ends_before_the_job_does() -> None:
     assert rc is None, rc
 
 
+def test_the_list_names_both_temp_folders() -> None:
+    """What Windows says and what Python uses, each entry (DB-368); a question that
+    fails costs its answer, not the list."""
+    with mock.patch.object(tempfile, "tempdir", "/of/python"):
+        with mock.patch.object(ci_suites.windows, "temp_folders",
+                               return_value=["/of/windows", "/of/user"]):
+            line: str = ci_suites.temps()
+        with mock.patch.object(ci_suites.windows, "temp_folders",
+                               side_effect=AttributeError("no such call")):
+            broken: str = ci_suites.temps()
+    assert all(x in line for x in ("/of/windows", "/of/user", "/of/python")), line
+    assert "no such call" in broken and "/of/python" in broken, broken
+    assert "\n" not in line + broken
+
+
 if __name__ == "__main__":
+    test_the_list_names_both_temp_folders()
+    print("PASS test_the_list_names_both_temp_folders")
     test_fail_colon_lines_are_counted_and_shown()
     print("PASS test_fail_colon_lines_are_counted_and_shown")
     test_a_suite_ends_before_the_job_does()
