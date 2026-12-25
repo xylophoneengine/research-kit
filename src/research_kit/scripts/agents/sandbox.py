@@ -233,8 +233,8 @@ def _home() -> str:
 
 
 def temp_roots() -> list[Path]:
-    """The system's temp folders, real paths, from the system (not TMPDIR); on Windows,
-    where the system names none of them, Python's."""
+    """The system's temp folders, real paths, from the system (not TMPDIR, TEMP or TMP:
+    the caller sets those); Refused when it names none that is there."""
     names: list[str] = ["/tmp", "/var/tmp"]
     if sys.platform == "darwin":
         try:
@@ -243,7 +243,9 @@ def temp_roots() -> list[Path]:
             raise Refused(f"macOS does not name the temp folder here ({e.strerror}; "
                           "already inside a sandbox?)") from e
     elif sys.platform == "win32":  # a \tmp on the drive is any folder there
-        names = [tempfile.gettempdir()]
+        from research_kit.scripts import windows  # only here: this file runs alone too
+
+        names = windows.temp_folders()
     else:
         names.append("/dev/shm")
     out: list[Path] = []
@@ -251,6 +253,8 @@ def temp_roots() -> list[Path]:
         p: Path = Path(os.path.realpath(n))
         if p.is_dir() and p not in out:
             out.append(p)
+    if not out:  # a folder from anywhere else would be the caller's choice
+        raise Refused("the system names no temp folder that is there")
     return out
 
 

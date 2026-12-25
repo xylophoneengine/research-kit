@@ -46,6 +46,8 @@ viewer: ModuleType = importlib.import_module(
 
 FLAGS: tuple[str, ...] = ("--team-name", "x", "--agent-id", "y")
 NEVER: int = 0x7FFFFFFC  # no pid gets this high: Windows counts up from 4 and reuses
+# what a caller could set to move the temp folder
+TEMP_NAMES: tuple[str, ...] = ("TMPDIR", "TEMP", "TMP", "USERPROFILE", "LOCALAPPDATA")
 
 # ---- Windows itself -----------------------------------------------------------------
 
@@ -146,6 +148,19 @@ def test_windows_tells_the_hook_of_a_teammate() -> None:
             assert teammate(str(p.pid)) is want, (args, told(p.pid))
 
 
+def test_windows_tells_the_temp_folder() -> None:
+    """It is there, and no variable of this process changes it, nor one its usual
+    setting is made of (%USERPROFILE%)."""
+    if not only_windows("test_windows_tells_the_temp_folder"):
+        return
+    before: list[str] = windows.temp_folders()
+    error: int = getattr(ctypes, "get_last_error")()
+    assert before and os.path.isdir(before[0]), (before, f"error {error}")
+    with tempfile.TemporaryDirectory() as d, \
+            mock.patch.dict(os.environ, dict.fromkeys(TEMP_NAMES, d)):
+        assert windows.temp_folders() == before, (windows.temp_folders(), before)
+
+
 def test_another_system_gives_no_answer() -> None:
     """No exception, and what each caller did before it could ask."""
     if stand.WINDOWS:
@@ -154,6 +169,7 @@ def test_another_system_gives_no_answer() -> None:
     me: int = os.getpid()
     assert windows.parents() == {}
     assert windows.command_line(me) == ""
+    assert windows.temp_folders() == []
     assert windows.running(me) is True
     assert windows._not_ended(me) is True
 
@@ -238,7 +254,8 @@ def test_records_of_dead_processes_go() -> None:
         folder.mkdir(parents=True)
         for name in ("11", "12", "count-13"):
             (folder / f"{name}.json").write_text("{}", encoding="utf-8")
-        with on_windows(d), answers(running=lambda pid: pid == 11):
+        with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": d}), \
+                answers(running=lambda pid: pid == 11):
             hook_vibe.prune()
         left: list[str] = sorted(p.stem for p in folder.iterdir())
         assert left == ["11", "count-13"], left
@@ -247,7 +264,7 @@ def test_records_of_dead_processes_go() -> None:
 def test_a_dead_viewer_is_known() -> None:
     """`running` says of this process that it ended: its answer counts, no signal."""
     me: int = os.getpid()
-    with on_windows(), answers(running=lambda pid: pid != me):
+    with answers(running=lambda pid: pid != me):
         assert not viewer._pid_alive(me)
         assert viewer._pid_alive(NEVER)
         assert not viewer._pid_alive(0)
@@ -306,6 +323,35 @@ def test_a_row_of_the_process_list_is_read_by_name() -> None:
     api: Any = mock.Mock(Process32FirstW=fill, Process32NextW=fill)
     with answers(_api=lambda: api):
         assert windows._snapshot() == {11: 10, 12: 11}
+
+
+def test_the_temp_folder_is_the_one_of_the_settings() -> None:
+    """TEMP and TMP as Windows expands them for the user; a name it does not know
+    stays as it is and counts as nothing. The token is closed each time."""
+    ended: list[object] = []
+
+    def told_by(settings: dict[str, str], token: int = 1, done: int = 1) -> list[str]:
+        """`temp_folders` on a Windows with these settings; `token`, `done`: what the
+        two calls return, 0 for a failure."""
+        def expand(_: object, text: str, buffer: Any, size: int) -> int:
+            """As ExpandEnvironmentStringsForUserW."""
+            assert size == len(buffer)
+            buffer.value = settings.get(text.strip("%"), text)
+            return done
+
+        api: Any = mock.Mock(
+            OpenProcessToken=lambda *_: token, CloseHandle=ended.append,
+            ExpandEnvironmentStringsForUserW=expand,
+        )
+        with answers(_api=lambda: api), \
+                mock.patch.dict(os.environ, dict.fromkeys(TEMP_NAMES, "/usr")):
+            return windows.temp_folders()
+
+    assert told_by({"TEMP": "/d/t", "TMP": "/d/u"}) == ["/d/t", "/d/u"]
+    assert told_by({"TMP": "/d/u"}) == ["/d/u"]
+    assert told_by({}) == [] == told_by({"TEMP": "/d/t"}, done=0)
+    assert len(ended) == 4
+    assert told_by({"TEMP": "/d/t"}, token=0) == [] and len(ended) == 4
 
 
 def main() -> int:

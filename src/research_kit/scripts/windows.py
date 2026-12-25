@@ -1,4 +1,5 @@
-"""How rk finds a program that it starts on Windows, and what it asks about a process.
+"""How rk finds a program that it starts on Windows, and what it asks Windows: about a
+process, and where the user's temp folder is.
 
 A file of its own below the hooks and the ledger, which both need it. It imports the
 standard library only. `running` answers on every system; a hook loads this file on
@@ -29,6 +30,41 @@ def exe(name: str) -> str:
         if PureWindowsPath(folder).root and os.path.isfile(path):
             return path
     return ""
+
+
+# ---- the temp folder ----------------------------------------------------------------
+
+# winnt.h: TOKEN_DUPLICATE | TOKEN_IMPERSONATE | TOKEN_QUERY
+TOKEN_RIGHTS: int = 0x2 | 0x4 | 0x8
+
+
+def temp_folders() -> list[str]:
+    """The user's temp folders, TEMP and TMP of Windows' own settings; [] when Windows
+    does not say. Windows builds the user's variables anew for this: those of this
+    process, which its caller can set, count for nothing (DB-363)."""
+    import ctypes
+
+    out: list[str] = []
+    token: ctypes.c_void_p = ctypes.c_void_p()
+    text: ctypes.Array[ctypes.c_wchar] = ctypes.create_unicode_buffer(1 << 15)
+    try:
+        api: SimpleNamespace = _api()
+    except OSError:
+        return []
+    if not api.OpenProcessToken(
+        api.GetCurrentProcess(), TOKEN_RIGHTS, ctypes.byref(token)
+    ):
+        return []
+    try:
+        for name in ("%TEMP%", "%TMP%"):
+            done: int = api.ExpandEnvironmentStringsForUserW(
+                token, name, text, len(text)
+            )
+            if done and os.path.isabs(text.value):  # an unknown name stays as it is
+                out.append(text.value)
+    finally:
+        api.CloseHandle(token)
+    return out
 
 
 # ---- processes ----------------------------------------------------------------------
@@ -134,6 +170,8 @@ def _api() -> SimpleNamespace:
     if sys.platform == "win32":
         kernel32: ctypes.CDLL = ctypes.WinDLL("kernel32", use_last_error=True)
         ntdll: ctypes.CDLL = ctypes.WinDLL("ntdll")
+        advapi32: ctypes.CDLL = ctypes.WinDLL("advapi32", use_last_error=True)
+        userenv: ctypes.CDLL = ctypes.WinDLL("userenv", use_last_error=True)
     else:
         raise OSError("these functions are in Windows only")
     handle, pointer = ctypes.c_void_p, ctypes.c_void_p
@@ -149,6 +187,10 @@ def _api() -> SimpleNamespace:
         (kernel32, "Process32NextW", whole, handle, pointer),
         (ntdll, "NtQueryInformationProcess", whole, handle, whole, pointer, number,
          pointer),
+        (kernel32, "GetCurrentProcess", handle),
+        (advapi32, "OpenProcessToken", whole, handle, number, pointer),
+        (userenv, "ExpandEnvironmentStringsForUserW", whole, handle, ctypes.c_wchar_p,
+         pointer, number),
     ):
         if not hasattr(dll, name):  # Microsoft may take the one of ntdll away
             raise OSError(f"this Windows has no {name}")

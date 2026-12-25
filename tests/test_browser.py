@@ -43,6 +43,7 @@ hook_constants: ModuleType = importlib.import_module(
 
 TMP: Path = Path(tempfile.mkdtemp(prefix="test_browser-")).resolve()
 OUTSIDE: Path = Path(os.environ.get("SYSTEMROOT", "/usr"))  # no temp folder
+TEMP_NAMES: tuple[str, ...] = ("TMPDIR", "TEMP", "TMP")  # where Python looks for one
 PAGE: str = "https://example.org/paper"
 PDF: bytes = b"%PDF-1.7 a paper"
 FAKE: str = '''\
@@ -408,25 +409,39 @@ def test_files_go_only_into_temp_folders() -> None:
         for ref in ([], ["@e1"]):
             err: str = b.refused("save", "p1", *ref, path)
             assert "temp folder" in err or not path and "usage" in err, path
-    if not stand.WINDOWS:  # what the caller's environment names is no temp folder
-        with mock.patch.dict(os.environ, {"TMPDIR": str(OUTSIDE)}):
-            assert "temp folder" in b.refused("save", "p1", "@e1", outside)
+    # what the caller's environment names is no temp folder
+    with mock.patch.dict(os.environ, dict.fromkeys(TEMP_NAMES, str(OUTSIDE))), \
+            mock.patch.object(tempfile, "tempdir", None):
+        assert "temp folder" in b.refused("save", "p1", "@e1", outside)
     assert old.read_bytes() == b"mine" and not Path(outside).exists()
     b.answer("download", {}, file=PDF.decode())
     rc, out, err = b("save", "p1", "@e1", str(b.out / "a.pdf"))
     assert (rc, err) == (0, "") and (b.out / "a.pdf").read_bytes() == PDF, err
 
 
-def test_on_windows_the_temp_folder_is_pythons() -> None:
-    """A folder tmp on the drive is any folder there; here /tmp stands for it."""
+def test_on_windows_the_temp_folder_is_the_one_windows_names() -> None:
+    """Not a folder tmp on the drive, here /tmp, and not what a variable says; without
+    an answer, or with a folder that is not there, nothing is saved."""
     b: Bench = bench()
-    real: Path = b.out / "Temp"
+    real, named = b.out / "Temp", b.out / "named"
     real.mkdir()
+    named.mkdir()
+    says: list[str] = [str(real)]
     with mock.patch.object(sys, "platform", "win32"), \
-            mock.patch.object(tempfile, "tempdir", str(real)):
-        assert browser._temps() == [real], browser._temps()
+            mock.patch.object(tempfile, "tempdir", None), \
+            mock.patch.dict(os.environ, dict.fromkeys(TEMP_NAMES, str(named))), \
+            mock.patch.object(
+                browser.windows, "temp_folders", lambda: says, create=True):
         assert browser._new_file(str(real / "a.pdf"), b.repo) == real / "a.pdf"
+        assert not browser._in_temp(named / "a.bat")
         assert not browser._in_temp(Path("/tmp/a.pdf").resolve())
+        for says in ([], [str(b.out / "gone")]):
+            try:
+                browser._new_file(str(named / "a.bat"), b.repo)
+            except browser.agents.sandbox.Refused as e:
+                assert "names no temp folder" in str(e), e
+            else:
+                raise AssertionError(f"a file was allowed: {says}")
 
 
 def test_a_picture_goes_into_a_temp_folder_too() -> None:
@@ -703,6 +718,8 @@ def test_windows_runs_the_installed_orca_exe() -> None:  # T-746
             with mock.patch.dict(os.environ, ORCA_CLI_COMMAND=named, PATH=path), \
                     mock.patch.object(hook_constants, "WINDOWS", True), \
                     mock.patch.object(sys, "platform", "win32"), \
+                    mock.patch.object(
+                        browser.windows, "temp_folders", return_value=[str(batch)]), \
                     mock.patch.object(shutil, "which", return_value=found), \
                     mock.patch.object(subprocess, "run", return_value=done) as run:
                 said: str = ""
@@ -712,6 +729,10 @@ def test_windows_runs_the_installed_orca_exe() -> None:  # T-746
                     said = str(e)
             ran: str = run.call_args.args[0][0] if run.call_args else ""
             assert ran == want, (named, path, ran)
+            if want:  # its pictures go into the folder that Windows names
+                pictures: str = run.call_args.kwargs["env"][
+                    "ORCA_BROWSER_SCREENSHOT_TMPDIR"]
+                assert Path(pictures).parent == batch, pictures
             assert want or ".cmd" in said and "tell the lead" in said, (named, said)
     finally:
         os.chdir(here)

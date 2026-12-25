@@ -33,7 +33,6 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -121,9 +120,10 @@ def _orca(*words: str) -> dict[str, object]:
         raise agents.sandbox.Refused(
             f"Orca's command line tool ({name}) is {where}: tell the lead"
         )
+    temp: Path = agents.sandbox.temp_roots()[0]
     env: dict[str, str] = {  # pictures: a temp folder, whatever the environment says
         **os.environ,
-        "ORCA_BROWSER_SCREENSHOT_TMPDIR": str(_temps()[0] / "orca-browser-screenshots"),
+        "ORCA_BROWSER_SCREENSHOT_TMPDIR": str(temp / "orca-browser-screenshots"),
     }
     try:
         p: subprocess.CompletedProcess[str] = subprocess.run(
@@ -224,14 +224,9 @@ def _web(url: str) -> str:
     return url
 
 
-def _temps() -> list[Path]:
-    """The folders of temp_roots; Python's on a system that has none of them."""
-    return agents.sandbox.temp_roots() or [Path(tempfile.gettempdir()).resolve()]
-
-
 def _in_temp(path: Path) -> bool:
     """Whether `path`, its links resolved, lies below a temp folder."""
-    return any(t in path.parents for t in _temps())
+    return any(t in path.parents for t in agents.sandbox.temp_roots())
 
 
 def _new_file(path: str, repo: Path) -> Path:
