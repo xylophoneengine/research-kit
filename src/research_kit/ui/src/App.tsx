@@ -43,7 +43,7 @@ import {
 } from "@/lib/ledger";
 import { useMatched, useProposals } from "@/lib/search";
 import { ArrowLeftIcon, ArrowRightIcon, MoonIcon, RefreshCwIcon, SearchIcon, SunIcon, XIcon } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { applyTheme, initialTheme, storeTheme, type Theme } from "@/theme";
 import { useLedger, useLive, useNotes } from "@/useLedger";
 import { InboxTab, ItemDetail, NoteDetail, NoteGroupsTab, NotesTab } from "@/components/Notes";
@@ -84,6 +84,50 @@ function CloseDetail({ back, forward, onClick }: { back?: Arrow; forward?: Arrow
     </div>
   );
 }
+
+// what stands for the search field where the header has no room for it (T-808). A text in the
+// field narrows the list, so the button says it and the x takes it away without opening the field.
+// Tab goes to the field itself, which opens: the button needs no stop of its own
+function ShrunkSearch({ text, icon, onOpen, onClear }: {
+  text: string; icon: RefObject<HTMLButtonElement | null>; onOpen: () => void; onClear: () => void;
+}) {
+  const label = text ? `search: ${text}` : "open search";
+  return (
+    <>
+      <Button
+        ref={icon}
+        className="aria-pressed:border-ring aria-pressed:bg-muted @min-[10rem]:hidden dark:aria-pressed:bg-input"
+        variant="outline"
+        size="sm"
+        tabIndex={-1}
+        aria-label={label}
+        title={label}
+        aria-pressed={text ? true : undefined}
+        onClick={onOpen}
+      >
+        <SearchIcon />
+      </Button>
+      {text && (
+        <Button
+          className="@min-[10rem]:hidden"
+          variant="ghost"
+          size="icon-xs"
+          aria-label="clear search"
+          title="clear search"
+          onClick={onClear}
+        >
+          <XIcon />
+        </Button>
+      )}
+    </>
+  );
+}
+
+// Cmd+F on a Mac, where Ctrl+F moves the cursor in a text; Ctrl+F elsewhere
+const isFind = (ev: KeyboardEvent): boolean => {
+  const mac = /^(Mac|iP)/.test(navigator.platform);
+  return ev.key.toLowerCase() === "f" && !ev.shiftKey && !ev.altKey && ev.metaKey === mac && ev.ctrlKey !== mac;
+};
 
 // a tab's word where it is not its name: the address and the code keep `overview` (D-727)
 const TAB_WORD: Partial<Record<Tab, string>> = { overview: "status" };
@@ -203,6 +247,22 @@ export default function App() {
     [ledger, route, found.order, matched.found],
   );
   const field = useRef<HTMLInputElement>(null);
+  const icon = useRef<HTMLButtonElement>(null);
+  const toField = (): void => {
+    field.current?.focus(); // the focus alone opens a shrunk field (CSS, below)
+    field.current?.select();
+  };
+  useEffect(() => {
+    const onKey = (ev: KeyboardEvent): void => {
+      if (!isFind(ev) || ev.defaultPrevented) return;
+      // in the field already: the browser's own search; a dialog or a menu keeps the focus
+      if (document.activeElement === field.current || document.querySelector('[role="dialog"], [role="menu"]')) return;
+      ev.preventDefault();
+      toField();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
   // a text typed into the empty field is a new search: the exact fields are emptied with it
   const search = (q: string): Partial<Route> =>
     ownTab || route.q.trim() || !q.trim() ? { q } : { q, ...NEW_SEARCH };
@@ -245,6 +305,10 @@ export default function App() {
     } else if (proposing && ev.key === "Escape") {
       ev.preventDefault(); // the detail pane stays
       setShut(true);
+    } else if (ev.key === "Escape") {
+      // beside a wide field the icon is hidden and takes no focus: Esc goes on to the detail pane
+      icon.current?.focus();
+      if (document.activeElement === icon.current) ev.preventDefault();
     } else if (ev.key === "ArrowDown") setShut(false);
   };
   // grouped by item: a group row (click or Up / Down) opens its entry at the Notes section;
@@ -270,9 +334,11 @@ export default function App() {
   return (
     <EntryIndex.Provider value={index}>
     <div className="flex h-screen flex-col text-sm">
-      {/* below 1024 px the tabs have a second line of their own, else they squeeze the project's
-          name to one letter. They keep their place on every tab (T-803) */}
-      <header className="flex items-center gap-3 border-b px-3 py-2 max-lg:flex-wrap">
+      {/* one line as long as possible (T-808): first the search shrinks to its icon, below 53rem
+          the sort button to its icons too, then the name is cut, and below 44rem the tabs get a
+          second line. 53rem = 34 the tabs' box, 4 the icon and its x, 4.5 the two buttons, 4.5 gaps
+          and edges, 6 a name of 12 letters. The tabs keep their place on every tab (T-803) */}
+      <header className="flex items-center gap-3 border-b px-3 py-2 max-[44rem]:flex-wrap">
         <HoverCard openDelay={150} closeDelay={80}>
           <HoverCardTrigger asChild>
             <span className="min-w-0 max-w-[30%] truncate font-medium" tabIndex={0}>
@@ -286,8 +352,13 @@ export default function App() {
             </HoverCardContent>
           )}
         </HoverCard>
-        {/* starts from nothing and grows (flex-1): the first line never wraps because of it */}
-        <div className="relative min-w-0 max-w-xs flex-1 lg:min-w-40">
+        {/* The place of the search takes what the name leaves (flex-1), whatever is in it, so that
+            nothing moves when the field opens or gets a text. Under 10rem the field is out of sight
+            until it has the focus, then it lies over the line; from 60rem on a long name gives way
+            to it. From 44 to 53rem it stays the icon: the room that the sort button gave up is the
+            name's. 70vw: the name ends before 30 % of the window */}
+        <div className="@container relative flex h-8 min-w-16 max-w-xs flex-1 items-center gap-1 focus-within:z-50 min-[44rem]:max-[53rem]:max-w-16 min-[60rem]:min-w-40">
+          <div className="w-full rounded-lg bg-background @max-[10rem]:absolute @max-[10rem]:inset-y-0 @max-[10rem]:left-0 @max-[10rem]:z-10 @max-[10rem]:w-[min(20rem,calc(70vw-2rem))] @max-[10rem]:not-focus-within:pointer-events-none @max-[10rem]:not-focus-within:opacity-0">
           <InputGroup>
             <InputGroupAddon>
               <SearchIcon />
@@ -328,12 +399,22 @@ export default function App() {
               </InputGroupAddon>
             )}
           </InputGroup>
+          </div>
+          <ShrunkSearch
+            text={route.q}
+            icon={icon}
+            onOpen={toField}
+            onClear={() => {
+              patch({ q: "" });
+              icon.current?.focus(); // the x goes, the focus must not go with it
+            }}
+          />
           {proposing && (
             <Proposals
               found={found}
               list={proposals}
               // over the page, wider than the field, with the dropdown menus' look
-              className="absolute top-full left-0 z-50 mt-1 max-h-[70vh] w-[36rem] max-w-[calc(100vw-1.5rem)] overflow-y-auto rounded-lg bg-popover p-1 text-popover-foreground shadow-md ring-1 ring-foreground/10"
+              className="absolute top-full left-0 z-50 mt-1 max-h-[70vh] w-[36rem] max-w-[calc(70vw-2rem)] overflow-y-auto rounded-lg bg-popover p-1 text-popover-foreground shadow-md ring-1 ring-foreground/10"
             />
           )}
         </div>
@@ -351,8 +432,9 @@ export default function App() {
         </Button>
         {/* what comes and goes (the sort button, the tab trace) stands behind the tabs. The width
             has room for all of it, so that the search and the name do not give way to it */}
-        <div className="flex shrink-0 items-center gap-3 max-lg:order-last max-lg:w-full lg:w-[34rem]">
+        <div className="flex shrink-0 items-center gap-3 max-[44rem]:order-last max-[44rem]:w-full min-[44rem]:w-[27.5rem] min-[53rem]:w-[34rem]">
           <Tabs
+            className="min-w-0 max-[30rem]:overflow-x-auto" // narrower than the tabs: they scroll, not the page
             value={route.tab}
             // crit3 m8: a note or item id does not follow to a tab that cannot show it
             onValueChange={(v) => patch({ tab: v as Tab, e: keptSelection(v as Tab, route.e, notes, ids) })}

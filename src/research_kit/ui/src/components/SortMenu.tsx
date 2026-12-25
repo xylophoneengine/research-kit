@@ -37,7 +37,9 @@ export function SortMenu({
       <DropdownMenuTrigger asChild>
         <Button variant="outline" size="sm" aria-label={state} title={state}>
           <ArrowUpDownIcon />
-          <span className="text-xs">{label}</span>
+          {/* out where the header has no room for it: in its one line below 53rem, and beside the
+              tabs in their own line (below 44rem) under 36rem; the button's name and hint say it */}
+          <span className="text-xs max-[36rem]:hidden min-[44rem]:max-[53rem]:hidden">{label}</span>
           <ChevronDownIcon />
         </Button>
       </DropdownMenuTrigger>

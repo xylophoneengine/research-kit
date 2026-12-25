@@ -326,6 +326,96 @@ describe("the header field", () => {
   });
 });
 
+// T-808: in a narrow header a button stands for the field, which is on screen while it has the
+// focus. jsdom knows no widths: here the button is always there, as in the narrow header
+describe("the field shrunk to its icon", () => {
+  const icon = (): HTMLElement =>
+    document.querySelector('header button:is([aria-label="open search"], [aria-label^="search: "])') as HTMLElement;
+  const press = (init: KeyboardEventInit): boolean => {
+    let free = true; // true: the browser does its own with the key
+    act(() => {
+      free = fireEvent.keyDown(document.activeElement ?? document.body, init);
+    });
+    return free;
+  };
+  const on = (platform: string): void =>
+    void Object.defineProperty(navigator, "platform", { value: platform, configurable: true });
+  afterEach(() => {
+    Reflect.deleteProperty(navigator, "platform"); // jsdom's own stands on the prototype
+  });
+
+  test("a click on it puts the cursor into the field", async () => {
+    const v = await open();
+    await act(async () => icon().click());
+    expect(document.activeElement).toBe(field(v));
+  });
+
+  test("the find shortcut goes to the field and selects its text; once more it is the browser's", async () => {
+    for (const [platform, own, other] of [
+      ["MacIntel", { key: "f", metaKey: true }, { key: "f", ctrlKey: true }],
+      ["Win32", { key: "f", ctrlKey: true }, { key: "f", metaKey: true }],
+    ] as const) {
+      on(platform);
+      const v = await open("#/list?q=lantern");
+      expect(press(other)).toBe(true);
+      expect(press({ ...own, shiftKey: true })).toBe(true);
+      expect(document.activeElement).toBe(document.body);
+      expect(press(own)).toBe(false);
+      const box = field(v);
+      expect(document.activeElement).toBe(box);
+      expect([box.selectionStart, box.selectionEnd]).toEqual([0, "lantern".length]);
+      expect(press(own)).toBe(true);
+      cleanup();
+    }
+  });
+
+  test("under a dialog the find shortcut is left to the browser", async () => {
+    on("Win32");
+    await open();
+    press({ key: "k", ctrlKey: true });
+    await advance();
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+    expect(press({ key: "f", ctrlKey: true })).toBe(true);
+  });
+
+  test("Esc closes the proposals, then the field, and only then the open entry", async () => {
+    const v = await open("#/list?e=T-31");
+    await act(async () => icon().click());
+    await type(field(v), "t55");
+    expect(list()).not.toBeNull();
+    press({ key: "Escape" });
+    expect([list(), document.activeElement]).toEqual([null, field(v)]);
+    press({ key: "Escape" });
+    expect(document.activeElement).toBe(icon());
+    expect(location.hash).toContain("e=T-31");
+    press({ key: "Escape" });
+    expect(location.hash).toBe("#/list?q=t55");
+  });
+
+  test("beside a wide field, where the icon is hidden, Esc closes the entry as before", async () => {
+    const v = await open("#/list?e=T-31");
+    icon().focus = (): void => {}; // what a browser does with a hidden button
+    await act(async () => field(v).focus());
+    press({ key: "Escape" });
+    expect(location.hash).toBe("#/list");
+  });
+
+  test("a search that is on: the button is pressed and says the text, the x beside it clears it", async () => {
+    await open();
+    const beside = (): HTMLElement | null => icon().parentElement?.querySelector(':scope > [aria-label="clear search"]') ?? null;
+    expect([icon().getAttribute("aria-pressed"), icon().title, beside()]).toEqual([null, "open search", null]);
+    cleanup();
+    const v = await open("#/list?q=lantern");
+    expect(icon().getAttribute("aria-pressed")).toBe("true");
+    expect(icon().getAttribute("aria-label")).toBe("search: lantern");
+    expect(icon().title).toBe("search: lantern");
+    await act(async () => beside()?.click());
+    expect(location.hash).toBe("#/list");
+    expect(field(v).value).toBe("");
+    expect(document.activeElement).toBe(icon()); // the field stays closed
+  });
+});
+
 describe("Ctrl/Cmd-K", () => {
   test("the same list; the first row is marked, Enter opens it", async () => {
     server.found["lantern"] = ["T-31"];
