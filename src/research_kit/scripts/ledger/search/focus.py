@@ -31,6 +31,7 @@ DESC_CLIP: int = 200
 ANCHOR_MAX: int = 10
 LIST_MAX: int = 8  # lines per focus part
 RECENT_MAX: int = 8  # the brief's third tier
+BRIEF_NEWEST: int = 200  # decisions the brief reads beside the pinned and the stage's
 LAST_EVENTS: int = 5
 
 FOCUS_COMPACT: str = (
@@ -140,6 +141,26 @@ class _Brief:
             head = ""
 
 
+def _brief_rows(
+    con: sqlite3.Connection, stage: str, skip: Collection[str]
+) -> list[sqlite3.Row]:
+    """The decisions in force that the brief can name or count as named, newest first.
+    Left out: an unpinned one that is older than the newest BRIEF_NEWEST, not of
+    `stage`, in no `skip` and says of no other that it replaces it. So the stage tier
+    has all of its stage, and a replaced decision finds the newer one; BRIEF_NEWEST is
+    far more lines than any budget holds."""
+    marks: str = ", ".join("?" * len(skip))
+    return con.execute(
+        "SELECT id, title, owner, stage, pin, created, json, cited FROM entries "
+        "WHERE inforce = 1 AND (pin = 1 OR (? != '' AND stage = ?) "
+        "OR rid IN (SELECT rid FROM entries WHERE inforce = 1 "
+        f"ORDER BY born DESC, rid DESC LIMIT {BRIEF_NEWEST}) "
+        "OR id IN (SELECT src FROM links WHERE kind = 'says-replaces') "
+        f"OR id IN ({marks})) ORDER BY instant(created) DESC, rid DESC",
+        (stage, stage, *skip),
+    ).fetchall()
+
+
 def brief(
     con: sqlite3.Connection, sid: str, budget: int = BRIEF_BUDGET,
     skip: Collection[str] = (), pins_only: bool = False,
@@ -153,18 +174,18 @@ def brief(
     counts them; `pins_only`: the pinned tier alone. Under a small budget the
     last tier goes first, then the stage tier, then the desc lines. The last
     line counts what was left out."""
-    rows: list[sqlite3.Row] = con.execute(
-        "SELECT id, title, owner, stage, pin, created, json, cited FROM entries "
-        "WHERE inforce = 1 ORDER BY instant(created) DESC, rid DESC"
-    ).fetchall()
-    room: int = budget - len(BRIEF_MORE.format(n=len(rows))) - 1  # for the last line
+    stage: str = search.query.claimed_stage(con, sid)
+    rows: list[sqlite3.Row] = _brief_rows(con, stage, skip)
+    total: int = con.execute(
+        "SELECT count(*) FROM entries WHERE inforce = 1"
+    ).fetchone()[0]
+    room: int = budget - len(BRIEF_MORE.format(n=total)) - 1  # for the last line
     if not rows or room < len(BRIEF_HEAD):
         return "", []
     b: _Brief = _Brief(con, rows, room)
     b.add_pins()
     if pins_only:
         return (b.block.text(), b.ids) if b.ids else ("", [])
-    stage: str = search.query.claimed_stage(con, sid)
     mine: list[sqlite3.Row] = []
     others: list[sqlite3.Row] = []
     for r in b.current(pinned=False):
@@ -175,7 +196,7 @@ def brief(
     if not b.ids:
         return "", []
     said: set[str] = set(b.ids) | b.corrections | (set(skip) & b.by_id.keys())
-    left: int = len(rows) - len(said)
+    left: int = total - len(said)
     if left:
         b.block.lines.append(BRIEF_MORE.format(n=left))
     return b.block.text(), b.ids

@@ -114,6 +114,7 @@ class _Found:
     # inforce only, in --json the keys "suspects" and "same_subject"
     suspects: list[tuple[str, str]] | None = None
     alike: list[list[str]] | None = None  # same-subject groups, the newest last
+    total: int = 0  # how many there are, when `lines` are only the first
 
     def shown(self) -> list[tuple[search.lookup.Line, float]]:
         """The lines that are shown, each with its number."""
@@ -129,7 +130,7 @@ class _Found:
         """What `--json` prints."""
         out: dict[str, object] = {
             "hits": [self._hit(x, num) for x, num in self.shown()],
-            "total": len(self.lines),
+            "total": self.total or len(self.lines),
             "backend": self.backend,
         }
         if self.suspects is not None:
@@ -164,8 +165,8 @@ class _Found:
             print(search.lookup.hit_line(x, num))
             if explain:
                 self._explain(x)
-        if len(shown) < len(self.lines):
-            print(f"{len(shown)} of {len(self.lines)} {footer}")
+        if len(shown) < (self.total or len(self.lines)):
+            print(f"{len(shown)} of {self.total or len(self.lines)} {footer}")
         if explain and (self.lines or self.semantic):
             why: str = f"; semantic: {self.semantic}" if self.semantic else ""
             print(f"backend: {self.backend}{why}")
@@ -198,18 +199,25 @@ class _Asked:
 
 def find_lines(
     con: sqlite3.Connection, asked: _Asked, semantic: Provider | None = None,
-    events: bool = False,
+    events: bool = False, limit: int = search.lookup.ALL,
 ) -> list[search.lookup.Line]:
     """The matches, best first, a replaced decision moved below its newest.
     `semantic`: the provider, only from `_blended`; `events`: list the type event
-    too."""
+    too; `limit`: only the first ones are asked for."""
     hits: list[search.query.Hit] = search.query.search(
         con, asked.text, types=asked.types, inforce=asked.inforce,
         stage=search.lookup.stage_ref(con, asked.stage) if asked.stage else "",
-        ctx_stage=search.query.claimed_stage(con, asked.sid), limit=search.lookup.ALL,
+        ctx_stage=search.query.claimed_stage(con, asked.sid), limit=limit,
         semantic=semantic, events=events,
     )
-    return search.lookup.demote(con, [search.lookup.from_hit(h) for h in hits])
+    found: list[search.lookup.Line] = search.lookup.demote(
+        con, [search.lookup.from_hit(h) for h in hits]
+    )
+    ids: set[str] = {x.id for x in found}
+    if len(hits) >= limit and any(x.newer and x.newer not in ids for x in found):
+        # the newer one may rank below the cut: then the older one goes there too
+        return find_lines(con, asked, semantic, events)
+    return found
 
 
 def _events_left_out(con: sqlite3.Connection, asked: _Asked) -> int:
@@ -222,10 +230,12 @@ def _events_left_out(con: sqlite3.Connection, asked: _Asked) -> int:
 
 
 def _blended(
-    repo: Path, con: sqlite3.Connection, asked: _Asked, events: bool, quiet: bool
+    repo: Path, con: sqlite3.Connection, asked: _Asked, events: bool, quiet: bool,
+    limit: int,
 ) -> tuple[list[search.lookup.Line], str, str]:
     """(find_lines with the matches by meaning, the backend, why there are none:
-    "" when they are in or nobody asked for them)."""
+    "" when they are in or nobody asked for them). `limit`: how many lines are
+    enough when there is no provider, which weighs every entry."""
     provider, said = _semantic(repo, con, quiet)
     failed: list[str] = []
 
@@ -240,7 +250,8 @@ def _blended(
             raise
 
     found: list[search.lookup.Line] = find_lines(
-        con, asked, guarded if provider else None, events
+        con, asked, guarded if provider else None, events,
+        search.lookup.ALL if provider else limit,
     )
     backend: str = search.index.backend(con)
     if any(x.meaning for x in found):
@@ -254,11 +265,19 @@ def _search(repo: Path, asked: _Asked, limit: int, quiet: bool = False) -> _Foun
     these steps, for rk find and the viewer. `quiet`: as for `_semantic`."""
     with search.lookup.Opened(repo) as con:
         own: bool = bool(core.model.own_event(repo))
-        lines, backend, why = _blended(repo, con, asked, own, quiet)
-        left: int = (
-            0 if own or asked.types or asked.inforce else _events_left_out(con, asked)
-        )
-    return _Found(lines, limit, backend, asked.text, left, why)
+        # with a filter, or with events in the list, the lines are all read and counted
+        plain: bool = not (own or asked.types or asked.inforce or asked.stage)
+        cut: int = limit if plain and limit > 0 else search.lookup.ALL
+        lines, backend, why = _blended(repo, con, asked, own, quiet, cut)
+        total, left = 0, 0
+        if plain:
+            total, left = search.query.counted(con, asked.text)
+        elif not (own or asked.types or asked.inforce):
+            left = _events_left_out(con, asked)
+    return _Found(
+        lines, limit, backend, asked.text, left, why,
+        total=total if len(lines) == cut else 0,
+    )
 
 
 def find_data(repo: Path, text: str, limit: int) -> dict[str, object]:

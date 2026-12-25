@@ -61,6 +61,9 @@ search_focus: ModuleType = importlib.import_module(
 search_hook_texts: ModuleType = importlib.import_module(
     "research_kit.scripts.ledger.search.hook_texts"
 )
+search_lookup: ModuleType = importlib.import_module(
+    "research_kit.scripts.ledger.search.lookup"
+)
 search_upkeep: ModuleType = importlib.import_module(
     "research_kit.scripts.ledger.search.upkeep"
 )
@@ -3126,6 +3129,106 @@ def test_newest_goes_by_the_moment_not_by_the_text() -> None:
         assert text.index("- D-1 ") < text.index("- D-2 "), text
         text = ok(repo, "focus", "--sid", S1)
         assert text.index("- T-1 ") < text.index("- T-2 "), text
+
+
+# ---- how much of the index a call reads ----------------------------------------------
+
+
+def _sized(repo: Path, extra: int) -> None:
+    """A claimed stage, 30 decisions (one pinned, one naming a file) and 170 tasks,
+    plus `extra` closed tasks that nothing links to and no query of the test hits."""
+
+    def line(n: int, ev: str, eid: str, f: dict[str, object]) -> str:
+        """One ledger line at second `n` of 2026."""
+        ts: str = (
+            datetime(2026, 1, 1, tzinfo=timezone.utc) + timedelta(seconds=n)
+        ).isoformat()
+        return json.dumps({"ts": ts, "who": "lead", "ev": ev, "id": eid, "f": f,
+                           "kit": "0.3.10", "sid": S1})
+
+    def add(n: int, eid: str, typ: str, title: str, **more: object) -> str:
+        """The add line of an entry that is done."""
+        return line(n, "add", eid, {
+            "type": typ, "title": title, "status": "done", "owner": "user",
+            "stage": "S-1", "note": "", "links": [], "refs": [], **more,
+        })
+
+    rows: list[str] = [
+        add(0, "S-1", "stage", "01-software-alpha", status="open", stage=""),
+        line(1, "claim", "S-1", {"session": S1}),
+        add(2, "D-1", "decision", "use tabs in the splitter module", pin=True),
+        add(3, "D-2", "decision", "the splitter keeps blank lines",
+            refs=["src/splitter.py:1"]),
+        *(add(3 + i, f"D-{i}", "decision", f"ruling {i} about colours")
+          for i in range(3, 31)),
+        *(add(100 + i, f"T-{i}", "task", f"paint wall {i}") for i in range(1, 171)),
+        *(add(1000 + i, f"T-{1000 + i}", "task", f"sweep floor {i}")
+          for i in range(extra)),
+    ]
+    (repo / "pm" / "ledger.jsonl").write_text("".join(x + "\n" for x in rows))
+
+
+@contextlib.contextmanager
+def _rows_read() -> Iterator[list[int]]:
+    """Counts the rows of more than one column that come out of the index: an entry
+    read, where a list of numbers is not."""
+    count: list[int] = [0]
+
+    class Counted(sqlite3.Row):
+        def __new__(cls, cursor: sqlite3.Cursor, row: tuple[object, ...]) -> Counted:
+            count[0] += len(row) > 1
+            return super().__new__(cls, cursor, row)
+
+    with mock.patch.object(sqlite3, "Row", Counted):
+        yield count
+
+
+def _brief_of(repo: Path) -> str:
+    """The brief of `repo` for the first session."""
+    with search_lookup.Opened(repo) as con:
+        return search_focus.brief(con, S1)[0]
+
+
+def _reads(extra: int) -> dict[str, int]:
+    """The rows each daily call reads from the index of a ledger with `extra` more."""
+    calls: list[tuple[str, Callable[[Path], object]]] = [
+        ("find", lambda r: ok(r, "find", "splitter module")),
+        ("find a stage", lambda r: ok(r, "find", "splitter", "--stage", "S-1")),
+        # not `rk brief`: it reads the user's corrections too, core/corrections.py
+        ("brief", _brief_of),
+        ("focus", lambda r: ok(r, "focus", "--sid", S1)),
+        ("prompt", lambda r: search_hook_texts.pointers(
+            r, S1, "use tabs in the splitter module")),
+        ("file", lambda r: search_hook_texts.file_pointers(r, S1, "src/splitter.py")),
+        ("session start", lambda r: search_hook_texts.session_block(
+            r, S1, "start", 4000)),  # last: what it shows is not said again
+    ]
+    out: dict[str, int] = {}
+    with repo_dir() as repo:
+        _sized(repo, extra)
+        ok(repo, "find", "nothing")  # builds the index
+        for name, call in calls:
+            with _rows_read() as count:
+                assert call(repo), name
+            out[name] = count[0]
+    return out
+
+
+def test_a_cut_list_is_the_start_of_the_whole_one() -> None:
+    """The newer decision that a replaced one moves behind may rank below the cut."""
+    with repo_dir() as repo:
+        decide(repo, "use tabs in the splitter module")
+        decide(repo, "the splitter takes spaces, this replaces D-1")
+        whole: list[str] = ok(repo, "find", "tabs splitter module", "--limit",
+                              "0").splitlines()
+        assert whole[0].startswith("D-2 "), whole
+        assert ok(repo, "find", "tabs splitter module", "--limit",
+                  "1").splitlines()[0] == whole[0]
+
+
+def test_a_daily_call_reads_no_more_of_a_larger_ledger() -> None:
+    """R17: what the closed entries of a large ledger add is not read."""
+    assert _reads(1800) == _reads(0)
 
 
 def main() -> int:

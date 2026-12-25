@@ -393,7 +393,8 @@ def _candidates(
     gate: _Gate = _Gate(con, command)
     stage: str = search.query.claimed_stage(con, sid)
     hits: list[search.query.Hit] = search.query.search(
-        con, text, ctx_stage=stage, limit=search.lookup.ALL
+        con, text, ctx_stage=stage, limit=search.lookup.ALL,
+        least=search.query.GATE_REL,  # the gate passes nothing weaker
     )
     return sorted(
         (x for x in map(search.lookup.from_hit, hits) if gate.passes(x)),

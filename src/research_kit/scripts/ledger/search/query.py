@@ -10,7 +10,7 @@ import json
 import math
 import re
 import sqlite3
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Set
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TypeVar
@@ -73,6 +73,9 @@ STOP: frozenset[str] = frozenset(
 _ID_RE: re.Pattern[str] = re.compile(r"\b[A-Z]{1,3}-[1-9][0-9]*\b")
 _SPLIT_RE: re.Pattern[str] = re.compile(r"[\s,;()\[\]{}<>\"'`]+")
 PATH_LOOKUPS: int = 50  # path-like tokens of one text looked up in `files`
+# the most that `_hit` can weigh a `rel` with: who cannot reach a score is not read
+W_ALL: float = 1.0 + W_PIN + W_STAGE + W_INFORCE + W_CITED * CITED_CAP
+CHUNK: int = 400  # entries read in one query
 _COLS: str = (
     "rid, id, type, title, status, owner, stage, label, updated, pin, inforce, cited"
 )
@@ -176,43 +179,65 @@ def _sets(
 
 def held(con: sqlite3.Connection, term: str) -> int:
     """How many entries hold one term of `terms` anywhere, events left out (D-641)."""
-    anywhere: set[int] = _sets(con, [term])[term][0]
-    events: set[int] = {
-        r["rid"] for r in con.execute("SELECT rid FROM entries WHERE type = 'event'")
-    }
-    return len(anywhere - events)
+    if ledger.search.index.backend(con) != "fts5":
+        return len(_sets(con, [term])[term][0] - _events(con))
+    return con.execute(
+        "SELECT count(*) FROM fts WHERE fts MATCH ? AND rowid NOT IN "
+        "(SELECT rid FROM entries WHERE type = 'event')", (f'"{term}"',)
+    ).fetchone()[0]
+
+
+def _events(con: sqlite3.Connection) -> set[int]:
+    """The rids of the entries of type event."""
+    return {r[0] for r in con.execute("SELECT rid FROM entries WHERE type = 'event'")}
+
+
+def _among(con: sqlite3.Connection, events: bool) -> set[int]:
+    """The rids that a search looks at: all entries, without the events unless asked."""
+    every: set[int] = {r[0] for r in con.execute("SELECT rid FROM entries")}
+    return every if events else every - _events(con)
 
 
 # ---- ranked search (design 3.3) -----------------------------------------------------
 
 
 def _naming(
-    con: sqlite3.Connection, path: str, by_id: dict[str, int]
+    con: sqlite3.Connection, path: str, among: Set[int]
 ) -> tuple[str, list[int]]:
-    """`path` as `files` has it, and the rids of the entries of `by_id` that name it;
-    ("", []) when none does."""
+    """`path` as `files` has it, and the rids of `among` that name it; ("", []) when
+    none does."""
     for name in ledger.search.index.path_names(path):
         rids: list[int] = [
-            by_id[r["id"]]
+            r[0]
             for r in con.execute(
-                "SELECT DISTINCT id FROM files WHERE path = ? ORDER BY id", (name,)
+                "SELECT e.rid FROM entries e JOIN (SELECT DISTINCT id FROM files "
+                "WHERE path = ?) f ON e.id = f.id ORDER BY e.id", (name,)
             )
-            if r["id"] in by_id
+            if r[0] in among
         ]
         if rids:
             return name, rids
     return "", []
 
 
+def _holder(
+    con: sqlite3.Connection, column: str, value: str, among: Set[int]
+) -> list[int]:
+    """The rid of `among` with `value` as its `column`, the last added one; []
+    without one."""
+    for r in con.execute(
+        f"SELECT rid FROM entries WHERE {column} = ? ORDER BY rid DESC", (value,)
+    ):
+        if r[0] in among:
+            return [r[0]]
+    return []
+
+
 def _mentions(
-    con: sqlite3.Connection, text: str, rows: dict[int, sqlite3.Row]
+    con: sqlite3.Connection, text: str, among: Set[int]
 ) -> tuple[dict[int, list[str]], str]:
-    """Exact mentions in `text`: ids, labels and paths the index knows, as
-    {rid: ["=<mention>", ...]}, and the text without them."""
-    by_id: dict[str, int] = {r["id"]: rid for rid, r in rows.items()}
-    by_label: dict[str, int] = {
-        r["label"]: rid for rid, r in rows.items() if r["label"]
-    }
+    """Exact mentions in `text` of entries of `among`: ids, labels and paths the index
+    knows, as {rid: ["=<mention>", ...]}, and the text without them."""
     found: dict[int, list[str]] = {}
     rest: str = text
     lookups: int = 0
@@ -220,13 +245,11 @@ def _mentions(
         tok = tok.rstrip(".:!?")
         rids: list[int] = []
         name: str = tok
-        if tok in by_id:
-            rids = [by_id[tok]]
-        elif tok in by_label:
-            rids = [by_label[tok]]
-        elif ("/" in tok or "." in tok) and lookups < PATH_LOOKUPS:
+        if tok:
+            rids = _holder(con, "id", tok, among) or _holder(con, "label", tok, among)
+        if not rids and ("/" in tok or "." in tok) and lookups < PATH_LOOKUPS:
             lookups += 1
-            name, rids = _naming(con, tok, by_id)
+            name, rids = _naming(con, tok, among)
         for rid in rids:
             if MENTION + name not in found.setdefault(rid, []):
                 found[rid].append(MENTION + name)
@@ -324,24 +347,22 @@ class _Matches:
     rel: dict[int, float]  # how much of the query it matches, 1 for a mention
 
 
-def _match(
-    con: sqlite3.Connection, text: str, rows: dict[int, sqlite3.Row]
-) -> _Matches:
-    """The entries among `rows` that `text` names or shares a word with. A rare word
+def _match(con: sqlite3.Connection, text: str, among: Set[int]) -> _Matches:
+    """The entries of `among` that `text` names or shares a word with. A rare word
     counts more than an everyday one (`idf`), one in the body less than in the title."""
-    mentions, rest = _mentions(con, text, rows)
+    mentions, rest = _mentions(con, text, among)
     ts: list[str] = terms(rest)
     sets: dict[str, tuple[set[int], set[int]]] = {
-        t: (anywhere & rows.keys(), head & rows.keys())
+        t: (anywhere & among, head & among)
         for t, (anywhere, head) in _sets(con, ts).items()
     }
     idf: dict[str, float] = {
-        t: math.log(1.0 + len(rows) / len(sets[t][0])) for t in ts if sets[t][0]
+        t: math.log(1.0 + len(among) / len(sets[t][0])) for t in ts if sets[t][0]
     }
     kept: set[str] = set(sorted(idf, key=lambda t: -idf[t])[:TERMS_KEPT])
     # a word no entry holds is part of the question too: as heavy as one that a
     # single entry holds, so matching only the everyday words is a weak match
-    lost: float = math.log(1.0 + len(rows)) * (len(ts) - len(idf))
+    lost: float = math.log(1.0 + len(among)) * (len(ts) - len(idf))
     total: float = sum(idf[t] for t in kept) + lost
     weight: dict[int, float] = {}
     found: _Matches = _Matches({rid: list(m) for rid, m in mentions.items()}, {}, {})
@@ -358,11 +379,78 @@ def _match(
     return found
 
 
+@dataclass(frozen=True)
+class _Filter:
+    """What a search lets through: "" and () and False ask for nothing."""
+
+    types: tuple[str, ...]
+    inforce: bool
+    stage: str
+
+    def keeps(self, r: sqlite3.Row) -> bool:
+        """Whether the entry of this row passes."""
+        return (
+            (not self.types or r["type"] in self.types)
+            and (not self.inforce or bool(r["inforce"]))
+            and (not self.stage or r["stage"] == self.stage)
+        )
+
+
+def _rows(con: sqlite3.Connection, rids: list[int]) -> list[sqlite3.Row]:
+    """The rows of `rids`, CHUNK at most."""
+    marks: str = ", ".join("?" * len(rids))
+    return con.execute(
+        f"SELECT {_COLS} FROM entries WHERE rid IN ({marks})", rids
+    ).fetchall()
+
+
+def _first(
+    con: sqlite3.Connection, found: _Matches, keep: _Filter, ctx_stage: str,
+    limit: int, least: float,
+) -> list[Hit]:
+    """The first `limit` hits of `found` with `rel` of `least` or more, in the order of
+    `_ordered`. It reads by falling `rel`, and stops where no `rel` left could, with the
+    most weight, reach the score of the last hit."""
+    order: list[int] = sorted(
+        (rid for rid in found.terms if found.rel[rid] >= least),
+        key=lambda rid: -found.rel[rid],
+    )
+    hits: list[Hit] = []
+    seen: dict[str, sqlite3.Row] = {}
+    for start in range(0, len(order) if limit > 0 else 0, CHUNK):
+        if len(hits) >= limit:
+            last: float = sorted((h.score for h in hits), reverse=True)[limit - 1]
+            if found.rel[order[start]] * W_ALL < last:
+                break
+        for r in _rows(con, order[start:start + CHUNK]):
+            if keep.keeps(r):
+                rid: int = r["rid"]
+                seen[r["id"]] = r
+                hits.append(_hit(
+                    r, found.rel[rid], found.terms[rid], ctx_stage,
+                    head=found.heads.get(rid, ()),
+                ))
+    return _ordered(hits, seen)[: max(limit, 0)]
+
+
+@snapshot
+def counted(con: sqlite3.Connection, text: str) -> tuple[int, int]:
+    """(entries that `text` finds, events aside; events that it finds): what `search`
+    gives without a limit, counted without reading a row."""
+    events: set[int] = _events(con)
+    found: int = len(_match(con, text, _among(con, False)).terms)
+    if not events:
+        return found, 0
+    with_events: _Matches = _match(con, text, _among(con, True))
+    return found, len(with_events.terms.keys() & events)
+
+
 @snapshot
 def search(
     con: sqlite3.Connection, text: str, *, types: tuple[str, ...] = (),
     inforce: bool = False, stage: str = "", ctx_stage: str = "", limit: int = 20,
     semantic: SemanticProvider | None = None, events: bool = False,
+    least: float = 0.0,
 ) -> list[Hit]:
     """Entries ranked for `text` by the one formula of design 3.3, on either
     backend. `types`, `inforce` and `stage` filter; `ctx_stage` only weighs.
@@ -370,35 +458,35 @@ def search(
     Hit.terms with the MENTION prefix; the matched query terms follow, and
     Hit.head holds those of them that matched in the title or label. Entries of
     type event (D-641) are as good as absent, also for the weight of a term,
-    without `events` or "event" in `types`."""
-    rows: dict[int, sqlite3.Row] = {
-        r["rid"]: r for r in con.execute(f"SELECT {_COLS} FROM entries")
-        if events or r["type"] != "event" or "event" in types
-    }
-    found: _Matches = _match(con, text, rows)
+    without `events` or "event" in `types`. Without a provider only the rows of
+    entries that can be among the first `limit` are read, none below `least` (`rel`);
+    a provider weighs every entry."""
+    with_events: bool = events or "event" in types
+    keep: _Filter = _Filter(types, inforce, stage)
+    found: _Matches = _match(con, text, _among(con, with_events))
+    if semantic is None:
+        return _first(con, found, keep, ctx_stage, limit, least)
     cand: dict[str, sqlite3.Row] = {
         r["id"]: r
-        for r in rows.values()
-        if (not types or r["type"] in types)
-        and (not inforce or r["inforce"])
-        and (not stage or r["stage"] == stage)
+        for r in con.execute(f"SELECT {_COLS} FROM entries")
+        if (with_events or r["type"] != "event") and keep.keeps(r)
     }
+    by_rid: dict[int, sqlite3.Row] = {r["rid"]: r for r in cand.values()}
     hits: list[Hit] = _ordered(
         [
             _hit(
-                rows[rid], found.rel[rid], matched, ctx_stage,
+                by_rid[rid], found.rel[rid], matched, ctx_stage,
                 head=found.heads.get(rid, ()),
             )
             for rid, matched in found.terms.items()
-            if rows[rid]["id"] in cand
+            if rid in by_rid
         ],
         cand,
     )
-    if semantic is not None:
-        try:
-            hits = _fuse(con, text, hits, cand, ctx_stage, semantic)
-        except Exception:  # a provider's trouble never costs the lexical answer
-            pass
+    try:
+        hits = _fuse(con, text, hits, cand, ctx_stage, semantic)
+    except Exception:  # a provider's trouble never costs the lexical answer
+        pass
     return hits[: max(limit, 0)]
 
 
@@ -441,8 +529,15 @@ def about_file(
     key: str = file_key(con, path)
     if not key:
         return []
+    # the entries that name the file and those one link away, of any kind of link:
+    # what the walk below does not take stays unused
+    named: str = "SELECT id FROM files WHERE path = :path"
     rows: dict[str, sqlite3.Row] = {
-        r["id"]: r for r in con.execute(f"SELECT {_COLS} FROM entries")
+        r["id"]: r for r in con.execute(
+            f"SELECT {_COLS} FROM entries WHERE id IN ({named}) "
+            f"OR id IN (SELECT dst FROM links WHERE src IN ({named})) "
+            f"OR id IN (SELECT src FROM links WHERE dst IN ({named}))", {"path": key}
+        )
     }
     direct: list[str] = [
         r["id"]

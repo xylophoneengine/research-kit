@@ -274,10 +274,15 @@ class Claims:
         olds: list[str] = [x.id for x in lines if not x.inforce]
         if not olds:
             return {}
+        # a chain is followed along supersedes and superseded_by, which are links: a
+        # decision with neither, and not asked for itself, is in no chain of `olds`
+        linked: str = "FROM links WHERE kind IN ('supersedes', 'superseded_by')"
         ents: core.model.State = {
             r["id"]: core.model.Entry(**json.loads(r["json"]))
             for r in self.con.execute(
-                "SELECT id, json FROM entries WHERE type = 'decision'"
+                "SELECT id, json FROM entries WHERE type = 'decision' AND "
+                f"(id IN (SELECT src {linked}) OR id IN (SELECT dst {linked}) "
+                f"OR id IN ({', '.join('?' * len(olds))}))", olds
             )
         }
         out: dict[str, str] = {}
