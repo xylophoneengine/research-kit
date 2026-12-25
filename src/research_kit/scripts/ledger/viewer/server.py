@@ -113,9 +113,10 @@ POST_ROUTES: dict[str, tuple[
         _noted(lambda repo, b: viewer.notes.add_note(
             repo, constants.USER, b["text"], b["links"])),
     ),
-    "/api/notes/edit": (  # an edit keeps the links
-        {"id": str, "text": str},
-        _noted(lambda repo, b: viewer.notes.edit_note(repo, b["id"], b["text"])),
+    "/api/notes/edit": (  # an edit keeps the links; `was`: the text the page showed
+        {"id": str, "text": str, "was": str},
+        _noted(lambda repo, b: viewer.notes.edit_note(
+            repo, b["id"], b["text"], b["was"])),
     ),
     "/api/notes/remove": (
         {"id": str}, _noted(lambda repo, b: viewer.notes.remove_note(repo, b["id"]))
@@ -285,9 +286,11 @@ class Handler(BaseHTTPRequestHandler):
         ):
             return body
         want: str = ", ".join(f"{k} ({t.__name__})" for k, t in keys.items())
-        self._json(
-            400, {"error": f"want a JSON object with exactly {want or 'no keys'}"}
-        )
+        # a page from before an update of rk shows this beside the text it did not save
+        self._json(400, {
+            "error": f"want a JSON object with exactly {want or 'no keys'}; if this "
+            "page is older than the viewer: copy your text, then load the page again"
+        })
         return None
 
     # -- the methods

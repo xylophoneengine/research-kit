@@ -2,7 +2,7 @@
 // and the `notes` tab. Writes go to the four POST routes; the answer is the new data.
 // The user's notes (author "user") are edited and removed here; agent notes (rk note add)
 // are removed only. Inbox items are suggestions the lead takes into the ledger.
-import { useState, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -99,8 +99,9 @@ const drafts = new Map<string, string>(); // new notes, by project and entry (DB
 // changed notes (DB-375); `base`: what the note said when its box was opened
 type Edit = { text: string; base: string };
 const edits = new Map<string, Edit>();
+const untouched = (e: Edit): boolean => e.text === e.base;
 const boxes = new Set<() => void>();
-const watchDrafts = (changed: () => void): (() => void) => {
+const watchBoxes = (changed: () => void): (() => void) => {
   boxes.add(changed);
   return () => boxes.delete(changed);
 };
@@ -121,6 +122,57 @@ const leaveBox = (ev: React.KeyboardEvent): void => {
   if (ev.target instanceof HTMLElement) ev.target.blur();
 };
 
+// the edit box of note `n`, with what is typed in it (`edits`, under `boxKey`)
+function EditForm({ n, boxKey, typed, onNotes }: { n: Note; boxKey: string; typed: Edit; onNotes: OnNotes }) {
+  const w = useWrite(onNotes);
+  // nothing changed in it yet: it follows the note
+  const { text, base } = untouched(typed) ? { text: n.text, base: n.text } : typed;
+  // another window stored a new text since: saving would replace a text the user has not seen
+  const clash = n.text !== base && n.text !== text.trim();
+  const saved = (): void => {
+    const now = edits.get(boxKey);
+    if (!now) return;
+    // what was typed on while it was on its way stays, as a change to what is stored now
+    const same = now.text === text || (untouched(typed) && untouched(now));
+    setEdit(boxKey, same ? null : { text: now.text, base: text.trim() });
+  };
+  return (
+    <form
+      className="mt-1 space-y-1"
+      onKeyDown={(ev) => {
+        leaveBox(ev);
+        if (ev.key === "Escape" && untouched(typed)) setEdit(boxKey, null);
+      }}
+      onSubmit={(ev) => {
+        ev.preventDefault();
+        // the links stay; the server refuses when the note no longer says `was`
+        w.send("/api/notes/edit", { id: n.id, text, was: n.text }, saved);
+      }}
+    >
+      {clash && (
+        <div role="status" className="text-xs">
+          <p className="font-semibold">changed elsewhere since you began, it now says:</p>
+          <p className="break-words whitespace-pre-wrap">{n.text}</p>
+        </div>
+      )}
+      <Textarea
+        aria-label={`edit ${n.id}`}
+        value={text}
+        onChange={(ev) => setEdit(boxKey, { text: ev.target.value, base })}
+      />
+      <div className="flex gap-2 text-xs">
+        <button type="submit" className={linkBtn} disabled={w.busy || !text.trim()}>
+          {clash ? "replace it with yours" : "save"}
+        </button>
+        <button type="button" className={linkBtn} disabled={w.busy} onClick={() => setEdit(boxKey, null)}>
+          cancel
+        </button>
+      </div>
+      <Refused error={w.error} />
+    </form>
+  );
+}
+
 // one note: who and when, the text; edit (the user's notes only) and remove; `bare` (the
 // notes tab's detail pane, whose fields say who and when): the actions and the text only
 function NoteItem({
@@ -139,9 +191,12 @@ function NoteItem({
 }) {
   const key = `${n.id} ${n.created}`; // the id alone may be another project's note
   const kept = (): Edit | undefined => edits.get(key);
-  const edit = useSyncExternalStore(watchDrafts, kept, kept); // its box is open while there is one
-  // another window stored a new text since: saving would replace a text the user has not seen
-  const clash = !!edit && n.text !== edit.base && n.text !== edit.text.trim();
+  const edit = useSyncExternalStore(watchBoxes, kept, kept); // its box is open while there is one
+  useEffect(() => {
+    // the entry was closed over a box in which nothing was changed: it does not open again
+    const left = edits.get(key);
+    if (left && untouched(left)) setEdit(key, null);
+  }, [key]);
   const w = useWrite(onNotes);
   const remove = (): void => {
     if (window.confirm(`Remove ${n.id}? It is hidden, never deleted.`)) {
@@ -184,35 +239,7 @@ function NoteItem({
         )}
       </div>
       {edit ? (
-        <form
-          className="mt-1 space-y-1"
-          onKeyDown={leaveBox}
-          onSubmit={(ev) => {
-            ev.preventDefault();
-            w.send("/api/notes/edit", { id: n.id, text: edit.text }, () => setEdit(key, null)); // links stay
-          }}
-        >
-          {clash && (
-            <div role="status" className="text-xs">
-              <p className="font-semibold">changed elsewhere since you began, it now says:</p>
-              <p className="break-words whitespace-pre-wrap">{n.text}</p>
-            </div>
-          )}
-          <Textarea
-            aria-label={`edit ${n.id}`}
-            value={edit.text}
-            readOnly={w.busy} // what is typed on would go with the box once it is stored
-            onChange={(ev) => setEdit(key, { ...edit, text: ev.target.value })}
-          />
-          <div className="flex gap-2 text-xs">
-            <button type="submit" className={linkBtn} disabled={w.busy || !edit.text.trim()}>
-              {clash ? "replace it with yours" : "save"}
-            </button>
-            <button type="button" className={linkBtn} disabled={w.busy} onClick={() => setEdit(key, null)}>
-              cancel
-            </button>
-          </div>
-        </form>
+        <EditForm n={n} boxKey={key} typed={edit} onNotes={onNotes} />
       ) : (
         <p className="break-words whitespace-pre-wrap">{n.text}</p>
       )}
@@ -244,7 +271,7 @@ export function EntryNotes({
 }) {
   const key = `${repo}:${id}`;
   const draft = (): string => drafts.get(key) ?? "";
-  const text = useSyncExternalStore(watchDrafts, draft, draft); // the third: static renders
+  const text = useSyncExternalStore(watchBoxes, draft, draft); // the third: static renders
   const w = useWrite(onNotes);
   // a note on this entry, else on one it supersedes (`from` names it), else on one of its
   // stage's entries (its type names it: task, debt, decision)

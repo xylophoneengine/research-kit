@@ -615,7 +615,8 @@ def test_read_only() -> None:
 
 ROUTES: dict[str, dict[str, object]] = {  # each route with a body it accepts
     "/api/notes/add": {"text": "t", "links": ["T-1"]},
-    "/api/notes/edit": {"id": "N-1", "text": "t2"},  # blind7 F7: no links
+    # blind7 F7: no links
+    "/api/notes/edit": {"id": "N-1", "text": "t2", "was": "t"},
     "/api/notes/remove": {"id": "N-1"},
     "/api/inbox/add": {"type": "debt", "title": "t", "text": "x", "links": []},
     "/api/inbox/withdraw": {"id": "I-1"},  # D-211
@@ -710,7 +711,9 @@ def test_notes_viewer_writes_as_user() -> None:
         # N-2
         viewer_notes.add_note(repo, "sr1", "agent note", [])
         before = pm_snapshot(repo)
-        status, got = post_json(base, "/api/notes/edit", {"id": "N-2", "text": "x"})
+        status, got = post_json(
+            base, "/api/notes/edit", {"id": "N-2", "text": "x", "was": "agent note"}
+        )
         assert status == 400 and set(got) == {"error"}, got
         assert pm_snapshot(repo) == before
         status, got = post_json(base, "/api/notes/remove", {"id": "N-2"})
@@ -803,7 +806,8 @@ def test_notes_post_refused_values_400() -> None:
             ("/api/notes/add", {"text": "a", "links": ["D-07"]}),
             ("/api/notes/add", {"text": "  ", "links": []}),
             ("/api/notes/add", {"text": "x" * 10001, "links": []}),
-            ("/api/notes/edit", {"id": "N-9", "text": "a"}),
+            ("/api/notes/edit", {"id": "N-9", "text": "a", "was": "a"}),
+            ("/api/notes/edit", {"id": "N-9", "text": "a"}),  # a page of an older rk
             ("/api/notes/remove", {"id": "N-9"}),
             ("/api/inbox/add", {"type": "idea", "title": "t", "text": "x",
                                 "links": []}),
@@ -2924,7 +2928,8 @@ def squatter(
     code: int, body: bytes, location: str | None = None, port: int = 0
 ) -> tuple[ThreadingHTTPServer, list[tuple[str, str, str | None]]]:
     """HTTP server on `port` (0: a free one) that answers everything with a canned reply and
-    records (method, path, Host) of each request it gets."""
+    records (method, path, Host) of each request for /api/ledger, the address rk asks: other
+    programs on the computer look at open ports too, with a `GET /` (DB-379)."""
     seen: list[tuple[str, str, str | None]] = []
 
     class H(BaseHTTPRequestHandler):
@@ -2932,7 +2937,8 @@ def squatter(
             pass
 
         def do_GET(self) -> None:
-            seen.append((self.command, self.path, self.headers.get("Host")))
+            if self.path == "/api/ledger":
+                seen.append((self.command, self.path, self.headers.get("Host")))
             self.send_response(code)
             if location:
                 self.send_header("Location", location)
@@ -2940,7 +2946,11 @@ def squatter(
             self.end_headers()
             self.wfile.write(body)
 
-    server: ThreadingHTTPServer = ThreadingHTTPServer(("127.0.0.1", port), H)
+    class Quiet(ThreadingHTTPServer):
+        def handle_error(self, request: object, client_address: object) -> None:
+            """One that hangs up: no word on stderr, which the tests compare."""
+
+    server: ThreadingHTTPServer = Quiet(("127.0.0.1", port), H)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server, seen
 
@@ -2980,6 +2990,7 @@ def test_port_taken_by_non_viewer_http() -> None:
                 with tmpdir() as tmp:
                     ui.DIST = mk_dist(tmp)
                     port: int = server.server_port
+                    req(f"http://127.0.0.1:{port}", "/")  # as another program may
                     argv: list[str] = [
                         "--repo",
                         str(mk_repo(tmp, TWO)),
@@ -2996,7 +3007,7 @@ def test_port_taken_by_non_viewer_http() -> None:
             assert rc == 1, (code, body, rc)
             assert err == not_viewer_msg(port), (code, body, err)
             assert out.getvalue() == "", out.getvalue()  # nothing of the holder's
-            # one GET /api/ledger with the Host the handler demands, nothing else
+            # asked once, with the Host the handler demands
             assert seen == [("GET", "/api/ledger", f"127.0.0.1:{port}")], seen
         assert target_seen == [], target_seen
     finally:

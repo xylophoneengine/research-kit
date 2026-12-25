@@ -442,19 +442,25 @@ def _live_note(state: dict[str, _Record], nid: object) -> _Record:
     return x
 
 
-def edit_note(repo: Path, nid: object, text: object) -> None:
+def edit_note(repo: Path, nid: object, text: object, was: object) -> None:
     """The viewer's edit of a note of author `user`: the text replaced; the
     line repeats the note's links (STORE-LINE), which an edit never changes
-    (blind7 F7)."""
+    (blind7 F7). `was`: the text the user saw; refused when another is stored."""
     t: str = _text(text)
 
     def build(state: dict[str, _Record]) -> core.model.Event:
-        """The line with the new text; refuses a note that is not the user's."""
+        """The line with the new text; refuses a note that is not the user's or that
+        has changed since the user saw it."""
         x: _Record = _live_note(state, nid)
         if x["author"] != constants.USER:
             raise core.model.LedgerError(
                 f"{nid} is a note by {x['author']}: the viewer edits only the "
                 "user's notes (it may remove it)"
+            )
+        if x["text"] != was:
+            raise core.model.LedgerError(
+                f"{nid} was changed elsewhere, nothing is saved: look at its new text, "
+                "then save again"
             )
         return _event(
             constants.USER, "edit", x["id"], {"text": t, "links": x["links"]}, x["on"]

@@ -177,6 +177,15 @@ describe("Esc in a note's box leaves the box, the entry stays open (DB-374)", ()
   const editBox = (): HTMLTextAreaElement | null => document.querySelector('[aria-label="edit N-1"]');
   const press = (v: RenderResult, name: string): Promise<void> => click(v.getByRole("button", { name }));
 
+  const shown = (): string | undefined => document.querySelector("li[data-note]")?.textContent ?? undefined;
+  const warning = (): string | undefined =>
+    document.querySelector("li[data-note] [role=status]")?.textContent ?? undefined;
+  // another window stores a text; the page sees it at its next look
+  const elsewhere = (text: string): void => {
+    server.notes = { notes: [{ ...server.notes.notes[0], text }], inbox: [] };
+    server.head = { ...server.head, notes: server.head.notes + "+" };
+  };
+
   test("a stored note: its changed text stays, also when the entry is closed and opened again (DB-375)", async () => {
     const v = await opened();
     await press(v, "edit");
@@ -200,28 +209,87 @@ describe("Esc in a note's box leaves the box, the entry stays open (DB-374)", ()
 
   test("a note stored anew elsewhere meanwhile: both texts stand there, the button says it replaces", async () => {
     const v = await opened();
-    const now = fetch;
-    const sent: unknown[] = [];
-    const store = (body: string): Response => {
-      sent.push(JSON.parse(body));
-      server.notes = { notes: [{ ...server.notes.notes[0], text: "mine" }], inbox: [] };
-      return new Response(JSON.stringify(server.notes));
-    };
-    vi.stubGlobal("fetch", async (path: string, init?: RequestInit): Promise<Response> =>
-      path === "/api/notes/edit" ? store(String(init?.body)) : now(path, init));
     await press(v, "edit");
     type(editBox() as Element, "mine");
     expect(v.getByRole("button", { name: "save" })).toBeTruthy();
-    server.notes = { notes: [{ ...server.notes.notes[0], text: "theirs" }], inbox: [] };
-    server.head = { ...server.head, notes: server.head.notes + "+" };
+    elsewhere("theirs");
     await advance(POLL_MS);
     expect(editBox()?.value).toBe("mine");
-    expect(document.querySelector("[data-note] [role=status]")?.textContent).toContain("theirs");
+    expect(warning()).toContain("theirs");
     expect(v.queryByRole("button", { name: "save" })).toBeNull();
+    type(editBox() as Element, "mine too"); // typing on does not take the word away
+    expect(warning()).toContain("theirs");
     await press(v, "replace it with yours");
-    expect(sent).toEqual([{ id: "N-1", text: "mine" }]);
     expect(editBox()).toBeNull();
-    expect(document.querySelector("li[data-note]")?.textContent).toContain("mine");
+    expect(shown()).toContain("mine too");
+  });
+
+  test("saved before the page has seen the other text: refused, nothing is lost, then both stand there", async () => {
+    const v = await opened();
+    await press(v, "edit");
+    type(editBox() as Element, "mine");
+    elsewhere("theirs");
+    await press(v, "save");
+    expect(server.notes.notes[0].text).toBe("theirs");
+    expect(within(document.querySelector("li[data-note]") as HTMLElement).getByRole("alert").textContent).toContain("elsewhere");
+    expect(editBox()?.value).toBe("mine");
+    await advance(POLL_MS);
+    expect(warning()).toContain("theirs");
+    await press(v, "replace it with yours");
+    expect(server.notes.notes[0].text).toBe("mine");
+  });
+
+  test("what is typed on while a save is on its way stays, also in the entry opened again", async () => {
+    for (const again of [false, true]) {
+      const v = await opened();
+      await press(v, "edit");
+      type(editBox() as Element, "one");
+      const release = held("/api/notes/edit");
+      await press(v, "save");
+      if (again) {
+        await press(v, "close detail");
+        await click(row("T-1"));
+      }
+      expect(editBox()?.value).toBe("one"); // not stored yet, so not dropped yet
+      type(editBox() as Element, "one two");
+      release();
+      await advance();
+      expect(server.notes.notes[0].text).toBe("one");
+      expect(editBox()?.value).toBe("one two");
+      expect(warning()).toBeUndefined(); // the page's own save is no change from elsewhere
+      await press(v, "save");
+      expect([editBox(), server.notes.notes[0].text]).toEqual([null, "one two"]);
+      cleanup();
+    }
+  });
+
+  test("a box in which nothing was changed follows the note, and closes on Esc and with the entry", async () => {
+    const v = await opened();
+    await press(v, "edit");
+    elsewhere("theirs");
+    await advance(POLL_MS);
+    expect([editBox()?.value, warning()]).toEqual(["theirs", undefined]);
+    esc(editBox() as Element);
+    expect([editBox(), location.hash]).toEqual([null, "#/list?e=T-1"]);
+    await press(v, "edit");
+    await press(v, "close detail");
+    await click(row("T-1"));
+    expect(editBox()).toBeNull();
+    expect(v.getByRole("button", { name: "remove" })).toBeTruthy();
+  });
+
+  test("a viewer of an older rk, which does not know the field `was`: the text stays, the page says what to do", async () => {
+    const v = await opened();
+    const now = fetch;
+    const error = "want a JSON object with exactly id (str), text (str)";
+    vi.stubGlobal("fetch", async (path: string, init?: RequestInit): Promise<Response> =>
+      path === "/api/notes/edit" ? new Response(JSON.stringify({ error }), { status: 400 }) : now(path, init));
+    await press(v, "edit");
+    type(editBox() as Element, "mine");
+    await press(v, "save");
+    expect(v.getByRole("alert").textContent).toContain("start rk ui again");
+    expect(editBox()?.value).toBe("mine");
+    await press(v, "cancel");
   });
 
   test("a new note: its text stays in the box", async () => {

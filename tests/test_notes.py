@@ -157,7 +157,7 @@ def test_r1_append_only_and_ledger_untouched() -> None:
         steps: list[tuple[str, Callable[[], object]]] = [
             ("rk note add", lambda: ok(repo, "note", "add", "a", "--who", "sr1")),
             ("viewer add", lambda: notes.add_note(repo, "user", "b", ["T-1"])),
-            ("viewer edit", lambda: notes.edit_note(repo, "N-2", "b2")),
+            ("viewer edit", lambda: notes.edit_note(repo, "N-2", "b2", "b")),
             ("viewer remove", lambda: notes.remove_note(repo, "N-1")),
             ("inbox add", lambda: item(repo)),
             ("inbox add 2", lambda: item(repo, "task", "do y", "Do y.")),
@@ -326,8 +326,10 @@ def test_r4_edit_only_user_notes() -> None:
         ok(repo, "note", "add", "agent", "--who", "sr1")
         notes.add_note(repo, "user", "mine", ["T-1"])
         before: bytes = store(repo).read_bytes()
-        for bad in (lambda: notes.edit_note(repo, "N-1", "x"),
-                    lambda: notes.edit_note(repo, "N-9", "x"),
+        for bad in (lambda: notes.edit_note(repo, "N-1", "x", "agent"),
+                    lambda: notes.edit_note(repo, "N-9", "x", "mine"),
+                    # changed since the user saw it
+                    lambda: notes.edit_note(repo, "N-2", "x", "older"),
                     lambda: notes.remove_note(repo, "N-9")):
             try:
                 bad()
@@ -336,7 +338,8 @@ def test_r4_edit_only_user_notes() -> None:
             else:
                 raise AssertionError("not refused")
         assert store(repo).read_bytes() == before
-        notes.edit_note(repo, "N-2", "mine 2")  # blind7 F7: an edit keeps the links
+        # blind7 F7: an edit keeps the links
+        notes.edit_note(repo, "N-2", "mine 2", "mine")
         notes.remove_note(repo, "N-1")
         got: list[dict[str, object]] = notes.read_notes(repo)
         assert [(n["id"], n["text"], n["links"], n["author"]) for n in got] == [
@@ -606,7 +609,7 @@ def test_m3_viewer_writes_carry_no_sid() -> None:
         os.environ[SID_ENV] = "sess-of-the-launcher"
         try:
             notes.add_note(repo, "user", "mine", [])
-            notes.edit_note(repo, "N-1", "mine 2")
+            notes.edit_note(repo, "N-1", "mine 2", "mine")
             notes.add_item(repo, "user", "debt", "t", "x", [])
             notes.withdraw_item(repo, "I-1")
             notes.remove_note(repo, "N-1")
@@ -675,7 +678,7 @@ def test_notes_and_items_stay_with_their_entry() -> None:  # T-501
             with led.open("a") as fh:
                 fh.write("".join(json.dumps(x) + "\n" for x in theirs))
             assert "is now T-2" in rk(repo, "list").stderr
-            notes.edit_note(repo, "N-2", "mine 2")
+            notes.edit_note(repo, "N-2", "mine 2", "mine")
             shown: list[list[str]] = [
                 [x for x in ok(repo, "show", i).splitlines() if x.startswith("  N-")]
                 for i in ("T-1", "T-2")

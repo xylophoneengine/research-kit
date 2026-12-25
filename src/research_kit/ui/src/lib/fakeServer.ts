@@ -182,6 +182,14 @@ export function stubFetch(s: FakeServer): void {
       s.notes = { ...s.notes, notes: [...s.notes.notes, { id, text, links, author: "user", created: ts, updated: ts, history: [] }] };
       return answer(200, s.notes);
     }
+    if (path === "/api/notes/edit") {
+      // POST {id, text, was}: refused, as the real server does, when the note no longer says `was`
+      const { id, text, was } = JSON.parse(String(init?.body ?? "{}")) as { id: string; text: string; was: string };
+      await s.hold[path];
+      if (s.notes.notes.find((n) => n.id === id)?.text !== was) return answer(400, { error: `${id} was changed elsewhere` });
+      s.notes = { ...s.notes, notes: s.notes.notes.map((n) => (n.id === id ? { ...n, text: text.trim() } : n)) };
+      return answer(200, s.notes);
+    }
     if (path === "/api/notes/remove") {
       // POST {id}: the note leaves the list; the answer is the notes data, as the real server's
       const id = (JSON.parse(String(init?.body ?? "{}")) as { id?: string }).id;

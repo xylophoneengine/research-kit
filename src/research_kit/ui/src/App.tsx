@@ -270,7 +270,7 @@ export default function App() {
       if (document.querySelector('[role="dialog"], [role="menu"]')) return; // these keep the focus
       if (inField && !ev.repeat) return; // Cmd+F once more: the browser's own search
       ev.preventDefault();
-      toField();
+      if (!held) toField(); // held while typing a path: it must not mark what is typed
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);

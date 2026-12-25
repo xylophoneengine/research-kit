@@ -407,6 +407,9 @@ describe("the field shrunk to its icon", () => {
       expect([box.selectionStart, box.selectionEnd]).toEqual([0, "lantern".length]);
       expect(press({ key: "/", shiftKey, repeat: true })).toBe(false);
       expect(press({ key: "/", shiftKey })).toBe(true); // a letter, as in src/a.py
+      box.setSelectionRange(7, 7);
+      press({ key: "/", shiftKey, repeat: true }); // held a little long: what is typed is not marked
+      expect([box.selectionStart, box.selectionEnd]).toEqual([7, 7]);
       cleanup();
     }
   });
