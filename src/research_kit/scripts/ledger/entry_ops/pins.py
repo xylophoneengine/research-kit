@@ -1,7 +1,8 @@
 """rk pin and rk unpin: a pinned decision in force leads the brief.
 
-A pin is a plain `set` event with the boolean field `pin`. `rk pin --suggest` only
-reads: it lists decisions worth a pin.
+A pin is a plain `set` event with the boolean field `pin`; `--correction` sets a second
+one, which puts it on the list of the user's corrections (core/corrections.py).
+`rk pin --suggest` only reads: it lists decisions worth a pin.
 """
 
 from __future__ import annotations
@@ -45,6 +46,13 @@ def pin_options(
                 "--suggest", action="store_true",
                 help="list candidates (decisions others link or worded as a "
                 "rule); writes nothing",
+            )
+            p.add_argument(
+                "--correction", action="store_true",
+                help="put a decision of the user on the list of corrections that every "
+                "session starts with: title = the rule, desc = the plain way, because "
+                f"= their words, {core.corrections.ENTRY_MAX} characters together; rk "
+                "unpin and rk supersede take it off",
             )
 
 
@@ -113,10 +121,41 @@ def _checked_who(a: argparse.Namespace) -> str:
     return who
 
 
+def _check_corrections(state: core.model.State, ids: list[str]) -> None:
+    """Refuses the whole call when one of `ids` is no correction (core/corrections.py
+    says what one is), or when the list would get too long with them."""
+    new: list[core.model.Entry] = [
+        state[i] for i in ids if not core.corrections.listed(state[i])
+    ]
+    bad: list[str] = [why for e in new if (why := core.corrections.unfit(e))]
+    if bad:
+        raise core.model.LedgerError("; ".join(bad) + "; nothing written")
+    now: list[core.model.Entry] = core.corrections.entries(state)
+    size: int = len(core.corrections.text([*now, *new]))
+    if new and size > core.corrections.LIST_MAX:
+        there: str = "; ".join(f"{e.id} {e.title}" for e in now) or "nothing"
+        raise core.model.LedgerError(
+            f"the list of corrections would have {size} characters, "
+            f"{core.corrections.LIST_MAX} at most; rk unpin takes one off. On it: "
+            f"{there}. Nothing written"
+        )
+
+
+def _changes(e: core.model.Entry, want: bool, mark: bool) -> dict[str, object]:
+    """The fields that `e` needs to be pinned or not (`want`), and with `mark` to stand
+    on the list of corrections; {} when it is so. A mark that outlived its pin (an older
+    rk unpins without it) goes at the next plain pin."""
+    fields: dict[str, bool] = {"pin": want}
+    if mark or not core.corrections.listed(e) or not want:
+        fields[core.corrections.FIELD] = mark
+    return {k: v for k, v in fields.items() if bool(e.extra.get(k)) != v}
+
+
 def cmd_pin(a: argparse.Namespace) -> int:
-    """pin / unpin: one `set` event {"pin": true|false} per entry that changes;
-    an unknown id refuses the whole call, an entry already in that state writes
-    nothing. `pin --suggest` lists candidates instead (`_suggest`)."""
+    """pin / unpin: one `set` event {"pin": true|false} per entry that changes, with
+    --correction the mark of the list of corrections too; an unknown id refuses the
+    whole call, an entry already in that state writes nothing. `pin --suggest` lists
+    candidates instead (`_suggest`)."""
     repo: Path = ledger.inputs.repo_of(a)
     if getattr(a, "suggest", False):
         if a.ids:
@@ -126,6 +165,7 @@ def cmd_pin(a: argparse.Namespace) -> int:
         return _suggest(repo)
     who: str = _checked_who(a)
     want: bool = a.cmd == "pin"
+    mark: bool = getattr(a, "correction", False)
     said: list[str] = []
 
     def events(state: core.model.State) -> list[dict[str, object]]:
@@ -133,16 +173,20 @@ def cmd_pin(a: argparse.Namespace) -> int:
         entry in `said`."""
         said.clear()
         made: list[dict[str, object]] = []
-        for eid in _named_once(state, a.ids):
+        ids: list[str] = _named_once(state, a.ids)
+        if mark:
+            _check_corrections(state, ids)
+        where: str = " as a correction" if mark else ""
+        for eid in ids:
             e: core.model.Entry = state[eid]
-            if bool(e.extra.get("pin")) == want:
-                said.append(f"{eid} is {'already' if want else 'not'} pinned")
+            f: dict[str, object] = _changes(e, want, mark)
+            if not f:
+                said.append(f"{eid} is {'already' if want else 'not'} pinned{where}")
                 continue
-            f: dict[str, object] = {"pin": want}
             if a.note is not None:
                 f["note"] = ledger.inputs.note_plus(e.note, a.note.strip())
             made.append(core.model.make_event(who, "set", eid, f))
-            said.append(f"{'pinned' if want else 'unpinned'} {eid}: {e.title}")
+            said.append(f"{'pinned' if want else 'unpinned'} {eid}{where}: {e.title}")
         return made
 
     core.store.append(repo, events)

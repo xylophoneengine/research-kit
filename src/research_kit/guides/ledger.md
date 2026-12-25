@@ -45,6 +45,25 @@ verb forms and its guards.
   decision (one ID) it needs `--owner <who decided>`, `--then`, `--because` and a desc. An
   approved spec, a sign-off and a release stay decisions.
 
+## The user's corrections
+
+`[rk corrections]` is the first block of a session and comes again after a compact. It holds the
+few rules on how agents work here that the user had to say themselves. `rk brief` prints it too.
+
+- **When**: the user says that you work in a way they do not want, and it will come up again. A
+  wrong result, a typo or a one-time wish is no correction.
+- **Log it** as a decision with `--owner user`. The title is the rule. `--desc` is the plain way:
+  what to do instead, for each case that tempts you. `--because` is what the user said, word for
+  word: no smoothing, no repaired spelling, nothing left out.
+- **Put it on the list** after their yes (ASK, with the text as it will stand there):
+  `rk pin D-<n> --correction`. The date comes from the entry.
+- **Limits**: 350 characters for the three parts together, 1,500 for the whole list: three
+  corrections at full length, five short ones. rk refuses more and names what stands on it. Shorten title and desc, never the
+  user's words; if those are too long, ask the user which sentence to keep.
+- **Off the list**: `rk unpin D-<n>`, or `rk supersede` when the rule changes. The new decision goes
+  on with a `rk pin --correction` of its own. Take one off only with the user's yes.
+- `rk show D-<n>` prints `corrections_list: True` while it stands there.
+
 ## Proof, debts, commits
 
 - **Proof**: `close`, `staged` and `land` take `--checked "<how we know it worked>"`: a test, a

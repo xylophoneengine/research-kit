@@ -26,7 +26,7 @@ FIELD_ALIAS: dict[str, str] = {"label": "legacy_id"}  # show prints it as label
 # fields of `show --field` that an entry has only when they were set
 MAY_BE_UNSET: tuple[str, ...] = (
     "label", "reason", "milestone", "pin", "then", "because", "rejected", "state",
-    "next", "fixes", "fixed_by", *ledger.constants.STAGE_FIELDS,
+    "next", "fixes", "fixed_by", "corrections_list", *ledger.constants.STAGE_FIELDS,
 )
 
 Events = list[tuple[int, dict[str, object]]]  # (line in the file, event)
@@ -354,6 +354,8 @@ def _extra_fields(
     for k in ("checked", "changes", "fixes", "fixed by"):
         if not more.get(k, True):
             del more[k]
+    if not core.corrections.listed(e):  # a replaced one keeps the mark, off the list
+        more.pop(core.corrections.FIELD, None)
     if e.type != "stage":
         return more
     own: tuple[str, ...] = ledger.constants.STAGE_FIELDS + DRAFT_KEYS

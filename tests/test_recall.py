@@ -425,6 +425,125 @@ def test_pin_old_kit_reads() -> None:
         assert all(e["ev"] in ("add", "set", "claim") for e in events(repo))
 
 
+# ---- the list of the user's corrections (D-749) ---------------------------------------
+
+WORDS: str = "what are these humongous commands.... doesn't that go against rk"
+
+
+def correct(repo: Path, rule: str, way: str = "Do it like this.", words: str = WORDS,
+            owner: str = "user", sid: str = "") -> None:
+    """Logs a decision with its three parts, not yet on the list."""
+    argv: list[str] = ["add", "decision", rule, "--owner", owner, "--desc", way,
+                       "--because", words, "--then", "nothing:d", "--repo", str(repo)]
+    with env(**({SID_ENV: sid} if sid else {})):
+        code, out = _run(ledger.main, argv)
+    assert code == 0, out
+
+
+def begin(repo: Path, *mode: str) -> str:
+    """What rk session-start prints for session S1."""
+    r: subprocess.CompletedProcess[str] = subprocess.run(
+        [sys.executable, "-I", str(RK_PY), "session-start", "--repo", str(repo), *mode],
+        capture_output=True, text=True, env={**os.environ, SID_ENV: S1},
+    )
+    assert r.returncode == 0 and r.stderr == "", r.stderr
+    return r.stdout
+
+
+def test_a_correction_leads_the_start_and_the_compact_until_unpinned() -> None:
+    """Marked, it is the first thing a session reads, whole, and nothing below says it
+    again: not the pinned part, not after a compact the session's own decisions."""
+    way: str = "Text of a file: Write or Edit. " + "Each step in a call of its own. " * 6
+    with repo_dir() as repo:
+        correct(repo, "one plain command per shell call", way, sid=S1)
+        decide(repo, "the viewer stays read only")
+        ok(repo, "pin", "D-1", "D-2")
+        assert "rk corrections" not in begin(repo), "a plain pin is no correction"
+        ok(repo, "pin", "D-1", "--correction")
+        for mode in ([], ["--mode", "post"]):
+            out: str = begin(repo, *mode)
+            block: list[str] = out.splitlines()[:3]
+            assert block[0].startswith("[rk corrections] "), out
+            assert block[1].startswith("- D-1: one plain") and way.strip() in block[1]
+            assert re.search(rf"user, {DAY}: \"{re.escape(WORDS)}\"$", block[2]), out
+            recall_part: str = out[out.index("[rk focus]"):]
+            assert "- D-1 " not in recall_part and "- D-2 " in recall_part, out
+        assert ok(repo, "brief").startswith("[rk corrections] ")
+        assert "corrections_list: True" in cli(repo, "show", "D-1").stdout
+        ok(repo, "unpin", "D-1")
+        assert "rk corrections" not in begin(repo) + ok(repo, "brief")
+        assert "corrections_list: " not in cli(repo, "show", "D-1").stdout
+
+
+def test_a_replaced_correction_leaves_the_list() -> None:
+    with repo_dir() as repo:
+        correct(repo, "first rule")
+        ok(repo, "pin", "D-1", "--correction")
+        led(repo, "supersede", "D-1", "second rule", "--owner", "user", "--desc", "D.")
+        assert "rk corrections" not in begin(repo)
+        assert "corrections_list: " not in cli(repo, "show", "D-1").stdout
+        ok(repo, "pin", "D-2", "--correction")
+        assert "- D-2: second rule" in begin(repo).splitlines()[1]
+
+
+def test_a_mark_left_by_an_older_unpin_does_not_come_back() -> None:
+    """rk 0.3.9 unpins without the mark: off the list, and a later plain pin is one."""
+    with repo_dir() as repo:
+        correct(repo, "first rule")
+        ok(repo, "pin", "D-1", "--correction")
+        with (repo / "pm" / "ledger.jsonl").open("a", encoding="utf-8") as f:
+            f.write(json.dumps({**events(repo)[-1], "f": {"pin": False}}) + "\n")
+        assert "rk corrections" not in begin(repo)
+        ok(repo, "pin", "D-1")
+        assert "rk corrections" not in begin(repo)
+        ok(repo, "pin", "D-1", "--correction")
+        assert "rk corrections" in begin(repo)
+        assert "already" in ok(repo, "pin", "D-1"), "a plain pin keeps the mark"
+        assert "rk corrections" in begin(repo)
+
+
+def test_what_is_no_correction_is_refused_and_writes_nothing() -> None:
+    with repo_dir() as repo:
+        led(repo, "add", "task", "a task", "--note", "n", "--desc", "D.")
+        correct(repo, "a rule of the lead", owner="lead")
+        correct(repo, "a long one", words="x" * 340)
+        correct(repo, "a dropped one")
+        led(repo, "drop", "D-3", "--note", "n")
+        correct(repo, "a good one")
+        n: int = len(events(repo))
+        for eid, why in (("T-1", "a task"), ("D-1", "lead"), ("D-2", "350"),
+                         ("D-3", "dropped")):
+            code, out = rc(repo, "pin", "D-4", eid, "--correction")
+            assert code == 1 and eid in out and why in out, out
+        assert len(events(repo)) == n
+        # an entry of an older rk can lack a part: the refusal names the command
+        store.append(repo, lambda s: [rk.ledger.core.model.make_event(
+            "lead", "set", "D-4", {"because": ""})])
+        code, out = rc(repo, "pin", "D-4", "--correction")
+        assert code == 1 and "--because" in out, out
+
+
+def test_a_full_list_refuses_one_more_and_names_what_stands_on_it() -> None:
+    with repo_dir() as repo:
+        for i in range(6):
+            correct(repo, f"rule number {i}", words="w" * 250)
+        ok(repo, "pin", "D-1", "D-2", "D-3", "D-4", "--correction")
+        n: int = len(events(repo))
+        code, out = rc(repo, "pin", "D-5", "--correction")
+        assert code == 1 and "1500" in out and len(events(repo)) == n, out
+        assert all(f"D-{i} rule number {i - 1}" in out for i in range(1, 5)), out
+        ok(repo, "unpin", "D-1")
+        ok(repo, "pin", "D-5", "--correction")
+        # two computers can each add one: whole entries, and the rest by its id
+        store.append(repo, lambda s: [rk.ledger.core.model.make_event(
+            "lead", "set", "D-6", {"pin": True, "corrections_list": True})])
+        start: list[str] = begin(repo).splitlines()
+        assert [x[:6] for x in start if x.startswith("- D-")][:4] == [
+            "- D-6:", "- D-5:", "- D-4:", "- D-3:"], start
+        assert "D-2" in start[9], start
+        assert ok(repo, "brief").splitlines()[:10] == start[:10]
+
+
 def test_pin_suggest_lists_candidates_and_writes_nothing() -> None:
     """`rk pin --suggest`: unpinned decisions in force that others link or that
     are worded as a rule (always, never, only, every, must, default), best

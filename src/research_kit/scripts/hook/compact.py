@@ -596,12 +596,20 @@ def _with_notice(mode: str, own: str, notice: str) -> None:
     }}))
 
 
+# how the lines begin that rk session-start writes out at once: the list of corrections
+# (core/corrections.py: its head, a rule, the user's words, what had no room), handoffs
+FIRST_LINES: tuple[str, ...] = (
+    "[rk corrections] ", "- D-", "  user, ", "no room for D-", "handoff "
+)
+
+
 def _rk_start(
     call: hook.base.Call, mode: str, root: str, sid: str, clear: bool, room: int
 ) -> str:
     """I4 (P3): the rest of the start block, from rk session-start, at most `room`
     characters; rk finds the ledger from `root`, as rk list does. When rk fails or is
-    too slow, only the lines on handoff files, which it writes before all others."""
+    too slow, only what it writes before all others: the list of the user's corrections
+    and the lines on handoff files (FIRST_LINES)."""
     args: list[str] = ["session-start", "--mode", mode, "--budget", str(room)]
     if clear:
         args.append("--clear")
@@ -609,7 +617,7 @@ def _rk_start(
     if rc == 0:
         return out
     return "".join(itertools.takewhile(
-        lambda x: x.startswith("handoff ") and x.endswith("\n"), out.splitlines(True)
+        lambda x: x.startswith(FIRST_LINES) and x.endswith("\n"), out.splitlines(True)
     ))
 
 

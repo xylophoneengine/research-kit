@@ -8,11 +8,13 @@ instruction.
 from __future__ import annotations
 
 import argparse
+import json
 import sqlite3
 import sys
 from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import datetime
+from pathlib import Path
 
 from research_kit.scripts import ledger
 from research_kit.scripts.ledger import core, search
@@ -52,6 +54,14 @@ BRIEF_COLD: str = "no pinned decisions yet: rk pin --suggest"
 # ---- brief --------------------------------------------------------------------------
 
 
+def _listed(r: sqlite3.Row) -> bool:
+    """Whether this decision stands on the list of the user's corrections, which the
+    start of a session prints before all this: nothing here says it again."""
+    return bool(r["pin"]) and core.corrections.listed(
+        core.model.Entry(**json.loads(r["json"]))
+    )
+
+
 class _Brief:
     """The brief while it is put together, tier by tier, each decision once."""
 
@@ -65,19 +75,21 @@ class _Brief:
         self.full: bool = False  # something did not fit: no tier comes after it
         self.rows: list[sqlite3.Row] = rows
         self.by_id: dict[str, sqlite3.Row] = {r["id"]: r for r in rows}
+        self.corrections: set[str] = {r["id"] for r in rows if _listed(r)}
         self.claims: search.lookup.Claims = search.lookup.Claims(con)
 
     def current(self, pinned: bool) -> list[sqlite3.Row]:
         """The pinned decisions, or the others with a replaced one swapped for the
         newest, each once; a pinned one is never swapped, so nothing unpinned enters
-        `pinned:`."""
+        `pinned:`. Corrections of the user are left out (`_listed`)."""
         got: dict[str, sqlite3.Row] = {}
         for r in self.rows:
             if bool(r["pin"]) != pinned:
                 continue
             if not pinned:
                 r = self.by_id.get(self.claims.newest.get(r["id"], ""), r)
-            got.setdefault(r["id"], r)
+            if r["id"] not in self.corrections:
+                got.setdefault(r["id"], r)
         return list(got.values())
 
     def line(self, r: sqlite3.Row, width: int, dated: bool = False) -> str:
@@ -161,7 +173,8 @@ def brief(
     b.add_tier("recent:", others[:RECENT_MAX], dated=True)
     if not b.ids:
         return "", []
-    left: int = len(rows) - len(set(b.ids) | (set(skip) & b.by_id.keys()))
+    said: set[str] = set(b.ids) | b.corrections | (set(skip) & b.by_id.keys())
+    left: int = len(rows) - len(said)
     if left:
         b.block.lines.append(BRIEF_MORE.format(n=left))
     return b.block.text(), b.ids
@@ -303,10 +316,11 @@ def anchor(
     claims: search.lookup.Claims = search.lookup.Claims(con)
     rows: list[sqlite3.Row] = [
         r for r in con.execute(
-            "SELECT e.id, e.owner, e.title, e.pin FROM events v JOIN entries e ON "
-            "e.id = v.id WHERE v.sid = ? AND v.ev = 'add' AND e.inforce = 1 "
+            "SELECT e.id, e.owner, e.title, e.pin, e.json FROM events v JOIN entries e "
+            "ON e.id = v.id WHERE v.sid = ? AND v.ev = 'add' AND e.inforce = 1 "
             "ORDER BY v.line DESC", (sid,),
         ) if (r["pin"] or r["id"] not in claims.newest) and r["id"] not in skip
+        and not _listed(r)
     ]
     block: search.lookup.Block = search.lookup.Block(ANCHOR_HEAD, budget)
     ids: list[str] = []
@@ -336,11 +350,14 @@ def brief_options(
 
 
 def cmd_brief(a: argparse.Namespace) -> int:
-    """rk brief: prints it, or nothing when there is nothing in force."""
-    with search.lookup.Opened(ledger.inputs.repo_of(a)) as con:
+    """rk brief: the list of the user's corrections, whole and beside the budget, then
+    the brief; nothing when there is nothing in force."""
+    repo: Path = ledger.inputs.repo_of(a)
+    with search.lookup.Opened(repo) as con:
         text: str = brief(con, search.lookup.sid_of(a), a.budget)[0]
-    if text:
-        print(text)
+    for x in (core.corrections.block(core.store.load(repo)), text):
+        if x:
+            print(x)
     return 0
 
 

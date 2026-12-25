@@ -2,12 +2,12 @@
 
 The hooks reach the ledger only through the rk command (D-288), and start it once for
 all they need at a start (T-716): their time limit can end a program that hangs, not a
-part of their own process. The start block (each open stage's newest handoff file, the
-doctor --start lines, rk list, after a compaction the compare line and the newest
-entries, then recall's session block) is composed here, and so are the decision
-pointers. Moved from the hooks' rk_hook.py, now hook/ (T-275); the rules are those
-of 0.2.10 plus design 3.7. Neither command ever fails a hook: exit 0, at most `--budget`
-characters.
+part of their own process. The start block (the list of the user's corrections, each
+open stage's newest handoff file, the doctor --start lines, rk list, after a compaction
+the compare line and the newest entries, then recall's session block) is composed here,
+and so are the decision pointers. Moved from the hooks' rk_hook.py, now hook/ (T-275);
+the rules are those of 0.2.10 plus design 3.7. Neither command ever fails a hook: exit
+0, at most `--budget` characters.
 """
 
 from __future__ import annotations
@@ -368,7 +368,8 @@ def _parser(cmd: str) -> argparse.ArgumentParser:
                    help=f"most characters printed (default {constants.CEILING})")
     if cmd == "session-start":
         p.description = (
-            "Print the session start block: the verb line (rk caps), in a worktree "
+            "Print the session start block: the list of the user's corrections (rk pin "
+            "--correction), the verb line (rk caps), in a worktree "
             "without the rule files where they are, doctor --start, rk list, after a "
             "compaction (--mode post) the newest entries, then the session's focus. "
             "Nothing outside a ledger repo; exit 0."
@@ -405,6 +406,25 @@ def _session_start(
     if len(news) + len(found) > room:
         found, confirm = _fit(found, room - len(news)) + "\n", None
     return head + news + found, [confirm, told]
+
+
+def _at_once(text: str) -> int:
+    """Writes `text` out, so that the hook has it even when what follows hangs; its
+    length."""
+    sys.stdout.write(text)
+    sys.stdout.flush()
+    return len(text)
+
+
+def _corrections(repo: Path, budget: int) -> str:
+    """The list of the user's corrections, the first thing at a start and after a
+    compact. Read from the ledger itself: it must not hang on the index or its wait.
+    '' when it is empty or cannot be read: the start block comes all the same."""
+    try:
+        text: str = core.corrections.block(core.store.load(repo), budget - 1)
+    except Exception:  # noqa: BLE001 - no list rather than no start block
+        return ""
+    return text and text + "\n"
 
 
 def _handoffs(a: argparse.Namespace, run: Run) -> str:
@@ -456,10 +476,8 @@ def main(argv: list[str], run: Run) -> int:
     found: str = ""
     marks: list[Confirm | None] = []
     if repo is not None and argv[0] == "session-start":
-        first: str = _handoffs(a, run)
-        sys.stdout.write(first)
-        sys.stdout.flush()  # the hook has these lines even when the block hangs
-        a.budget -= len(first)
+        a.budget -= _at_once(_corrections(repo, a.budget))
+        a.budget -= _at_once(_handoffs(a, run))
         found, marks = _session_start(a, repo, run)
     elif repo is not None:
         found, marks = _pointers(a, repo)

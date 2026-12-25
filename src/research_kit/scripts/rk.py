@@ -262,6 +262,8 @@ with --help):
       [--sid SID] [--compact]   (the text the session-start hook adds)
   rk pin ID... [--note WHY]   rk unpin ID...
       [--note WHY]   (a pinned decision in force leads the brief)
+  rk pin ID... --correction   (a decision of the user on how agents work: onto
+      the list that every session starts with; unpin or supersede takes it off)
   rk pin --suggest   (read-only: up to 15 candidates to pin)
   rk index [status|rebuild|drop|path] [--embed]   (--embed: embed the entries
       that have no fresh vector; needs rk semantic on)

@@ -3594,7 +3594,17 @@ def test_a_hung_session_start_leaves_the_handoff_lines() -> None:  # T-716
     from unittest import mock
 
     line: str = "handoff S-1 01: /r/h.md (modified x); take over: rk stage-claim S-1\n"
+    core = rk.ledger.core  # the list as it is printed: a full one, with one left out
+    fixes: str = core.corrections.block({
+        f"D-{i}": core.model.Entry(
+            f"D-{i}", "decision", "a rule", "done", "user", "", "", [], [], "2026-12-25",
+            "", {"pin": True, "corrections_list": True, "because": "w" * 300}, [i],
+            desc="The way.",
+        ) for i in range(1, 7)
+    }) + "\n"
+    assert "no room" in fixes, fixes
     for written, kept in (
+        (f"{fixes}{line}verbs\nopen 1", fixes + line), (f"{fixes}verbs", fixes),
         (f"{line}{line}verbs\nopen 1", line * 2), (f"{line}handoff S-2", line),
         ("verbs\nhandoff S-1\n", ""), ("", ""),
     ):

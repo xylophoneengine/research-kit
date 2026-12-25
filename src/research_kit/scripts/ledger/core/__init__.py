@@ -1,6 +1,7 @@
 """What the ledger holds and how it is read and written.
   clashes: one number that two computers gave to two entries
   config: config, and the stamps of the rule files
+  corrections: the list of the user's corrections that a session starts with
   merge: a second ledger file is joined, and what changed is told
   model: what an entry is, its events folded, how an id is found
   stage: what a stage is: when it opens, its reason and result
@@ -18,6 +19,7 @@ if TYPE_CHECKING:  # for the type checker and the editor; Python itself skips it
     from research_kit.scripts.ledger.core import (
         clashes,
         config,
+        corrections,
         merge,
         model,
         stage,

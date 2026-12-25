@@ -160,6 +160,7 @@ Every claim in a report, note, README or brief carries a tag and a cite. Why: un
 - Log each one with `rk add decision`, at once and before the work it governs, or as soon as you see that it is missing; show the receipt. A closing note or a line in GOALS.md is no record. Why: a conversation is lost at compaction; the ledger is not.
 - `--owner` = who really decided. Why: later sessions must tell the user's calls from an agent's.
 - `--then` names every entry that carries it out, one per part. Why: a part without an entry stays undone and unseen.
+- The user corrects how you work: log it as their decision (desc = the plain way to do it, `--because` = their words, unchanged). With their yes, `rk pin D-<n> --correction` puts it on the list that every session starts with. Why: a rule in a file alone did not hold.
 - Change one with `rk supersede`, withdraw it with `rk drop`. Never close one, never log it twice; reopen one only with the user.
 - A lead decision that narrows or reinterprets a user decision links it and is shown at sign-off.
 - **Event** = anything else the user says about the work, a permission too, and in doubt: `rk add event "<one line>"`. The receipts of events go in one line at the end of your answer. What is not done at once becomes a task. A question or a mere reply is no entry. Why: an order must not get lost.
