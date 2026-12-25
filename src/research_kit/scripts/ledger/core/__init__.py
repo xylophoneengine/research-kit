@@ -4,6 +4,7 @@
   corrections: the list of the user's corrections that a session starts with
   merge: a second ledger file is joined, and what changed is told
   model: what an entry is, its events folded, how an id is found
+  parts: the names and lines of a ledger kept as one file per week
   stage: what a stage is: when it opens, its reason and result
   status: the state of an entry as it is shown, the queue, pm/STATUS.md
   store: reading and writing the ledger file, its lock
@@ -22,6 +23,7 @@ if TYPE_CHECKING:  # for the type checker and the editor; Python itself skips it
         corrections,
         merge,
         model,
+        parts,
         stage,
         status,
         store,
