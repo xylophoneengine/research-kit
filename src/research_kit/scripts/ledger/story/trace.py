@@ -196,9 +196,12 @@ def chain_of(ents: core.model.State, root: str) -> list[str]:
 
 def _carries_out(task: core.model.Entry, e: core.model.Entry) -> bool:
     """Whether the ledger records that `task` does what `e` asks for: the task says that
-    it repairs this debt, or this decision names the task in its `then`."""
-    return e.id in core.status.fixes(task) or (
-        task.type == "task" and task.id in core.model.then_ids(e))
+    it repairs this debt, or this decision names in its `then` the task or a debt that
+    the task repairs."""
+    debts: list[str] = core.status.fixes(task)
+    return e.id in debts or (
+        task.type == "task"
+        and not {task.id, *debts}.isdisjoint(core.model.then_ids(e)))
 
 
 def _label(parent: core.model.Entry, n: core.model.Entry, older: bool) -> str:
@@ -280,11 +283,15 @@ class _Walk:
             frontier = [n for p in frontier for n in self._step(p, level, older)]
 
     def _step(self, p: str, level: int, older: bool) -> list[str]:
-        """The new nodes one step from `p`; none from a hub that is not the root."""
+        """The new nodes one step from `p`; none from a hub that is not the root. A
+        neighbour of the root may stand on the other side than its age says, a decision
+        above its older task: what lies that way is not walked, but counted."""
         links: int = len(self.graph.nbr[p])
         if level > 1 and links > HUB:
             self.cut.append({"id": p, "why": f"hub: {links} links"})
             return []
+        if level == 2 and older != (self.side[p] == "up"):
+            self.left[p] = self._beyond(p, not older)
         return self._take(p, self._beyond(p, older), level)
 
     def _take(self, p: str, found: list[str], level: int) -> list[str]:

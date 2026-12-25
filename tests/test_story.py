@@ -1805,6 +1805,46 @@ def test_trace_builder_of_a_decision() -> None:  # DB-364
             else ("T-1", "down", "DECIDED AFTER", "D-1")], (then, task["nodes"])
 
 
+def test_trace_builder_of_a_decision_that_names_a_debt() -> None:
+    """The task that repairs the debt carries the decision out; one beside it is linked."""
+    at: Callable[[int], str] = "2026-01-05T09:{:02}".format
+    lines: list[str] = [
+        add(at(0), "S-1", "stage", "01-software-x", "open", ""),
+        add(at(1), "DB-1", "debt", "the fault", "open", "S-1"),
+        add(at(2), "D-1", "decision", "repair it", "done", "S-1", links=["DB-1"],
+            then="DB-1"),
+        add(at(3), "T-1", "task", "the repair", "done", "S-1", links=["D-1"],
+            fixes="DB-1"),
+        add(at(4), "T-2", "task", "beside it", "done", "S-1", links=["D-1"]),
+    ]
+    with fixture(lines) as (_repo, con):
+        tr: dict[str, Any] = trace_mod.trace(con, "D-1", depth=1)
+        task: dict[str, Any] = trace_mod.trace(con, "T-1", depth=1)
+    assert lineage(tr) == [
+        ("D-1", "up", "BECAUSE OF", "DB-1"), ("D-1", "down", "BUILT BY", "T-1"),
+        ("D-1", "down", "LINKED", "T-2")], tr["nodes"]
+    assert node_of(task, "D-1")["label"] == "RULED BY", task["nodes"]
+
+
+def test_trace_counts_the_reasons_of_a_younger_decision() -> None:
+    """D-1 stands above T-1, which it names, but is younger: what it goes back to is
+    counted, unless it is drawn elsewhere or lies beyond the depth."""
+    at: Callable[[int], str] = "2026-01-05T09:{:02}".format
+    lines: list[str] = [
+        add(at(0), "S-1", "stage", "01-software-x", "open", ""),
+        add(at(1), "D-8", "decision", "the ground of both", "done", "S-1"),
+        add(at(2), "D-9", "decision", "the ground of D-1", "done", "S-1"),
+        add(at(3), "T-1", "task", "planned before", "done", "S-1", links=["D-8"]),
+        add(at(4), "D-1", "decision", "do it", "done", "S-1",
+            links=["T-1", "D-8", "D-9"], then="T-1"),
+    ]
+    with fixture(lines) as (_repo, con):
+        for depth, more in ((1, 0), (2, 1)):
+            tr: dict[str, Any] = trace_mod.trace(con, "T-1", depth, "up")
+            assert ids(tr) == ["D-8", "D-1"], tr["nodes"]
+            assert node_of(tr, "D-1")["more"] == more, (depth, tr["nodes"])
+
+
 # ---- the overview: strip, chapters, threads (T-521) -------------------------
 
 

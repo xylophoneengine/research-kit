@@ -97,9 +97,11 @@ const idsIn = (v: string | boolean | undefined): string[] => {
 };
 
 // story/trace.py `_carries_out`: the ledger records that `task` repairs this debt or is what
-// this decision names
-const carriesOut = (task: Entry, e: Entry): boolean =>
-  idsIn(task.extra.fixes).includes(e.id) || (task.type === "task" && idsIn(e.extra.then).includes(task.id));
+// this decision names, itself or by a debt that it repairs
+const carriesOut = (task: Entry, e: Entry): boolean => {
+  const debts = idsIn(task.extra.fixes);
+  return debts.includes(e.id) || (task.type === "task" && idsIn(e.extra.then).some((id) => id === task.id || debts.includes(id)));
+};
 
 // story/trace.py `_label`; it knows a review by the title as written
 function labelFor(older: boolean, parent: Entry, e: Entry): string {

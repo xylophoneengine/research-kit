@@ -190,6 +190,10 @@ test("who built it is what the ledger records, whatever its age; the side goes w
   debt[0].extra = { fixes: "DB-1" }; // the older task found the debt and repairs it; no link says so
   expect(drawn(debt, "DB-1", "T-1", "T-2")).toEqual(["T-1 down BUILT BY", "T-2 down LINKED"]);
   expect(drawn(debt, "T-1", "DB-1")).toEqual(["DB-1 up REPAIRS"]);
+  const named = book("DB-1", "D-1 DB-1", "T-1 D-1", "T-2 D-1"); // the decision names the debt
+  named[1].extra = { then: "DB-1" };
+  named[2].extra = { fixes: "DB-1" };
+  expect(drawn(named, "D-1", "DB-1", "T-1", "T-2")).toEqual(["DB-1 up BECAUSE OF", "T-1 down BUILT BY", "T-2 down LINKED"]);
 });
 
 test("a deferred that led to the origin is its BECAUSE OF", () => {
