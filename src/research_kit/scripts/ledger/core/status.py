@@ -143,10 +143,12 @@ def plan_forecast(state: core.model.State) -> dict[str, str]:
 
 
 def age(ts: str, now: datetime) -> str:
-    """'45m', '5h' or '3d'; a date-only ts counts from local midnight."""
+    """'45m', '5h' or '3d'; a date-only ts counts from local midnight. '?' when it is no
+    time, or one that this computer's calendar cannot hold (the year 1 in another
+    zone)."""
     try:
         then: datetime = datetime.fromisoformat(ts).astimezone()
-    except ValueError:
+    except (ValueError, OverflowError, OSError):
         return "?"
     secs: int = max(int((now - then).total_seconds()), 0)
     if secs < 3600:

@@ -3220,6 +3220,24 @@ def test_running_age_counts_from_start() -> None:
         assert "(sr1, 0m) Slow" in sec["## Running"], sec["## Running"]
 
 
+def test_a_time_outside_the_calendar_has_no_age() -> None:  # T-742
+    """The first and the last hour of the calendar in another zone are no time here:
+    rk list and rk doctor show the entry without an age instead of a traceback."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        f: dict[str, object] = {
+            "type": "task", "title": "Old", "status": "running", "owner": "sr1",
+            "stage": "", "note": "", "links": [], "refs": [],
+        }
+        for ts in ("0001-01-01T00:00:00+14:00", "9999-12-31T23:59:59-12:00"):
+            (repo / CONST.LEDGER_REL).write_text(json.dumps(
+                {"ts": ts, "who": "lead", "ev": "add", "id": "T-1", "f": f}
+            ) + "\n")
+            code, out = lrun(repo, "list")
+            assert code == 0 and re.search(r" \?  Old", out), (ts, out)
+            lrun(repo, "doctor")  # its check of long running tasks reads the time too
+
+
 def row_numbers(lines: list[str]) -> list[str]:
     """The line numbers of error lines `<path>rows.jsonl:<number>: ...`."""
     return [ln.split("rows.jsonl:")[1].split(":")[0] for ln in lines]

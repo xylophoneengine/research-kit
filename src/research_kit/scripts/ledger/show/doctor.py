@@ -551,7 +551,7 @@ def _long_running(look: Look) -> Iterator[Line]:
             continue
         try:
             then: datetime = datetime.fromisoformat(e.started).astimezone()
-        except ValueError:
+        except (ValueError, OverflowError, OSError):  # as core.status.age
             continue
         if (now - then).total_seconds() > RUNNING_MAX_H * 3600:
             age: str = core.status.age(e.started, now)
