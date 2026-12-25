@@ -938,10 +938,27 @@ describe("the zoom of the chart (T-815)", () => {
     expect(shown()).toBe(100);
   });
 
-  test("the wheel zooms with Ctrl or Cmd and keeps the page from it; without them it scrolls", async () => {
+  test("the wheel alone zooms more gently than a pinch: one swipe does not run from end to end", async () => {
+    await open(TAB);
+    expect(fireEvent.wheel(area(), { deltaY: -25 })).toBe(false);
+    expect(shown()).toBe(105);
+    press("0");
+    // a swipe: large steps that fade out by themselves
+    for (let d = 80; d > 1; d *= 0.9) fireEvent.wheel(area(), { deltaY: d, deltaX: 1 });
+    expect(shown()).toBeGreaterThan(30);
+    expect(shown()).toBeLessThan(80);
+    // not over the line of time
+    const now = shown();
+    expect(fireEvent.wheel(document.querySelector("[data-strip]") as Element, { deltaY: 50 })).toBe(true);
+    expect(shown()).toBe(now);
+  });
+
+  test("the wheel zooms with Ctrl or Cmd and keeps the page from it; sideways it scrolls", async () => {
     await open(TAB);
     const wheel = (init: WheelEventInit): boolean => fireEvent.wheel(area(), init);
-    expect(wheel({ deltaY: -10 })).toBe(true);
+    // with Shift, or a swipe that goes more sideways than up: the browser scrolls
+    expect(wheel({ deltaY: -10, shiftKey: true })).toBe(true);
+    expect(wheel({ deltaX: 30, deltaY: -10 })).toBe(true);
     expect(shown()).toBe(100);
     expect(wheel({ deltaY: -10, ctrlKey: true })).toBe(false);
     expect(shown()).toBe(111);
@@ -1075,6 +1092,123 @@ describe("the zoom of the chart (T-815)", () => {
       expect(at().left + at().width / 2).toBeCloseTo(400, 0);
     }
     vi.restoreAllMocks();
+  });
+});
+
+describe("the chart moves with the mouse (T-823)", () => {
+  const TAB = "#/trace?root=DB-293";
+  const area = (): HTMLElement => document.querySelector<HTMLElement>("[data-scroll]") ?? expect.fail("no chart");
+  const mouse = (what: "Down" | "Move" | "Up", at: Element, x: number, y: number, more: object = {}): boolean =>
+    fireEvent[`pointer${what}`](at, {
+      pointerId: 1, pointerType: "mouse", button: 0, buttons: what === "Up" ? 0 : 1, clientX: x, clientY: y, ...more,
+    });
+  const place = (): number[] => [area().scrollLeft, area().scrollTop];
+  const start = async (hash = TAB): Promise<RenderResult> => {
+    const v = await open(hash);
+    // jsdom lays nothing out: without a size all of the chart would be scroll bar
+    for (const key of ["clientWidth", "clientHeight"]) Object.defineProperty(area(), key, { configurable: true, value: 500 });
+    area().scrollLeft = 300;
+    area().scrollTop = 200;
+    return v;
+  };
+  // whether a click on `el` reaches it: a browser sends one after the button is let go
+  const clicked = (el: Element): boolean => {
+    let got = false;
+    const hear = (): void => void (got = true);
+    el.addEventListener("click", hear);
+    const free = fireEvent.click(el);
+    el.removeEventListener("click", hear);
+    if (!got) expect(free).toBe(false); // nor does the browser follow the link
+    return got;
+  };
+
+  test.each(["the ground", "a card"])("a drag that starts on %s moves by the way of the pointer; no click follows", async (on) => {
+    const v = await start();
+    const from = on === "a card" ? card(v, "T-481") : area();
+    mouse("Down", from, 100, 100);
+    expect(place()).toEqual([300, 200]);
+    mouse("Move", from, 70, 110);
+    expect(place()).toEqual([330, 190]);
+    expect(area().dataset.moving).toBe("");
+    mouse("Move", document.body, -40, 160); // outside of the chart
+    expect(place()).toEqual([440, 140]);
+    mouse("Up", document.body, -40, 160);
+    expect(area().dataset.moving).toBeUndefined();
+    expect(clicked(from)).toBe(false);
+    await advance(1);
+    mouse("Move", from, 0, 0, { buttons: 0 });
+    expect(place()).toEqual([440, 140]);
+    expect(clicked(card(v, "T-481"))).toBe(true); // the next one counts
+  });
+
+  test("a small shake is a click", async () => {
+    const v = await start();
+    const c = card(v, "T-481");
+    mouse("Down", c, 100, 100);
+    mouse("Move", c, 102, 101);
+    mouse("Up", c, 102, 101);
+    expect(place()).toEqual([300, 200]);
+    expect(clicked(c)).toBe(true);
+  });
+
+  test("touch, another button, Ctrl and a scroll bar do not drag; a link is not dragged by the browser", async () => {
+    const v = await start();
+    for (const [x, more] of [
+      [100, { pointerType: "touch" }], [100, { button: 2, buttons: 2 }], [100, { ctrlKey: true }], [505, {}],
+    ] as const) {
+      mouse("Down", area(), x, 100, more);
+      mouse("Move", area(), x - 50, 100, more);
+      expect(place()).toEqual([300, 200]);
+      mouse("Up", area(), x - 50, 100, more);
+    }
+    expect(fireEvent.dragStart(card(v, "T-481"))).toBe(false);
+  });
+
+  test("Esc, a cancelled pointer and a button let go unseen end it; Esc leaves the layer open", async () => {
+    const v = await start("#/list?e=DB-293&trace=DB-293");
+    const c = area().querySelector('[data-card="T-481"]') as Element;
+    const drag = (): void => {
+      area().scrollLeft = 300;
+      mouse("Down", c, 100, 100);
+      mouse("Move", c, 50, 100);
+      expect(area().dataset.moving).toBe("");
+    };
+    const still = (): void => {
+      expect(area().dataset.moving).toBeUndefined();
+      mouse("Move", c, 0, 100);
+      expect(area().scrollLeft).toBe(350);
+    };
+    drag();
+    expect(fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" })).toBe(false);
+    still();
+    mouse("Up", c, 0, 100);
+    expect(clicked(c)).toBe(false); // the button was still down
+    await advance(20);
+    expect(v.getByRole("dialog")).toBeTruthy();
+    drag();
+    fireEvent.pointerCancel(c, { pointerId: 1, pointerType: "mouse" });
+    still();
+    drag();
+    mouse("Move", c, 40, 100, { buttons: 0 });
+    still();
+    expect(clicked(c)).toBe(true);
+  });
+
+  test("when the trace is left its listeners are gone", async () => {
+    await start();
+    const old = area();
+    mouse("Down", old, 100, 100);
+    mouse("Move", old, 50, 100);
+    await go("#/list");
+    expect(document.querySelector("[data-scroll]")).toBeNull();
+    const place = old.scrollLeft;
+    mouse("Move", document.body, 0, 100);
+    mouse("Down", old, 100, 100);
+    mouse("Move", document.body, 0, 100);
+    expect(old.scrollLeft).toBe(place);
+    expect(fireEvent.wheel(old, { deltaY: 50 })).toBe(true);
+    expect(fireEvent.click(document.body)).toBe(true);
+    expect(fireEvent.keyDown(document.body, { key: "+" })).toBe(true);
   });
 });
 

@@ -1,20 +1,19 @@
 // The trace as a flowchart (T-546, D-660), read from left to right in the order of time: why
 // an entry exists, the entry, what came of it. Nested flex rows and CSS borders, nothing is
 // measured to draw it: it looks the same at every zoom. A click on a card shows its entry in the pane.
-import {
-  Fragment, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject,
-} from "react";
+import { Fragment, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { EntryIndex, IdLink, InOverlay } from "@/components/IdLink";
 import { MORE } from "@/components/Rows";
 import { Split } from "@/components/Split";
 import { StatusBadge } from "@/components/StatusBadge";
 import { Origin, SELECTED, TimeStrip } from "@/components/TimeStrip";
+import { toOrigin, useDrag, useKeys, useZoom, ZoomBar } from "@/components/TraceCanvas";
 import { TypeBadge } from "@/components/TypeBadge";
-import { Button, buttonVariants } from "@/components/ui/button";
+import { buttonVariants } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { cardStage, chainEnd, formatRoute, parseRoute, shownStatus, type Ledger, type Route } from "@/lib/ledger";
 import { StageChip } from "@/components/Board";
-import { CrosshairIcon, Maximize2Icon, MinusIcon, PlusIcon } from "lucide-react";
+import { Maximize2Icon } from "lucide-react";
 import {
   extend, fetchTrace, notDrawn, pathTo, reachable, selectHref, trees, type Brief, type Check, type CommitTrace, type EntryTrace,
   type PathTrace, type TraceNode, type Twig,
@@ -508,194 +507,6 @@ function Chain({ h, ids, className }: { h: EntryTrace["head"]; ids: Set<string>;
   );
 }
 
-// ---- the zoom of the chart (T-815): the CSS property `zoom`, so the layout follows by itself ----
-const ZOOM_KEY = "rk-ui-trace-zoom";
-export const ZOOMS = [30, 40, 50, 67, 80, 90, 100, 110, 125, 150, 175, 200]; // %, the steps of buttons and keys
-const inRange = (z: number): number => Math.min(ZOOMS[ZOOMS.length - 1], Math.max(ZOOMS[0], z));
-// a pinch stops between two steps: the next one is told from the number that is shown
-const larger = (z: number): number => ZOOMS.find((s) => s > Math.round(z)) ?? z;
-const smaller = (z: number): number => ZOOMS.findLast((s) => s < Math.round(z)) ?? z;
-
-function loadZoom(): number {
-  try {
-    const z = Number(localStorage.getItem(ZOOM_KEY));
-    return z === inRange(z) ? z : 100;
-  } catch {
-    return 100; // storage blocked
-  }
-}
-
-function saveZoom(z: number): void {
-  try {
-    localStorage.setItem(ZOOM_KEY, String(z));
-  } catch {
-    // storage blocked: the zoom just does not persist
-  }
-}
-
-// Where `el`, a part of the zoomed content of `area`, is in the window. Some embedded browsers
-// still give the size before the zoom: the content is as wide as the area, which tells them
-function rectOf(el: Element, area: HTMLElement): { left: number; top: number; width: number; height: number } {
-  const content = area.firstElementChild as HTMLElement;
-  const z = Number(content.style.zoom);
-  const w = content.getBoundingClientRect().width;
-  const k = Math.abs(w * z - area.clientWidth) < Math.abs(w - area.clientWidth) ? z : 1;
-  const r = el.getBoundingClientRect();
-  return { left: r.left * k, top: r.top * k, width: r.width * k, height: r.height * k };
-}
-
-// a point of the window and where it lies on the nearest card, in widths and heights of that
-// card: the room beside the chart does not grow with the zoom, the cards do
-type Hold = { card: Element; x: number; y: number; fx: number; fy: number };
-function holdAt(area: HTMLElement, x: number, y: number): Hold | null {
-  let best: Hold | null = null;
-  let least = Infinity;
-  for (const card of area.querySelectorAll("[data-card]")) {
-    const r = rectOf(card, area);
-    if (!r.width || !r.height) continue; // not laid out
-    const off = Math.hypot(
-      Math.max(r.left - x, 0, x - r.left - r.width), Math.max(r.top - y, 0, y - r.top - r.height),
-    );
-    if (off >= least) continue;
-    least = off;
-    best = { card, x, y, fx: (x - r.left) / r.width, fy: (y - r.top) / r.height };
-  }
-  return best;
-}
-
-// from the left edge of the first column to the right edge of the last, without the room beside them
-function span(area: HTMLElement): { left: number; width: number } {
-  const all = [...area.querySelectorAll("section")].map((s) => rectOf(s, area));
-  const left = Math.min(...all.map((r) => r.left));
-  return { left, width: Math.max(...all.map((r) => r.left + r.width)) - left };
-}
-
-type Zoom = { z: number; step: (to: (z: number) => number) => void; fit: () => void };
-
-// the zoom of the content of `area`, in %, by buttons, keys and wheel; `shown`: the chart is there
-function useZoom(area: RefObject<HTMLDivElement | null>, shown: boolean): Zoom {
-  // `hold`: what stays where it is; "fit": the chart comes to the middle
-  const [view, set] = useState<{ z: number; hold: Hold | "fit" | null }>(() => ({ z: loadZoom(), hold: null }));
-  const { z } = view;
-  useEffect(() => saveZoom(z), [z]);
-  // before the browser paints, else the chart would jump; `view` is new with each use, so a
-  // second "fit" at the same zoom brings the chart back to the middle
-  useLayoutEffect(() => {
-    const el = area.current;
-    const { hold } = view;
-    if (!el || !hold) return;
-    if (hold === "fit") {
-      const s = span(el);
-      el.scrollLeft += s.left + s.width / 2 - el.getBoundingClientRect().left - el.clientWidth / 2;
-      el.scrollTop = 0;
-      return;
-    }
-    const r = rectOf(hold.card, el);
-    el.scrollLeft += r.left + hold.fx * r.width - hold.x;
-    el.scrollTop += r.top + hold.fy * r.height - hold.y;
-  }, [area, view]);
-
-  const step = useCallback((to: (z: number) => number): void => {
-    const el = area.current;
-    if (!el) return;
-    const r = el.getBoundingClientRect();
-    const middle = holdAt(el, r.left + el.clientWidth / 2, r.top + el.clientHeight / 2);
-    set((v) => ({ z: inRange(to(v.z)), hold: middle }));
-  }, [area]);
-
-  const fit = (): void => {
-    const el = area.current;
-    if (!el?.firstElementChild) return;
-    const by = Math.min(el.clientWidth / span(el).width, el.clientHeight / rectOf(el.firstElementChild, el).height);
-    if (Number.isFinite(by)) set({ z: inRange(Math.min(100, Math.floor(z * by))), hold: "fit" });
-  };
-
-  // not by onWheel: React's listener is passive, and the browser would zoom the whole page
-  useEffect(() => {
-    const el = area.current;
-    if (!el) return;
-    const onWheel = (ev: WheelEvent): void => {
-      if (!ev.ctrlKey && !ev.metaKey) return; // it scrolls
-      ev.preventDefault();
-      // a pinch comes in many small parts, a notch of a mouse wheel in one of 100 or more
-      const by = Math.min(20, Math.max(-20, ev.deltaMode === ev.DOM_DELTA_LINE ? ev.deltaY * 16 : ev.deltaY));
-      const hold = holdAt(el, ev.clientX, ev.clientY);
-      set((v) => ({ z: inRange(v.z * Math.exp(-by / 100)), hold }));
-    };
-    el.addEventListener("wheel", onWheel, { passive: false });
-    return () => el.removeEventListener("wheel", onWheel);
-  }, [area, shown]);
-  return { z, step, fit };
-}
-
-// the origin's box (of a commit: its first entry's) to the middle, with the focus: the keyboard
-// goes on from there
-function toOrigin(area: HTMLElement | null): void {
-  const box = area?.querySelector<HTMLElement>("[data-middle]");
-  const still = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-  box?.focus({ preventScroll: true });
-  box?.scrollIntoView?.({ block: "center", inline: "center", behavior: still ? "auto" : "smooth" });
-}
-
-// the chart's keys: + - 0 for the zoom, o for the origin; not in a text field
-function useKeys(area: RefObject<HTMLDivElement | null>, step: Zoom["step"]): void {
-  const over = useContext(InOverlay);
-  useEffect(() => {
-    const keys = new Map([
-      ["+", () => step(larger)], ["-", () => step(smaller)], ["0", () => step(() => 100)],
-      ["o", () => toOrigin(area.current)],
-    ]);
-    const onKey = (ev: KeyboardEvent): void => {
-      const act = keys.get(ev.key);
-      if (!act || ev.defaultPrevented || ev.ctrlKey || ev.metaKey || ev.altKey) return;
-      if (document.activeElement?.closest("input,textarea,select,[contenteditable]")) return;
-      // a layer or a menu over the page has the keys
-      if (!over && document.querySelector('[role="dialog"], [role="menu"]')) return;
-      ev.preventDefault();
-      act();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [area, over, step]);
-}
-
-// to the origin, smaller, the number, larger, fit
-function ZoomBar({ zoom: { z, step, fit }, onOrigin }: { zoom: Zoom; onOrigin: () => void }) {
-  const shown = Math.round(z);
-  return (
-    <div role="group" aria-label="view of the chart" className="relative ml-auto flex shrink-0 items-center gap-1">
-      <Button
-        variant="outline" size="icon-xs" aria-label="to the origin of this trace" title="to the origin of this trace (o)"
-        className="mr-2" onClick={onOrigin}
-      >
-        <CrosshairIcon />
-      </Button>
-      <Button
-        variant="outline" size="icon-xs" aria-label="zoom out" title="zoom out (-)"
-        disabled={shown <= ZOOMS[0]} onClick={() => step(smaller)}
-      >
-        <MinusIcon />
-      </Button>
-      <Button
-        variant="outline" size="xs" aria-label={`zoom ${shown} %: back to 100 %`} title="back to 100 % (0)"
-        className="w-14 tabular-nums" onClick={() => step(() => 100)}
-      >
-        {shown} %
-      </Button>
-      <Button
-        variant="outline" size="icon-xs" aria-label="zoom in" title="zoom in (+)"
-        disabled={shown >= ZOOMS[ZOOMS.length - 1]} onClick={() => step(larger)}
-      >
-        <PlusIcon />
-      </Button>
-      <Button variant="outline" size="xs" title="fit the whole chart in the window, at most 100 %" onClick={fit}>
-        fit
-      </Button>
-      <span aria-live="polite" className="sr-only">zoom {shown} %</span>
-    </div>
-  );
-}
-
 // `root`: an entry id, a file's path or a commit, as typed in the address: text everywhere
 export function Trace({
   root,
@@ -753,6 +564,7 @@ export function Trace({
   // the selected card comes to the middle once, unless it was clicked in the chart
   const area = useRef<HTMLDivElement>(null);
   const zoom = useZoom(area, !!t);
+  useDrag(area, !!t);
   useKeys(area, zoom.step);
   const viewed = useRef<string | null>(null);
   useEffect(() => {
@@ -803,7 +615,8 @@ export function Trace({
           <div
             ref={area}
             data-scroll
-            className="min-h-0 flex-1 overflow-auto"
+            // it moves by the mouse: no text is selected, and a swipe past its end is not the browser's "back"
+            className="min-h-0 flex-1 cursor-grab overflow-auto overscroll-contain select-none data-moving:cursor-grabbing data-moving:**:cursor-grabbing"
             style={{ scrollPaddingTop: `${zoom.z / 40}rem` }} // the row of headings: 2.5rem at 100 %
             onClick={(ev) => {
               const id = (ev.target as Element).closest<HTMLElement>("[data-card]")?.dataset.card;
