@@ -85,6 +85,8 @@ function CloseDetail({ back, forward, onClick }: { back?: Arrow; forward?: Arrow
   );
 }
 
+const FIND_HINT = "search (/)"; // names the key
+
 // what stands for the search field where the header has no room for it (T-808). A text in the
 // field narrows the list, so the button says it and the x takes it away without opening the field.
 // Tab goes to the field itself, which opens: the button needs no stop of its own
@@ -92,6 +94,7 @@ function ShrunkSearch({ text, icon, onOpen, onClear }: {
   text: string; icon: RefObject<HTMLButtonElement | null>; onOpen: () => void; onClear: () => void;
 }) {
   const label = text ? `search: ${text}` : "open search";
+  const hint = text ? `${label} (/)` : FIND_HINT;
   return (
     <>
       <Button
@@ -101,7 +104,7 @@ function ShrunkSearch({ text, icon, onOpen, onClear }: {
         size="sm"
         tabIndex={-1}
         aria-label={label}
-        title={label}
+        title={hint}
         aria-pressed={text ? true : undefined}
         onClick={onOpen}
       >
@@ -128,6 +131,12 @@ const isFind = (ev: KeyboardEvent): boolean => {
   const mac = /^(Mac|iP)/.test(navigator.platform);
   return ev.key.toLowerCase() === "f" && !ev.shiftKey && !ev.altKey && ev.metaKey === mac && ev.ctrlKey !== mac;
 };
+
+// `/`, for a browser that keeps Cmd+F to itself (D-762). The sign, not the place on the keyboard:
+// many layouts need Shift for it. Where a text is typed it is a letter
+const isSlash = (ev: KeyboardEvent): boolean =>
+  ev.key === "/" && !ev.ctrlKey && !ev.metaKey && !ev.altKey &&
+  !(ev.target instanceof Element && ev.target.closest("input, textarea, select, [contenteditable]"));
 
 // a tab's word where it is not its name: the address and the code keep `overview` (D-727)
 const TAB_WORD: Partial<Record<Tab, string>> = { overview: "status" };
@@ -254,10 +263,12 @@ export default function App() {
   };
   useEffect(() => {
     const onKey = (ev: KeyboardEvent): void => {
-      if (!isFind(ev) || ev.defaultPrevented) return;
+      const inField = document.activeElement === field.current;
+      // a key held a little long, whose first press led here, is neither a letter nor a second press
+      const held = inField && ev.repeat && ev.key === "/";
+      if (!(isFind(ev) || isSlash(ev) || held) || ev.defaultPrevented) return;
       if (document.querySelector('[role="dialog"], [role="menu"]')) return; // these keep the focus
-      // pressed once more in the field: the browser's own search; a key only held long is no wish for it
-      if (document.activeElement === field.current && !ev.repeat) return;
+      if (inField && !ev.repeat) return; // Cmd+F once more: the browser's own search
       ev.preventDefault();
       toField();
     };
@@ -377,6 +388,8 @@ export default function App() {
                 "aria-activedescendant": proposing ? proposals.active : undefined,
               })}
               placeholder={searchPlaceholder(route.idOnly, route.exact)}
+              title={FIND_HINT}
+              aria-keyshortcuts="/"
               value={route.q}
               onChange={(ev) => {
                 setShut(false);
@@ -386,6 +399,11 @@ export default function App() {
               onBlur={() => setFocused(false)}
               onKeyDown={onSearchKey}
             />
+            {!route.q && (
+              <InputGroupAddon align="inline-end" aria-hidden>
+                <kbd className="rounded border px-1 font-mono text-xs">/</kbd>
+              </InputGroupAddon>
+            )}
             {route.q && (
               <InputGroupAddon align="inline-end">
                 <InputGroupButton

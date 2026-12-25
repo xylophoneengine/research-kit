@@ -93,6 +93,34 @@ function LinkLine({ id, entries, ids }: { id: string; entries: Map<string, Entry
 const doubt = (x: { maybe?: string[][] }): string =>
   x.maybe?.length ? `(${x.maybe.map((ids) => ids.join(" or ")).join(", ")}: an older kit did not say which)` : "";
 
+// what is typed and not stored yet: beside the boxes, so that closing a pane loses none, and two
+// boxes of one entry (pane and trace layer) show one text; gone with a reload of the page
+const drafts = new Map<string, string>(); // new notes, by project and entry (DB-310)
+// changed notes (DB-375); `base`: what the note said when its box was opened
+type Edit = { text: string; base: string };
+const edits = new Map<string, Edit>();
+const boxes = new Set<() => void>();
+const watchDrafts = (changed: () => void): (() => void) => {
+  boxes.add(changed);
+  return () => boxes.delete(changed);
+};
+function setDraft(key: string, text: string): void {
+  drafts.set(key, text);
+  boxes.forEach((changed) => changed());
+}
+function setEdit(key: string, edit: Edit | null): void {
+  if (edit) edits.set(key, edit);
+  else edits.delete(key);
+  boxes.forEach((changed) => changed());
+}
+
+// Esc in a note's box only leaves it: the entry stays open, the text too (DB-374)
+const leaveBox = (ev: React.KeyboardEvent): void => {
+  if (ev.key !== "Escape") return;
+  ev.preventDefault();
+  if (ev.target instanceof HTMLElement) ev.target.blur();
+};
+
 // one note: who and when, the text; edit (the user's notes only) and remove; `bare` (the
 // notes tab's detail pane, whose fields say who and when): the actions and the text only
 function NoteItem({
@@ -109,24 +137,16 @@ function NoteItem({
   bare?: boolean;
   onRemoved?: () => void; // after a remove went through (the notes tab's pane moves on)
 }) {
-  const [editing, setEditing] = useState(false);
-  const [text, setText] = useState(n.text);
+  const key = `${n.id} ${n.created}`; // the id alone may be another project's note
+  const kept = (): Edit | undefined => edits.get(key);
+  const edit = useSyncExternalStore(watchDrafts, kept, kept); // its box is open while there is one
+  // another window stored a new text since: saving would replace a text the user has not seen
+  const clash = !!edit && n.text !== edit.base && n.text !== edit.text.trim();
   const w = useWrite(onNotes);
   const remove = (): void => {
     if (window.confirm(`Remove ${n.id}? It is hidden, never deleted.`)) {
       w.send("/api/notes/remove", { id: n.id }, onRemoved);
     }
-  };
-  const cancel = (): void => {
-    setEditing(false);
-    setText(n.text);
-  };
-  // Esc is the cancel button, and the entry stays open (DB-374); it is easily pressed by mistake, so
-  // a changed text goes only after a question. The trace layer has taken the key: it keeps the box
-  const onEsc = (ev: React.KeyboardEvent): void => {
-    if (ev.key !== "Escape" || ev.defaultPrevented) return;
-    ev.preventDefault();
-    if (text === n.text || window.confirm(`Drop your changes to ${n.id}?`)) cancel();
   };
   return (
     <li data-note={n.id} data-author={n.author} className="text-sm">
@@ -147,44 +167,48 @@ function NoteItem({
           </span>
         )}
         {doubt(n) && <span>{doubt(n)}</span>}
-        {n.author === USER && !editing && (
+        {n.author === USER && !edit && (
           <button
             type="button"
             className={linkBtn}
             disabled={w.busy}
-            onClick={() => {
-              setText(n.text); // crit2 m4: the note as it is now, not as it was at mount
-              setEditing(true);
-            }}
+            onClick={() => setEdit(key, { text: n.text, base: n.text })}
           >
             edit
           </button>
         )}
-        {!editing && (
+        {!edit && (
           <button type="button" className={linkBtn} disabled={w.busy} onClick={remove}>
             remove
           </button>
         )}
       </div>
-      {editing ? (
+      {edit ? (
         <form
           className="mt-1 space-y-1"
-          onKeyDown={onEsc}
+          onKeyDown={leaveBox}
           onSubmit={(ev) => {
             ev.preventDefault();
-            w.send("/api/notes/edit", { id: n.id, text }, () => setEditing(false)); // links stay
+            w.send("/api/notes/edit", { id: n.id, text: edit.text }, () => setEdit(key, null)); // links stay
           }}
         >
-          <Textarea aria-label={`edit ${n.id}`} value={text} onChange={(ev) => setText(ev.target.value)} />
+          {clash && (
+            <div role="status" className="text-xs">
+              <p className="font-semibold">changed elsewhere since you began, it now says:</p>
+              <p className="break-words whitespace-pre-wrap">{n.text}</p>
+            </div>
+          )}
+          <Textarea
+            aria-label={`edit ${n.id}`}
+            value={edit.text}
+            readOnly={w.busy} // what is typed on would go with the box once it is stored
+            onChange={(ev) => setEdit(key, { ...edit, text: ev.target.value })}
+          />
           <div className="flex gap-2 text-xs">
-            <button type="submit" className={linkBtn} disabled={w.busy || !text.trim()}>
-              save
+            <button type="submit" className={linkBtn} disabled={w.busy || !edit.text.trim()}>
+              {clash ? "replace it with yours" : "save"}
             </button>
-            <button
-              type="button"
-              className={linkBtn}
-              onClick={cancel}
-            >
+            <button type="button" className={linkBtn} disabled={w.busy} onClick={() => setEdit(key, null)}>
               cancel
             </button>
           </div>
@@ -195,20 +219,6 @@ function NoteItem({
       <Refused error={w.error} />
     </li>
   );
-}
-
-// notes begun and not stored yet, by project and entry (DB-310): beside the boxes, so that closing a
-// pane loses none, and two boxes of one entry (pane and trace layer) show one text; gone
-// with a reload of the page
-const drafts = new Map<string, string>();
-const boxes = new Set<() => void>();
-const watchDrafts = (changed: () => void): (() => void) => {
-  boxes.add(changed);
-  return () => boxes.delete(changed);
-};
-function setDraft(key: string, text: string): void {
-  drafts.set(key, text);
-  boxes.forEach((changed) => changed());
 }
 
 // the detail pane's Notes section: the live notes on entry `id`, the user's first, then
@@ -270,6 +280,7 @@ export function EntryNotes({
       <form
         data-add-note={id}
         className="mt-2 space-y-1"
+        onKeyDown={leaveBox}
         onSubmit={(ev) => {
           ev.preventDefault();
           // what was typed on while it was on its way stays
@@ -281,11 +292,6 @@ export function EntryNotes({
           placeholder="a note on this entry (only you can change it)"
           value={text}
           onChange={(ev) => setDraft(key, ev.target.value)}
-          onKeyDown={(ev) => {
-            if (ev.key !== "Escape" || ev.defaultPrevented) return;
-            ev.preventDefault(); // Esc only leaves the box: the entry stays open, the text too
-            ev.currentTarget.blur();
-          }}
         />
         <Button type="submit" size="sm" variant="outline" disabled={w.busy || !text.trim()}>
           add note

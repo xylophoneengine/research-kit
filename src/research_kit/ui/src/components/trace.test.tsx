@@ -656,6 +656,29 @@ describe("the trace over the page", () => {
     expect(dialog(v)).toBeNull();
     expect(location.hash).toBe(from);
   });
+
+  test("Esc in the edit box of a stored note, too; its text is there when the layer opens again", async () => {
+    const ts = "2026-12-22T09:00:00+01:00";
+    server.notes = {
+      notes: [{ id: "N-1", text: "x", links: ["T-481"], author: "user", created: ts, updated: ts, history: [] }], inbox: [],
+    };
+    const { v } = await openOver();
+    const box = (): HTMLTextAreaElement =>
+      within(dialog(v) as HTMLElement).getByLabelText("edit N-1") as HTMLTextAreaElement;
+    const inLayer = (name: string): HTMLElement => within(dialog(v) as HTMLElement).getByRole("button", { name });
+    await click((dialog(v) as HTMLElement).querySelector('[data-card="T-481"]') as Element);
+    await click(inLayer("edit"));
+    fireEvent.change(box(), { target: { value: "not yet sent" } });
+    box().focus();
+    await esc();
+    expect(document.activeElement).toBe(dialog(v));
+    expect(box().value).toBe("not yet sent");
+    await esc();
+    expect(dialog(v)).toBeNull();
+    await go(over + "&te=T-481");
+    expect(box().value).toBe("not yet sent");
+    await click(inLayer("cancel"));
+  });
 });
 
 describe("a label says built or checked only of what is finished (A8)", () => {

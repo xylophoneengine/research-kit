@@ -174,24 +174,54 @@ describe("Esc in a note's box leaves the box, the entry stays open (DB-374)", ()
     return open("#/list?e=T-1");
   };
 
-  test("a stored note: as cancel does, but a changed text goes only after a question", async () => {
+  const editBox = (): HTMLTextAreaElement | null => document.querySelector('[aria-label="edit N-1"]');
+  const press = (v: RenderResult, name: string): Promise<void> => click(v.getByRole("button", { name }));
+
+  test("a stored note: its changed text stays, also when the entry is closed and opened again (DB-375)", async () => {
     const v = await opened();
-    const ask = vi.fn(() => false);
-    vi.stubGlobal("confirm", ask);
-    const box = (): HTMLTextAreaElement | null => v.queryByLabelText("edit N-1") as HTMLTextAreaElement | null;
-    const edit = (): Promise<void> => click(v.getByRole("button", { name: "edit" }));
-    await edit();
-    esc(box() as Element);
-    expect([box(), ask.mock.calls.length]).toEqual([null, 0]);
-    await edit();
-    type(box() as Element, "half a thought");
-    esc(box() as Element);
-    expect(ask).toHaveBeenCalledTimes(1);
-    expect(box()?.value).toBe("half a thought");
-    ask.mockReturnValue(true);
-    esc(box() as Element);
-    expect(box()).toBeNull();
+    await press(v, "edit");
+    const box = editBox() as HTMLTextAreaElement;
+    box.focus();
+    type(box, "half a thought");
+    esc(box);
+    expect(document.activeElement).toBe(document.body);
     expect(location.hash).toBe("#/list?e=T-1");
+    esc(document.body);
+    await advance();
+    expect([location.hash, editBox()]).toEqual(["#/list", null]);
+    await click(row("T-1"));
+    expect(editBox()?.value).toBe("half a thought");
+    await press(v, "cancel"); // this drops it
+    expect(editBox()).toBeNull();
+    await press(v, "edit");
+    expect(editBox()?.value).toBe("x");
+    await press(v, "cancel");
+  });
+
+  test("a note stored anew elsewhere meanwhile: both texts stand there, the button says it replaces", async () => {
+    const v = await opened();
+    const now = fetch;
+    const sent: unknown[] = [];
+    const store = (body: string): Response => {
+      sent.push(JSON.parse(body));
+      server.notes = { notes: [{ ...server.notes.notes[0], text: "mine" }], inbox: [] };
+      return new Response(JSON.stringify(server.notes));
+    };
+    vi.stubGlobal("fetch", async (path: string, init?: RequestInit): Promise<Response> =>
+      path === "/api/notes/edit" ? store(String(init?.body)) : now(path, init));
+    await press(v, "edit");
+    type(editBox() as Element, "mine");
+    expect(v.getByRole("button", { name: "save" })).toBeTruthy();
+    server.notes = { notes: [{ ...server.notes.notes[0], text: "theirs" }], inbox: [] };
+    server.head = { ...server.head, notes: server.head.notes + "+" };
+    await advance(POLL_MS);
+    expect(editBox()?.value).toBe("mine");
+    expect(document.querySelector("[data-note] [role=status]")?.textContent).toContain("theirs");
+    expect(v.queryByRole("button", { name: "save" })).toBeNull();
+    await press(v, "replace it with yours");
+    expect(sent).toEqual([{ id: "N-1", text: "mine" }]);
+    expect(editBox()).toBeNull();
+    expect(document.querySelector("li[data-note]")?.textContent).toContain("mine");
   });
 
   test("a new note: its text stays in the box", async () => {

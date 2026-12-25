@@ -394,6 +394,48 @@ describe("the field shrunk to its icon", () => {
     expect(document.activeElement).toBe(document.body);
   });
 
+  test("/ goes to the field too, with or without Shift, and is no letter there while it is held", async () => {
+    for (const shiftKey of [false, true]) {
+      const v = await open("#/list?q=lantern");
+      for (const other of [{ ctrlKey: true }, { metaKey: true }, { altKey: true }]) {
+        expect(press({ key: "/", ...other })).toBe(true);
+      }
+      expect(document.activeElement).toBe(document.body);
+      expect(press({ key: "/", shiftKey })).toBe(false);
+      const box = field(v);
+      expect(document.activeElement).toBe(box);
+      expect([box.selectionStart, box.selectionEnd]).toEqual([0, "lantern".length]);
+      expect(press({ key: "/", shiftKey, repeat: true })).toBe(false);
+      expect(press({ key: "/", shiftKey })).toBe(true); // a letter, as in src/a.py
+      cleanup();
+    }
+  });
+
+  test("/ is a letter in a note's box, and left alone under a dialog or a menu", async () => {
+    const v = await open("#/list?e=T-31");
+    const note = v.getByLabelText("new note on T-31");
+    await act(async () => note.focus());
+    expect(press({ key: "/" })).toBe(true);
+    expect(document.activeElement).toBe(note);
+    await key(v.getByRole("button", { name: /^sort:/ }), "Enter");
+    expect(document.querySelector('[role="menu"]')).not.toBeNull();
+    expect(fireEvent.keyDown(document.body, { key: "/" })).toBe(true);
+    cleanup();
+    await open();
+    press({ key: "k", ctrlKey: true });
+    await advance();
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+    expect(fireEvent.keyDown(document.body, { key: "/" })).toBe(true);
+  });
+
+  test("the key is named: by the icon, by the field, and by a sign in the empty field", async () => {
+    const v = await open();
+    const sign = (): Element | null => document.querySelector("header kbd");
+    expect([icon().title, field(v).title, sign()?.textContent]).toEqual(["search (/)", "search (/)", "/"]);
+    await type(field(v), "lantern");
+    expect(sign()).toBeNull();
+  });
+
   test("Tab does not stop at the icon: it goes to the field, which opens", async () => {
     await open();
     expect(icon().tabIndex).toBe(-1);
@@ -435,12 +477,12 @@ describe("the field shrunk to its icon", () => {
   test("a search that is on: the button is pressed and says the text, the x beside it clears it", async () => {
     await open();
     const beside = (): HTMLElement | null => icon().parentElement?.querySelector(':scope > [aria-label="clear search"]') ?? null;
-    expect([icon().getAttribute("aria-pressed"), icon().title, beside()]).toEqual([null, "open search", null]);
+    expect([icon().getAttribute("aria-pressed"), icon().title, beside()]).toEqual([null, "search (/)", null]);
     cleanup();
     const v = await open("#/list?q=lantern");
     expect(icon().getAttribute("aria-pressed")).toBe("true");
     expect(icon().getAttribute("aria-label")).toBe("search: lantern");
-    expect(icon().title).toBe("search: lantern");
+    expect(icon().title).toBe("search: lantern (/)");
     await act(async () => beside()?.click());
     expect(location.hash).toBe("#/list");
     expect(field(v).value).toBe("");
