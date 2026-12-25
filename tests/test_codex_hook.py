@@ -567,14 +567,16 @@ def test_send_message_checks_without_starting() -> None:  # DB-242, I5, D-499
     with (r / "pm" / "ledger.jsonl").open("a", encoding="utf-8") as f:
         f.write(event(2, "T-2", "task", "staged work", "staged", "S-1") + "\n")
     before: bytes = (r / "pm" / "ledger.jsonl").read_bytes()
-    assert hook("pre-tool", send_message(r, "/root/t_2_jr1")) == ""
+    out: str = hook("pre-tool", send_message(r, "/root/t_2_jr1"))
+    assert "permissionDecision" not in out and "note: T-2 was staged" in out, out
     assert (r / "pm" / "ledger.jsonl").read_bytes() == before  # checked, not started
-    out: str = hook("pre-tool", send_message(r, "/root/t_999_jr1"))
+    out = hook("pre-tool", send_message(r, "/root/t_999_jr1"))
     assert decision(out) == "deny" and "T-999 unknown" in reason(out), out
     assert hook("pre-tool", send_message(r, "/root/t_1_jr1")) == ""  # an open task
     ev: dict[str, Any] = last_event(r)
     assert (ev["id"], ev["f"]["status"]) == ("T-1", "running"), ev  # starts as usual
-    assert hook("pre-tool", followup(r, "/root/t_2_jr1")) == ""  # unchanged: starts
+    out = hook("pre-tool", followup(r, "/root/t_2_jr1"))  # starts, and says so
+    assert "permissionDecision" not in out and "note: T-2 was staged" in out, out
     ev = last_event(r)
     assert (ev["id"], ev["f"]["status"]) == ("T-2", "running"), ev
 

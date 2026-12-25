@@ -478,10 +478,10 @@ def _message_guard(
         or hook.base.field(data, "session_id")
     )
     # a subagent call with a sessionID is a follow-up (DB-242, D-499), and so is
-    # a message to a Vibe worker
-    follow: bool = (
+    # every message to a worker (DB-365)
+    follow: bool = tool == "SendMessage" or (
         tool == "subagent" and hook.base.field(data, "tool_input", "sessionID") != ""
-    ) or (tool == "SendMessage" and vibe)
+    )
     return _brief_check(call, root, text, sid, follow_up=follow)
 
 

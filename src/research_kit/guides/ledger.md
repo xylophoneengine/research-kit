@@ -99,7 +99,7 @@ verb forms and its guards.
 - A title is one line, at most 160 characters.
 - `--label L` (`add`, `set`) has the form `<stage code>/<item>`, e.g. `03b/W4` (the `/` is
   required), and is unique. Every ID argument also takes a label or a stage code (`03b`); receipts
-  print the real ID and the stage. In the `TASK:` line of a brief ids or labels come first: a label
+  print the real ID and the stage. In the `TASK:` line of a brief ids or labels come first: one
   after other words does not count.
 - `--ref` must name an existing file, relative to the repo root: write the report first. A `://`
   URL, `doi:` or `arXiv:` passes, a path outside the repo is refused, imports are exempt. rk looks

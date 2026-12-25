@@ -911,7 +911,7 @@ def test_child_and_followup_under_opencode() -> None:  # RF 4, R7, DB-242, C12, 
     child: str = rec("child-shell", r)["agent_id"]
     before: bytes = (r / "pm" / "ledger.jsonl").read_bytes()
     out: str = oc("pre-tool", spawn_in(r, "T-2", sessionID=child))  # a follow-up
-    assert out == "", out
+    assert "permissionDecision" not in out and "note: T-2 was staged" in out, out
     assert status(r, "T-2") == "staged", status(r, "T-2")  # not started (DB-242)
     assert (r / "pm" / "ledger.jsonl").read_bytes() == before
     out = oc("pre-tool", spawn_in(r, "T-3", sessionID=child))
@@ -941,6 +941,18 @@ def test_child_and_followup_under_opencode() -> None:  # RF 4, R7, DB-242, C12, 
     assert out == "", out
     out = oc("pre-tool", spawn_in(r, "T-1", "write REPORT.md"))  # advisory
     assert out == "", out
+
+
+def test_a_claude_code_message_leaves_a_staged_task() -> None:  # DB-365
+    r: Path = cx.ledger_repo()  # T-1 open
+    add_rows(r, cx.event(2, "T-2", "task", "staged work", "staged", "S-1"))
+    out: str = cc(cc_tool(r, "SendMessage", {"to": "jr1", "message": brief("T-2")}))
+    assert "permissionDecision" not in out and "note: T-2 was staged" in out, out
+    assert status(r, "T-2") == "staged", status(r, "T-2")
+    assert cc(cc_tool(r, "SendMessage", {"to": "jr1", "message": brief("T-1")})) == ""
+    assert status(r, "T-1") == "running", status(r, "T-1")
+    out = cc(cc_tool(r, "Agent", {"prompt": brief("T-2")}))  # new work: starts, said
+    assert "note: T-2 was staged" in out and status(r, "T-2") == "running", out
 
 
 def test_team_guide_states_the_follow_up_rule() -> None:  # D-499, ADDENDUM v5

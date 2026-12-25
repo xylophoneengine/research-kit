@@ -3165,8 +3165,10 @@ def test_brief_check_follow_up() -> None:  # DB-242, I5, D-499
         )
         before: bytes = (repo / CONST.LEDGER_REL).read_bytes()
         brief: str = "DELIVERABLE: x\nTASK: {}\n"
-        for text in (brief.format("T-1"), brief.format("T-5"), "no brief here"):
+        for text in (brief.format("T-5"), "no brief here"):
             assert bcheck(repo, text, "--follow-up") == (0, ""), text  # not moved
+        code, out = bcheck(repo, brief.format("T-1"), "--follow-up")
+        assert code == 0 and out.startswith("note: T-1 "), out  # not moved, and said
         for task, why in (("T-3", "T-3 is done"), ("T-9", "T-9 unknown"),
                           ("D-1", "D-1 is not a task"), ("", "no TASK: line"),
                           ("T-4", "T-4: stage S-2 is planned")):  # it would start
@@ -3175,11 +3177,51 @@ def test_brief_check_follow_up() -> None:  # DB-242, I5, D-499
             assert code == 2 and out.startswith("refused: ") and why in out, out
         assert (repo / CONST.LEDGER_REL).read_bytes() == before  # no event
         # a new open task named in a follow-up starts as usual; the staged one stays
-        assert bcheck(repo, brief.format("T-1, T-2"), "--follow-up") == (
-            0, "started T-2: open\n")
+        code, out = bcheck(repo, brief.format("T-1, T-2"), "--follow-up")
+        assert code == 0 and out.startswith("started T-2: open\nnote: T-1 "), out
         st: dict[str, Entry] = STORE.load(repo)
         assert (st["T-1"].status, st["T-2"].status) == ("staged", "running")
-        assert bcheck(repo, brief.format("T-1"))[1] == "started T-1: staged\n"  # control
+        out = bcheck(repo, brief.format("T-1"))[1]  # control
+        assert out.startswith("started T-1: staged\nnote: T-1 "), out
+
+
+def test_brief_check_starts_only_what_the_line_is_for() -> None:  # DB-365
+    """An id in the text of the TASK: line is not started, judged or set back; without
+    an id or label in front the first id of the line is the task."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        for title in ("review", "after a no", "small one"):
+            assert lrun(repo, "add", "task", title, "--note", "n")[0] == 0
+        assert lrun(repo, "staged", "T-3", "--note", "on a branch")[0] == 0
+        for opts in (("--follow-up",), ()):  # a message, a spawn
+            code, out = bcheck(
+                repo, "TASK: T-1, round 2: T-2 after your no, and the small T-3.\n"
+                "DELIVERABLE: x\n", *opts)
+            assert code == 0 and "T-2" not in out and "T-3" not in out, out
+            st: dict[str, Entry] = STORE.load(repo)
+            assert [st[i].status for i in ("T-1", "T-2", "T-3")] == [
+                "running", "open", "staged"], opts
+        assert bcheck(repo, "DELIVERABLE: x\nTASK: the review T-2, not T-9\n")[0] == 0
+        assert STORE.load(repo)["T-2"].status == "running"
+
+
+def test_brief_check_list_of_tasks() -> None:  # DB-365
+    """What joins ids and labels to a list in the TASK: line, and what ends it."""
+    one: str = "started T-1: t1\n"
+    both: str = one + "started T-2: t2\n"
+    for line, want in (
+        ("T-1 and T-2", both), ("T-1, and T-2", both), ("T-1 + T-2", both),
+        ("T-1&T-2", both), ("T-1/T-2", both), ("03b/W1 and 03b/W2", both),
+        ("(T-1, T-2)", both), ("T-1 (T-2, T-3)", one),
+        ("T-1: T-2 after your no", one), ("T-1 and the small T-2", one),
+    ):
+        with tempfile.TemporaryDirectory() as d:
+            repo: Path = new_repo(Path(d))
+            for n in ("1", "2"):
+                lrun(repo, "add", "task", "t" + n, "--note", "n",
+                     "--label", "03b/W" + n)
+            got: tuple[int, str] = bcheck(repo, f"DELIVERABLE: x\nTASK: {line}\n")
+            assert got == (0, want), (line, got)
 
 
 def test_running_age_counts_from_start() -> None:
@@ -9794,7 +9836,7 @@ def test_staged_ways_out() -> None:
         assert code == 0 and out == "started T-1: run\n", out
         assert STORE.load(repo)["T-1"].status == "running"
         code, out = bcheck(repo, "DELIVERABLE: x\nTASK: T-2\n")
-        assert code == 0 and out == "started T-2: two\n", out
+        assert code == 0 and out.startswith("started T-2: two\nnote: T-2 "), out
         assert lrun(repo, "staged", "T-2", "--note", "w1 again")[0] == 0
         code, out = lrun(repo, "reopen", "T-2", "--note", "not done after all")
         assert code == 0 and out.startswith("reopened T-2: not done after all"), out
@@ -15957,6 +15999,7 @@ def test_brief_check_takes_a_debt_back() -> None:
         assert code == 0 and out == (
             "started T-1: work 1\n"
             "  DB-1 back to open: T-1 repairs it and is running\n"
+            "note: T-1 was staged and is running again\n"
         ), out
         assert words(repo, "T-1", "DB-1") == "running open"
 

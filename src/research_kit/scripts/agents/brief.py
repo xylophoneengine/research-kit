@@ -459,7 +459,10 @@ def _guard_notes(text: str, repo: Path) -> list[str]:
 
 # ---- rk brief-check -----------------------------------------------------------------
 
-TOKEN_SEP_RE: re.Pattern[str] = re.compile(r"[\s,]+")
+# what joins the ids of a list; a `/` only before an id, for a label has one inside
+TOKEN_SEP_RE: re.Pattern[str] = re.compile(
+    r"(?:[\s,+&]|(?<![^\s,])and(?=\s)|/(?=[A-Z]{1,3}-[1-9]))+"
+)
 BRIEF_RE: re.Pattern[str] = re.compile(r"^[ \t]*DELIVERABLE:", re.M)
 TASK_LINE_RE: re.Pattern[str] = re.compile(r"^[ \t]*TASK:(.*)$", re.M)
 
@@ -494,11 +497,19 @@ class NamedTasks:
         ])
         for e in new:
             self.started += [f"started {e.id}: {e.title}", *debts.lines(e.id)]
+        # the hook hands the lead only the lines with `note: `
+        now: str = (
+            "is running again" if "staged" in self.starts
+            else "stays so; is there more work on it, run rk start {0}"
+        )
+        self.started += [
+            f"note: {i} was staged and {now.format(i)}"
+            for i in ids if state[i].status == "staged"
+        ]
         return events
 
     def _ids(self, state: core.model.State) -> list[str]:
-        """The ids the lines name, each once: every id, also in the middle of a line,
-        and the labels at its start."""
+        """The ids of the tasks the lines are for, each once."""
         # --label labels; legacy ids never
         labels: dict[str, list[core.model.Entry]] = {}
         for x in state.values():
@@ -507,19 +518,24 @@ class NamedTasks:
                 labels.setdefault(lab, []).append(x)
         ids: list[str] = []
         for line in self.lines:
-            ids += ledger.constants.ANY_ID_RE.findall(line)
-            ids += self._labelled(line, labels)
+            ids += (
+                self._leading(line, labels)
+                or ledger.constants.ANY_ID_RE.findall(line)[:1]
+            )
         return list(dict.fromkeys(ids))
 
-    def _labelled(
+    def _leading(
         self, line: str, labels: dict[str, list[core.model.Entry]]
     ) -> list[str]:
-        """The ids of the labels in `line`, up to the first word that is neither an id
-        nor a label."""
+        """The ids and the ids of the labels that `line` starts with, up to the first
+        other word, `:` or `(`: an id in the text after it (`T-1, round 2: T-2 after
+        your no`) is not what the message is for (DB-365)."""
         ids: list[str] = []
-        for w in TOKEN_SEP_RE.split(line.strip()):
+        front: str = re.split(r"[:(]", line.strip().lstrip("(: "), maxsplit=1)[0]
+        for w in TOKEN_SEP_RE.split(front.strip()):
             w = w.strip("(),:;.")
             if ledger.constants.ANY_ID_RE.fullmatch(w):
+                ids.append(w)
                 continue
             hits: list[core.model.Entry] = labels.get(w, [])
             if not hits:
