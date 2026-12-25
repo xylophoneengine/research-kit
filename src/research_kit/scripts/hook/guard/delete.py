@@ -221,11 +221,14 @@ class _Judge:
     git checkout / restore / switch that overwrites changes (DB-260). Raises
     Unreadable."""
 
-    def __init__(self, call: hook.base.Call, win: bool, cwd: str = "") -> None:
+    def __init__(
+        self, call: hook.base.Call, win: bool, cwd: str = "", cases: bool = False
+    ) -> None:
         """`call` runs git; `win`: the rules of PowerShell and Windows hold too; `cwd`:
-        the folder the command runs in, "" = unknown."""
+        the folder the command runs in, "" = unknown; `cases`: see Lexer."""
         self.call: hook.base.Call = call
         self.win: bool = win
+        self.cases: bool = cases
         self.cwd: str = cwd  # the folder the command judged now runs in; "" = unknown
         self.base: str = cwd  # the line's own folder; "" = unknown (DB-244)
         self.chdir: bool = False  # a cd or an away word came before (D-543)
@@ -263,7 +266,9 @@ class _Judge:
         outer: tuple[str, bool, bool] = (self.cwd, self.fed, self.chdir)
         if self.depth:  # bash -c, ssh, eval: the folder is unknown (DB-260's ceiling)
             self.cwd = ""
-        lx: guard.lexer.Lexer = guard.lexer.Lexer(text, ps, self.work, dash=dash)
+        lx: guard.lexer.Lexer = guard.lexer.Lexer(
+            text, ps, self.work, dash=dash, cases=self.cases
+        )
         lx.spend(len(text))
         top, subs = lx.run()
         if self.win and any(_ps_del(s) for s in [top, *subs]):
@@ -868,6 +873,9 @@ def _shell_line(names: list[str], argv: list[str]) -> str | None:
 
 # ---- the verdict --------------------------------------------------------------------
 
+# the kinds of a verdict, the strictest last
+KINDS: tuple[str, ...] = ("", "hint", "ask", "unread", "commit", "ledger", "deny")
+
 
 def _ps_del(skel: str) -> bool:
     """The PowerShell regexes, on a lexed skeleton: quoted separators are hidden there,
@@ -948,8 +956,25 @@ def verdict(
     ("hint", COMMIT_HINT) for a git commit that names no task: it passes; else ("", "").
     `waste`: an ask removes a worktree or branch; `loses`: one can lose work. `cwd`: the
     folder the command runs in, "" = unknown. The PowerShell rules and the py launcher
-    apply to the PowerShell tool and on Windows only."""
-    judge: _Judge = _Judge(call, powershell or hook.constants.WINDOWS, cwd)
+    apply to the PowerShell tool and on Windows only. A line with a case is judged in
+    both ways that shells read one in a $( ) (Lexer: `cases`); the stricter holds."""
+    got: tuple[str, str, bool, bool] = _verdict(
+        call, cmd, powershell, ledger, cwd, False
+    )
+    if got[0] == "deny" or powershell or not (
+        "esac" in cmd and re.search(r"[$<>]\(", cmd)
+    ):
+        return got
+    more: tuple[str, str, bool, bool] = _verdict(call, cmd, False, ledger, cwd, True)
+    return max(more, got, key=lambda way: (KINDS.index(way[0]), way[3]))
+
+
+def _verdict(
+    call: hook.base.Call, cmd: str, powershell: bool, ledger: bool, cwd: str,
+    cases: bool,
+) -> tuple[str, str, bool, bool]:
+    """`verdict` for one way to read a case."""
+    judge: _Judge = _Judge(call, powershell or hook.constants.WINDOWS, cwd, cases)
     why: str = _read(judge, cmd, powershell) or judge.unread
     if judge.deny:
         return "deny", "", False, False

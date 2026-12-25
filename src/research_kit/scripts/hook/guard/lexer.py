@@ -21,6 +21,9 @@ SHOW: dict[int, int] = {v: k for k, v in HIDE.items()}
 DOC: str = "\ue101"  # DOC<n>: the redirection target of heredoc n
 NEST: int = 40  # $( ) / quote levels inside one pass (Python's stack)
 NO_END: str = "here-document without its end line"
+WORD_ENDS: str = " \t\n" + hook.constants.SEPS
+# the words after which a command may start
+OPENERS: frozenset[str] = hook.constants.RESERVED | {"time"}
 
 # ---- letter by letter ---------------------------------------------------------------
 
@@ -62,13 +65,81 @@ class _Level:
         self.fresh: bool = True  # a word starts here (so a # starts a comment)
 
 
+class _Case:
+    """A case that is not closed yet."""
+
+    def __init__(self) -> None:
+        """`case` was read."""
+        self.step: str = "word"  # what comes next: word, in, clause, pattern, body
+        self.depth: int = 0  # the open ( where its pattern ends
+        self.bare: bool = True  # the pattern has no ( of its own: a), not (a)
+
+
+class _Cases:
+    """The cases in the body of a $( ), followed word by word to tell the ) of a pattern
+    from the one that ends the body."""
+
+    def __init__(self) -> None:
+        """At the start of the body."""
+        self.at: int = 0  # where the word read now starts in the text for shlex
+        self.first: bool = True  # a command may start here
+        self.piped: bool = False  # after a |
+        self.open: list[_Case] = []
+
+    def ends_pattern(self, c: str, out: list[str], depth: int) -> bool:
+        """Whether the blank or operator `c`, which comes after the text `out` inside
+        `depth` open (, is the ) of a pattern without a ( of its own."""
+        word: str = "".join(out[self.at:]).strip(WORD_ENDS)
+        self.at = len(out)
+        if word:
+            self._word(word, depth)
+        if c not in " \t<>":
+            self.first, self.piped = True, c == "|"
+        if not self.open:
+            return False
+        case: _Case = self.open[-1]
+        if case.step == "body" and c in ";&" and out[-1:] == [";"]:  # ;; ;& ;;&
+            case.step = "clause"
+        elif case.step == "clause" and c == "(":
+            case.step, case.depth, case.bare = "pattern", depth + 1, False
+        elif case.step == "pattern" and c == ")" and depth == case.depth:
+            case.step = "body"
+            return case.bare
+        return False
+
+    def _word(self, word: str, depth: int) -> None:
+        """Takes in a word. case and esac are words like any other unless a command may
+        start there (echo case x in a)."""
+        if self.open and self.open[-1].step != "body":
+            self._head(self.open[-1], word, depth)
+        elif self.first or word == "{":  # function f { case ...
+            if word == "case":
+                self.open.append(_Case())
+            elif word == "esac" and self.open and not self.piped:  # [[ $x =~ a|esac ]]
+                self.open.pop()
+            self.first = word in OPENERS
+
+    def _head(self, case: _Case, word: str, depth: int) -> None:
+        """Takes in a word of `case x in` or of a pattern."""
+        if case.step == "word":
+            case.step = "in"
+        elif case.step == "in" and word == "in":
+            case.step = "clause"
+        elif case.step == "in" or (case.step == "clause" and word == "esac"):
+            self.open.pop()
+            self.first = False
+        elif case.step == "clause":
+            case.step, case.depth, case.bare = "pattern", depth, True
+
+
 class Lexer:
     """One left-to-right pass over a command, quoted as bash (or PowerShell) quotes it.
     run(): the shlex input of the top level, and `skels`, that of every $( ) /
     backtick / <( ) body; `docs`: heredoc bodies, numbered where their operator stood
     (DOC<n>). Quoted ; & | ( ) < > are hidden (HIDE): a word of them is no operator.
     `dash`: as dash reads it, which is sh on Debian and Ubuntu: &> is a & and a >, $'
-    is a $ and a plain quote.
+    is a $ and a plain quote. `cases`: the ) of a case pattern does not end the $( )
+    around it; without, as bash before 4.0 reads it (the /bin/bash of macOS), it does.
 
     `at` is the next character to read. The tables below the class (Marks) name the
     method that reads on from a mark; it moves `at` and gives back the text for
@@ -76,13 +147,14 @@ class Lexer:
 
     def __init__(self, text: str, ps: bool, work: list[int],
                  skels: list[str] | None = None, docs: list[str] | None = None,
-                 dash: bool = False) -> None:
+                 dash: bool = False, cases: bool = False) -> None:
         """`work`: characters scanned so far, one count for all texts of a command;
         `skels`, `docs`: the lists of the text around this one."""
         self.s: str = text
         self.at: int = 0
         self.ps: bool = ps
         self.dash: bool = dash
+        self.cases: bool = cases
         self.work: list[int] = work
         self.esc: str = "`" if ps else "\\"
         self.skels: list[str] = [] if skels is None else skels
@@ -131,17 +203,21 @@ class Lexer:
     def _commands(self, nest: int, sub: bool) -> str:
         """Command text up to the ) that closes a $( or <( (`sub`), else to the end."""
         level: _Level = _Level(nest, len(self.s))
+        cases: _Cases | None = _Cases() if sub and self.cases else None
         out: list[str] = []
         while self.at < level.stop:
             c: str = self.s[self.at]
-            if c == ")" and sub and level.depth == 0:
+            ends: bool = c in WORD_ENDS
+            if ends and cases and cases.ends_pattern(c, out, level.depth):
+                level.depth += 1  # this ) closes no (, and plain counts it as one
+            elif c == ")" and sub and level.depth == 0:
                 self.at += 1
                 break
             gap: str | None = self._comment(level.fresh) if c in "#<" else None
             if gap is not None:
                 out.append(gap)
                 continue
-            level.fresh = c in " \t\n" + hook.constants.SEPS
+            level.fresh = ends
             out.append(self._read(self.line, level))
         else:
             if sub:
@@ -305,7 +381,8 @@ class Lexer:
         self.at = at + 1
         self.spend(len(body))
         inner: Lexer = Lexer(
-            "".join(body), self.ps, self.work, self.skels, self.docs, self.dash
+            "".join(body), self.ps, self.work, self.skels, self.docs, self.dash,
+            self.cases,
         )
         self._keep(inner._commands(level.nest + 1, False))
         return hook.constants.SUB
@@ -344,7 +421,7 @@ class Lexer:
         quoted: bool = False
         while self.at < len(self.s):
             c: str = self.s[self.at]
-            if c in " \t\n" + hook.constants.SEPS:
+            if c in WORD_ENDS:
                 break
             start: int = self.at + 1
             if c == "\\":

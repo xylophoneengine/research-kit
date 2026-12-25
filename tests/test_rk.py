@@ -4385,6 +4385,45 @@ SMALL_FAULTS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
             "sh -c \"grep \\$'a\\\\'; rm f #'\"",
         ),
     ),
+    # T-740: bash before 4.0 (macOS) ends a $( ) at the ) of a case pattern, every
+    # other shell does not: a line is judged in both ways
+    "a case in a $( )": (
+        (
+            'out="$(case $1 in clean) echo a;; *) echo b;; esac)"',
+            "echo $(case $x in (a) ls;; b) echo rm;; esac)", "echo $(echo case x in a)",
+            'x="$(case $1 in a|b) echo "rm f";; esac)"; echo "rm f"',
+        ),
+        (
+            'out="$(case $1 in clean) rm -rf build; echo ok;; *) echo no;; esac)"',
+            "echo $(case $x in a) rm f;; b) ls;; esac)",
+            'echo "$(case $x in a) ls;; b|c) rm f;; esac)"',
+            'echo "$(case $x in\na)\n  ls\n  ;;\nb)\n  rm f\n  ;;\nesac)"',
+            'echo "$(case $x\nin a) # it\n rm f;; esac)"',
+            'echo "$(case $x in (a) ls;; b) rm f;; esac)"',
+            'echo "$(case $x in a) ls;& b) ls;;& c) rm f;; esac)"',
+            'echo "$(case $x in @(a|b)) rm f;; esac)"',
+            'echo "$( (case $x in a) ls;; b) rm f;; esac) )"',
+            'echo "$(case $x in a) case $y in b) ls;; esac;; c) rm f;; esac)"',
+            'echo "$(case $x in a) echo $(case $y in b) rm f;; esac);; esac)"',
+            'echo "$(case $(ls) in a) rm f;; esac)"',
+            'echo "$(if true; then case $x in a) rm f;; esac; fi)"',
+            'echo "$(f() { case $1 in a) rm f;; esac; }; f a)"',
+            'echo "$(function f { case $1 in a) rm f;; esac; }; f a)"',
+            'echo "$(case $x in a) ls;; esac; (ls); rm f)"',
+            'echo "$(case $x in a) [[ $x =~ b|esac ]];; c) rm f;; esac)"',
+            'diff <(case $x in a) rm f;; esac) "b"', 'x="`echo $(case $x in a) rm f;; esac)`"',
+            'cat <<E\n$(case $x in a) rm f;; esac)\nE',
+            "sh -c 'echo \"$(case $x in a) rm f;; esac)\"'",
+            "bash <<'E'\necho \"$(case $x in a) rm f;; esac)\"\nE",
+            'echo "$(case $x in a) cat <<E\nb) it\nE\nrm f;; esac)"',
+            # a case that is none, and a line that only the older way reads
+            'echo $(echo case x in a) && rm f; echo esac',
+            'echo "$(echo case x in a)"; rm f; echo ") ;; esac)"',
+            'echo "$(\'case\' x in a)"; rm f; echo ") ;; esac)"',
+            'echo "$(case x in a)"; rm f; echo ") ;; esac)"',
+            'rm f\necho "$(case x in a) esac"',
+        ),
+    ),
 }
 
 
