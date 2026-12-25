@@ -109,9 +109,9 @@ verb forms and its guards.
   the files first: it refuses when a new path does not exist.
 - `start`, `staged`, `close`, `drop`, `shelve`, `reopen` and `set` take several ids: one write, one
   receipt line each; one bad id refuses the whole call. Then only shared options pass: `--note`,
-  `--ref`, `--link` (not on `reopen`), on `set` also `--owner`, `--stage` and `--fixes`, on `start`
-  only `--owner`. One `--desc` of `drop` or `shelve` fills only entries without one; `close` takes
-  no `--desc` or `--commit`.
+  `--ref`, `--link` (not on `reopen`), on `close` and `staged` also `--checked`, on `set` also
+  `--owner`, `--stage` and `--fixes`, on `start` only `--owner`. One `--desc` of `drop` or `shelve`
+  fills only entries without one; `close` of several ids takes no `--desc` or `--commit`.
 - The `--note` of `close`, `drop`, `shelve` and `reopen` is also stored as the reason for the
   present status; the next one replaces it.
 

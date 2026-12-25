@@ -81,13 +81,16 @@ In this order:
 
 <!-- rk:for claude-code none opencode vibe -->
 - Send it (via {{SPAWN}} or {{MESSAGE}}) as the brief file's text.
-<!-- /rk:for -->
-<!-- rk:for codex -->
-- Send it (via {{SPAWN}} or {{MESSAGE}}) as the brief file's path in one line, never as text.
-<!-- /rk:for -->
 - The brief guard (`rk caps`) runs `rk brief-check` on every spawn or message with a
   `DELIVERABLE:` line. It refuses a `TASK:` line that names no open task. Where the guard is
   advisory, run `rk brief-check <brief file>` yourself first (`--append` has done it already).
+<!-- /rk:for -->
+<!-- rk:for codex -->
+- Send it (via {{SPAWN}} or {{MESSAGE}}) as the brief file's path in one line, never as text.
+- The brief guard (`rk caps`) judges the task in the teammate's name (`t_<n>_<name>`) at every
+  spawn and message, and refuses one that names no open task. It does not read the brief: run
+  `rk brief-check <brief file>` yourself first (`--append` has done it already).
+<!-- /rk:for -->
 - Without a ledger there is no task and no `rk task-brief`: write the brief by hand from the
   parts above, without a `TASK:` line.
 
@@ -209,7 +212,8 @@ Where no sandbox can be applied, `rk run` refuses with one line ending
 
 - on Windows, on Linux older than 6.7 or without Landlock;
 - inside another sandbox, such as the agent tool's own;
-- outside a linked worktree on a task branch `t/<T-id>`, so never in your dev worktree.
+- with `-C`, for any folder but a linked worktree on a task branch `t/<T-id>`, so never your dev
+  worktree. Without `-C` it runs there too, but writes only to the temp folders.
 
 ### Tests with made-up shell lines
 

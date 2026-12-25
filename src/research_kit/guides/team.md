@@ -14,8 +14,9 @@ briefs, report folders, handed-over commands) and `rk guide architect`.
 - You, the main session, are the **lead**: you plan, size the team, spawn it, pass messages
   on, integrate and report. Never hand that to a teammate.
 - While a team runs, do none of the teammates' work: no code, no diagnostics, no fetching,
-  no codebase search, no file moves (except waste moves and the stage close). A file that a
-  teammate owns: more than a one-line fix goes to its owner by message.
+  no codebase search, no file moves (except waste moves and the stage close).
+- While its owner works, nobody else edits a file, not even one line. After the owner's DONE
+  you may make a one-line fix; anything bigger goes back to the owner by message.
 - You may read a deliverable to judge it, and you run handed-over command lines
   (`rk guide brief`).
 - You write only the `AGENTS.md` appendix, `pm/README.md`, `pm/living/*` (except files a
@@ -161,12 +162,12 @@ stays stale elsewhere, and an architect that routes or builds is a second lead.
 - One team per stage or work package. Delegate what would crowd your context (a long run, a
   wide search, a build of many files) or needs a second, unanchored view. Small work stays
   with you.
-- Sizes or a roster in the user's request (`juniors=3 critics=1`, "5 expert critics, no
-  seniors") are final: go on with step 4.
-- Otherwise propose sizes from the work items, with critics at review time.
 - Add `arch1` when the user said yes in the design-step question. If nobody asked it for
   this work (no `pm/`, a team called in the middle of a stage, no design step), ask it here,
   with your recommendation.
+- Sizes or a roster in the user's request (`juniors=3 critics=1`, "5 expert critics, no
+  seniors") are final: go on with step 4.
+- Otherwise propose sizes from the work items, with critics at review time.
 
 ### 3. Confirm with the user
 
@@ -180,8 +181,15 @@ stays stale elsewhere, and an architect that routes or builds is a second lead.
 Who gets it:
 
 - First see who runs (via {{ROSTER}}). An idle teammate of the right tier and field gets the
-  item by message (via {{MESSAGE}}) and keeps its context. Repeat DELIVERABLE, TASK, NOT IN
-  SCOPE and the report lines with the new `<round>`: its old brief may lack them.
+  item by message (via {{MESSAGE}}) and keeps its context.
+<!-- rk:for claude-code none opencode vibe -->
+  Repeat DELIVERABLE, TASK, NOT IN SCOPE and the report lines with the new `<round>`: its old
+  brief may lack them.
+<!-- /rk:for -->
+<!-- rk:for codex -->
+  The message is the path of its new brief: the old one may lack DELIVERABLE, TASK, NOT IN
+  SCOPE and the report lines with the new `<round>`.
+<!-- /rk:for -->
 - Spawn a new one only for independence (critics, blind reviewers), for a missing tool, or
   when the old one's context is full or blocked. It takes the next free number; then use the
   name that comes back (it may carry a `-2`).
@@ -191,7 +199,8 @@ Who gets it:
   that concern it.
 - One writer per shared file. At most 7 seniors and 5 experts at once.
 <!-- rk:for claude-code -->
-- A teammate that has finished or was stopped goes on with its context when you message it.
+- In the same session, a teammate that has finished or was stopped goes on with its context
+  when you message it.
 <!-- /rk:for -->
 <!-- rk:for codex -->
 - On Codex a teammate's name carries its task, and the guard checks that task on every
@@ -300,8 +309,8 @@ Where a review goes (give the critic the absolute path):
 - Think the work items through again, do not just patch.
 - Send each finding to its owner (via {{MESSAGE}}): the review's path and the finding, never
   the pasted text.
-- `crit1` checks all fixes: a message with the same review `TASK:` while it is open, else a
-  new one. A new `blind<round>`, if staffed, reviews the result.
+- `crit1` checks all fixes: a message with the same review `TASK:` while it is open, else
+  open a new review task for it. A new `blind<round>`, if staffed, reviews the result.
 <!-- rk:for codex -->
 - On Codex `crit1` is reachable only while its review task is open (step 4). After that a
   re-review needs a new `crit1` spawn, named for a new review task.
@@ -329,18 +338,18 @@ Then, in this order:
    plus the stage notes when critics listed some. Never read whole reports for this.
 2. Log each `DECIDED:` line as a decision, with its teammate (the report's file name) as
    `--owner`.
-3. Close each task on its report:
-   `rk close T-<n> --note "<outcome>" --desc "<for a human: what was done, why, which files in words>" --checked "<the check that ran, the critic's yes>" --ref <report path>`.
-   After a critic's NO the task stays running.
-4. A task whose branch is not on the base branch yet is staged instead:
-   `rk staged T-<n> --note "<branch, commit>" --desc "<same>" --checked "<same>" --ref <report path>`.
-   When the branch lands, land it by id: `rk land T-<n>... --note "<merge commit>"`. The
-   debts it names with `--fixes` go with it.
-5. Close the review task with the verdicts and the paths of the reviews (`--ref`).
-6. Run the waste helper (`rk guide waste`; `waste.sh lead "<reason>" <paths>`) once for all
+3. Close or stage each task on its report. After a critic's NO it stays running.
+   - Its work is on the base branch, or it has no branch: close it,
+     `rk close T-<n> --note "<outcome>" --desc "<for a human: what was done, why, which files in words>" --checked "<the check that ran, the critic's yes>" --ref <report path>`.
+   - Its branch is not on the base branch yet: stage it, never close it,
+     `rk staged T-<n> --note "<branch, commit>" --desc "<same>" --checked "<same>" --ref <report path>`.
+     When the branch lands, land it by id: `rk land T-<n>... --note "<merge commit>"`. The
+     debts it names with `--fixes` go with it.
+4. Close the review task with the verdicts and the paths of the reviews (`--ref`).
+5. Run the waste helper (`rk guide waste`; `waste.sh lead "<reason>" <paths>`) once for all
    `TO-WASTE:` lines, with the user's yes to that one call. A line already in
    `pm/waste/LEDGER.md` is done.
-7. Offer to stop the teammates that you will not use again.
+6. Offer to stop the teammates that you will not use again.
 
 Branches and worktrees:
 
@@ -425,8 +434,9 @@ their own terminal.`
 
 ## Talking to the user
 
-- While teammates run, open with **Done** / **Running** (names) / **Needs you**, in about 10
-  lines unless they ask for more. Under **Needs you** only point at what you asked.
+- Keep every message to about 10 lines unless they ask for more.
+- While teammates run, open with **Done** / **Running** (names) / **Needs you**. Under
+  **Needs you** only point at what you asked.
 - When a teammate finishes, give it its next item or ask the user at once.
 <!-- rk:for claude-code codex none -->
 - Never wait for a teammate's message alone: it can go idle with its report written and no
@@ -458,5 +468,5 @@ their own terminal.`
 - A question that does not block yet, in a ledger repo: `rk add deferred "<question>" --owner user --desc "<for a human>"`
   (it shows under "Needs you" in STATUS). Ask when it starts to block or at the next natural
   stop, related ones in one call (via {{ASK}}; up to four, recommended option first).
-- Never offer to relay between the user and a teammate: brief that teammate to ask the user
-  itself.
+- Never offer to relay between the user and a teammate: brief an interactive teammate to ask
+  the user itself.

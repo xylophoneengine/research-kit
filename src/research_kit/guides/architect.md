@@ -1,7 +1,13 @@
 # Architect brief (`arch1`)
 
 Read this only when `arch1` is staffed (`rk guide team`, Roster). Fill the `<...>`
+<!-- rk:for claude-code none opencode vibe -->
 slots and send the text below the rule as the brief (via {{SPAWN}}). Add the
+<!-- /rk:for -->
+<!-- rk:for codex -->
+slots of the text below the rule, save it as a file and send its path in one
+line as the brief (via {{SPAWN}}), never the text. Add the
+<!-- /rk:for -->
 standard lines of the brief template (`rk guide brief`: TASK with `rk show`, Team,
 scratch folder, the command lines, report, the DONE signal, TO-WASTE);
 leave out the Coordinate and sub-lookup lines (arch1 talks to you only).
