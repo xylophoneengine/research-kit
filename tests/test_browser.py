@@ -41,9 +41,11 @@ model: ModuleType = importlib.import_module("research_kit.scripts.ledger.core.mo
 hook_constants: ModuleType = importlib.import_module(
     "research_kit.scripts.hook.constants")
 
-# in a folder that rk accepts: on Windows the one Python uses may be another (DB-368)
+# in a folder that rk accepts: on Windows the one Python uses may be another (DB-368),
+# so there the last one, the profile's own
 TMP: Path = Path(tempfile.mkdtemp(
-    prefix="test_browser-", dir=browser.agents.sandbox.temp_roots()[0]
+    prefix="test_browser-",
+    dir=browser.agents.sandbox.temp_roots()[-1] if stand.WINDOWS else None,
 )).resolve()
 OUTSIDE: Path = Path(os.environ.get("SYSTEMROOT", "/usr"))  # no temp folder
 TEMP_NAMES: tuple[str, ...] = ("TMPDIR", "TEMP", "TMP")  # where Python looks for one

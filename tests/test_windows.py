@@ -149,13 +149,16 @@ def test_windows_tells_the_hook_of_a_teammate() -> None:
 
 
 def test_windows_tells_the_temp_folder() -> None:
-    """It is there, and no variable of this process changes it, nor one its usual
-    setting is made of (%USERPROFILE%)."""
+    """It is there, the programs' own is among those named, and no variable of this
+    process changes it, nor one its usual setting is made of (%USERPROFILE%)."""
     if not only_windows("test_windows_tells_the_temp_folder"):
         return
     before: list[str] = windows.temp_folders()
     error: int = getattr(ctypes, "get_last_error")()
     assert before and os.path.isdir(before[0]), (before, f"error {error}")
+    named: list[Path] = [Path(os.path.realpath(t)) for t in before]
+    used: Path = Path(os.path.realpath(tempfile.gettempdir()))
+    assert any(t in (used, *used.parents) for t in named), (before, str(used))
     with tempfile.TemporaryDirectory() as d, \
             mock.patch.dict(os.environ, dict.fromkeys(TEMP_NAMES, d)):
         assert windows.temp_folders() == before, (windows.temp_folders(), before)
