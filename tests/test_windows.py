@@ -44,7 +44,7 @@ viewer: ModuleType = importlib.import_module(
     "research_kit.scripts.ledger.viewer.running"
 )
 
-FLAGS: tuple[str, ...] = ("--team-name", "x", "--agent-id", "y")
+FLAGS: tuple[str, ...] = ("--team-name", "x", "--agent-id", "y@x")
 NEVER: int = 0x7FFFFFFC  # no pid gets this high: Windows counts up from 4 and reuses
 # what a caller could set to move the temp folder
 TEMP_NAMES: tuple[str, ...] = ("TMPDIR", "TEMP", "TMP", "USERPROFILE", "LOCALAPPDATA")
@@ -227,10 +227,11 @@ def test_a_pane_teammate_is_known() -> None:
     lines: dict[int, str] = {
         11: "claude.exe --agent-id m@t --team-name t --agent-type x",
         12: "claude.exe --team-name t", 13: "claude.exe --agent x", 14: "",
+        15: "claude.exe why do --team-name and --agent-id go together, a@b?",
     }
     with on_windows(), answers(command_line=lines.__getitem__):
         got: dict[int, bool] = {pid: teammate(str(pid)) for pid in lines}
-        assert got == {11: True, 12: False, 13: False, 14: False}, got
+        assert got == {11: True, 12: False, 13: False, 14: False, 15: False}, got
         assert teammate("\u00b2") is False  # a digit that int() does not read
 
 

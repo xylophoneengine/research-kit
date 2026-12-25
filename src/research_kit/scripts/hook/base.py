@@ -493,8 +493,10 @@ class Call:
         ):
             return False
         line: str = self._command_line(pid)
-        # both flags (they go together): a prompt that mentions one makes no teammate
-        return " --team-name " in line and " --agent-id " in line
+        # both flags (they go together), the second with its value <name>@<team>: a
+        # lead's opening prompt that only mentions them makes no teammate
+        named: re.Match[str] | None = re.search(r" --agent-id [^\s@]+@", line)
+        return " --team-name " in line and named is not None
 
     def teammate_name(self, data: dict[str, object]) -> str:
         """The name of the Claude Code teammate that `teammate` found, '' for a subagent

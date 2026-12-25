@@ -466,6 +466,10 @@ def test_session_start_names_the_rule_files_a_worktree_lacks() -> None:
     assert said(main) == []
     rc, out, _ = rk(["session-start", "--budget", "500"], wt, RK_HARNESS="none")
     assert rc == 0 and len(out) <= 500, len(out)
+    # a helper after its compact gets that line too, and nothing of the lead's
+    helper: list[str] = ["session-start", "--mode", "helper"]
+    assert rk(helper, wt, RK_HARNESS="none")[:2] == (0, want + "\n")
+    assert rk([*helper, "--budget", "40"], wt, RK_HARNESS="none")[:2] == (0, "")
     # only what the worktree lacks is named
     (wt / "AGENTS.md").write_text("its own\n")
     assert said(wt / "sub") == [want.replace(f"{main / 'AGENTS.md'}, ", "")]

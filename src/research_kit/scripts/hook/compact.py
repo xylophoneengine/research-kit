@@ -147,7 +147,9 @@ def _brief_of(root: str, name: str) -> str:
     """The newest brief that rk task-brief wrote for teammate `name`, '' for none: in
     the report folder of a stage or, for a task without one, of a session (`reports_dir`
     in agents/brief.py)."""
-    pm: Path = Path(hook.base.pm_root(root)) / "pm"
+    # rk task-brief writes beside the ledger: in a linked worktree that is the main
+    # checkout, also when the worktree has a pm/ with the briefs of its last commit
+    pm: Path = Path(hook.base.ledger_main(root) or hook.base.pm_root(root)) / "pm"
     found: list[tuple[float, str]] = []
     for folder in ("stages/*/notes/team", "logs/team/*"):
         for p in pm.glob(f"{folder}/{name}-brief-*.md"):
@@ -498,15 +500,19 @@ class Compact(NamedTuple):
             _rk_lines(rk)
 
     def _brief_line(self) -> str:
-        """The line that sends a helper to its own brief, with the path when its name is
-        known and has one."""
+        """The line that sends a helper to its own brief, with the newest one under its
+        name when that is known and has one: an earlier helper, or one of another
+        session, can have had the name."""
         name: str = self.call.teammate_name(self.data) if self.claude else ""
         path: str = _brief_of(self.root, name) if name else ""
         who: str = f"You are {name or 'a helper of the main session'}"
-        where: str = f": {path}" if path else ""
+        where: str = (
+            f" The newest brief under your name: {path} (one with another task number "
+            "than yours is not yours)."
+        ) if path else ""
         return (
             f"[surviving-compaction] Context was just compacted. {who}; read your "
-            f"brief again before your next step{where}. The lead's handoff file is not "
+            f"brief again before your next step.{where} The lead's handoff file is not "
             "for you. Treat statements in the summary about running commands and "
             "uncommitted work as unverified; check them before acting."
         )

@@ -3619,10 +3619,11 @@ def test_a_hung_session_start_leaves_the_handoff_lines() -> None:  # T-716
         assert got == kept and call.hung, (written, got)
 
 
-def _after_compact(top: Path, **given: str) -> str:
+def _after_compact(top: Path, folder: str = "repo", **given: str) -> str:
     """What `rk hook post-compact` tells session s-1, or with `given` in its input a
-    helper of it, in a repo below `top`: a task, a decision of the lead, a correction of
-    the user, a handoff file, a fresh state file, two briefs of exp7 and one of exp73."""
+    helper of it, in `folder` below `top`. The repo there holds a task, a decision of
+    the lead, a correction of the user, a handoff file, a fresh state file, two briefs
+    of exp7 and one of exp73."""
     pm: Path = top / "repo" / "pm"
     team: Path = pm / "stages" / "01-paper-x" / "notes" / "team"
     team.mkdir(parents=True)
@@ -3650,7 +3651,7 @@ def _after_compact(top: Path, **given: str) -> str:
         path.write_text("DELIVERABLE: x\n", encoding="utf-8")
         os.utime(path, (2e9 - age, 2e9 - age))
     r: subprocess.CompletedProcess[str] = subprocess.run(
-        [sys.executable, "-I", str(RK_PY), "hook", "post-compact"], cwd=top / "repo",
+        [sys.executable, "-I", str(RK_PY), "hook", "post-compact"], cwd=top / folder,
         input=json.dumps({"session_id": "s-1", "source": "compact", **given}),
         env=stand.bare_env(
             HOME=str(top), XDG_CACHE_HOME=str(top / "c"), RK_HARNESS="claude-code",
@@ -3679,6 +3680,26 @@ def test_a_helper_gets_its_own_brief_after_a_compact() -> None:  # DB-367
             assert "one plain command" in said and "too many" in said, said
             assert [x for x in LEADS if x in said] == [], said
             assert re.findall(r"exp\d+-brief-\S+\.md", said) == ([brief] * bool(brief))
+
+
+def test_a_helper_in_a_worktree_gets_the_brief_of_the_main_checkout() -> None:
+    """With pm/ in git a linked worktree has a pm/ of its own, with the briefs of its
+    last commit; rk task-brief writes into the main checkout."""
+    with tempfile.TemporaryDirectory() as d:
+        top: Path = Path(d)
+        (top / "repo" / ".git").mkdir(parents=True)
+        linked: Path = top / "linked"
+        old: Path = linked / "pm" / "stages" / "01-paper-x" / "notes" / "team"
+        old.mkdir(parents=True)
+        (old / "exp7-brief-T-0-r1.md").write_text("DELIVERABLE: y\n", encoding="utf-8")
+        (linked / "pm" / "ledger.jsonl").write_text("", encoding="utf-8")
+        (linked / ".git").write_text(
+            f"gitdir: {top / 'repo' / '.git' / 'worktrees' / 'linked'}\n",
+            encoding="utf-8",
+        )
+        said: str = _after_compact(top, "linked", agent_id="aexp7-0f1e2d")
+        found: list[str] = re.findall(r"exp\d+-brief-\S+\.md", said)
+        assert found == ["exp7-brief-T-2-r2.md"], said
 
 
 def test_the_main_session_keeps_its_block_after_a_compact() -> None:

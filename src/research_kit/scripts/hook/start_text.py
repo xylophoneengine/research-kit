@@ -376,7 +376,8 @@ def _parser(cmd: str) -> argparse.ArgumentParser:
         )
         p.add_argument("--mode", choices=("start", "post", "helper"), default="start",
                        help="post: after a compact; helper: after a compact of a "
-                       "helper, the list of the user's corrections alone (DB-367)")
+                       "helper, only the user's corrections and, in a worktree "
+                       "without the rule files, where they are (DB-367)")
         p.add_argument("--clear", action="store_true",
                        help="a start after /clear: the session block forgets what "
                        "this session was shown")
@@ -478,7 +479,10 @@ def main(argv: list[str], run: Run) -> int:
     marks: list[Confirm | None] = []
     if repo is not None and argv[0] == "session-start":
         a.budget -= _at_once(_corrections(repo, a.budget))
-        if a.mode != "helper":
+        if a.mode == "helper":  # its brief can cite the rule files
+            rules: str = _rules_line(repo)
+            found = rules + "\n" if 0 < len(rules) < a.budget else ""
+        else:
             a.budget -= _at_once(_handoffs(a, run))
             found, marks = _session_start(a, repo, run)
     elif repo is not None:
