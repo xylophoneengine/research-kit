@@ -31,7 +31,8 @@ function saveZoom(z: number): void {
 }
 
 // Where `el`, a part of the zoomed content of `area`, is in the window. Some embedded browsers
-// still give the size before the zoom: the content is as wide as the area, which tells them
+// give sizes as they were before the zoom. The content fills the area's width, so if its width
+// fits only after times `z`, this is such a browser. Hence no padding and no width on either
 function rectOf(el: Element, area: HTMLElement): { left: number; top: number; width: number; height: number } {
   const content = area.firstElementChild as HTMLElement;
   const z = Number(content.style.zoom);
@@ -60,12 +61,32 @@ function holdAt(area: HTMLElement, x: number, y: number): Hold | null {
   return best;
 }
 
-// from the left edge of the first column to the right edge of the last, without the room beside them
-function span(area: HTMLElement): { left: number; width: number } {
-  const all = [...area.querySelectorAll("section")].map((s) => rectOf(s, area));
-  const left = Math.min(...all.map((r) => r.left));
-  return { left, width: Math.max(...all.map((r) => r.left + r.width)) - left };
+// the chart without the room around it: from the first column to the last, from the first card to
+// the last one; `head`: the height of the row of headings, which lies over the top of the area
+function span(area: HTMLElement): { left: number; width: number; top: number; height: number; head: number } {
+  const all = (of: string): ReturnType<typeof rectOf>[] => [...area.querySelectorAll(of)].map((x) => rectOf(x, area));
+  const columns = all("section");
+  const cards = all("[data-cards] > *");
+  const left = Math.min(...columns.map((r) => r.left));
+  const top = Math.min(...cards.map((r) => r.top));
+  return {
+    left, width: Math.max(...columns.map((r) => r.left + r.width)) - left,
+    top, height: Math.max(...cards.map((r) => r.top + r.height)) - top,
+    head: all("section > :first-child")[0]?.height ?? 0,
+  };
 }
+
+// the middle of what one sees of the chart: below the row of headings
+function middle(area: HTMLElement): { x: number; y: number } {
+  const r = area.getBoundingClientRect();
+  return { x: r.left + area.clientWidth / 2, y: r.top + (span(area).head + area.clientHeight) / 2 };
+}
+
+// The room above and below the chart (T-823), as a part of the area's height: half would bring every
+// card to the middle, but a low chart then hardly moves. It is a length inside the zoomed content;
+// `--high` is the height of the area (useZoom), 1rem half the row of headings (Trace.tsx, HEAD)
+const ROOM = 0.85;
+export const roomAt = (z: number): string => `max(0px, var(--high, 0px) * ${(100 * ROOM) / z} - 1rem)`;
 
 // How much a wheel event zooms: by e^(delta / per), no delta counts as more than `most`. A pinch
 // comes in many small parts. A swipe on a trackpad comes in large ones and goes on by itself:
@@ -81,7 +102,27 @@ export function useZoom(area: RefObject<HTMLDivElement | null>, shown: boolean):
   // `hold`: what stays where it is; "fit": the chart comes to the middle
   const [view, set] = useState<{ z: number; hold: Hold | "fit" | null }>(() => ({ z: loadZoom(), hold: null }));
   const { z } = view;
-  useEffect(() => saveZoom(z), [z]);
+  // what the user chose is kept for the next trace; "fit" belongs to the chart it was made for
+  useEffect(() => {
+    if (view.hold !== "fit") saveZoom(view.z);
+  }, [view]);
+  // not as state: it must stand before the chart's first look at its origin, which is an effect too
+  useLayoutEffect(() => {
+    const el = area.current;
+    if (!el) return;
+    let high = 0;
+    const measure = (): void => {
+      const by = high && el.clientHeight - high; // 0 at first
+      high = el.clientHeight;
+      el.style.setProperty("--high", `${high}px`);
+      el.scrollTop += by * (ROOM - 0.5); // what is in the middle stays there
+    };
+    measure();
+    if (!("ResizeObserver" in window)) return; // jsdom
+    const seen = new ResizeObserver(measure);
+    seen.observe(el);
+    return () => seen.disconnect();
+  }, [area, shown]);
   // before the browser paints, else the chart would jump; `view` is new with each use, so a
   // second "fit" at the same zoom brings the chart back to the middle
   useLayoutEffect(() => {
@@ -90,8 +131,9 @@ export function useZoom(area: RefObject<HTMLDivElement | null>, shown: boolean):
     if (!el || !hold) return;
     if (hold === "fit") {
       const s = span(el);
-      el.scrollLeft += s.left + s.width / 2 - el.getBoundingClientRect().left - el.clientWidth / 2;
-      el.scrollTop = 0;
+      const to = middle(el);
+      el.scrollLeft += s.left + s.width / 2 - to.x;
+      el.scrollTop += s.top + s.height / 2 - to.y;
       return;
     }
     const r = rectOf(hold.card, el);
@@ -102,16 +144,18 @@ export function useZoom(area: RefObject<HTMLDivElement | null>, shown: boolean):
   const step = useCallback((to: (z: number) => number): void => {
     const el = area.current;
     if (!el) return;
-    const r = el.getBoundingClientRect();
-    const middle = holdAt(el, r.left + el.clientWidth / 2, r.top + el.clientHeight / 2);
-    set((v) => ({ z: inRange(to(v.z)), hold: middle }));
+    const { x, y } = middle(el);
+    const hold = holdAt(el, x, y);
+    set((v) => ({ z: inRange(to(v.z)), hold }));
   }, [area]);
 
   const fit = (): void => {
     const el = area.current;
-    if (!el?.firstElementChild) return;
-    const by = Math.min(el.clientWidth / span(el).width, el.clientHeight / rectOf(el.firstElementChild, el).height);
-    if (Number.isFinite(by)) set({ z: inRange(Math.min(100, Math.floor(z * by))), hold: "fit" });
+    if (!el) return;
+    const s = span(el);
+    const by = Math.min(el.clientWidth / s.width, el.clientHeight / (s.head + s.height));
+    // a commit without entries has no chart, a window not laid out no size
+    if (by > 0 && Number.isFinite(by)) set({ z: inRange(Math.min(100, Math.floor(z * by))), hold: "fit" });
   };
 
   // not by onWheel: React's listener is passive, and the browser would zoom the whole page
@@ -255,7 +299,8 @@ export function useKeys(area: RefObject<HTMLDivElement | null>, step: Zoom["step
   }, [area, over, step]);
 }
 
-// to the origin, smaller, the number, larger, fit
+// to the origin, smaller, the number, larger, fit. A step at the end is not `disabled`: the button
+// would lose the focus, and the arrow keys would then move the list under the layer
 export function ZoomBar({ zoom: { z, step, fit }, onOrigin }: { zoom: Zoom; onOrigin: () => void }) {
   const shown = Math.round(z);
   return (
@@ -268,7 +313,7 @@ export function ZoomBar({ zoom: { z, step, fit }, onOrigin }: { zoom: Zoom; onOr
       </Button>
       <Button
         variant="outline" size="icon-xs" aria-label="zoom out" title="zoom out (-, wheel)"
-        disabled={shown <= ZOOMS[0]} onClick={() => step(smaller)}
+        aria-disabled={shown <= ZOOMS[0]} className="aria-disabled:opacity-50" onClick={() => step(smaller)}
       >
         <MinusIcon />
       </Button>
@@ -280,7 +325,7 @@ export function ZoomBar({ zoom: { z, step, fit }, onOrigin }: { zoom: Zoom; onOr
       </Button>
       <Button
         variant="outline" size="icon-xs" aria-label="zoom in" title="zoom in (+, wheel)"
-        disabled={shown >= ZOOMS[ZOOMS.length - 1]} onClick={() => step(larger)}
+        aria-disabled={shown >= ZOOMS[ZOOMS.length - 1]} className="aria-disabled:opacity-50" onClick={() => step(larger)}
       >
         <PlusIcon />
       </Button>

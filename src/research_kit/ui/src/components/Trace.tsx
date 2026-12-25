@@ -7,7 +7,7 @@ import { MORE } from "@/components/Rows";
 import { Split } from "@/components/Split";
 import { StatusBadge } from "@/components/StatusBadge";
 import { Origin, SELECTED, TimeStrip } from "@/components/TimeStrip";
-import { toOrigin, useDrag, useKeys, useZoom, ZoomBar } from "@/components/TraceCanvas";
+import { roomAt, toOrigin, useDrag, useKeys, useZoom, ZoomBar } from "@/components/TraceCanvas";
 import { TypeBadge } from "@/components/TypeBadge";
 import { buttonVariants } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
@@ -88,7 +88,8 @@ const WIRE = "bg-muted-foreground";
 const FINISHED = new Set(["done", "staged"]);
 const UNFINISHED: Record<string, string> = { "BUILT BY": "work", "BUILT BY?": "work?", "CHECKED BY?": "review?" };
 // the row of headings stays on top while the chart scrolls under it; the area that scrolls has
-// no padding of its own, else the cards would show above the row
+// no padding of its own, else the cards would show above the row. 2rem high: the scroll padding
+// and `roomAt` count with it
 const HEAD = "sticky top-0 z-10 bg-background pt-3 pb-1 text-xs font-semibold uppercase text-muted-foreground";
 
 const FOOT = "px-2 pb-1.5 pl-3 text-xs break-words"; // below a box's link
@@ -394,17 +395,19 @@ function Part({
           &nbsp;
         </div>
       )}
-      <div className="flex flex-1 items-center">
+      {/* the room is below the heading, which so stays on top */}
+      <div data-cards className="flex flex-1 items-center pt-(--above) pb-(--below)">
         {empty ? <p data-empty className={cn("w-56 text-xs text-muted-foreground", pad)}>{empty}</p> : children}
       </div>
     </section>
   );
 }
 
-function Chart({ t, selected, start, origin }: {
+function Chart({ t, selected, start, end, origin }: {
   t: EntryTrace | PathTrace;
   selected: string | null;
-  start: boolean;
+  start: boolean; // the first of the charts below each other: room above it, and in view at first
+  end: boolean; // the last one: room below it
   origin?: boolean; // its middle is what the trace is of
 }) {
   const { up, down } = trees(t);
@@ -423,7 +426,13 @@ function Chart({ t, selected, start, origin }: {
   const replaced = t.kind === "entry" && t.head.superseded_by !== "";
   return (
     // room at both ends to scroll the outermost cards to the middle: half the width less half a card
-    <div className="flex w-max px-[max(1rem,calc(50%-7rem))] pb-4">
+    <div
+      className={cn(
+        "flex w-max px-[max(1rem,calc(50%-7rem))] pb-4",
+        start && "[--above:var(--room)]",
+        end && "[--below:var(--room)]",
+      )}
+    >
       <Part
         title="Why it exists"
         pad="pr-12"
@@ -618,22 +627,26 @@ export function Trace({
             data-scroll
             // it moves by the mouse: no text is selected, and a swipe past its end is not the browser's "back"
             className="min-h-0 flex-1 cursor-grab overflow-auto overscroll-contain select-none data-moving:cursor-grabbing data-moving:**:cursor-grabbing"
-            style={{ scrollPaddingTop: `${zoom.z / 40}rem` }} // the row of headings: 2.5rem at 100 %
+            style={{ scrollPaddingTop: `${zoom.z / 50}rem` }} // the row of headings: 2rem at 100 %
             onClick={(ev) => {
               const id = (ev.target as Element).closest<HTMLElement>("[data-card]")?.dataset.card;
               if (id) viewed.current = id;
             }}
           >
-            <div data-zoom={Math.round(zoom.z)} style={{ zoom: zoom.z / 100 }}>
+            <div
+              data-zoom={Math.round(zoom.z)}
+              style={{ zoom: zoom.z / 100, "--room": roomAt(zoom.z) } as React.CSSProperties}
+            >
               {t.kind === "commit" ? (
                 t.entries.map((x, i) => (
                   <div key={x.root} className="mb-4">
-                    <Chain h={x.head} ids={ids} className="sticky left-0 w-fit px-4 pt-3" />
-                    <Chart t={x} selected={selected} start={i === 0} />
+                    {/* stays below the headings: the first chart's room would part it from its cards */}
+                    <Chain h={x.head} ids={ids} className="sticky top-8 left-0 z-10 w-fit bg-background px-4 py-1" />
+                    <Chart t={x} selected={selected} start={i === 0} end={i === t.entries.length - 1} />
                   </div>
                 ))
               ) : (
-                <Chart t={t} selected={selected} start origin />
+                <Chart t={t} selected={selected} start end origin />
               )}
             </div>
           </div>

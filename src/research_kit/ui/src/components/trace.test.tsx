@@ -923,16 +923,34 @@ describe("the zoom of the chart (T-815)", () => {
   const area = (): HTMLElement => document.querySelector<HTMLElement>("[data-scroll]") ?? expect.fail("no chart");
   const press = (key: string, more: object = {}, at: Element = document.body): boolean => fireEvent.keyDown(at, { key, ...more });
   const button = (v: RenderResult, name: RegExp | string): HTMLButtonElement => v.getByRole("button", { name }) as HTMLButtonElement;
+  let resized: () => void; // the chart's window has another size
+  beforeEach(() => {
+    resized = () => {};
+    vi.stubGlobal("ResizeObserver", class {
+      tell: () => void;
+      constructor(tell: () => void) { this.tell = tell; }
+      observe(el: Element): void {
+        if (el.matches("[data-scroll]")) resized = this.tell;
+      }
+      unobserve(): void {}
+      disconnect(): void {}
+    });
+  });
 
   test("the buttons go by steps and stop at 30 and 200 %; the number leads back to 100 and is read out", async () => {
     const v = await open(TAB);
     expect(shown()).toBe(100);
     const walk = (name: string): number[] => {
       const out: number[] = [];
-      for (let n = 0; n < 20 && !button(v, name).disabled; n++) {
+      button(v, name).focus();
+      for (let n = 0; n < 20 && button(v, name).getAttribute("aria-disabled") !== "true"; n++) {
         fireEvent.click(button(v, name));
         out.push(shown());
       }
+      fireEvent.click(button(v, name)); // at the end: nothing changes, and it keeps the focus
+      expect(shown()).toBe(out[out.length - 1]);
+      expect(button(v, name).disabled).toBe(false);
+      expect(document.activeElement).toBe(button(v, name));
       return out;
     };
     expect(walk("zoom in")).toEqual([110, 125, 150, 175, 200]);
@@ -1071,27 +1089,76 @@ describe("the zoom of the chart (T-815)", () => {
     expect(document.activeElement).toBe(box);
   });
 
-  // a window of 800 x 400 px at (0, 0) and one card of 200 x 100 with 700 px of chart on both
-  // sides; `own`: a browser that tells sizes before the zoom. The room at the ends does not
-  // grow in step with the chart: half the window less half a card
-  const layOut = (own: boolean): (() => DOMRect) => {
+  test("a dialog over the tab keeps its keys", async () => {
+    await open(TAB);
+    const over = document.body.appendChild(document.createElement("div"));
+    over.setAttribute("role", "dialog");
+    expect(press("+")).toBe(true);
+    expect(shown()).toBe(100);
+    over.remove();
+    press("+");
+    expect(shown()).toBe(110);
+  });
+
+  test("fit: at most 100 %, not kept for the next trace, nothing on a commit without entries", async () => {
+    server.traces["T-481"] = traced("T-481");
+    server.traces.c6366c6 = {
+      root: "c6366c6", kind: "commit", nodes: [], cut: [], entries: [],
+      head: { short: "c6366c6", date: "2026-12-22T10:00:00+01:00", subject: "s", source: "none", why: "" },
+    };
+    const v = await open(TAB);
+    press("-");
+    layOut(false, 100, 400); // twice as large would fit
+    fireEvent.click(button(v, "fit"));
+    expect(shown()).toBe(100);
+    vi.restoreAllMocks();
+    await go("#/trace?root=T-481");
+    expect(shown()).toBe(90);
+    await go("#/trace?root=c6366c6");
+    layOut(false);
+    fireEvent.click(button(v, "fit"));
+    expect(shown()).toBe(90);
+    vi.restoreAllMocks();
+  });
+
+  // a window of 800 x 400 px at (0, 0), a row of headings of 32 px and a chart of `wide` x `high`
+  // with one card of 200 x 100 in its middle; `own`: a browser that tells sizes before the zoom.
+  // The room around does not grow in step with the chart: at the sides half the window less half
+  // a card, above and below what the page asks for
+  const layOut = (own: boolean, high = 700, wide = 1600): (() => DOMRect) => {
+    const beside = wide / 2 - 100; // the chart on one side of the card
     const z = (): number => shown() / 100;
+    const room = (): number => {
+      const [, by] = /^max\(0px, var\(--high, 0px\) \* ([\d.]+) - 1rem\)$/.exec(zoomed().style.getPropertyValue("--room")) ?? expect.fail("no room");
+      return Math.max(0, parseFloat(area().style.getPropertyValue("--high")) * Number(by) - 16) * z();
+    };
+    const top = (): number => 32 * z() + room() - area().scrollTop; // of the chart
+    let down = 0;
+    Object.defineProperty(area(), "scrollTop", { // jsdom would scroll without an end
+      configurable: true,
+      get: () => down,
+      set: (to: number) => { down = Math.max(0, Math.min(to, (32 + high) * z() + 2 * room() - 400)); },
+    });
     const rect = (x: number, y: number, w: number, h: number): DOMRect => {
       const k = own ? z() : 1;
       return new DOMRect(x / k, y / k, w / k, h / k);
     };
     const cardAt = (): [number, number, number, number] => [
-      400 - 100 * z() + 700 * z() - area().scrollLeft, 300 * z() - area().scrollTop, 200 * z(), 100 * z(),
+      400 - 100 * z() + beside * z() - area().scrollLeft, top() + (high / 2 - 50) * z(), 200 * z(), 100 * z(),
     ];
     for (const [key, size] of [["clientWidth", 800], ["clientHeight", 400]] as const) {
       Object.defineProperty(area(), key, { configurable: true, value: size });
     }
     vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element): DOMRect {
       if (this === area()) return new DOMRect(0, 0, 800, 400);
-      if (this === zoomed()) return rect(-area().scrollLeft, -area().scrollTop, 800, 700 * z());
-      if (this.matches("section")) return rect(cardAt()[0] - 700 * z(), 0, 1600 * z(), 700 * z());
-      return this.matches('[data-card="DB-293"]') ? rect(...cardAt()) : new DOMRect();
+      if (this === zoomed()) return rect(-area().scrollLeft, -area().scrollTop, 800, (32 + high) * z() + 2 * room());
+      if (this.matches('[data-card="DB-293"]')) return rect(...cardAt());
+      const left = cardAt()[0] - beside * z();
+      if (this.matches("section")) return rect(left, -area().scrollTop, wide * z(), (32 + high) * z() + 2 * room());
+      if (this.matches("section > :first-child")) return rect(left, 0, wide * z(), 32 * z());
+      return this.matches("[data-cards] > *") ? rect(left, top(), wide * z(), high * z()) : new DOMRect();
     });
+    resized();
     return () => new DOMRect(...cardAt());
   };
 
@@ -1119,8 +1186,54 @@ describe("the zoom of the chart (T-815)", () => {
       fireEvent.click(button(v, "fit"));
       expect(shown()).toBe(50); // 1600 px into 800; the height alone would give 57
       expect(at().left + at().width / 2).toBeCloseTo(400, 0);
+      expect(at().top + at().height / 2).toBeCloseTo(208, 0); // between the headings, 16 px, and 400
     }
     vi.restoreAllMocks();
+  });
+
+  test.each([50, 100, 200])("a chart lower than the window moves up and down, and comes back to the middle; zoom %s", async (z) => {
+    localStorage.setItem("rk-ui-trace-zoom", String(z));
+    const v = await open(TAB);
+    const at = layOut(false, 100);
+    // as a browser centres: below the scroll padding
+    Element.prototype.scrollIntoView = () => {
+      area().scrollLeft += at().left + at().width / 2 - 400;
+      area().scrollTop += at().top + at().height / 2 - (400 + parseFloat(area().style.scrollPaddingTop) * 16) / 2;
+    };
+    const middle = (): number[] => [at().left + at().width / 2, at().top + at().height / 2];
+    const below = 200 + 16 * (z / 100); // the middle of what is below the headings
+    const centred = (): void => middle().forEach((x, i) => expect(x).toBeCloseTo([400, below][i], 0));
+    press("o");
+    centred();
+    for (const by of [-20, 20]) {
+      const from = middle();
+      const mouse = { pointerId: 1, pointerType: "mouse", button: 0, buttons: 1, clientX: 100 };
+      fireEvent.pointerDown(area(), { ...mouse, clientY: 200 });
+      fireEvent.pointerMove(area(), { ...mouse, clientX: 130, clientY: 200 + by });
+      fireEvent.pointerUp(area(), { ...mouse, buttons: 0 });
+      expect(middle()).toEqual([from[0] + 30, from[1] + by]);
+      press("o");
+      centred();
+    }
+    await advance(1); // a click right after a drag does not count
+    area().scrollTop = 0;
+    fireEvent.click(button(v, "fit"));
+    expect(shown()).toBe(50);
+    expect(middle()[0]).toBeCloseTo(400, 0);
+    expect(middle()[1]).toBeCloseTo(208, 0);
+    vi.restoreAllMocks();
+  });
+
+  test("a commit's charts: room above the first and below the last, not between them", async () => {
+    server.traces.c6366c6 = {
+      root: "c6366c6", kind: "commit", nodes: [], cut: [], entries: [traced("T-481"), traced("T-478"), traced("T-480")],
+      head: { short: "c6366c6", date: "2026-12-22T10:00:00+01:00", subject: "s", source: "line", why: "" },
+    };
+    await open("#/trace?root=c6366c6");
+    const has = (side: string): boolean[] =>
+      [...zoomed().children].map((x) => x.querySelector(`[class*="[--${side}:"]`) !== null);
+    expect(has("above")).toEqual([true, false, false]);
+    expect(has("below")).toEqual([false, false, true]);
   });
 });
 
