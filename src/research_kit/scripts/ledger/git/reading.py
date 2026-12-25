@@ -23,7 +23,7 @@ from research_kit.scripts.ledger import core, git
 
 GIT_READ: frozenset[str] = frozenset(  # the only git subcommands the tool runs
     {"status", "diff", "ls-files", "check-ignore", "show", "rev-parse", "log",
-     "patch-id"}
+     "patch-id", "grep"}
 )
 # git environment that would point git at another repo or index (crit6 m1);
 # the list of `git rev-parse --local-env-vars`
@@ -175,11 +175,28 @@ def git_tracked(repo: Path, rel: str) -> bool:
 
 
 def ledger_at(repo: Path, commit: str) -> bytes:
-    """The ledger as `commit` holds it; b"" without one."""
+    """pm/ledger.jsonl as `commit` holds it; b"" without one."""
     r: subprocess.CompletedProcess[bytes] | None = run_git(
         repo, ["show", f"{commit}:./{ledger.constants.LEDGER_REL}"]
     )
     return r.stdout if r is not None and r.returncode == 0 else b""
+
+
+def moves_at(repo: Path, commit: str, numbers: Iterable[str]) -> bytes:
+    """The ledger as `commit` holds it, or of weekly files at least the lines that add
+    or move an entry with one of `numbers`: reading all files of each commit takes too
+    long."""
+    raw: bytes = ledger_at(repo, commit)
+    if core.parts.marker_of(raw) is None:
+        return raw
+    r: subprocess.CompletedProcess[bytes] | None = run_git(repo, [
+        "grep", "-a", "-h", "-E", "--no-color",
+        f'"ev": "(add|renumber)", "id": "({"|".join(numbers)})"', commit, "--",
+        f"./{ledger.constants.LEDGER_REL}", f"./{core.parts.DIR_REL}",
+    ])  # fmt: skip
+    # a setting of the user may put the number of the line before it
+    return b"\n".join(
+        x[x.find(b"{"):] for x in (r.stdout if r else b"").split(b"\n"))
 
 
 def warn_uncommitted(repo: Path, e: core.model.Entry) -> None:

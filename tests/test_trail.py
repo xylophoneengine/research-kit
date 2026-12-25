@@ -25,6 +25,7 @@ from importlib.machinery import ModuleSpec
 from pathlib import Path
 from types import ModuleType
 from typing import TYPE_CHECKING, Any
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # -I drops it
 import ledger_lines  # noqa: E402
@@ -1568,19 +1569,26 @@ def two_tasks() -> tuple[dict[str, Any], ...]:
 def test_what_a_commit_means_stands_in_it() -> None:  # T-501, D-658
     """Two entries had T-1. Each commit holds the ledger as its author had it, and
     that says which one it means; only where it does not rk asks."""
-    repo: Path = trail_repo("inside", 0)
+    for weekly in (False, True):
+        what_a_commit_means(f"inside-{weekly}", weekly)
+
+
+def what_a_commit_means(name: str, weekly: bool) -> None:
+    """The test above; the commits hold weekly files or one file."""
+    repo: Path = trail_repo(name, 0)
     config(repo, trail_since="2026-01-01T00:00:00+00:00")
+    git(repo, "config", "grep.lineNumber", "true")
+    git(repo, "config", "color.ui", "always")
     a, b, moved, again = two_tasks()
 
-    def held(subject: str, day: int, *lines: object) -> str:
-        text: str = "".join(
-            f"{x if isinstance(x, str) else json.dumps(x)}\n" for x in lines
-        )
-        put(repo, "pm/ledger.jsonl", text)
+    def held(subject: str, day: int, *lines: dict[str, Any] | str) -> str:
+        fill(repo, *lines, weekly=weekly, add=True)
         # git wrote it anew later (a rebase, --amend): the ledger in it may be newer
         late: dict[str, str] = jan(9) if "rebased" in subject else {}
         by: str = "GIT_AUTHOR_DATE"
-        return commit(repo, subject, **{**jan(day), **late, by: jan(day)[by]})
+        when: dict[str, str] = {**jan(day), **late, by: jan(day)[by]}
+        line: str = f"Task: {subject.split(':')[0]}"
+        return commit(repo, subject, line, args=("--no-verify",), **when)
 
     asks: tuple[list[str], str, str] = (
         ["T-1", "T-2"], "gap", "T-1 is one of the two: T-1 or T-2"
@@ -1605,7 +1613,9 @@ def test_what_a_commit_means_stands_in_it() -> None:  # T-501, D-658
     ):
         held(subject, day, *lines)
         want[subject] = meant
-    git(repo, "rm", "-q", "--cached", "pm/ledger.jsonl")
+    git(repo, "rm", "-q", "-r", "--cached", "pm/ledger.jsonl", *["pm/ledger"] * weekly)
+    shutil.rmtree(repo / "pm/ledger", ignore_errors=True)
+    (repo / "pm/ledger.jsonl").write_text("")
     commit(repo, "T-1: after, no ledger", **jan(7))
     put(repo, "pm/ledger.jsonl", "".join(
         json.dumps(x) + "\n" for x in (a, b, moved, again)
@@ -1637,13 +1647,15 @@ def in_weeks(line: dict[str, Any]) -> dict[str, Any]:
 
 
 def fill(
-    repo: Path, *lines: dict[str, Any], weekly: bool = True, add: bool = False
+    repo: Path, *lines: dict[str, Any] | str, weekly: bool = True, add: bool = False
 ) -> None:
-    """Writes the ledger of `repo` anew, in weekly files or in one; `add`: and stages
-    it."""
+    """Writes the ledger of `repo` anew, in weekly files or in one, a text among `lines`
+    as it is; `add`: and stages it."""
     shutil.rmtree(repo / "pm/ledger", ignore_errors=True)
     ledger_lines.write(
-        repo, [json.dumps(in_weeks(x) if weekly else x) for x in lines],
+        repo,
+        [x if isinstance(x, str) else json.dumps(in_weeks(x) if weekly else x)
+         for x in lines],
         project=key(1) if weekly else "",
     )
     if add:
@@ -2120,6 +2132,192 @@ def test_hook_reads_the_ledger_before_and_after_the_move() -> None:
         git(repo, "merge", "-q", "--no-edit", "main", **jan(8))
         commit(repo, "x", **jan(8))
         assert trailers(repo) == want, (branch, message(repo))
+
+
+# ---- the reader: the lasting id says which entry ----------------------------
+
+
+def with_ids(repo: Path, subject: str, *lines: str, **env: str) -> str:
+    """A commit whose lines are typed and to which the hook adds nothing."""
+    return commit(repo, subject, "\n".join(lines), args=("--no-verify",), **env)
+
+
+def id_ledger(name: str) -> tuple[Path, str, str, str]:
+    """A repo without commits whose ledger, one file, has T-1 of A, T-2 of B, which was
+    T-1 before, and the stage S-1; and the ids of the three."""
+    repo: Path = trail_repo(name, 0)
+    config(repo, trail_since="2026-01-01T00:00:00+00:00")
+    a, b, moved, _ = two_tasks()
+    stage: dict[str, Any] = {
+        **a, "id": "S-1", "f": {**a["f"], "type": "stage", "title": "01-software-x"}
+    }
+    fill(repo, a, b, moved, stage, weekly=False)
+    one, two, three = map(model.line_key, (a, b, stage))
+    return repo, one, two, three
+
+
+def test_the_id_wins_over_the_number() -> None:
+    """An Rk-Entry: line says which entry a number means, whatever its number is now,
+    and that this ledger lacks it. Without one everything is as it was."""
+    repo, a, b, stage = id_ledger("by-id")
+    held: str = with_ids(repo, "held", "Task: T-1", f"Rk-Entry: T-1 {key(5)}", **jan(3))
+    rk_out(repo, "set", "T-2", "--commit", held)
+    asks: tuple[list[str], str, str] = (
+        ["T-1", "T-2"], "gap", "T-1 is one of the two: T-1 or T-2"
+    )
+    lacks: str = "T-1 (00000000...) is not in the ledger"
+    want: dict[str, tuple[list[str], str, str]] = {"held": (["T-2"], "ledger", "")}
+    for subject, lines, meant in (
+        ("of a", ("Task: T-1", f"Rk-Entry: T-1 {a}"), (["T-1"], "line", "")),
+        ("of b", ("Task: T-1", f"Rk-Entry: T-1 {b}"), (["T-2"], "line", "")),
+        ("only on B", ("Task: T-3", f"Rk-Entry: T-3 {b}"), (["T-2"], "line", "")),
+        ("both", ("Task: T-1", f"Rk-Entry: T-1 {b}", f"Rk-Entry: T-1 {a}"),
+         (["T-2", "T-1"], "line", "")),
+        ("elsewhere", ("Task: T-1", f"Rk-Entry: T-1 {key(5)}"), ([], "gap", lacks)),
+        ("no id", ("Task: T-1",), asks),
+        ("joined", ("Task: T-2", "", "Task: T-1", f"Rk-Entry: T-1 {a}"),
+         (["T-2", "T-1"], "line", "")),
+        ("stage", (f"Rk-Entry: S-1 {stage}",), (["S-1"], "line", "")),
+        ("typed none", ("Task: none", f"Rk-Entry: T-1 {a}"), ([], "none", "")),
+        ("line taken out", (f"Rk-Entry: T-1 {a}",), NO_TASK),
+        ("half an id", ("Task: T-2", f"Rk-Entry: T-2 {b[:15]}"), (["T-2"], "line", "")),
+    ):
+        with_ids(repo, subject, *lines, **jan(3))
+        want[subject] = meant
+    assert judged(repo) == want, judged(repo)
+    assert judged(repo, True) == want
+    # entries folded from the lines, as while a command writes, and no index at hand
+    folded: Any = dict(ledger_store.load(repo))
+    for index in (ledger_lines.book.opened, lambda repo: None):
+        with mock.patch.object(ledger_lines.book, "opened", index):
+            found: list[Any] = trail().commits(repo, folded)
+        assert {c.subject: (c.tasks, c.source, c.why) for c in found} == want
+
+
+def test_commits_are_found_by_the_id() -> None:
+    """rk close finds a commit that names the entry by a number it never had here."""
+    repo, _, b, _ = id_ledger("found-by-id")
+    mine: str = with_ids(repo, "x", "Task: T-3", f"Rk-Entry: T-3 {b}", **jan(3))
+    with_ids(repo, "y", "Task: T-2", f"Rk-Entry: T-2 {key(5)}", **jan(3))
+    assert trail().commits_of(repo, "T-2") == [mine[:7]]
+
+
+def test_a_branch_of_two_entries_is_clear_by_the_ids() -> None:
+    repo, _, b, _ = id_ledger("branch-by-id")
+    with_ids(repo, "start", "Task: none", **jan(1))
+    git(repo, "checkout", "-q", "-b", "t/T-1", **jan(3))
+    with_ids(repo, "x", "Task: T-1", f"Rk-Entry: T-1 {b}", **jan(3))
+    got: list[str] = trail().branch_of(repo, ledger_store.load(repo), "t/T-1")
+    assert got == ["T-2"], got
+
+
+def test_commit_of_a_stage_is_traced() -> None:
+    repo, *_, stage = id_ledger("stage-traced")
+    h: str = with_ids(repo, "close S-1", f"Rk-Entry: S-1 {stage}", **jan(3))
+    data: dict[str, Any] = json.loads(rk_out(repo, "trace", h, "--json"))
+    assert [e["root"] for e in data["entries"]] == ["S-1"], data
+    assert "1 gap" not in rk_out(repo, "trail")
+
+
+def test_an_entry_by_its_lasting_id() -> None:
+    """A command takes the id for the number, also of an entry that has another number
+    now; 16 digits that no entry has may still be a commit."""
+    repo, a, b, stage = id_ledger("named-by-id")
+    h: str = with_ids(repo, "x", "Task: T-1", f"Rk-Entry: T-1 {a}", **jan(3))
+    entries: Any = ledger_store.load(repo)
+    for uid, eid in ((a, "T-1"), (b, "T-2"), (stage, "S-1")):
+        assert rk_out(repo, "trace", uid) == rk_out(repo, "trace", eid)
+        for state in (entries, ledger_lines.book.layer(entries)):
+            assert model.resolve(state, uid) == eid, (eid, state)
+    of_stage: str = rk_out(repo, "list", "--stage", "S-1")
+    assert rk_out(repo, "list", "--stage", stage) == of_stage
+    assert json.loads(rk_out(repo, "trace", h[:16], "--json"))["kind"] == "commit"
+    rk_out(repo, "trace", key(5), rc=1)
+    for wrong in (key(5), b):  # no entry, and one that is no stage
+        rk_out(repo, "list", "--stage", wrong, rc=1)
+
+
+# ---- the list of old commits ------------------------------------------------
+
+
+def log_old_commits(repo: Path) -> Any:
+    """Logs the list of old commits, as the move to weekly files does; the answer of
+    `old_commits`."""
+    out: list[Any] = []
+
+    def build(state: Any) -> list[Any]:
+        out.append(trail().old_commits(repo, state))
+        return [out[0].line] if out[0].line else []
+
+    ledger_store.append(repo, build)
+    return out[0]
+
+
+def test_list_of_old_commits() -> None:
+    """Each commit that names an entry by its number alone is listed once, one that may
+    mean two entries with both ids. Nothing that rk says of a commit changes by it, and
+    it no longer hangs on when the trail started."""
+    repo, a, b, _ = id_ledger("old-list")
+    config(repo, trail_since="2026-01-04T00:00:00+00:00")
+    text: str = with_ids(repo, "T-2: in the text", **jan(2))
+    doubt: str = with_ids(repo, "T-1: which", **jan(2))
+    line: str = with_ids(repo, "x", "Task: T-2, T-1", **jan(3))
+    with_ids(repo, "an id", "Task: T-1", f"Rk-Entry: T-1 {a}", **jan(8))
+    held: str = with_ids(repo, "held", "Task: T-2", **jan(8))
+    rk_out(repo, "set", "T-2", "--commit", held)
+    for lines in (("Task: none",), ("Task: T-99",), ()):
+        with_ids(repo, f"nothing {len(lines)} {lines}", *lines, **jan(8))
+    git(repo, "checkout", "-q", "-b", "t/T-2")
+    branch: str = with_ids(repo, "on a branch", "Task: T-2", **jan(8))
+    git(repo, "checkout", "-q", "main")
+    before: Any = judged(repo, True)
+    got: Any = log_old_commits(repo)
+    assert (got.listed, got.doubtful, got.without) == (4, 2, 2), got
+    e: Read = entry(repo, got.line["id"])
+    assert (e.type, e.status) == ("event", "done") and e.desc, e
+    assert sorted(e.extra["old_commits"].split(", ")) == sorted([
+        f"{text[:12]}:T-2:{b}", f"{doubt[:12]}:T-1:{a}|{b}",
+        f"{line[:12]}:T-2:{b}", f"{line[:12]}:T-1:{a}|{b}",
+        f"{branch[:12]}:T-2:{b}",
+    ]), e.extra
+    assert judged(repo, True) == before
+    assert log_old_commits(repo).line is None
+    config(repo, trail_since="2020-01-01T00:00:00+00:00")
+    assert judged(repo) == before
+    rk_out(repo, "trail", "--settle", f"{doubt}=T-1")
+    assert judged(repo)["T-1: which"] == (["T-1"], "ledger", "")
+    rk_out(repo, "drop", e.id, "--note", "n", "--desc", "d")
+    assert judged(repo)["T-2: in the text"] == NO_TASK
+
+
+def test_the_list_of_old_commits_decides_nothing() -> None:
+    """At the move this ledger lacks T-1 of another computer, whose commit is here
+    already: the list ties that to our T-1. Once the other one's lines are here rk asks
+    all the same."""
+    repo: Path = trail_repo("old-list-early", 0)
+    config(repo, trail_since="2026-01-04T00:00:00+00:00")
+    a, b, moved, _ = two_tasks()
+    fill(repo, a, weekly=False)
+    theirs: str = with_ids(repo, "T-1: theirs", **jan(3))
+    assert log_old_commits(repo).doubtful == 0
+    listed: dict[str, Any] = json.loads(ledger_lines.read(repo)[-1])
+    assert f"{theirs[:12]}:T-1:{model.line_key(a)}" == listed["f"]["old_commits"]
+    fill(repo, a, b, moved, listed, weekly=False)
+    assert judged(repo, True)["T-1: theirs"][:2] == (["T-1", "T-2"], "gap")
+
+
+def test_no_list_of_old_commits() -> None:
+    """None without git, without a commit to list, and in a project with its own type
+    `event`; none of them is an error."""
+    bare: Path = ROOT[0] / "old-list-bare"
+    fill(bare, two_tasks()[0], weekly=False)
+    empty: Path = trail_repo("old-list-empty", 1)
+    own: Path = trail_repo("old-list-own", 1)
+    commit(own, "T-1: x")
+    (own / "pm/kinds").mkdir()
+    (own / "pm/kinds/x.md").write_text("<!-- rk:type event E -->\n")
+    for repo in (bare, empty, own):
+        assert trail().old_commits(repo, ledger_store.load(repo)).line is None, repo
 
 
 def test_branch_of_two_entries_is_recorded_when_clear() -> None:  # T-501

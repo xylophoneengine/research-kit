@@ -1,5 +1,6 @@
 """Commits and the entries they belong to: every commit names its task in a line
-`Task: T-n` (D-635, D-645).
+`Task: T-n` (D-635, D-645), and in a line `Rk-Entry: T-n <lasting id>` which entry that
+is, for the number can change.
 
 git is read each time (rewritten history is right by itself); an entry also keeps the
 fingerprints of its commits, by which they are known again after a rebase.
@@ -26,11 +27,21 @@ from research_kit.scripts.ledger import core, git
 ANY_TASK: re.Pattern[str] = re.compile(  # an id in the text of an older commit
     r"(?<![A-Za-z0-9-])T-[1-9][0-9]*(?![A-Za-z0-9])"
 )
+OLD_HEX: int = 12  # digits of a commit in the list of old commits
+OLD_ITEM: re.Pattern[str] = re.compile(  # an item of it, without the ids at its end
+    rf"\b([0-9a-f]{{{OLD_HEX}}}):(T-[1-9][0-9]*):"
+)
+OLD_DESC: str = (
+    "These commits were made before rk wrote the lasting id of an entry into each "
+    "commit. Each item gives the start of a commit's hash, the number its message "
+    "names, and the lasting id of the entry that had this number. Two ids mean that "
+    "two entries had it and nothing says which one was meant."
+)
 
 
 @dataclasses.dataclass
 class Commit:
-    """A commit with the tasks it belongs to, and how that is known."""
+    """A commit with the tasks it belongs to, or the stage, and how that is known."""
 
     hash: str
     short: str
@@ -117,14 +128,22 @@ def read_log(
     return out
 
 
-def _line_ids(message: str) -> list[str] | None:
-    """The ids of all Task: lines, each once; [] when they only say none; None
-    without such a line."""
+def _names(message: str) -> list[str] | None:
+    """What the lines of a message name, each once: "T-5 <lasting id>" for each id that
+    an Rk-Entry: line gives a number of a Task: line, "T-5" for a number without one,
+    "S-1 <lasting id>" for a stage, which needs no Task: line. [] when the Task: lines
+    only say none; None without such a line."""
     lines: list[str] = [
         m[1] for m in re.finditer(git.commit_hook.TASK_LINE, message, re.M)
     ]
-    found: list[str] = re.findall(r"T-[0-9]+", " ".join(lines))
-    return list(dict.fromkeys(found)) if lines else None
+    ids: dict[str, list[str]] = {}
+    for m in re.finditer(git.commit_hook.ENTRY_LINE, message, re.M):
+        _, number, uid = m[0].split()
+        ids.setdefault(number, []).append(f"{number} {uid}")
+    numbers: list[str] = re.findall(r"T-[0-9]+", " ".join(lines))
+    numbers += [i for i in ids if i.startswith("S-")]
+    found: list[str] = [x for i in numbers for x in ids.get(i, [i])]
+    return list(dict.fromkeys(found)) if lines or found else None
 
 
 def count(n: int, word: str) -> str:
@@ -149,9 +168,10 @@ def _numbers_at(
 ) -> tuple[dict[str, str], set[tuple[str, str]]]:
     """core.clashes.numbers_in of the ledger that commit `full` holds; nothing without
     one or when it does not parse."""
-    raw: bytes = git.reading.ledger_at(repo, full)
     try:
-        return core.clashes.numbers_in(raw, numbers)
+        return core.clashes.numbers_in(
+            git.reading.moves_at(repo, full, numbers), numbers
+        )
     except core.model.LedgerError:
         return {}, set()
 
@@ -197,10 +217,15 @@ class Reader:
         # the first 4 digits of a hash: (hash, id); the id is "" at an event, which
         # says that no task is needed
         self.held: dict[str, list[tuple[str, str]]] = {}
+        # the start of an old commit's hash -> the numbers it names (`old_commits`)
+        self.listed: dict[str, list[str]] = {}
         events: dict[str, bool] = rk_events(repo, state)
         for e in state.values():
             for h in e.commits if events.get(e.id, True) else []:
                 self.hold(h, "" if e.id in events else e.id)
+            if events.get(e.id):
+                for h, number in OLD_ITEM.findall(str(e.extra.get("old_commits"))):
+                    self.listed.setdefault(h, []).append(number)
 
     def hold(self, h: str, eid: str) -> None:
         """Notes that entry `eid` holds commit `h`."""
@@ -209,6 +234,33 @@ class Reader:
     def kept(self, full: str) -> list[str]:
         """The entries that hold commit `full`."""
         return [i for h, i in self.held.get(full[:4], []) if full.startswith(h)]
+
+    @functools.cached_property
+    def _index(self) -> core.book.Book | dict[str, str]:
+        """What knows the lasting ids: the state itself, else the index; {entry: its id}
+        out of the lines, once, when the index is not as new as they are."""
+        if isinstance(self.state, core.book.Book):
+            return self.state
+        book: core.book.Book | None = core.book.opened(self.repo)
+        if book is not None:
+            return book
+        raw: bytes = core.store.read_file(self.repo)[0]
+        return core.book.uids(raw, core.store.parse(raw))
+
+    def uid(self, eid: str) -> str:
+        """The lasting id of the entry `eid`."""
+        known: core.book.Book | dict[str, str] = self._index
+        return known.uid(eid) if isinstance(known, core.book.Book) else known[eid]
+
+    def has(self, uid: str) -> list[str]:
+        """The entry with the lasting id `uid`, by the number it has now; [] without
+        one."""
+        known: core.book.Book | dict[str, str] = self._index
+        found: list[str] = (
+            [known.id_of(uid)] if isinstance(known, core.book.Book)
+            else [i for i, x in known.items() if x == uid]
+        )
+        return [i for i in found if i in self.state]
 
     def said_of(
         self, full: str, number: str, both: list[str]
@@ -221,9 +273,11 @@ class Reader:
         }
         numbers: tuple[str, ...] = tuple(sorted({*both, *before}))
         at, moved = _numbers_at(self.repo, full, numbers)
-        now: dict[str, str] = core.clashes.numbers_in(
-            core.store.read_file(self.repo)[0], numbers
-        )[0]
+        # an entry may have `number` in `full` only: moved there, and otherwise here
+        now: dict[str, str] = {
+            self.uid(i)[:ledger.constants.ON_HEX]: i
+            for x in numbers for i in core.clashes.holders_of(self.state, x)
+        }
         return (
             [now.get(x, "") for x, n in at.items() if n == number],
             {now.get(x, "") for x, n in moved if n == number},
@@ -241,15 +295,30 @@ class Reader:
         left: list[str] = _gone(self.state, number, both, r.at)
         return there[0] if moved.issuperset(left) else ""
 
-    def meant(self, r: Raw, ids: list[str]) -> dict[str, list[str]]:
-        """The entries each of `ids`, named in `r`, means. The one place where an id in
-        a commit becomes an entry. Two for a number that two computers had used (T-501)
-        when `r` does not say which (`means`), until an entry holds `r`: one of the two,
-        or one that `r` does not name (`settle`)."""
+    def meant(self, r: Raw, names: list[str]) -> dict[str, list[str]]:
+        """The entries each of `names`, which `r` gives (`_names`), means. The one place
+        where an id in a commit becomes an entry. A lasting id is one entry or, when the
+        ledger does not have it, none: never the one that has the number here. Two for a
+        number that two computers had used (T-501) when `r` does not say which
+        (`means`), until an entry holds `r`: one of the two, or one that `r` does not
+        name (`settle`).
+
+        One id can be wrong: a commit made elsewhere by the hook of an older rk names
+        T-5 without an id, this ledger lacks its entry and has another T-5. Made again
+        here (--amend), or followed here by one on its branch, the hook writes the id of
+        that other entry."""
         kept: list[str] = self.kept(r.hash)
-        settled: bool = any(i not in ids for i in kept)
+        by_id: dict[str, list[str]] = {
+            x: self.has(x.split()[1]) for x in names if " " in x
+        }
+        named: set[str] = {*names, *(i for found in by_id.values() for i in found)}
+        settled: bool = not named.issuperset(kept)
         out: dict[str, list[str]] = {}
-        for i in ids:
+        for i in names:
+            if i in by_id:
+                number, uid = i.split()
+                out[f"{number} ({uid[:ledger.constants.ON_HEX]}...)"] = by_id[i]
+                continue
             both: list[str] = core.clashes.holders_of(self.state, i)
             if len(both) < 2:
                 out[i] = both
@@ -270,15 +339,26 @@ class Reader:
             return both[0]
         return one
 
+    def named(self, r: Raw, old: bool) -> tuple[list[str], bool]:
+        """(what `r` names, whether a line of it says so). Without a line, while no
+        entry holds `r`: the numbers that the list of old commits has for it, else any
+        in its message when it is `old`. The list gives the number only, never the
+        entry: it was written when this ledger may not have had the right one yet."""
+        line: list[str] | None = _names(r.body)
+        if line is not None:
+            return line, True
+        if self.kept(r.hash):
+            return [], False
+        listed: list[str] = self.listed.get(r.hash[:OLD_HEX], [])
+        found: list[str] = listed or (ANY_TASK.findall(r.body) if old else [])
+        return list(dict.fromkeys(found)), False
+
     def judge(self, r: Raw, old: bool) -> Commit:
         """`r` with its tasks and where they come from. `old`: written before the trail
         started, so an id anywhere in the message counts."""
-        line: list[str] | None = _line_ids(r.body)
-        ids: list[str] = line or []
+        names, line = self.named(r, old)
         kept: list[str] = self.kept(r.hash)
-        if old and line is None and not kept:
-            ids = list(dict.fromkeys(ANY_TASK.findall(r.body)))
-        meant: list[tuple[str, list[str]]] = list(self.meant(r, ids).items())
+        meant: list[tuple[str, list[str]]] = list(self.meant(r, names).items())
         known: list[str] = [x[0] for _, x in meant if len(x) == 1]
         unsure: list[tuple[str, list[str]]] = [(i, x) for i, x in meant if len(x) > 1]
         tasks: list[str] = list(dict.fromkeys(
@@ -293,13 +373,14 @@ class Reader:
                 for i, x in unsure
             )
         elif tasks:
-            source = "ledger" if not known else "text" if line is None else "line"
-        elif kept or line == []:
+            source = "ledger" if not known else "line" if line else "text"
+        elif kept or (line and not names):
             source = "none"
         else:
-            be: str = "is" if len(ids) == 1 else "are"
+            be: str = "is" if len(meant) == 1 else "are"
             why = (
-                f"{', '.join(ids)} {be} not in the ledger" if ids else "no task named"
+                f"{', '.join(i for i, _ in meant)} {be} not in the ledger" if meant
+                else "no task named"
             )
         return Commit(r.hash, r.short, r.date, r.subject, tasks, source, why)
 
@@ -334,9 +415,9 @@ def branch_of(repo: Path, state: core.model.State, branch: str) -> list[str]:
         return both[:1]
     found: set[str | None] = set()
     for r in read_log(repo, f"{base_branch(repo)}..refs/heads/{branch}") or []:
-        ids: list[str] | None = _line_ids(r.body)
-        if ids:
-            meant: dict[str, list[str]] = reader.meant(r, ids)
+        names: list[str] | None = _names(r.body)
+        if names:
+            meant: dict[str, list[str]] = reader.meant(r, names)
             found.update(i for x in meant.values() for i in x if i in both)
         elif _gone(state, number, both, r.at):
             found.add(None)
@@ -375,13 +456,21 @@ def judged_commits(
     reader: Reader = Reader(repo, state)
     start: float = math.inf if since is None else since.timestamp()
     mine: list[Raw] = [r for r in raws if older or r.at >= start]
-    found: list[Commit] = _without_merges(reader, mine, start)
+    return _judged(reader, mine, start, [r.hash for r in raws]), ""
+
+
+def _judged(
+    reader: Reader, raws: list[Raw], start: float, there: list[str]
+) -> list[Commit]:
+    """`_without_merges`, once `reader` knows those of `raws` again that an entry held
+    before a rebase. `there`: the hashes of all commits."""
+    found: list[Commit] = _without_merges(reader, raws, start)
     lost: list[str] = [c.hash for c in found if c.source == "gap"]
     if not lost:
-        return found, ""
-    for full, eid in _rewritten(repo, state, [r.hash for r in raws], lost):
+        return found
+    for full, eid in _rewritten(reader.repo, reader.state, there, lost):
         reader.hold(full, eid)
-    return _without_merges(reader, mine, start), ""
+    return _without_merges(reader, raws, start)
 
 
 def _no_log(repo: Path, base: str, said: str) -> str:
@@ -466,7 +555,7 @@ def commits_of(
     repo: Path, eid: str, branches: bool = True, merges: bool = True,
     left: list[str] | None = None,
 ) -> list[str]:
-    """Short hashes, oldest first, of the commits whose Task: line names `eid`, since
+    """Short hashes, oldest first, of the commits whose lines name `eid`, since
     the trail started: on the base branch and (`branches`) on its own open ones,
     t/<eid>.... A merge commit only when no other commit names it, and not without
     `merges` (the entry has commits already): the rest is what it brought in, and git
@@ -489,13 +578,15 @@ def commits_of(
 
     def meant(r: Raw) -> list[list[str]]:
         """What the ids in `r` that may mean `eid` mean; [eid] when it is sure."""
-        found: dict[str, list[str]] = reader.meant(r, _line_ids(r.body) or [])
+        found: dict[str, list[str]] = reader.meant(r, _names(r.body) or [])
         return [x for x in found.values() if eid in x]
 
+    # by the lasting id too: on another computer the entry may have a number of its own
+    words: list[str] = [*ids, *([reader.uid(eid)] if eid in state else [])]
     raws: list[Raw] = [
         r for r in read_log(
             repo, "--reverse", f"--since={since.isoformat()}", "--fixed-strings",
-            *(f"--grep={i}" for i in ids), base,
+            *(f"--grep={x}" for x in words), base,
             *(f"--branches=t/{i}*" for i in (ids if branches else [])), here=True,
         ) or [] if meant(r)
     ]  # fmt: skip
@@ -511,6 +602,72 @@ def commits_of(
             f"{unsure[0].short}={eid} settles one"
         )
     return [r.short for r in own if r not in unsure]
+
+
+# ---- the commits from before there were lasting ids ---------------------------------
+
+
+class OldCommits(NamedTuple):
+    """The commits that name an entry by its number alone: what to log of them, and how
+    many there are, for a receipt."""
+
+    line: core.model.Event | None  # the add of the event that lists them
+    listed: int = 0
+    doubtful: int = 0  # of these, with a number that may be one of several entries
+    without: int = 0  # not listed, since they belong to no entry
+
+
+def old_commits(repo: Path, state: core.model.State) -> OldCommits:
+    """The list of the commits that name an entry by its number alone, on the base
+    branch and on open task branches: written down once, while the numbers still mean
+    what they meant. Left out is what an entry holds or an older list has. No line when
+    nothing is left, without git, and in a project with its own type `event`.
+
+    An item of it is "<12 digits of the commit>:<the number>:<lasting id>", two ids
+    with a | between them when nothing says which of two entries it is."""
+    raws: list[Raw] | None = None
+    if not git.reading.skip_reason(repo) and not core.model.own_event(repo):
+        raws = read_log(repo, base_branch(repo), "--branches=t/T-*", here=True)
+    if not raws:
+        return OldCommits(None)
+    since: datetime | None = trail_since(repo)
+    start: float = math.inf if since is None else since.timestamp()
+    reader: Reader = Reader(repo, state)
+    found: list[Commit] = _judged(reader, raws, start, [r.hash for r in raws])
+    by: dict[str, list[tuple[str, list[str]]]] = {
+        r.hash[:OLD_HEX]: _by_number(reader, r, r.at < start) for r in raws
+    }
+    items: list[str] = [
+        f"{h}:{number}:{'|'.join(map(reader.uid, both))}"
+        for h, pairs in by.items() for number, both in pairs
+    ]
+    without: int = sum(c.source == "gap" and not c.tasks for c in found)
+    if not items:
+        return OldCommits(None, without=without)
+    n: int = sum(map(bool, by.values()))
+    title: str = f"{count(n, 'old commit')} and {'its' if n == 1 else 'their'} entries"
+    eid: str = core.model.next_id(state, core.model.known_types(repo)["event"])
+    line: core.model.Event = core.model.make_event("rk", "add", eid, {
+        "type": "event", "status": "done", "title": title, "desc": OLD_DESC,
+        "old_commits": ", ".join(items),
+    })  # fmt: skip
+    doubtful: int = sum(any(len(x) > 1 for _, x in pairs) for pairs in by.values())
+    return OldCommits(line, n, doubtful, without)
+
+
+def _by_number(
+    reader: Reader, r: Raw, old: bool
+) -> list[tuple[str, list[str]]]:
+    """(number, the entries it may mean) for each that `r` names, without those that
+    hold `r`; none for a commit with a lasting id or in an older list."""
+    names: list[str] = reader.named(r, old)[0]
+    if r.hash[:OLD_HEX] in reader.listed or any(" " in x for x in names):
+        return []
+    kept: list[str] = reader.kept(r.hash)
+    return [
+        (i, both) for i, both in reader.meant(r, names).items()
+        if both and set(both).isdisjoint(kept)
+    ]
 
 
 # ---- a commit known again after a rebase --------------------------------------------

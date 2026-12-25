@@ -403,8 +403,9 @@ def trace(
     con: sqlite3.Connection, root: str, depth: int = 2, side: str = "both",
     repo: Path | None = None,
 ) -> story.shapes.Trace:
-    """The lineage of an entry (`root` an id), of a file (`root` a repo path) or, with
-    `repo`, of a commit (`root` 7 to 40 hex digits that are no path in the index).
+    """The lineage of an entry (`root` an id, or its lasting id), of a file (`root` a
+    repo path) or, with `repo`, of a commit (`root` 7 to 40 hex digits that are neither
+    a lasting id nor a path in the index).
 
     Entry: `up` = what it links to and came from, `down` = what links to it, each
     side walked `depth` steps in time order (a neighbour created before the root is
@@ -419,6 +420,10 @@ def trace(
     node with more than HUB links is listed but not walked through (`cut`). Raises
     KeyError for an id that is not in the ledger and a hash that git does not know."""
     graph: _Graph = _Graph(con, repo)
+    row: sqlite3.Row | None = con.execute(
+        "SELECT id FROM entries WHERE uid = ?", (root,)
+    ).fetchone()
+    root = row["id"] if row else root
     if ledger.constants.ID_RE.match(root):
         if root not in graph.ents:
             raise KeyError(root)

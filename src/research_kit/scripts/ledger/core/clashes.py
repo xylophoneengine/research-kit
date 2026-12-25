@@ -97,10 +97,13 @@ def _reread_records(sentence: str, now: dict[str, str]) -> str:
 
 def move_of(n: int, ev: core.model.Event) -> tuple[str, str, list[str]]:
     """(old number, new number, line keys) of a renumber line. The first key is that
-    of the moved entry's add, the others those of lines without `on` that mean it."""
+    of the moved entry's add, the others those of lines without `on` that mean it. A
+    line of weekly files has no keys and names the entry in `ids`."""
     old: object = ev.get("id")
     f: object = ev.get("f")
     to, lines = (f.get("to"), f.get("lines")) if isinstance(f, dict) else (None, None)
+    if lines is None and (entry := core.parts.line_ids(ev).get(str(old))):
+        lines = [entry]
     if not (
         isinstance(old, str)
         and ledger.constants.ID_RE.match(old)

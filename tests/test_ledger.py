@@ -535,6 +535,7 @@ def test_no_git_call() -> None:
     assert GIT.GIT_READ == {
         "status", "diff", "ls-files", "check-ignore", "show", "rev-parse",
         "log", "patch-id",  # T-500: git/commits.py reads commits
+        "grep",  # T-829: and the weekly files in them
     }  # design D2: rev-parse joins (git_exclude_file)
     with tempfile.TemporaryDirectory() as d:
         repo: Path = new_repo(Path(d))

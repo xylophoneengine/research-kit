@@ -34,6 +34,7 @@ EVENTS: tuple[str, ...] = ("add", "set", "claim", "renumber")
 TYPE_DECL_RE: re.Pattern[str] = re.compile(
     r"^<!-- rk:type ([a-z][a-z0-9-]*) ([A-Z]{1,3}) -->$"
 )
+UID_RE: re.Pattern[str] = re.compile(r"^[0-9a-f]{16}\Z")  # the lasting id of an entry
 CHECK_FIELDS: tuple[str, ...] = ("result_check", "check_by", "check_key", "unchecked")
 SENTENCE_RE: re.Pattern[str] = re.compile(r"(.*?)\s*\(([^()]*)\)(\.?)")
 VERSION_RE: re.Pattern[str] = re.compile(
@@ -398,8 +399,9 @@ def line_key(ev: Event) -> str:
 
 def entry_key(add: Event) -> str:
     """The name of the entry that the line `add` made, whatever its number is: what
-    `on` of other lines holds of the line_key."""
-    return line_key(add)[:ledger.constants.ON_HEX]
+    `on` of other lines holds of the line_key. A line of weekly files says its id."""
+    said: str = core.parts.line_ids(add).get(str(add.get("id")), "")
+    return (said or line_key(add))[:ledger.constants.ON_HEX]
 
 
 def time_of(ev: Event) -> float | None:
@@ -851,11 +853,20 @@ def _not_there(state: State, ref: str, stage: bool) -> LedgerError:
     return LedgerError(f"no such entry {ref}" + (f": it is {now} now" if now else ""))
 
 
+def _by_uid(state: State, ref: str) -> Entry | None:
+    """The entry with the lasting id `ref`. None also when `state` was folded from the
+    lines: its entries do not hold their ids."""
+    book: State = state.below if isinstance(state, core.book.Layer) else state
+    if not isinstance(book, core.book.Book) or not UID_RE.match(ref):
+        return None
+    return state.get(book.id_of(ref))
+
+
 def resolve(state: State, ref: str, stage: bool = False) -> str:
-    """The real id for `ref`: an id (always wins), else the single entry `ref`
-    names by label, stage title or stage code. `stage`: it must be a stage, and
-    only stages count as matches when one does."""
-    e: Entry | None = state.get(ref)
+    """The real id for `ref`: an id (always wins), else the lasting id of an entry, else
+    the single entry `ref` names by label, stage title or stage code. `stage`: it must
+    be a stage, and only stages count as matches when one does."""
+    e: Entry | None = state.get(ref) or _by_uid(state, ref)
     if e is None:
         hits: list[Entry] = matches(state, ref)
         if stage:
