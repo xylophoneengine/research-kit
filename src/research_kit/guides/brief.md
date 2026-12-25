@@ -21,7 +21,8 @@ commands may use it in place of the id). Link the decisions that bind the
 task now (`--link`). The receipt gives the real id. Lead with the deliverable
 and fence off the rest: rich context invites solving an interesting adjacent
 problem instead of the requested one. One task per brief; announce any
-bundling to the user.
+bundling to the user. A task that changes code names the files and the change, and quotes
+the decision behind it with its date.
 
 ## The brief
 
@@ -195,15 +196,13 @@ teammates as the ledger rules expect; the prefix names the owner.
 ## Brief appends
 
 Append the lines that apply, with the edit tool, never a shell heredoc:
-- Research: "Every claim carries its source (DOI, URL, or file:page).
+- Research: "You only read the repo's code. Every claim carries its source (DOI, URL, or file:page).
   Mark what you verified in the source vs. inferred. Unsourced claims
   do not go in the deliverable."
 - Code: "Meet the repo's typing and quality bar (AGENTS.md appendix); run
   the check and paste its tail."
 - A teammate that writes ledger entries (e.g. a fetch failure): "Add
   `--who <name>` to every `rk` write."
-- Escalate with the ESCALATE block of AGENTS.md 5.3; no status narration (the
-  brief already says it).
 - The brief appends that the active kind files list.
 - Zotero: the stop conditions of `rk guide zotero` and the verdict of the
   preflight you ran, with the guide's one exception (no attachments) also the id of

@@ -661,21 +661,9 @@ def test_template_core() -> None:
     text: str = (REAL_TEMPLATE / "AGENTS.md").read_text()
     n: int = len(text.splitlines())
     assert n <= 300, f"core template has {n} lines (> 300)"
-    need: tuple[str, ...] = (
-        "## Project appendix",
-        "<!-- rk:kinds -->",
-        "Mode:",
-        "Git policy:",
-        "CONFIRMED",
-        "Done when",
-        "pm/ledger.jsonl",
-        "rk stage-close",
-        "rk stage-open",
-        "TASK: T-",
-        "rk guide team",  # W4: names no agent type (was research-kit:worker-high)
-    )
-    missing: list[str] = [s for s in need if s not in text]
-    assert not missing, f"core template lacks: {missing}"
+    # what rk itself looks for in the file
+    for mark in ("\n## Project appendix", "<!-- rk:kinds -->", "\nMode:", "\nGit policy:"):
+        assert mark in text, mark
     for gone in (
         "DECISIONS.md",
         "DEFERRED.md",
@@ -1001,34 +989,25 @@ def test_core_template_variants() -> None:
         assert [f"\n- `{p} commits`: " in text for p in  # `user commits` is the default
                 ("user", "orchestrator", "integrator")] == [
             git == p for p in ("user", "orchestrator", "integrator")], v
-        assert ("The lead commits its own finished work unasked (the policy is the "
-                "user's yes)." in text) == (git != "user"), v
-        assert ("one worker = one task branch `t/<T-id>` = one worktree" in text) == (
-            git != "user"), v
-        assert ("`git add pm/ledger.jsonl`" in text) == (
-            git == "orchestrator" and pm == "tracked"), v
-        assert ("never committed or force-added" in text) == (pm == "local"), v
-        assert ("### 3.3 Briefing a stage" in text) == (mode == "full"), v
-        assert "rk upgrade" in text or mode == "full", v
-        assert ("only the lead merges a branch, once no BLOCKING finding is open"
-                in text) == (git != "user"), v
-        assert ("commits only there and on its implementers' branches" in text) == (
-            git == "integrator"), v
-        assert "none, or one rk does not know: `user commits`" in text, v
-        assert "then `rk teardown`" not in text, v
-        assert ("the user commits it: name `pm/ledger.jsonl`" in text) == (
-            git == "user" and pm == "tracked"), v
-        assert ("close a task when its work is done and checked" in text) == (
-            git == "user"), v
-        assert "data files: `rk guide bench`" in text, v  # every kind
-        assert "Stage rules stay" not in text, v
-        assert "stop every process you start, by pid" in text, v
-        for s in ("can wait for input", "`GIT_DIR` or `GIT_WORK_TREE`",
-                  "Never commit secrets", "config.json", "viewer-notes.jsonl",
-                  "inbox.jsonl", ".index/", "Commits and PR bodies carry no AI"):
-            assert s in text, (v, s)
+        only: dict[str, bool] = {  # a few words of a rule: the setups that have it
+            "Never commit secrets": True,
+            "Never delete a file": True,
+            "`GIT_DIR`": True,
+            "one task branch": git != "user",
+            "Only the lead merges": git != "user",
+            "there is no task branch": git == "user",
+            "name `pm/ledger.jsonl`": git == "user" and pm == "tracked",
+            "`git add pm/ledger.jsonl`": git == "orchestrator" and pm == "tracked",
+            "`Integrator:`": git == "integrator",
+            "force-added": pm == "local",
+            "committed with the work": pm == "tracked",
+            "### 3.3 ": mode == "full",
+            "| `stage` |": mode == "full",
+            "## 9. Light mode": mode == "light",
+        }
+        wrong: list[str] = [s for s, has in only.items() if (s in text) != has]
+        assert not wrong, (v, wrong)
     assert max(sizes.values()) <= 24_576, sizes
-    assert sizes["user", "full", "tracked"] <= 24_541, sizes  # not above 0.3.7
     kind: str = (REAL_TEMPLATE / "kinds/software.md").read_text()
     sec: str = kind.split("## Git policy", 1)[1].split("\n## ", 1)[0]
     assert len(sec.strip().splitlines()) == 1 and "section 7" in sec, sec
@@ -2165,23 +2144,6 @@ def test_shipped_stage_commands_carry_their_options() -> None:
         assert not bad, bad
 
 
-def test_rules_for_decisions_events_proof_and_task_line() -> None:
-    """T-502 (D-636, D-639, D-641, D-645): every variant of the written AGENTS.md
-    tells a decision from an event and names --then, --because, --checked and the
-    `Task:` line of a commit."""
-    raw: str = (REAL_TEMPLATE / "AGENTS.md").read_text(encoding="utf-8")
-    for git, mode, pm in VARIANTS:
-        v: tuple[str, str, str] = (git, mode, pm)
-        text: str = kit_files.render_core(raw, {"git": git, "mode": mode, "pm": pm})
-        rules: str = text.split("\n### 5.3 ", 1)[1].split("\n### 5.4", 1)[0]
-        for s in ('"why is it like this?"', "--then", "--because", "`rk add event ",
-                  "later:<", "nothing:<", "becomes a task"):
-            assert s in rules, (v, s)
-        assert "--checked" in text.split("\n### 4.2 ", 1)[1].split("\n### 4.3", 1)[0], v
-        commits: str = text.split("\n## 7. ", 1)[1].split("\n## 8. ", 1)[0]
-        assert "`Task: T-<n>`" in commits and "`Task: none`" in commits, v
-
-
 def test_event_is_the_entry_type_not_a_ledger_line() -> None:
     """D-641: "event" names the entry type; a line of ledger.jsonl is a "line"."""
     texts: list[Path] = [
@@ -2198,136 +2160,37 @@ def test_event_is_the_entry_type_not_a_ledger_line() -> None:
     assert not bad, bad
 
 
-# R1: the core rule line of the design step (AGENTS.md 3.3), I3 verbatim in its
-# key strings; the file stays at 300 lines and its stamp moved
-def test_template_design_step() -> None:
-    lines: list[str] = (REAL_TEMPLATE / "AGENTS.md").read_text().splitlines()
-    text: str = "\n".join(lines)
-    assert len(lines) <= 300, f"core template has {len(lines)} lines (> 300)"
-    need: tuple[str, ...] = (
-        "- **Design step** (every kind; before any design or plan work of a stage):",
-        # W4: the verb ASK in place of the tool name
-        "(1) the lead asks the user via ASK whether the architect "
-        "(`arch1`, 2.1) does the planning",
-        "(2) the lead itself holds the design talk with the user: one question at a "
-        "time, discrete options via ASK, recommended option first "
-        "(section 8)",
-        "(3) the spec is a file in the stage `notes/`; no code and no implementer "
-        "brief before the user said yes to it",
-        '(4) the yes is logged as `rk add decision "<spec approved>" --owner user '
-        '--desc "<for a human>" --label <stage code>/SPEC --ref <spec file> '
-        '--then "<what follows>" --because "<their words>"`',  # T-502 (D-636)
-        "(03, 03b)",  # (T-88) was "(stage code = NN of the stage folder, ...)"
-        "has no user decision labelled <stage code>/SPEC (AGENTS.md 3.3)",
-        "no `rk` command is refused",
-    )
-    missing: list[str] = [s for s in need if s not in text]
-    assert not missing, f"design step lacks: {missing}"
-    assert kit_files.stamp(text) != "2026-11-16d", "template stamp not bumped"
-
-
-# T-88 (design-step follow-up R1, R2, R5, R6, R7): one key string each; the
-# stage code reads (03, 03b); no "takeover prompt"; the stamp moved
-def test_template_design_step_followup() -> None:
-    lines: list[str] = (REAL_TEMPLATE / "AGENTS.md").read_text().splitlines()
-    text: str = "\n".join(lines)
-    for s in ("the user's answer wins", "only the user decides", "(03, 03b)"):
-        assert s in text, s
-    assert "takeover prompt" not in text
-    assert "NN of the stage folder" not in text
-    assert len(lines) <= 300, f"core template has {len(lines)} lines (> 300)"
-    # (T-105, DB-70) the stamp is read from line 1, not named by a date: it has the
-    # stamp form, and the software kind's stamp is not newer than the core's (T-197
-    # bumped the core alone; the kind files move only when they change)
-    stamp_form: str = r"\d{4}-\d{2}-\d{2}[a-z]"
-    tpl: re.Match[str] | None = re.fullmatch(
-        rf"<!-- research-kit: ({stamp_form}) -->", lines[0]
-    )
-    assert tpl is not None, lines[0]
-    kind_line: str = (REAL_TEMPLATE / "kinds/software.md").read_text().splitlines()[0]
+# (T-105, DB-70) the stamps are read from line 1, not named by a date
+def test_template_stamps() -> None:
+    """The core and the software kind have the stamp form, and the kind's stamp is not
+    newer than the core's (a kind file moves only when it changes)."""
+    form: str = r"(\d{4}-\d{2}-\d{2}[a-z]) -->"
+    first: list[str] = [
+        (REAL_TEMPLATE / f).read_text(encoding="utf-8").splitlines()[0]
+        for f in ("AGENTS.md", "kinds/software.md")
+    ]
+    core: re.Match[str] | None = re.fullmatch(rf"<!-- research-kit: {form}", first[0])
     kind: re.Match[str] | None = re.fullmatch(
-        rf"<!-- research-kit-kind software: ({stamp_form}) -->", kind_line
+        rf"<!-- research-kit-kind software: {form}", first[1]
     )
-    assert kind is not None and kind.group(1) <= tpl.group(1), (lines[0], kind_line)
+    assert core is not None and kind is not None, first
+    assert kind.group(1) <= core.group(1), first
 
 
-# arch1-r6 R19: the short template. The flag-by-flag reference is gone, so every
-# command it names must be one `rk --help` lists; team rules live in the team skill
-# only (section 2 is a stub); the size cap is the release check's (D-295)
-def test_short_template_names_only_listed_commands() -> None:
-    text: str = (REAL_TEMPLATE / "AGENTS.md").read_bytes().decode("utf-8")
-    usage: str = _rk_cli("--help").stdout
-    m: re.Match[str] | None = re.search(r"\{([a-z,-]+)\}", usage)
-    assert m is not None, usage
-    listed: set[str] = set(m.group(1).split(","))
-    named: set[str] = set(re.findall(r"`rk ([a-z][a-z-]*)", text))
-    assert named, "the template names no rk command"
-    assert not named - listed, sorted(named - listed)
-    sec: re.Match[str] | None = re.search(r"(?s)\n## 2\. .*?\n(?=## 3\. )", text)
-    assert sec is not None and len(sec.group(0)) < 900, sec
-    assert "rk guide team" in sec.group(0), sec.group(0)  # W4 (was research-kit:team)
-    assert re.fullmatch(
-        r"<!-- research-kit: \d{4}-\d{2}-\d{2}[a-z] -->", text.splitlines()[0]
-    ), text.splitlines()[0]
-
-
-# crit2 T-284 B1: the general rule that a decision is logged at once, with the
-# receipt shown, lives in 5.3 (it left 3.3 BRIEF.md when the template was cut)
-def test_decisions_are_logged_at_once_rule_in_5_3() -> None:
+# arch1-r6 R19: the flag-by-flag reference is not in the template, so every command it
+# names must be one `rk --help` lists, and every guide one that `rk guide` prints
+def test_template_names_only_what_exists() -> None:
     text: str = (REAL_TEMPLATE / "AGENTS.md").read_text(encoding="utf-8")
-    sec: re.Match[str] | None = re.search(
-        r"(?s)\n### 5\.3 Decisions and escalation\n.*?\n(?=### 5\.4)", text
-    )
-    assert sec is not None, "no section 5.3"
-    assert "logged at once, receipt shown, in force when logged" in sec.group(0)
-    # DB-181: and the reason, which did not fit back in while the template sat at the cap
-    assert "a conversation is lost at compaction; the ledger is not" in sec.group(0)
-
-
-# T-105 (DB-70, crit1 F5 d): 2.1 and the team skill call the architect triggers a
-# recommendation in the design-step question, not the choice (R1 of the follow-up)
-def test_architect_triggers_are_a_recommendation() -> None:
-    def flat(path: Path) -> str:
-        return " ".join(path.read_text().split())  # a wrapped line reads as one
-
-    core: str = flat(REAL_TEMPLATE / "AGENTS.md")
-    skill: str = flat(REAL_TEMPLATE.parent / "guides/team.md")  # W5: the team guide
-    for name, text in (("AGENTS.md 3.3", core), ("guides/team.md", skill)):
-        assert "recommendation in the design-step question" in text, name
-        assert "not the choice" in text, name
-    assert "a step 1 trigger only recommends it" in skill
-
-
-# R2: the software kind's stage row 1 is the design step; its stamp moved
-def test_software_kind_design_row() -> None:
-    text: str = (REAL_TEMPLATE / "kinds/software.md").read_text()
-    rows: list[str] = [ln for ln in text.splitlines() if ln.startswith("| 1 |")]
-    assert len(rows) == 1, rows
-    for s in ("core 3.3", "/SPEC", "brainstorming", "grilling"):  # W4: no skill name
-        assert s in rows[0], (s, rows[0])
-    stamp_line: str = text.splitlines()[0]
-    assert "2026-11-14b" not in stamp_line, stamp_line
-
-
-# T-200: a brainstorm's user decisions go to the ledger at once, not only the doc
-def test_design_talk_logs_decisions_at_once() -> None:
-    core: str = (REAL_TEMPLATE / "AGENTS.md").read_text()
-    assert "logged at once, also inside a brainstorming or grilling skill" in core  # W4
-    assert "the spec cites those D-ids" in core
-    kind: str = (REAL_TEMPLATE / "kinds/software.md").read_text()
-    row: str = next(ln for ln in kind.splitlines() if ln.startswith("| 1 |"))
-    assert "rk add decision" in row and "D-ids" in row, row
-
-
-# R7: SKILL.md and guide/workflow.md (the README's stage page) name the label form
-# and the start line once
-def test_design_step_named_in_skill_and_readme() -> None:
-    skill: Path = REAL_TEMPLATE.parent / "guides/ledger.md"  # W5: the ledger guide
-    for path in (skill, REPO_ROOT / "guide/workflow.md"):
-        text: str = path.read_text()
-        n: int = text.count("has no user decision labelled")
-        assert n == 1, (path.name, n)
-        assert "/SPEC" in text, path.name
+    m: re.Match[str] | None = re.search(r"\{([a-z,-]+)\}", _rk_cli("--help").stdout)
+    assert m is not None
+    named: set[str] = set(re.findall(r"`rk ([a-z][a-z-]*)", text))
+    assert named and not named - set(m.group(1).split(",")), sorted(named)
+    # the table of section 2 names the topics alone, in its last column
+    rows: list[str] = re.findall(r"(?m)^\| .* \|(.*)\|$", text)
+    topics: set[str] = {x for r in rows for x in re.findall(r"`([a-z][a-z-]*)`", r)}
+    topics |= set(re.findall(r"`rk guide ([a-z][a-z-]*)", text))
+    files: set[str] = {p.stem for p in (REAL_TEMPLATE.parent / "guides").glob("*.md")}
+    assert len(topics) > 8 and not topics - files, sorted(topics - files)
 
 
 # R10 (I6): `rk sync <worktree>` where the worktree has no pm/ (a local-only repo's

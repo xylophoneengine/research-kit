@@ -11,7 +11,11 @@ Never commit: your report lists the files ready to commit and the lead commits t
 Never delete or waste files yourself: put one line per file in your report, at column 0, no bullet, no indent, no backticks:
 TO-WASTE: <repo-relative path> -- <reason>
 The lead moves them. If n > 0, your final answer adds `TO-WASTE: <n>` after the DONE line.
-Escalate with the ESCALATE block of AGENTS.md 5.3; no status narration.
+Escalate only when a choice changes the output, the public surface, a claim or a file this brief names; else decide, and put it in your report as a line of its own at column 0, `DECIDED: <what> -- <why>`; the lead logs it. Escalate with this block, nothing around it; no status narration:
+ESCALATE <BLOCKED | NEEDS-SOURCE | AMBIGUOUS | SPEND>: <one line>
+Tried: <what was tried, tagged + cited>
+Needs: <the decision or input wanted, with a recommended default>
+State: <files touched, what is safe to keep, what is half-done>
 Do not message the lead or another worker while you work: what touches another worker's work goes in your report.
 Prefix scratch files with your name.
 In a ledger repo the guard lets you run directly only: one read-only command (piped into grep, head, tail or wc at most), a test run, one rk command, or a script in a temp folder. Anything else, reads included, runs sandboxed as `rk run -C <your task worktree> -- sh -c '<line>'` (macOS, Linux): it writes only inside that worktree and the temp folders, with no network, no sockets or daemons (pip or uv install, ssh, podman, tmux fail) and no git commit.

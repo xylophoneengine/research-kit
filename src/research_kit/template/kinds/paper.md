@@ -1,4 +1,4 @@
-<!-- research-kit-kind paper: 2026-12-23b -->
+<!-- research-kit-kind paper: 2026-12-25b -->
 # Kind: paper
 
 Rules for writing a research paper: literature, writing stages, citations. They add to the core `AGENTS.md`; they never relax it. Stage folders are `pm/stages/NN-paper-<topic>/` (full mode); in light mode the stage table is a checklist only. Placeholder `<ID>` = paper id from the appendix.
@@ -145,6 +145,6 @@ ARS reads our sources only as `literature_corpus[]` in a Material Passport (`pas
 
 ## P6. Writing stages (plan -> outline -> draft -> review -> revise)
 
-- Plan stage: Socratic chapter-by-chapter (lead session, user dialogue), argument stress test on goals + numbers. Output `chapter_plan.md`, `insight_collection.md`. Each user decision is a decision entry, the user's words in its `--because` (core 5.3).
+- Plan stage: Socratic chapter-by-chapter (lead session, user dialogue), argument stress test on goals + numbers. Output `chapter_plan.md`, `insight_collection.md`. Each user decision is a decision entry, the user's words in its `--because` (`rk guide ledger`).
 - Outline stage: structure, word budget per section, figure/table plan, evidence map (every claim -> source key), transitions, open items carried to draft; `claims_register.md`. Phase 0 confirms genre, venue, citation style, abstract language, length.
 - With a team, every written deliverable runs the critic loop (`rk guide team`) before the user sees it: writer teammate (expert) -> loop critic `crit1` + the round's disposable critic -> fix -> v2 -> v3 at most (two fix rounds), then escalate. One-on-one: the lead writes and reviews it against `claims_register.md`; a critic only on the user's ask (core 1). Keep every version. Why: the user's reading time is the scarcest review.

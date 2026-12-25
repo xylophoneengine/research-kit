@@ -20,14 +20,12 @@ diagnostics, no fetching, no edits of teammate-owned files, no file moves
 is fine; handed-over command lines are run inline (`rk guide brief`). You write only
 the `AGENTS.md` appendix, `pm/README.md`, `pm/living/*` (except files a kind
 file assigns to teammates), handoffs, the stage `BRIEF.md` and memory;
-everything else is a teammate deliverable. What to delegate: core AGENTS.md 1.
+everything else is a teammate deliverable. What to delegate: step 2.
 Under `Git policy: integrator commits` other sessions lead their own teams in
 the same repo: your team, worktrees, reports and waste moves are this
 session's; "integrate" means fast-forwarding the integration branch only when
 the appendix `Integrator:` line names this session.
-<!-- rk:for opencode vibe -->
 If your session model is below the expert tier (no such line: skip this), say so in one line and continue.
-<!-- /rk:for -->
 <!-- rk:for claude-code -->
 The team is implicit (no `TeamCreate`).
 <!-- /rk:for -->
@@ -98,7 +96,7 @@ the spawn.
 
 | Critic | Engineering lens | Research lens |
 |--------|------------------|---------------|
-| `crit1` (loop critic) | Correctness, bugs, tests | Evidence: each claim traced to a source that actually says it; numbers, citations and evidence tags checked |
+| `crit1` (loop critic) | Correctness, bugs, tests; every table column and legend name checked against the code | Evidence: each claim traced to a source that actually says it; numbers, citations and evidence tags checked |
 | `blind<round>` (disposable critic) | Outcome and intent, design, over-engineering | Outcome and intent, coverage gaps, conclusions that outrun the evidence |
 
 `crit1` stays for the whole loop and re-reviews the fixes with its memory.
@@ -144,8 +142,10 @@ stays stale elsewhere; an architect that routes or builds is a second lead.
    passes go to a senior, never a junior; a stage README skeleton is junior
    work. Note where items meet at an interface or change a rule (the architect
    triggers above).
-2. **Size the team.** Propose sizes from the work items (what to delegate:
-   core AGENTS.md 1); critics at review time; plus `arch1` when the user answered yes
+2. **Size the team.** One team per stage or work package. Delegate what would crowd your
+   context (a long run, a wide search, a build of many files) or needs a second,
+   unanchored view; small work stays with you.
+   Propose sizes from the work items; critics at review time; plus `arch1` when the user answered yes
    in the design-step question (a step 1 trigger only recommends it). If
    that question was not asked for this work (no `pm/`, a team called in the
    middle of a stage, no design step), ask it here, triggers as the
@@ -187,6 +187,9 @@ stays stale elsewhere; an architect that routes or builds is a second lead.
    running one is not moved; a closed task is denied: new work needs a new task,
    sent the same way.
 <!-- /rk:for -->
+   With task branches, the note of a plan task has one line per step: Tests / Impl /
+   Review / Merged (`rk set T-<n> --note ...`; notes append; implementers update their own
+   task).
    Every work item has one task before its brief; when it repairs a logged debt,
    log it with `--fixes DB-<n>`. The task, the brief, the report folders, the
    handed-over commands and the brief appends: `rk guide brief`. Write each brief
@@ -281,8 +284,8 @@ stays stale elsewhere; an architect that routes or builds is a second lead.
    result against its design: a deviation from a REQUIREMENTS AND CHECKS
    line, or an interface it calls broken, is BLOCKING (reopens step 6);
    others are minor. Report: what was built or found, verification, critic
-   verdicts, open findings, roster used. Collect the items with `grep -h '^TO-WASTE: ' <the report paths named in this wave's DONE messages>`
-   (plus the stage notes when critics listed some;
+   verdicts, open findings, roster used. Collect the items with `grep -hE '^(TO-WASTE|DECIDED): ' <the report paths named in this wave's DONE messages>`
+   and log each `DECIDED:` line as a decision, its teammate as `--owner` (plus the stage notes when critics listed some;
    never read whole reports for this; a line already in `pm/waste/LEDGER.md`
    is done), then close each task on its report
    (`rk close T-<n> --note "<outcome>" --desc "<for a human: what was done, why, which files in words>" --checked "<the check that ran, the critic's yes>" --ref <report path>`; after a
@@ -296,7 +299,7 @@ stays stale elsewhere; an architect that routes or builds is a second lead.
 
    Under `user commits` workers share the working tree: no task branch, no
    teardown; close a task when its work is done and checked. Under the other two policies one worker = one task branch
-   `t/<T-id>` = one worktree (core 4.2); `staged`
+   `t/<T-id>` = one worktree (core 7); `staged`
    reads the files it changed from that branch (another name: `--branch NAME`);
    work that reached the base without a branch: `close --commit HASH`. After
    land, `rk teardown T-<n>...`

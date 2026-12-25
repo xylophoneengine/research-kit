@@ -2,23 +2,25 @@
 
 `rk` = the installed research-kit command; when it is not on PATH, the session start
 block prints the line to call it with. The reference is `rk --help` and
-`rk <cmd> --help`, the rules are core AGENTS.md 4.2; this page adds the
+`rk <cmd> --help`, the rules are core AGENTS.md 4.2 and 5.3; this page adds the
 rest. `guide [<topic>] [--for <harness>]` prints a guide topic for the tool in use
 (no topic: the list); `caps` names that tool, its verb forms and its guards.
 
 ## Decisions, events, proof, commits
 
+- **Logging a decision**: `rk add decision "<title>" --owner <who decided> --desc "<what
+  and why>" --then "<what follows>" --because "<what triggered it>"`. Taken but
+  never logged: log it now. Never close one or add it twice: `supersede` (same options) or `drop`.
 - **Decision or event**: core 5.3 has the test. Examples: "store readings as
   Parquet", "no web upload", "critics always run on the strongest model", a release =
   decisions; "compact first", "exp2 takes the parser", "yes, run the install" =
   events; "also fix the typo in the README" = an event when done at once, else a task;
-  "did the tests pass?" = no entry. The close calls: "Sorting old decisions" below.
+  "did the tests pass?" = no entry. Event receipts go in one line at the end of your
+  answer. The close calls: "Sorting old decisions" below.
 - **What follows from a decision** (`add decision` and `supersede` refuse without it):
   `--then T-5,DB-3` (existing tasks, debt, deferred items or stages, one per part of
   the decision), `--then-task "<title>"` (repeatable; makes the task in the same
-  write), `--then "later:<where it goes on>"` or `--then "nothing:<why>"`. A decision
-  with two parts and one task leaves the other part undone and unseen: name both.
-  Use "nothing" only when nothing is left to do.
+  write), `--then "later:<where it goes on>"` or `--then "nothing:<why>"`. Use "nothing" only when nothing is left to do.
 - **What triggered it**: `--because "<text>"`, the user's own words where there are
   any. `--rejected "<text>"` (optional): the options turned down.
 - `set D-<n> --then ...` (also `--because`, `--rejected`) replaces what is stored; so
@@ -44,9 +46,9 @@ rest. `guide [<topic>] [--for <harness>]` prints a guide topic for the tool in u
   an open one joins; do not move it by hand. Giving a task up (`drop`, `shelve`,
   `--fixes-drop`) never stages or closes its debt, nor does landing close one that was
   taken back: the receipt names the command. A done debt stays done: `reopen` it.
-- **Commits**: a line `Task: T-<n>` in the message ties a commit to its task;
-  `Task: none` = no task needed (a release, a typo). `rk init` and `rk sync --write` install a git hook, once per
-  clone, that adds the line from the branch `t/T-<n>` or an id in the first line of
+- **Commits**: a line `Task: T-<n>` in the message ties a commit to its task, one line per
+  task; `Task: none` = no task needed (a release, a typo). `rk init` and `rk sync --write`
+  install a git hook, once per clone, that adds the line from the branch `t/T-<n>` or an id in the first line of
   the message (an id further down does not count). It never changes what was typed and
   never stops a commit. `git revert` runs no such hook: settle that commit
   (next point). Another commit-msg hook stays: rk prints the line to add to
@@ -59,6 +61,7 @@ rest. `guide [<topic>] [--for <harness>]` prints a guide topic for the tool in u
   and to what came of it; `rk story [--stage S-<n>]` tells the project stage by stage.
   A debt has `BUILT BY` for a task that `--fixes` it, `LINKED` for one that only links
   it; the task has `REPAIRS`.
+- Of all `rk` commands only `rk teardown --run` changes git state.
 
 ## Search before a question, a task or a plan
 
@@ -155,8 +158,7 @@ rewrite it, `rk list --stage S-n
 --all` shows the entry. A `TASK:` line in a
 brief names its tasks by id or by label, listed first (a label after other words
 does not count); titles are one line, 160 characters at most. `add` and
-`supersede` need `--desc` (full sentences for a human; every type, stage and decision
-too; only an event has none; `--note` stays the agent trace); `add task` without `--note`
+`supersede` need `--desc` (every type but an event); `add task` without `--note`
 is refused; imports are exempt from both (`add --imported` still needs `--owner`,
 and `--note` on a done, dropped or decision row); `add stage "<kind>-<topic>"` plans a stage
 (status `planned`, folder `P-<n>-<kind>-<topic>`, recorded as ref;
@@ -215,7 +217,6 @@ refuses the whole call), or with `--stage S-n` that stage's; a bare `land`
 closes the staged entries of the stage the calling session claims, else of
 the single open stage, else it refuses and lists every staged id per stage; a debt
 waits for the last of its tasks.
-Close only what is on the base branch (`user commits`: what is done and checked).
 `teardown [ID...] [--run]` (lead) removes the worktrees and branches of finished tasks (done, dropped,
 superseded; no ID, stage or branch: all of them) and of explicitly named
 `--branch` branches. Without `--run` it prints a plan, changes nothing: one
@@ -283,6 +284,6 @@ record only, no ledger line.
 stages, `rk guide sync`, not inside one); where a hook prints the block, a line of
 it says how to call `rk`: plain `rk <cmd>` when it is on PATH, else a line
 `rk() { ...; }` with the path the hook found, or the install line when `rk` is
-not installed. Design step (AGENTS.md 3.3): the user's yes to a stage's spec is a user decision labelled `<stage code>/SPEC` (e.g. `03/SPEC`); a revised spec is approved with `supersede` (the label stays on the old decision; the start line stays away); while an open stage has none, the session start block prints `spec: S-<n> <stage> has no user decision labelled <stage code>/SPEC (AGENTS.md 3.3)`. No command is refused. A shell call keeps no shell state: with the `rk()`
+not installed. The label of an approved spec: `rk guide stage`. A shell call keeps no shell state: with the `rk()`
 line, start each call that uses `rk` with that line joined to the command by
 `;` (`rk() {...}; rk list`); `rk` in rule text means that command.

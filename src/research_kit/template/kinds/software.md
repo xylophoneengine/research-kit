@@ -1,4 +1,4 @@
-<!-- research-kit-kind software: 2026-12-22b -->
+<!-- research-kit-kind software: 2026-12-25b -->
 # Kind: software
 
 Applies to an app, library, tool or driver built by the lead one-on-one or
@@ -16,7 +16,7 @@ each stage by hand from the rules below.
 
 | # | Stage | Skill / tool | Done when |
 |---|-------|--------------|-----------|
-| 1 | Design: goal, non-goals, why not an existing tool, interfaces; run as the design step of core 3.3 | optional aids: a brainstorming or grilling skill (`rk guide setup`); each decision in them: `rk add decision` at once, with what follows and what triggered it (core 5.3), the spec cites the D-ids (core 3.3) | Spec written in stage notes and the user's yes logged with the label `<stage code>/SPEC` (core 3.3) |
+| 1 | Design: goal, non-goals, why not an existing tool, interfaces; run as the design step of core 3.3 | optional aids: a brainstorming or grilling skill (`rk guide setup`); each decision in them: `rk add decision` at once, with what follows and what triggered it (`rk guide ledger`), the spec cites the D-ids (core 3.3) | Spec written in stage notes and the user's yes logged with the label `<stage code>/SPEC` (core 3.3) |
 | 2 | Plan: tasks sized to one sitting, signatures copied in | the lead; optional: a plan-writing skill (`rk guide setup`) | Each plan task is a ledger task (core 3.3) whose note names its files, frozen signatures and failing test; the user's yes to the plan is logged: a user decision when it settles a design, a scope or a limit, else an event (core 5.3) |
 | 3 | Tests first: failing tests for each task | the lead one-on-one, or a teammate when a team runs | Test command output shows the new tests red for the stated reason |
 | 4 | Build: one task per implementer | the lead one-on-one (optional: a subagent-driven skill, `rk guide setup`), or teammates when a team runs | The gate is green: the lead's own run, or a named teammate ran it and the lead read the pasted tail |
@@ -40,7 +40,7 @@ each stage by hand from the rules below.
 ## Gate and review
 
 10. Gate script, not trust: allowed-files list, test files may only gain lines, boundary lint for forbidden imports and calls, the test filter must match at least one test; the lead runs it itself, or a named teammate runs it and the lead reads the pasted tail; an agent's success report is not evidence.
-11. Three failed gate runs on one task means escalate with the output (`ESCALATE BLOCKED`, core 5.3), not a fourth try: loops hide a bad brief.
+11. Three failed gate runs on one task means stop and report, not a fourth try: the output, what was tried, what is needed, what state the files are in (a teammate: the `ESCALATE BLOCKED` block of its brief). Loops hide a bad brief.
 12. Frozen contracts file (public signatures, formats): only a task whose brief names it edits it, with a migration note, so parallel work stays mergeable.
 13. Critics re-read the code and raw evidence, not the earlier review notes: shared assumptions between code and its fake are invisible to tests.
 14. Code that runs only once on something expensive (a lab run, a release, a migration) gets a critic pass as hard as the product code beforehand: a failure there may not be repeatable.

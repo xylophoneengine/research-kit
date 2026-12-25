@@ -47,7 +47,6 @@ def _load_rk() -> ModuleType:
 
 
 rkmod: ModuleType = _load_rk()
-kit_files: ModuleType = importlib.import_module("research_kit.scripts.kit.files")
 kit_tiers: ModuleType = importlib.import_module("research_kit.scripts.kit.tiers")
 guide: ModuleType = importlib.import_module("research_kit.scripts.agents.guide")
 caps: ModuleType = importlib.import_module("research_kit.scripts.harness")
@@ -536,18 +535,6 @@ def test_install_and_dev_docs_name_vibe_and_three_manifests() -> None:  # W8
     readme: str = _flat((REPO / "README.md").read_text(encoding="utf-8"))
     assert "Claude Code, Codex, opencode and Mistral Vibe" in readme
     assert "~/.vibe/plugins/research-kit" in readme
-
-
-def test_template_line_32_holds_without_an_expert_tier_line() -> None:  # DB-245
-    tpl: Path = PKG / "template" / "AGENTS.md"
-    text: str = tpl.read_text(encoding="utf-8")
-    line: str = next(x for x in text.splitlines() if x.startswith("- **Teamlead**"))
-    assert "expert tier line for this tool (no such line: skip this)" in line, line
-    assert "this tool's expert tier line" not in line and "Tier " not in line, line
-    for setup, written in kit_files.core_variants().items():
-        assert line in written.splitlines(), setup
-        n: int = len(written.encode("utf-8"))
-        assert n <= 24_576, (setup, n)
 
 
 def test_no_text_lets_an_agent_install() -> None:

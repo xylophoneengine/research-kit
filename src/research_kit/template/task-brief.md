@@ -35,7 +35,11 @@ The lead moves them. If n > 0, your message to the lead adds `TO-WASTE: <n>`.
 <!-- rk:for opencode vibe -->
 The lead moves them. If n > 0, your final answer adds `TO-WASTE: <n>` after the DONE line.
 <!-- /rk:for -->
-Escalate with the ESCALATE block of AGENTS.md 5.3; no status narration.
+Escalate only when a choice changes the output, the public surface, a claim or a file this brief names; else decide, and put it in your report as a line of its own at column 0, `DECIDED: <what> -- <why>`; the lead logs it. Escalate with this block, nothing around it; no status narration:
+ESCALATE <BLOCKED | NEEDS-SOURCE | AMBIGUOUS | SPEND>: <one line>
+Tried: <what was tried, tagged + cited>
+Needs: <the decision or input wanted, with a recommended default>
+State: <files touched, what is safe to keep, what is half-done>
 <!-- rk:for claude-code none -->
 Coordinate with teammates only when your work touches theirs (via {{MESSAGE}}).
 <!-- /rk:for -->

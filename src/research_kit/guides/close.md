@@ -112,8 +112,8 @@ Each step names its owner; other texts cite the steps by number.
    listed, the stage's decisions not owned by the user, each with its owner
    and the decisions it links). Changes asked: redo the steps they touch (another
    wording of the result = a new draft and a new check), ask
-   again. Only after the user answered: `rk add decision "<sign-off>" --owner user --link S-<n> --note "<the answer>" --desc "<for a human>" --then "<what follows>" --because "<the user's words>"`
-   (what follows: the tasks for what stays open, else `nothing:<why>`; core 5.3).
+   again. Only after the user answered (`--link` names the stage; `--stage` does not count): `rk add decision "<sign-off>" --owner user --link S-<n> --note "<the answer>" --desc "<for a human>" --then "<what follows>" --because "<the user's words>"`
+   (what follows: the tasks for what stays open, else `nothing:<why>`; `rk guide ledger`).
 8. `rk stage-close S-<n> --sign-off D-<m>` (lead), the last ledger step. It refuses without a
    checked result, when an entry named in the result was replaced, dropped, shelved or
    reopened after the check (check it again), on open
@@ -122,7 +122,7 @@ Each step names its owner; other texts cite the steps by number.
    what it names, rerun. It also lists events that read like a rule or that a later
    entry names: one that still binds becomes a decision once the user agrees
    (`rk set E-<n> --type decision --owner <who decided>`, with a desc, `--then` and
-   `--because`, core 5.3). The stage's `LEDGER.md` and the other views are
+   `--because`, `rk guide ledger`). The stage's `LEDGER.md` and the other views are
    generated from the ledger at close: never edit them; a correction is a new
    entry in the current stage (of the result: a line beside it, below). Why: a
    hand-kept copy drifts from the ledger.
