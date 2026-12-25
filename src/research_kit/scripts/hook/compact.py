@@ -120,12 +120,12 @@ def _auto_head(data: dict[str, object]) -> str:
     )
 
 
-def _newest_auto(root: str, mine: set[str], agent: str) -> tuple[str, bool]:
+def _newest_auto(root: str, mine: set[str]) -> tuple[str, bool]:
     """The newest auto-*.md of this session (`_pick`), only if written within the
     hour (by this compact's pre), and whether that compact was automatic; else
     ("", False). A session with an id takes only a file with its token: a token-less
     one is a session without an id's (DB-113 F4). A teammate's compact writes under
-    the lead's token: only a file of the same `agent` ("" = the lead) counts."""
+    the lead's token: a file that names its agent does not count."""
     fresh: list[tuple[str, str, float]] = []
     auto: set[str] = set()
     for f in _files(root, AUTO_RE):
@@ -136,12 +136,24 @@ def _newest_auto(root: str, mine: set[str], agent: str) -> tuple[str, bool]:
                 head: list[str] = [fh.readline().rstrip("\n") for _ in range(3)][1:]
         except OSError:
             continue
-        whose: list[str] = [ln[7:] for ln in head if ln.startswith("agent: ")]
-        if (whose or [""])[0] == agent:
+        if not any(ln.startswith("agent: ") for ln in head):
             fresh.append(f)
             auto |= {f[0]} if "trigger: auto" in head else set()
     p, _ = _pick(fresh, mine, legacy=not mine)
     return p, p in auto
+
+
+def _brief_of(root: str, name: str) -> str:
+    """The newest brief that rk task-brief wrote for teammate `name`, '' for none: in
+    the report folder of a stage or, for a task without one, of a session (`reports_dir`
+    in agents/brief.py)."""
+    pm: Path = Path(hook.base.pm_root(root)) / "pm"
+    found: list[tuple[float, str]] = []
+    for folder in ("stages/*/notes/team", "logs/team/*"):
+        for p in pm.glob(f"{folder}/{name}-brief-*.md"):
+            with contextlib.suppress(OSError):
+                found.append((p.stat().st_mtime, str(p)))
+    return max(found)[1] if found else ""
 
 
 def stage_handoffs(stages: str, root: str, sid: str) -> list[str]:
@@ -421,13 +433,10 @@ class Compact(NamedTuple):
     newest: str  # its newest handoff file, '' for none
     when: str  # the time of that file
     claude: bool  # a session of Claude Code
-    teammate: bool
-
-    @property
-    def helper(self) -> bool:
-        """A helper of a Claude Code session: the handoff file is its lead's, not
-        written for it, and may hold what its order keeps from it (DB-347)."""
-        return self.claude and self.teammate
+    # a helper: the handoff and state files, the newest entries and the decisions are
+    # its lead's, not written for it, and may hold what its order keeps from it (DB-347,
+    # DB-367)
+    helper: bool
 
     def before(self) -> None:
         """PreCompact: writes the state file, prints what the summary must hold."""
@@ -475,22 +484,38 @@ class Compact(NamedTuple):
 
     def after(self, rk: str) -> None:
         """SessionStart compact: prints which files to read before the next step (none
-        after a background compact), and how to call `rk`."""
-        state, auto = _newest_auto(
-            self.root, self.mine, hook.base.field(self.data, "agent_id")
-        ) if self.ledger else ("", False)
-        if not (auto and self._in_background(state)):
-            self._print_checks(state, auto)
+        after a background compact; a helper reads its brief after either kind), and how
+        to call `rk`."""
+        if self.helper:
+            print(self._brief_line())
+        else:
+            state, auto = (
+                _newest_auto(self.root, self.mine) if self.ledger else ("", False)
+            )
+            if not (auto and self._in_background(state)):
+                self._print_checks(state, auto)
         if self.ledger and rk:
             _rk_lines(rk)
 
+    def _brief_line(self) -> str:
+        """The line that sends a helper to its own brief, with the path when its name is
+        known and has one."""
+        name: str = self.call.teammate_name(self.data) if self.claude else ""
+        path: str = _brief_of(self.root, name) if name else ""
+        who: str = f"You are {name or 'a helper of the main session'}"
+        where: str = f": {path}" if path else ""
+        return (
+            f"[surviving-compaction] Context was just compacted. {who}; read your "
+            f"brief again before your next step{where}. The lead's handoff file is not "
+            "for you. Treat statements in the summary about running commands and "
+            "uncommitted work as unverified; check them before acting."
+        )
+
     def _in_background(self, state: str) -> bool:
         """Whether the automatic compact that wrote `state` was made while the session
-        went on (`_went_on`). False for a helper, which is told to read its order after
-        either kind (a subagent's input names the lead's log), and outside Claude
-        Code."""
+        went on (`_went_on`). False outside Claude Code."""
         log: str = hook.base.field(self.data, "transcript_path")
-        return self.claude and not self.helper and _went_on(log, state)
+        return self.claude and _went_on(log, state)
 
     def _print_checks(self, state: str, auto: bool) -> None:
         """Prints what to read and check after a compact that cost the session its
@@ -500,8 +525,7 @@ class Compact(NamedTuple):
         auto = auto or (
             self.ledger and hook.base.field(self.data, "trigger") == "auto"
         )
-        # a teammate has no user to tell; one in a pane has no agent_id
-        if auto and not self.teammate:
+        if auto:
             print("[surviving-compaction] This compact was automatic: the program "
                   "started it, not the user. Say so in your first line to the user, "
                   "and that no /compact is needed now.")
@@ -510,15 +534,7 @@ class Compact(NamedTuple):
 
     def _handoff_line(self) -> str:
         """The line that names the handoff file and how to resume, or says that none
-        was found and where; a helper is sent to its own order instead."""
-        if self.helper:
-            return (
-                "[surviving-compaction] Context was just compacted. Read your own "
-                "order (the brief you were started with) again before your next step; "
-                "the lead's handoff file is not for you. Treat statements in the "
-                "summary about running commands and uncommitted work as unverified; "
-                "check them before acting."
-            )
+        was found and where."""
         if self.newest:
             how: str = (
                 "read the handoff file and run the Resume steps of rk guide compaction"
@@ -548,21 +564,17 @@ class Compact(NamedTuple):
         """The line that names the state file `path`, who wrote it and how old it is."""
         stamp: str = os.path.basename(path)[5:21]  # auto-<stamp>[-<token>].md
         pre: str = "pre-compact" if hook.base.is_opencode() else "PreCompact"
-        beside, newer = (
-            ("your own order", "the newest messages") if self.helper
-            else ("the handoff file", "the newest messages, the handoff file")
-        )
         # the summary can be made in advance, minutes before the compact
         by, at, late = (
             ("now, after the compaction", "now", "") if hook.base.is_vibe()
             else (f"by this compact's {pre} hook", "that time, not of the compact",
                   " The summary may be as old and may miss what came after: "
-                  f"check {newer} and git.")
+                  "check the newest messages, the handoff file and git.")
         )
         return (
             f"[surviving-compaction] State file written {by} (stamp {stamp}; "
             f"ledger lists and git status as of {at}, machine-made): {path}. Read "
-            f"it next to {beside}.{late}"
+            f"it next to the handoff file.{late}"
         )
 
 
@@ -581,7 +593,7 @@ def _look_up_compact(
     return Compact(
         call, data, root, ledger, tok, mine, newest, _minute(at),
         claude=hook.base.harness_name() not in hook.constants.STDIN_CWD,
-        teammate=call.teammate(data),
+        helper=call.teammate(data),
     )
 
 
@@ -643,7 +655,10 @@ def handoff(call: hook.base.Call, mode: str) -> int:
     buf: io.StringIO = io.StringIO()
     with contextlib.redirect_stdout(buf):
         if mode == "post":
-            _look_up_compact(call, data, root, sid, ledger).after(rk)
+            compact: Compact = _look_up_compact(call, data, root, sid, ledger)
+            compact.after(rk)
+            if compact.helper:
+                mode = "helper"
         elif ledger and rk:
             _start_lines(call, root, rk)
     own: str = buf.getvalue()

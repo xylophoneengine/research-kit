@@ -566,6 +566,24 @@ def test_set_keeps_a_correction_one_of_the_user() -> None:
         assert "rk corrections" not in begin(repo) + ok(repo, "brief")
 
 
+def test_set_cannot_push_a_correction_off_a_full_list() -> None:  # DB-370
+    """A longer text needs room on the list as a new entry does; one that is too full
+    already (two computers added one each) still takes a shorter text."""
+    with repo_dir() as repo:
+        for i in range(1, 6):
+            correct(repo, f"rule number {i}", words="w" * (300 if i < 4 else 230))
+        ok(repo, "pin", "D-1", "D-2", "D-3", "D-4", "--correction")
+        assert "no room" not in begin(repo)
+        n: int = len(events(repo))
+        longer: list[str] = ["set", "D-4", "--desc", "Do it like this. " * 5]
+        code, out = _run(ledger.main, [*longer, "--repo", str(repo)])
+        assert code == 1 and "1500" in out and len(events(repo)) == n, out
+        store.append(repo, lambda s: [rk.ledger.core.model.make_event(
+            "lead", "set", "D-5", {"pin": True, "corrections_list": True})])
+        assert "no room" in begin(repo)
+        led(repo, "set", "D-4", "--desc", "Do it.")
+
+
 def test_a_ledger_that_cannot_be_read_does_not_hide_the_list_unsaid() -> None:
     with repo_dir() as repo:
         correct(repo, "first rule")

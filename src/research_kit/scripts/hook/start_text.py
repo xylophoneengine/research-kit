@@ -374,7 +374,9 @@ def _parser(cmd: str) -> argparse.ArgumentParser:
             "compaction (--mode post) the newest entries, then the session's focus. "
             "Nothing outside a ledger repo; exit 0."
         )
-        p.add_argument("--mode", choices=("start", "post"), default="start")
+        p.add_argument("--mode", choices=("start", "post", "helper"), default="start",
+                       help="post: after a compact; helper: after a compact of a "
+                       "helper, the list of the user's corrections alone (DB-367)")
         p.add_argument("--clear", action="store_true",
                        help="a start after /clear: the session block forgets what "
                        "this session was shown")
@@ -476,8 +478,9 @@ def main(argv: list[str], run: Run) -> int:
     marks: list[Confirm | None] = []
     if repo is not None and argv[0] == "session-start":
         a.budget -= _at_once(_corrections(repo, a.budget))
-        a.budget -= _at_once(_handoffs(a, run))
-        found, marks = _session_start(a, repo, run)
+        if a.mode != "helper":
+            a.budget -= _at_once(_handoffs(a, run))
+            found, marks = _session_start(a, repo, run)
     elif repo is not None:
         found, marks = _pointers(a, repo)
     if found:

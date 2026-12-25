@@ -545,7 +545,7 @@ sleep 1; cj pre ', "trigger": "manual"' >/dev/null; mf="$(state)"
 out="$(cj post)"; lacks trig-manual "$AUTO" "$out"; has trig-manual "$mf" "$out"
 sleep 1; cj pre ', "trigger": "auto", "agent_id": "ajr1-1"' >/dev/null
 out="$(cj post)"; lacks trig-agent "$AUTO" "$out"; has trig-agent "$mf" "$out"
-out="$(cj post ', "agent_id": "ajr1-1"')"; has trig-own "$(state)" "$out"; lacks trig-own "$AUTO" "$out"
+out="$(cj post ', "agent_id": "ajr1-1"')"; lacks trig-own "auto-" "$out"; lacks trig-own "$AUTO" "$out"
 # a pane teammate is a session of its own, without agent_id: its process tells (as in
 # test-ledger-guard.sh); a lead started with --agent still names the compact
 pj() { # pj <CLAUDE_PID> <mode> <more input>
@@ -553,7 +553,7 @@ pj() { # pj <CLAUDE_PID> <mode> <more input>
     CLAUDE_PID="$1" CLAUDE_CODE_SESSION_ID=pppppppp-hook-test CLAUDE_PROJECT_DIR="$AT" bash "$H" "$2"; }
 TP="$(fake --agent-id m@t --agent-name m --team-name t)"; LP="$(fake --agent general-purpose)"
 sleep 1; pj "$TP" pre ', "trigger": "auto"' >/dev/null; mf="$(state)"
-out="$(pj "$TP" post)"; lacks trig-pane "$AUTO" "$out"; has trig-pane "State file written" "$out"; has trig-pane "$mf" "$out"
+out="$(pj "$TP" post)"; lacks trig-pane "$AUTO" "$out"; lacks trig-pane "$mf" "$out"; has trig-pane "You are m;" "$out"
 out="$(pj "$LP" post)"; has trig-pane-lead "$AUTO" "$out"
 unfake "$TP" "$LP"
 sleep 1; cj pre ', "trigger": "auto\n## x"' >/dev/null; lacks trig-odd "trigger:" "$(cat "$(state)")"
@@ -582,17 +582,18 @@ out="$(nj post)"; old old-kind "$out"; has old-kind "$AUTO" "$out"
 { said assistant 2020; printf '{"type": "assistant", "timest\n[1]\n'; } > "$NL"; old kind-broken "$(nj post)"
 : > "$NL"; old kind-empty "$(nj post)"
 rm -f -- "$NL"; old kind-no-log "$(nj post)"
-# a subagent reads its own order again, never the lead's handoff file (DB-347); the log in its
-# input is the lead's
+# a subagent reads its own brief again, never the lead's handoff file (DB-347) or its state file,
+# whose lists are the lead's too (DB-367); the log in its input is the lead's
 said assistant 2099 > "$NL"
 out="$(nj pre ', "trigger": "auto", "agent_id": "ajr1-1"')"
 has helper-pre "$OWN" "$out"; lacks helper-pre "andoff file" "$out"; has helper-pre "End with the single next step." "$out"
 out="$(nj post ', "agent_id": "ajr1-1"')"
-has helper-post "$JUST" "$out"; has helper-post "$OWN" "$out"; has helper-post "State file written" "$out"
-lacks helper-post "$NH" "$out"; lacks helper-post "Resume steps" "$out"; lacks helper-post "next to the handoff" "$out"
+AGAIN="read your brief again"
+has helper-post "$JUST" "$out"; has helper-post "$AGAIN" "$out"; lacks helper-post "State file written" "$out"
+lacks helper-post "$NH" "$out"; lacks helper-post "Resume steps" "$out"; lacks helper-post "T-1" "$out"
 TP="$(fake --agent-id m@t --agent-name m --team-name t)"  # a teammate in a pane too
 out="$(printf '{"session_id": "llllllll-hook-test"}' | CLAUDE_PID="$TP" CLAUDE_CODE_SESSION_ID=llllllll-hook-test CLAUDE_PROJECT_DIR="$NW" bash "$H" post)"
-has helper-pane "$OWN" "$out"; lacks helper-pane "$NH" "$out"; unfake "$TP"
+has helper-pane "$AGAIN" "$out"; lacks helper-pane "$NH" "$out"; unfake "$TP"
 # a typed /compact is the old kind, whatever the log holds
 sleep 1; nj pre ', "trigger": "manual"' >/dev/null
 out="$(nj post)"; old kind-typed "$out"; lacks kind-typed "$AUTO" "$out"

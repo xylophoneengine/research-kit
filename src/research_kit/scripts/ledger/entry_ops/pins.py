@@ -130,15 +130,9 @@ def _check_corrections(state: core.model.State, ids: list[str]) -> None:
     bad: list[str] = [why for e in new if (why := core.corrections.unfit(e))]
     if bad:
         raise core.model.LedgerError("; ".join(bad) + "; nothing written")
-    now: list[core.model.Entry] = core.corrections.entries(state)
-    size: int = len(core.corrections.text([*now, *new]))
-    if new and size > core.corrections.LIST_MAX:
-        there: str = "; ".join(f"{e.id} {e.title}" for e in now) or "nothing"
-        raise core.model.LedgerError(
-            f"the list of corrections would have {size} characters, "
-            f"{core.corrections.LIST_MAX} at most: ask the user which one leaves, then "
-            f'rk unpin D-<n> --note "<why>". On it: {there}. Nothing written'
-        )
+    full: str = core.corrections.no_room(state, new)
+    if full:
+        raise core.model.LedgerError(f"{full}. Nothing written")
 
 
 def _check_unpin(

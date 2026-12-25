@@ -118,7 +118,7 @@ class Set(entry_ops.steps.Change):
         f.update(self._repairs(state, e, f))
         f.update(self._work(state, e))
         f.update(self._refs(e))
-        _check_correction(e, f)
+        _check_correction(state, e, f)
         self.keys[e.id] = ["label" if k == "legacy_id" else k for k in f]
         return [self.event(e, f), *tasks] if f else []
 
@@ -368,10 +368,13 @@ class Set(entry_ops.steps.Change):
                 print(f"folder {folder} is left: move it to pm/waste")
 
 
-def _check_correction(e: core.model.Entry, f: entry_ops.steps.Fields) -> None:
+def _check_correction(
+    state: core.model.State, e: core.model.Entry, f: entry_ops.steps.Fields
+) -> None:
     """Refuses fields that take `e` off the list of the user's corrections, or leave
-    there what `rk pin --correction` refuses. An entry that was unfit before (an older
-    rk wrote it) still takes the fields that have nothing to do with that."""
+    there what `rk pin --correction` refuses, for the entry or for the whole list. An
+    entry that was unfit before (an older rk wrote it) still takes the fields that have
+    nothing to do with that."""
     if not core.corrections.listed(e):
         return
     after: core.model.Entry = replace(e, extra=dict(e.extra))
@@ -384,6 +387,9 @@ def _check_correction(e: core.model.Entry, f: entry_ops.steps.Fields) -> None:
             f"{why}; it is on the list of the user's corrections, and only with their "
             f'yes does it leave: rk unpin {e.id} --note "<why>"'
         )
+    full: str = core.corrections.no_room(state, [after])
+    if full:
+        raise core.model.LedgerError(full)
 
 
 def _stage_status(

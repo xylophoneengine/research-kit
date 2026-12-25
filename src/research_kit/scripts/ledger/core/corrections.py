@@ -126,3 +126,20 @@ def unfit(e: core.model.Entry) -> str:
             f"{ENTRY_MAX} at most: shorten title and desc, not the user's words"
         )
     return ""
+
+
+def no_room(state: core.model.State, some: list[core.model.Entry]) -> str:
+    """Why the list cannot take `some`, entries that are new on it or have another text;
+    '' when it can. One that is too long already (two computers added one each) takes
+    what makes it no longer."""
+    now: list[core.model.Entry] = entries(state)
+    ids: set[str] = {e.id for e in some}
+    size: int = len(text([*(e for e in now if e.id not in ids), *some]))
+    if size <= max(LIST_MAX, len(text(now))):
+        return ""
+    there: str = "; ".join(f"{e.id} {e.title}" for e in now) or "nothing"
+    return (
+        f"the list of corrections would have {size} characters, {LIST_MAX} at most: "
+        "take a shorter title or desc, or ask the user which one leaves, then "
+        f'rk unpin D-<n> --note "<why>". On it: {there}'
+    )

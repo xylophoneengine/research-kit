@@ -3619,6 +3619,77 @@ def test_a_hung_session_start_leaves_the_handoff_lines() -> None:  # T-716
         assert got == kept and call.hung, (written, got)
 
 
+def _after_compact(top: Path, **given: str) -> str:
+    """What `rk hook post-compact` tells session s-1, or with `given` in its input a
+    helper of it, in a repo below `top`: a task, a decision of the lead, a correction of
+    the user, a handoff file, a fresh state file, two briefs of exp7 and one of exp73."""
+    pm: Path = top / "repo" / "pm"
+    team: Path = pm / "stages" / "01-paper-x" / "notes" / "team"
+    team.mkdir(parents=True)
+    rows: list[tuple[str, dict[str, object]]] = [
+        ("T-1", {"type": "task", "title": "first job", "status": "open"}),
+        ("D-1", {"type": "decision", "title": "a ruling of the lead"}),
+        ("D-2", {"type": "decision", "title": "one plain command", "owner": "user",
+                 "pin": True, "corrections_list": True, "because": "too many"}),
+    ]
+    base: dict[str, object] = {
+        "status": "done", "owner": "lead", "stage": "", "note": "n", "desc": "d",
+        "links": [], "refs": [],
+    }
+    (pm / "ledger.jsonl").write_text("".join(
+        json.dumps({"ts": "2026-01-05T09:00:00+00:00", "who": "lead", "ev": "add",
+                    "id": i, "f": {**base, **f}}) + "\n" for i, f in rows
+    ), encoding="utf-8")
+    notes: Path = pm / "handoffs" / "compact"
+    notes.mkdir(parents=True)
+    (notes / "handoff-2026-01-02-s-1.md").write_text("# h\n", encoding="utf-8")
+    (notes / "auto-20260105T090000Z-s-1.md").write_text("# a\n", encoding="utf-8")
+    for age, name in enumerate(("exp7-brief-T-2-r2", "exp73-brief-T-3-r1",
+                                "exp7-brief-T-1-r1")):
+        path: Path = team / f"{name}.md"
+        path.write_text("DELIVERABLE: x\n", encoding="utf-8")
+        os.utime(path, (2e9 - age, 2e9 - age))
+    r: subprocess.CompletedProcess[str] = subprocess.run(
+        [sys.executable, "-I", str(RK_PY), "hook", "post-compact"], cwd=top / "repo",
+        input=json.dumps({"session_id": "s-1", "source": "compact", **given}),
+        env=stand.bare_env(
+            HOME=str(top), XDG_CACHE_HOME=str(top / "c"), RK_HARNESS="claude-code",
+            RK_BIN=str(stand.console_script(top / "rk", LOGGING_RK % str(RK_PY))),
+            LOG=str(top / "log"), BREAK="",
+        ),
+        capture_output=True, text=True, encoding="utf-8",
+    )
+    assert r.returncode == 0, r.stderr
+    return r.stdout
+
+
+LEADS: tuple[str, ...] = (  # what only the main session is told after a compact
+    "handoff-2026-01-02-s-1.md", "auto-20260105T090000Z-s-1.md", "T-1", "D-1",
+    "surviving-compaction skill", "[rk focus]",
+)
+
+
+def test_a_helper_gets_its_own_brief_after_a_compact() -> None:  # DB-367
+    """Its newest brief, the way to rk and the user's corrections, and nothing of the
+    lead's; a helper without a name is sent to its brief without a path."""
+    for agent, brief in (("aexp7-0f1e2d", "exp7-brief-T-2-r2.md"), ("a0f1e2d", "")):
+        with tempfile.TemporaryDirectory() as d:
+            said: str = _after_compact(Path(d), agent_id=agent)
+            assert "read your brief again" in said and "Ledger tool" in said, said
+            assert "one plain command" in said and "too many" in said, said
+            assert [x for x in LEADS if x in said] == [], said
+            assert re.findall(r"exp\d+-brief-\S+\.md", said) == ([brief] * bool(brief))
+
+
+def test_the_main_session_keeps_its_block_after_a_compact() -> None:
+    """A lead started with --agent has an agent_type too: that is no sign of a helper."""
+    for given in ({}, {"agent_type": "general-purpose"}):
+        with tempfile.TemporaryDirectory() as d:
+            said: str = _after_compact(Path(d), **given)
+            assert [x for x in LEADS if x not in said] == [], said
+            assert "one plain command" in said and "-brief-" not in said, said
+
+
 # hooks with guards that raise what nobody expects; argv: hook/main.py, the hook's words
 CRASHING_HOOK: str = """
 import importlib.util, sys

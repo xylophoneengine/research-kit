@@ -496,6 +496,19 @@ class Call:
         # both flags (they go together): a prompt that mentions one makes no teammate
         return " --team-name " in line and " --agent-id " in line
 
+    def teammate_name(self, data: dict[str, object]) -> str:
+        """The name of the Claude Code teammate that `teammate` found, '' for a subagent
+        without one: agent_id is `a<name>-<hex>` (DB-275), a pane's process has
+        --agent-id <name>@<team>."""
+        name: str = "([A-Za-z0-9_.-]+)"
+        agent: str = field(data, "agent_id")
+        m: re.Match[str] | None = (
+            re.fullmatch(f"a{name}-[0-9a-f]+", agent) if agent else re.search(
+                f" --agent-id {name}@", self._command_line(os.environ["CLAUDE_PID"])
+            )
+        )
+        return m[1] if m is not None else ""
+
     def _command_line(self, pid: str) -> str:
         """The command line of process `pid`, from Windows itself or by ps, which gets
         two seconds; '' when there is no answer."""
