@@ -47,7 +47,7 @@ linked decisions; never the whole ledger or the whole stage BRIEF);
 `<REPORTS>/<name>-r<round>.md` and what the report holds (paths produced, how
 verified, open points, every claim tagged CONFIRMED / LIKELY / GUESS, the
 `Ready to commit:` line); how the teammate signals you (the form of the
-verb DONE in your tool); never commit, `TO-WASTE:` lines, ESCALATE, the
+verb DONE in your tool); never commit, `TO-WASTE:` lines, `DECIDED:` lines (you log each one), ESCALATE, the
 scratch-file prefix; the command rules (in a ledger repo a teammate runs only a
 read-only or temp-folder line, a test run, a single rk command or a script in a
 temp folder, and hands the rest to you); and, where your tool has them, its own

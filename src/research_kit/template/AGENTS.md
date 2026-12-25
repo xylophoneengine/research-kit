@@ -167,7 +167,7 @@ Every claim in a report, note, README or brief carries a tag and a cite. Why: un
 
 ### 5.4 Waiting and refusals
 
-- What waits for approval, hardware, money, a download by hand or an answer is parked with `rk add deferred` (`--owner user` if it needs the user; the note says what it needs and what it blocks). Go on with other work. Why: one waiting item must not stall the rest.
+- What waits for approval, hardware, money, a download by hand (not a paper: `rk add fetch`) or an answer is parked with `rk add deferred` (`--owner user` if it needs the user; the note says what it needs and what it blocks). Go on with other work. Why: one waiting item must not stall the rest.
 - It leaves only by `rk close` with a pointer, `rk shelve` with the reason, or `rk drop` with a link to the user's decision. Why: a silent absence looks like a result.
 - A session or teammate stops or refuses: park it with what was tried, the exact text and the state left, and ASK the user. Do not rephrase and retry. Why: that hides the problem and burns budget.
 

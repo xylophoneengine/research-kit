@@ -1,6 +1,7 @@
 # Stage: plan, open and run a stage
 
-For full mode, when a stage is planned or opened. The rules are core AGENTS.md 3; this
+For full mode: when a stage is planned, opened or taken over, its README is written, or
+something in it is run again. The rules are core AGENTS.md 3; this
 page has the details. All options of a command: `rk <cmd> --help`. The end of a stage:
 `rk guide close`.
 

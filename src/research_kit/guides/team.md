@@ -284,8 +284,8 @@ stays stale elsewhere; an architect that routes or builds is a second lead.
    result against its design: a deviation from a REQUIREMENTS AND CHECKS
    line, or an interface it calls broken, is BLOCKING (reopens step 6);
    others are minor. Report: what was built or found, verification, critic
-   verdicts, open findings, roster used. Collect the items with `grep -hE '^(TO-WASTE|DECIDED): ' <the report paths named in this wave's DONE messages>`
-   and log each `DECIDED:` line as a decision, its teammate as `--owner` (plus the stage notes when critics listed some;
+   verdicts, open findings, roster used. Collect the items with `grep -HE '^(TO-WASTE|DECIDED): ' <the report paths named in this wave's DONE messages>`
+   and log each `DECIDED:` line as a decision, its teammate (the report's file name) as `--owner` (plus the stage notes when critics listed some;
    never read whole reports for this; a line already in `pm/waste/LEDGER.md`
    is done), then close each task on its report
    (`rk close T-<n> --note "<outcome>" --desc "<for a human: what was done, why, which files in words>" --checked "<the check that ran, the critic's yes>" --ref <report path>`; after a

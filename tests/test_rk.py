@@ -974,6 +974,12 @@ def test_init_without_git_says_what_is_lost() -> None:
                 assert line not in out, out
 
 
+# the numbered headings of a written AGENTS.md
+SECTIONS_FULL: list[str] = (
+    "0 1 2 3 3.1 3.2 3.3 4 4.1 4.2 4.4 5 5.1 5.2 5.3 5.4 6 7 8").split()
+SECTIONS_LIGHT: list[str] = "0 1 2 3 4 4.1 4.2 4.4 5 5.1 5.2 5.3 5.4 6 7 8 9".split()
+
+
 def test_core_template_variants() -> None:
     """The shipped template: each of the 12 variants fits the cap, carries its own
     rules, no marker, and no rule another part of the same file forbids."""
@@ -989,7 +995,10 @@ def test_core_template_variants() -> None:
         assert [f"\n- `{p} commits`: " in text for p in  # `user commits` is the default
                 ("user", "orchestrator", "integrator")] == [
             git == p for p in ("user", "orchestrator", "integrator")], v
+        numbers: list[str] = re.findall(r"^##+ ([0-9.]+[0-9]|[0-9])", text, re.M)
+        assert numbers == (SECTIONS_FULL if mode == "full" else SECTIONS_LIGHT), v
         only: dict[str, bool] = {  # a few words of a rule: the setups that have it
+            "Nobody pushes": True,
             "Never commit secrets": True,
             "Never delete a file": True,
             "`GIT_DIR`": True,
