@@ -2,9 +2,13 @@
    is. Slanted lines before it ("why it exists"), dots after it ("what came of it"), the origin's
    own column plain. Only greys: every colour is a relation's. The faintest line keeps 3:1 or more
    where it crosses a slanted line or a dot. A button turns it off: [data-ground] is gone then. */
+/* keeps the sides' z-index: -1 inside the chart. Not on .trace-ground: its headings must stay over
+   the line "replaced by" of a commit, which is outside of it */
+[data-ground] > [data-zoom] {
+  isolation: isolate;
+}
 [data-ground] .trace-ground {
   position: relative;
-  isolation: isolate;
   overflow: clip; /* cuts the sides off at the room's end; it does not scroll, so the headings stick */
   --u: calc(1px / var(--z, 1)); /* one px of the window: the pattern keeps its size at every zoom */
   --ink: oklch(0.88 0 0);

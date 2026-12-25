@@ -1191,6 +1191,19 @@ describe("the zoom of the chart (T-815)", () => {
     vi.restoreAllMocks();
   });
 
+  test("what is in the middle stays there when the window changes its height", async () => {
+    await open(TAB);
+    const at = layOut(false);
+    const off = (): number => at().top + at().height / 2 - (area().clientHeight + 32) / 2;
+    area().scrollTop += off();
+    for (const high of [500, 300, 400]) {
+      Object.defineProperty(area(), "clientHeight", { configurable: true, value: high });
+      resized();
+      expect(off()).toBeCloseTo(0, 0);
+    }
+    vi.restoreAllMocks();
+  });
+
   test.each([50, 100, 200])("a chart lower than the window moves up and down, and comes back to the middle; zoom %s", async (z) => {
     localStorage.setItem("rk-ui-trace-zoom", String(z));
     const v = await open(TAB);

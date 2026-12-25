@@ -97,9 +97,10 @@ const doubt = (x: { maybe?: string[][] }): string =>
 // boxes of one entry (pane and trace layer) show one text; gone with a reload of the page
 const drafts = new Map<string, string>(); // new notes, by project and entry (DB-310)
 // changed notes (DB-375); `base`: what the note said when its box was opened
-type Edit = { text: string; base: string };
+// `typed`: something was typed, also if it says what the note said before
+type Edit = { text: string; base: string; typed?: boolean };
 const edits = new Map<string, Edit>();
-const untouched = (e: Edit): boolean => e.text === e.base;
+const untouched = (e: Edit): boolean => e.text === e.base; // says the same as at first
 const boxes = new Set<() => void>();
 const watchBoxes = (changed: () => void): (() => void) => {
   boxes.add(changed);
@@ -125,16 +126,16 @@ const leaveBox = (ev: React.KeyboardEvent): void => {
 // the edit box of note `n`, with what is typed in it (`edits`, under `boxKey`)
 function EditForm({ n, boxKey, typed, onNotes }: { n: Note; boxKey: string; typed: Edit; onNotes: OnNotes }) {
   const w = useWrite(onNotes);
-  // nothing changed in it yet: it follows the note
-  const { text, base } = untouched(typed) ? { text: n.text, base: n.text } : typed;
+  // nothing typed in it yet: it follows the note
+  const { text, base } = typed.typed ? typed : { text: n.text, base: n.text };
   // another window stored a new text since: saving would replace a text the user has not seen
   const clash = n.text !== base && n.text !== text.trim();
   const saved = (): void => {
     const now = edits.get(boxKey);
     if (!now) return;
     // what was typed on while it was on its way stays, as a change to what is stored now
-    const same = now.text === text || (untouched(typed) && untouched(now));
-    setEdit(boxKey, same ? null : { text: now.text, base: text.trim() });
+    const same = now.text === text || (!typed.typed && !now.typed);
+    setEdit(boxKey, same ? null : { text: now.text, base: text.trim(), typed: true });
   };
   return (
     <form
@@ -158,7 +159,7 @@ function EditForm({ n, boxKey, typed, onNotes }: { n: Note; boxKey: string; type
       <Textarea
         aria-label={`edit ${n.id}`}
         value={text}
-        onChange={(ev) => setEdit(boxKey, { text: ev.target.value, base })}
+        onChange={(ev) => setEdit(boxKey, { text: ev.target.value, base, typed: true })}
       />
       <div className="flex gap-2 text-xs">
         <button type="submit" className={linkBtn} disabled={w.busy || !text.trim()}>

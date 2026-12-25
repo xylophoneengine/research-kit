@@ -224,6 +224,18 @@ describe("Esc in a note's box leaves the box, the entry stays open (DB-374)", ()
     expect(shown()).toContain("mine too");
   });
 
+  test("typing back to the old text under another one does not turn the box into the other", async () => {
+    const v = await opened();
+    await press(v, "edit");
+    type(editBox() as Element, "xx");
+    elsewhere("theirs");
+    await advance(POLL_MS);
+    type(editBox() as Element, "x");
+    expect(editBox()?.value).toBe("x");
+    expect(warning()).toContain("theirs");
+    await press(v, "cancel");
+  });
+
   test("saved before the page has seen the other text: refused, nothing is lost, then both stand there", async () => {
     const v = await opened();
     await press(v, "edit");
