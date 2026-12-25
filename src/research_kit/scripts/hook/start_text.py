@@ -452,6 +452,8 @@ def _handoffs(a: argparse.Namespace, run: Run) -> str:
 
 def _pointers(a: argparse.Namespace, repo: Path) -> tuple[str, list[Confirm | None]]:
     """What rk pointers prints, and what marks it as shown."""
+    if _in_weeks(repo):  # a repair may wait for the index longer than a hook may take
+        core.store.REPAIRS.stop()
     if a.kind == "ask":
         found, confirm = _recall("ask_first", a.budget, repo, _sid())
     elif a.kind == "file":  # the hook sends the path on stdin (DB-173)
@@ -466,6 +468,15 @@ def _pointers(a: argparse.Namespace, repo: Path) -> tuple[str, list[Confirm | No
     if len(news) + len(found) > a.budget:  # the pointers wait for the next one
         found, confirm = "", None
     return news + found, [confirm, told]
+
+
+def _in_weeks(repo: Path) -> bool:
+    """The ledger is kept in weekly files; False too when that cannot be told, what
+    reads the ledger says it."""
+    try:
+        return core.store.weekly(repo) is not None
+    except core.model.LedgerError:
+        return False
 
 
 def _too_early(repo: Path, cmd: str) -> bool:
@@ -507,7 +518,6 @@ def main(argv: list[str], run: Run) -> int:
             a.budget -= _at_once(_handoffs(a, run))
             found, marks = _session_start(a, repo, run)
     elif repo is not None:
-        core.store.REPAIRS.stop()  # a prompt or an edit writes nothing into the ledger
         found, marks = _pointers(a, repo)
     if found:
         sys.stdout.write(found)
