@@ -47,8 +47,10 @@ def taken_off(e: core.model.Entry, back: str) -> str:
 
 def entries(state: core.model.State) -> list[core.model.Entry]:
     """The corrections on the list, the newest first."""
+    # leaves out entries that are not pinned: `marked` asks for the pin
+    pinned: core.model.State = core.book.some(state, "pin = 1")
     return sorted(
-        filter(listed, state.values()), key=lambda e: -core.model.num(e.id)
+        filter(listed, pinned.values()), key=lambda e: -core.model.num(e.id)
     )
 
 

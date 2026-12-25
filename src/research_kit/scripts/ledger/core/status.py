@@ -92,11 +92,17 @@ def fixes(e: core.model.Entry) -> list[str]:
     return core.model.ids_of(e.extra.get("fixes")) if e.type == "task" else []
 
 
-def repairers(state: core.model.State) -> dict[str, list[core.model.Entry]]:
-    """{debt: the tasks that say they repair it}; a task that was given up repairs
-    nothing."""
+def repairers(
+    state: core.model.State, debts: list[str] | None = None
+) -> dict[str, list[core.model.Entry]]:
+    """{debt: the tasks that say they repair it}, for `debts` or else all; a task that
+    was given up repairs nothing."""
+    # leaves out entries without a `fixes` link to one of `debts`: they repair none
+    which: str = "SELECT src FROM links WHERE kind = 'fixes'"
+    if debts is not None:
+        which += f" AND dst IN ({', '.join(map(core.book.text, debts))})"
     out: dict[str, list[core.model.Entry]] = {}
-    for e in state.values():
+    for e in core.book.some(state, f"id IN ({which})").values():
         if e.status not in GIVEN_UP:
             for i in fixes(e):
                 out.setdefault(i, []).append(e)
@@ -139,8 +145,12 @@ def _place(e: core.model.Entry) -> Fraction:
 def plan_queue(state: core.model.State) -> list[core.model.Entry]:
     """The plan queue: the planned stages by their `queue` value (a Fraction as
     a string), then by id. A shelved stage's stale value is not looked at."""
+    # leaves out all but planned stages: the queue has nothing else
+    planned: core.model.State = core.book.some(
+        state, "type = 'stage' AND status = 'planned'"
+    )
     return sorted(
-        (x for x in state.values() if x.type == "stage" and x.status == "planned"),
+        (x for x in planned.values() if x.type == "stage" and x.status == "planned"),
         key=lambda x: (_place(x), core.model.num(x.id)),
     )
 
@@ -352,6 +362,10 @@ def render_status(state: core.model.State, now: datetime) -> str:
         """A line for each entry."""
         return [_item(e, now) for e in entries]
 
+    # leaves out entries that are finished and no recent decision: no section has them
+    state = core.book.some(
+        state, f"{core.book.SHOWN} OR {core.book.LAST_DECISIONS}"
+    )
     open_: list[core.model.Entry] = sorted(  # shown open: D-56
         (e for e in state.values() if shown_open(state, e)), key=sort_key
     )

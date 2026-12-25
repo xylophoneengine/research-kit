@@ -870,8 +870,10 @@ def _claim_lines(state: core.model.State, sess: str) -> list[str]:
     session claims with its take-over command, and each one rk stage-unclaim
     freed with its reason (D-214); [] when no stage is open and without a
     session id (it can claim nothing)."""
+    # leaves out all but open stages: only those are claimed or freed
+    stages: core.model.State = core.book.some(state, core.book.STAGES)
     if not sess or not any(
-        x.type == "stage" and x.status == "open" for x in state.values()
+        x.type == "stage" and x.status == "open" for x in stages.values()
     ):
         return []
     mine: core.model.Entry | None = core.model.claimed_stage(state, sess)
@@ -879,7 +881,7 @@ def _claim_lines(state: core.model.State, sess: str) -> list[str]:
         f"stage: {mine.id} {core.model.stage_dir(mine)} (claimed by this session)"
         if mine is not None else "stage: none claimed by this session"
     ]
-    for st in sorted(state.values(), key=lambda x: x.lines[0]):
+    for st in sorted(stages.values(), key=lambda x: x.lines[0]):
         if st.claim and st.claim != sess:
             out.append(
                 f"{st.id} claimed by {core.model.sid_token(st.claim)}; take over: rk "
@@ -897,19 +899,26 @@ def _claim_lines(state: core.model.State, sess: str) -> list[str]:
 def _spec_lines(state: core.model.State) -> list[str]:
     """One line per open stage with an NN title and no done user decision
     labelled `<stage code>/SPEC` (design-debt-batch I1, I2), in ledger order."""
+    # leaves out all but open stages: only those get a line
+    stages: list[core.model.Entry] = [
+        x
+        for x in core.book.some(state, core.book.STAGES).values()
+        if x.type == "stage"
+        and x.status == "open"
+        and ledger.constants.STAGE_RE.match(x.title)
+    ]
+    wanted: str = ", ".join(
+        core.book.text(f"{x.title.split('-', 1)[0]}/SPEC") for x in stages
+    )
+    # leaves out entries without such a label; `_user_stands` fetches what replaced one
+    named: core.model.State = core.book.some(state, f"label IN ({wanted})")
     labels: set[object] = {
         e.extra.get("legacy_id")
-        for e in state.values()
+        for e in named.values()
         if e.type == "decision" and _user_stands(state, e)
     }
     out: list[str] = []
-    for st in sorted(state.values(), key=lambda x: x.lines[0]):
-        if (
-            st.type != "stage"
-            or st.status != "open"
-            or not ledger.constants.STAGE_RE.match(st.title)
-        ):
-            continue
+    for st in sorted(stages, key=lambda x: x.lines[0]):
         code: str = st.title.split("-", 1)[0]
         if f"{code}/SPEC" not in labels:
             out.append(

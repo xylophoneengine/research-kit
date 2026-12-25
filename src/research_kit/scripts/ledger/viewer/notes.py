@@ -609,7 +609,13 @@ def superseded(state: core.model.State, eid: str) -> list[str]:
     todo: list[str] = [eid]
     while todo:
         cur: str = todo.pop(0)
-        for x in state.values():
+        # leaves out entries without a `superseded_by` link to `cur`: not replaced by it
+        by: core.model.State = core.book.some(
+            state,
+            "id IN (SELECT src FROM links WHERE kind = 'superseded_by' AND dst = "
+            f"{core.book.text(cur)})",
+        )
+        for x in by.values():
             if x.extra.get("superseded_by") == cur and x.id not in out and x.id != eid:
                 out.append(x.id)
                 todo.append(x.id)

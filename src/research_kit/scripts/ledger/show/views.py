@@ -354,6 +354,9 @@ def _extra_fields(
     for k in ("checked", "changes", "fixes", "fixed by"):
         if not more.get(k, True):
             del more[k]
+    if "old_commits" in more:  # one item for each commit, too long to print
+        count: int = len(str(more["old_commits"]).split(", "))
+        more["old_commits"] = f"{count} commits (all of them: rk show {e.id} --json)"
     if not core.corrections.listed(e):  # a replaced one keeps the mark, off the list
         more.pop(core.corrections.FIELD, None)
     if e.type != "stage":
@@ -376,7 +379,7 @@ def _repairs(state: core.model.State, e: core.model.Entry) -> dict[str, list[str
     if e.type == "task":
         return {"fixes": words([state[i] for i in core.status.fixes(e) if i in state])}
     if e.type == "debt":
-        return {"fixed by": words(core.status.repairers(state).get(e.id, []))}
+        return {"fixed by": words(core.status.repairers(state, [e.id]).get(e.id, []))}
     return {}
 
 
@@ -398,10 +401,16 @@ def _paused_reason(e: core.model.Entry, events: Events) -> bool:
 
 def _same_number(e: core.model.Entry, state: core.model.State) -> list[str]:
     """A line for each entry that had the number of `e` before, and until when."""
+    # leaves out entries without `was`, which never moved; none when no line moved one
+    moved: core.model.State = core.book.some(
+        state,
+        "EXISTS (SELECT 1 FROM meta WHERE key = 'moved') "
+        "AND instr(json, '\"was\": ') > 0",
+    )
     return [
         f"also {e.id} until {str(x.extra['was']).partition(' until ')[2]}: "
         f"{x.id} {x.title}"
-        for x in state.values()
+        for x in moved.values()
         if e.id in core.model.numbers_before(x)
     ]
 
@@ -427,8 +436,14 @@ def _file_line(x: dict[str, object]) -> str:
 
 def _linked(e: core.model.Entry, state: core.model.State, own: str) -> list[str]:
     """The block of the entries it links and of those that link it."""
+    # leaves out entries without a link to `e`: the block names only those that have one
+    linking: core.model.State = core.book.some(
+        state,
+        "id IN (SELECT src FROM links WHERE kind = 'link' AND dst = "
+        f"{core.book.text(e.id)})",
+    )
     ids: list[str] = core.model.union(
-        e.links, [x.id for x in state.values() if e.id in x.links]
+        e.links, [x.id for x in linking.values() if e.id in x.links]
     )
     lines: list[str] = []
     for i in ids:
@@ -582,6 +597,12 @@ def cmd_list(a: argparse.Namespace) -> int:
         status=a.status,
         closed=a.all,
     )
+    # leaves out finished entries, which no list without --all or such a --status has
+    listed: tuple[str | None, ...] = (
+        None, "open", "running", "staged", "planned", "shelved",
+    )
+    if not a.all and a.status in listed:
+        state = core.book.some(state, core.book.SHOWN)
     # --json is cut only by an explicit --limit
     default: int = 0 if a.json else LIST_LIMIT
     limit: int = ledger.inputs.nonneg(
@@ -600,8 +621,7 @@ def cmd_show(a: argparse.Namespace) -> int:
     """rk show: all of each entry, or one field of it; refuses all when one id is
     unknown."""
     repo: Path = ledger.inputs.repo_of(a)
-    events: Events = core.store.read_events(repo)
-    state: core.model.State = core.model.fold(events)
+    state: core.model.State = core.store.load(repo)
     entries: list[core.model.Entry] = [
         ledger.inputs.entry_of(state, ref) for ref in a.id
     ]
@@ -619,6 +639,7 @@ def cmd_show(a: argparse.Namespace) -> int:
         if i:
             print()
         notes: list[str] = viewer.notes.show_lines(repo, e.id, state)
+        events: Events = core.book.lines_of(repo, e.id)
         print("\n".join(_show_lines(e, state, events, notes, own)))
     return 0
 
@@ -682,6 +703,8 @@ def cmd_render(a: argparse.Namespace) -> int:
     repo: Path = ledger.inputs.repo_of(a)
     state: core.model.State = core.store.append(repo, lambda s: [])
     # D-56
-    n: int = sum(1 for e in state.values() if core.status.shown_open(state, e))
+    # leaves out finished entries, which are never shown open
+    some: core.model.State = core.book.some(state, core.book.SHOWN)
+    n: int = sum(1 for e in some.values() if core.status.shown_open(state, e))
     print(f"wrote {ledger.constants.STATUS_REL} ({n} open)")
     return 0

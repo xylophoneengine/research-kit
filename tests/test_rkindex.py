@@ -2016,8 +2016,59 @@ def test_a_command_says_how_many_entries_it_fetched() -> None:
     """`fetched` counts each entry once, however often a command asks for it."""
     with repo_dir() as repo:
         fixture(repo)
-        assert ledger_lines.fetched(repo, "list") == 9
+        assert ledger_lines.fetched(repo, "list", "--all") == 9
         assert ledger_lines.fetched(repo, "index", "status") == 0
+
+
+def daily_events(closed: int) -> list[dict[str, object]]:
+    """The fixture, a pinned correction, a planned stage, a debt that a task repairs
+    and open tasks, then done tasks that nothing links: 200 entries and `closed`."""
+    return [
+        *fixture_events(),
+        add(30, "D-7", "decision", "answer briefly", "done", owner="user",
+            desc="Short.", because="too long", pin=True, corrections_list=True),
+        add(31, "S-2", "stage", "beta", "planned", stage="", queue="1"),
+        add(32, "DB-2", "debt", "a leak", "open"),
+        add(33, "T-3", "task", "stop the leak", "open", fixes="DB-2", links=["D-1"]),
+        *(add(40, f"T-{k}", "task", f"open {k}", "open") for k in range(4, 24)),
+        *(add(50, f"T-{k}", "task", f"done {k}", "done")
+          for k in range(24, 191 + closed)),
+    ]
+
+
+def test_the_daily_calls_fetch_no_finished_entries() -> None:
+    """What these calls read out of the index does not grow with the closed entries."""
+    calls: tuple[tuple[str, ...], ...] = (
+        ("list",), ("list", "--status", "planned"), ("doctor", "--start"),
+        ("session-start",), ("show", "T-1", "D-1", "D-3", "DB-2"),
+    )
+    counts: list[list[int]] = []
+    for closed in (0, 1800):
+        with repo_dir() as repo:
+            put(repo, daily_events(closed))
+            assert len(ledger_store.load(repo)) == 200 + closed
+            counts.append([ledger_lines.fetched(repo, *c) for c in calls])
+    assert counts[0] == counts[1], dict(zip(calls, zip(*counts)))
+
+
+def test_show_counts_a_list_of_old_commits() -> None:
+    """The list is printed as a number; --json and --field have it whole."""
+    with repo_dir() as repo:
+        fixture(repo)
+        # longer than the 60 characters that a history line keeps of a value
+        text: str = ", ".join(f"0123456789a{k}:T-{k}:{k}" for k in range(8))
+        put(repo, [add(30, "E-1", "event", "old", "done", old_commits=text)])
+
+        def said(*more: str) -> str:
+            """What rk show prints."""
+            out: io.StringIO = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                assert ledger_cli.main(["show", "E-1", *more, "--repo",
+                                        str(repo)]) == 0
+            return out.getvalue()
+
+        assert "old_commits: 8 commits" in said() and text not in said()
+        assert text in said("--json") and text in said("--field", "old_commits")
 
 
 def test_doctor_names_what_the_index_says_otherwise() -> None:
