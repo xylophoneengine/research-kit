@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import sqlite3
 from pathlib import Path
+from typing import NamedTuple
 
 from research_kit.scripts import ledger
 from research_kit.scripts.ledger import core, git, story
@@ -124,45 +125,81 @@ def thread(con: sqlite3.Connection, repo: Path, sid: str) -> story.shapes.Thread
     if sid and (sid not in state or state[sid].type != "stage"):
         raise KeyError(sid)
     lacks: git.trail.Gaps = git.trail.gaps(repo, state, True, sid)
-    bare: set[str] = {x["id"] for x in lacks["no_reason"]}
     events: bool = not core.model.own_event(repo)
-    mine: list[core.model.Entry] = [
-        e for e in state.values() if e.stage == sid and e.type != "stage"]
-    decided: list[core.model.Entry] = [e for e in mine if e.type == "decision"]
-    work: dict[str, None] = dict.fromkeys([
-        *(e.id for e in mine if e.type == "task"),
-        # what follows from a decision elsewhere stands here too
-        *(i for d in decided for i in core.model.then_ids(d) if i in state),
-    ])
-    rows: dict[str, list[story.shapes.Work]] = {
-        e.id: [] for e in decided if e.extra.get("then")}
-    commits: _Commits = _Commits(repo, state, lacks["base"])
-    reasons: _Reasons = _Reasons(state, events)
-    for i in work:
-        because, via = reasons.of(i)
-        rows.setdefault(because, []).append(
-            _work_row(state, state[i], commits.of(state[i]), via))
+    part: _Part = _part(state, sid)
+    under: dict[str, list[story.shapes.Work]] = _by_reason(
+        state, part, _Commits(repo, state, lacks["base"]), _Reasons(state, events))
     # outside a stage commits are asked for their task from the hook on, as rk trail
     judged: git.trail.Gaps = lacks if sid else git.trail.gaps(repo, state)
-    origin: str = str(state[sid].extra.get("why_from", "")) if sid else ""
+    bare: set[str] = {x["id"] for x in lacks["no_reason"]}
     return {
         "stage": sid, "why": judged["why"],  # why no commits were judged, or ""
-        "origin": [
-            {**story.data.ref(state[i]), "by": state[i].owner}
-            for i in origin.split(", ") if i in state
-        ],
-        "rows": [_row(state, i, rows[i], bare) for i in (*state, "") if i in rows],
+        "origin": _origin(state, sid),
+        "rows": [_row(state, i, under[i], bare) for i in (*state, "") if i in under],
         "silent": [
-            story.data.ref(e) for e in decided if e.id not in rows
+            story.data.ref(e) for e in part.decided if e.id not in under
             and e.status != "dropped"],
-        "rest": [  # finished and in no row, as a debt repaired on the way
-            {**story.data.ref(e), "type": e.type} for e in mine
-            if story.overview.is_finished(e, events) and e.id not in rows
-            and e.id not in work
-        ],
+        "rest": _rest(part, under, events),
         "commits": [] if sid else [
             _commit(c["short"], c["date"], c["subject"]) for c in judged["gaps"]],
     }
+
+
+# ---- the steps of a thread ----------------------------------------------------------
+
+
+class _Part(NamedTuple):
+    """The entries that the thread of one stage is about."""
+
+    mine: list[core.model.Entry]  # all that stand in the stage
+    decided: list[core.model.Entry]  # its decisions
+    work: dict[str, None]  # the ids of its tasks and of what follows from its decisions
+
+
+def _part(state: core.model.State, sid: str) -> _Part:
+    """What belongs to stage `sid`, in ledger order; `sid` "": what is in no stage."""
+    mine: list[core.model.Entry] = [
+        e for e in state.values() if e.stage == sid and e.type != "stage"]
+    decided: list[core.model.Entry] = [e for e in mine if e.type == "decision"]
+    return _Part(mine, decided, dict.fromkeys([
+        *(e.id for e in mine if e.type == "task"),
+        # what follows from a decision stands here too when it is in another stage
+        *(i for d in decided for i in core.model.then_ids(d) if i in state),
+    ]))
+
+
+def _by_reason(
+    state: core.model.State, part: _Part, commits: _Commits, reasons: _Reasons
+) -> dict[str, list[story.shapes.Work]]:
+    """The work of `part` by its reason, "" for none; a decision of the stage that says
+    what follows is there without work too."""
+    under: dict[str, list[story.shapes.Work]] = {
+        e.id: [] for e in part.decided if e.extra.get("then")}
+    for i in part.work:
+        because, via = reasons.of(i)
+        under.setdefault(because, []).append(
+            _work_row(state, state[i], commits.of(state[i]), via))
+    return under
+
+
+def _origin(state: core.model.State, sid: str) -> list[story.shapes.Origin]:
+    """The entries that stage `sid` was opened from; none outside a stage."""
+    said: str = str(state[sid].extra.get("why_from", "")) if sid else ""
+    return [
+        {**story.data.ref(state[i]), "by": state[i].owner}
+        for i in said.split(", ") if i in state
+    ]
+
+
+def _rest(
+    part: _Part, under: dict[str, list[story.shapes.Work]], events: bool
+) -> list[story.shapes.Finished]:
+    """What is finished in the stage and in no row, as a debt repaired on the way."""
+    return [
+        {**story.data.ref(e), "type": e.type} for e in part.mine
+        if story.overview.is_finished(e, events) and e.id not in under
+        and e.id not in part.work
+    ]
 
 
 def _work_row(
