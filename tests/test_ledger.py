@@ -291,7 +291,7 @@ MSVCRT_SIM: str = '''\
 msvcrt.locking is simulated by a POSIX record lock on the same byte range at
 the fd's current position, which is how the real one picks its range."""
 import errno, fcntl, importlib.util, os, sys, types
-import subprocess  # before the fake msvcrt: with one it takes this for Windows
+import subprocess  # before the fake msvcrt, which it would take for the real one
 
 def locking(fd: int, mode: int, n: int) -> None:
     pos: int = os.lseek(fd, 0, os.SEEK_CUR)

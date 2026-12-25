@@ -2583,7 +2583,7 @@ WIN_START: str = '''\
 """rk.py with no fcntl at all (as on Windows, DB-81) and a no-op msvcrt:
 argv[1] = rk.py, argv[2] = an empty repo dir. Prints "<command> -> <rc>"."""
 import importlib.util, sys, types
-import subprocess  # before the fake msvcrt: with one it takes this for Windows
+import subprocess  # before the fake msvcrt, which it would take for the real one
 sys.modules["fcntl"] = None  # any "import fcntl" now raises ImportError
 rk_py, repo = sys.argv[1], sys.argv[2]
 spec = importlib.util.spec_from_file_location("rk", rk_py)
