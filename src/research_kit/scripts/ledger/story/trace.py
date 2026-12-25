@@ -798,6 +798,9 @@ def trace_main(argv: list[str]) -> int:
     except core.model.LedgerError as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
+    except sqlite3.Error as e:
+        print(core.store.index_error(e), file=sys.stderr)
+        return 1
     except KeyError:
         what: str = "entry" if is_id else "commit or file"
         print(f"error: no {what} {a.root}", file=sys.stderr)

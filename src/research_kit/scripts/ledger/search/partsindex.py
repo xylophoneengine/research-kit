@@ -809,7 +809,8 @@ def holds(con: sqlite3.Connection, line: bytes) -> bool:
 
 def places_of(con: sqlite3.Connection, numbers: Iterable[int]) -> dict[int, str]:
     """Number of a line -> where a person finds it, "2026/12-W52-ledger.jsonl:17": in
-    the file of its week, else in a copy."""
+    the file of its week, else in a copy. Without those that have another number by
+    now."""
     out: dict[int, str] = {}
     for n in numbers:
         found: list[str] = [f"{r['name']}:{r['no']}" for r in con.execute(
@@ -821,7 +822,8 @@ def places_of(con: sqlite3.Connection, numbers: Iterable[int]) -> dict[int, str]
         weeks: list[str] = [
             x for x in found if core.parts.WEEK_RE.fullmatch(x.rpartition(":")[0])
         ]
-        out[n] = (weeks or found)[0]
+        if found:
+            out[n] = (weeks or found)[0]
     return out
 
 
@@ -857,7 +859,7 @@ def _gone(name: str, ids: list[str]) -> str:
     more: str = f" and {len(about) - 5} more" if len(about) > 5 else ""
     return (
         f"{core.parts.DIR_REL}/{name}: {n} line{'s' * (n != 1)} that stood there "
-        f"{'is' if n == 1 else 'are'} gone ({', '.join(about[:5])}{more}); an older "
-        "copy came back? rk migrate --from FILE takes in what FILE has more, for "
-        f"example a file in {core.merge.COPIES_REL}/"
+        f"{'is' if n == 1 else 'are'} gone ({', '.join(about[:5])}{more}): changed "
+        "by hand, or did an older copy come back? rk migrate --from FILE takes in what "
+        f"FILE has more, for example a file in {core.merge.COPIES_REL}/"
     )

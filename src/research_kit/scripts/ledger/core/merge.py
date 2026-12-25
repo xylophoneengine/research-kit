@@ -25,6 +25,7 @@ from research_kit.scripts.ledger import core, git, search
 TOLD_DAYS: int = 14  # a number that changed longer ago is no news (quiet new clones)
 LATER: str = "! "  # before a line in the told file that the user has yet to read
 COPIES_REL: str = "pm/waste/ledger-copies"  # where a joined file goes
+DAMAGE: str = "weekly "  # before a key in the told file that stands for damage
 SETTLE_S: float = 3.0  # a file that changed later than this may still be written
 
 
@@ -35,8 +36,8 @@ def untold(repo: Path) -> dict[str, str]:
     """What the user of this computer does not know yet of numbers that changed, line
     -> the key `told` keeps: the receipts of the repairs of this run (REPAIRS,
     taken out; key ""), then what `join_copies` did or left alone, lines that are gone
-    (`_untold_gone`), and the numbers of the last days (`_untold_moves`). A ledger
-    that cannot be read: only what is known without it."""
+    (`_untold_gone`), and the numbers of the last days (`_untold_moves`). A ledger or
+    an index that cannot be read: only what is known without it."""
     out: dict[str, str] = dict.fromkeys(core.store.REPAIRS.take(), "")
     path: Path | None = core.store.told_file(repo)
     kept: set[str] = set(core.store.told_keys(path)) if path else set()
@@ -54,6 +55,9 @@ def untold(repo: Path) -> dict[str, str]:
             out.update(_untold_moves(raw, kept, path.parent))
     except (OSError, core.model.LedgerError):
         pass
+    except Exception as e:  # the command itself says what is wrong with the index
+        if not core.store.index_error(e):
+            raise
     return out
 
 
@@ -67,13 +71,16 @@ def told(repo: Path, keys: Iterable[str]) -> None:
 def _untold_of_weeks(repo: Path, kept: set[str], folder: Path) -> dict[str, str]:
     """As in `untold`, of weekly files: what is wrong with them, and the entries that
     got another number in the last TOLD_DAYS days. {} when `folder` could not keep that
-    they were told."""
+    they were told. Damage that is over is forgotten: when it comes back, it is news."""
     new: dict[str, str] = {}
     since: float = time.time() - TOLD_DAYS * 86400
     with contextlib.closing(search.index.exact(repo)) as con:
         for said in search.partsindex.trouble(con):
             digest: str = hashlib.sha256(said.encode("utf-8", "replace")).hexdigest()
-            new[said] = f"weekly {digest[:16]}"
+            new[said] = f"{DAMAGE}{digest[:16]}"
+        if not search.index.is_memory(con):  # that one knows of no line that is gone
+            over: set[str] = {k for k in kept if k.startswith(DAMAGE)}
+            core.store.keep_told(repo, set(), over - set(new.values()))
         for r in con.execute(
             "SELECT DISTINCT entries.uid, id, json FROM moves JOIN entries "
             "ON entries.uid = moves.uid WHERE at > ? ORDER BY first_line", (since,)
@@ -113,7 +120,7 @@ def _untold_moves(raw: bytes, kept: set[str], folder: Path) -> dict[str, str]:
         return {}
     if not _can_keep(folder):
         return {}
-    state:core.model.State = core.model.fold(core.store.parse(raw))
+    state: core.model.State = core.model.fold(core.store.parse(raw))
     out: dict[str, str] = {}
     for key, now in new.items():
         if now in state:

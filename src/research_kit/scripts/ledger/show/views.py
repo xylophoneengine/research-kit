@@ -405,7 +405,8 @@ def _same_number(e: core.model.Entry, state: core.model.State) -> list[str]:
     # leaves out entries without `was`, which never moved; none when no line moved one
     moved: core.model.State = core.book.some(
         state,
-        "EXISTS (SELECT 1 FROM meta WHERE key = 'moved') "
+        "(EXISTS (SELECT 1 FROM meta WHERE key = 'moved') "  # one file
+        "OR EXISTS (SELECT 1 FROM moves)) "  # weekly files
         "AND instr(json, '\"was\": ') > 0",
     )
     return [

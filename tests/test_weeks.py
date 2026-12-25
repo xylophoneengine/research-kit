@@ -25,6 +25,8 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # -I drops it
 import ledger_lines  # noqa: E402
 import test_story  # noqa: E402
+from research_kit.scripts import rk as rk_cli  # noqa: E402
+from research_kit.scripts.agents import brief  # noqa: E402
 from research_kit.scripts.hook import start_text  # noqa: E402
 from research_kit.scripts.ledger import cli  # noqa: E402
 from research_kit.scripts.ledger.core import (  # noqa: E402
@@ -32,7 +34,10 @@ from research_kit.scripts.ledger.core import (  # noqa: E402
 )
 from research_kit.scripts.ledger.search import index, partsindex, query  # noqa: E402
 from research_kit.scripts.ledger.stage_ops import record  # noqa: E402
-from research_kit.scripts.ledger.viewer import answers, notes  # noqa: E402
+from research_kit.scripts.ledger.story import data  # noqa: E402
+from research_kit.scripts.ledger.viewer import (  # noqa: E402
+    answers, entries as viewer_entries, notes,
+)
 
 _NET: tempfile.TemporaryDirectory[str] = tempfile.TemporaryDirectory()
 os.environ["XDG_CACHE_HOME"] = str(Path(_NET.name) / "cache")
@@ -1102,6 +1107,166 @@ def test_hooks_do_not_build_the_index() -> None:
                 store.REPAIRS.start()  # as rk does before each command
                 hook_says(repo, "pointers", "--kind", kind)
                 assert weeks(repo) == before, kind
+
+
+def rk_said(repo: Path, *command: str) -> str:
+    """What one rk command prints for the user, on both ways."""
+    out: io.StringIO = io.StringIO()
+    argv: list[str] = ["rk", *command, "--repo", str(repo)]
+    with mock.patch.object(sys, "argv", argv), contextlib.redirect_stdout(out):
+        with contextlib.redirect_stderr(out):
+            rk_cli.main()
+    return out.getvalue()
+
+
+def test_show_an_entry_twice_and_a_number_it_lost() -> None:
+    """An id that is asked for twice stops nothing, and rk show names the entry that had
+    the number before."""
+    day: str = "2026-12-21T10:0"
+    one, two = "1" * 16, "2" * 16
+    made: list[tuple[str, str, Line, dict[str, str]]] = [
+        ("add", "T-1", {"type": "task", "title": "first", "status": "open"}, {}),
+        ("add", "T-1", {"type": "task", "title": "second", "status": "open"}, {}),
+        ("renumber", "T-1", {"to": "T-2"}, {"T-2": two}),
+    ]
+    lines: list[str] = [
+        parts.summed({
+            "ts": f"{day}{n}:00+01:00", "who": "lead", "ev": ev, "id": eid, "f": f,
+            "ids": {**ids, eid: one if n == 0 else two},
+        }).decode("ascii") for n, (ev, eid, f, ids) in enumerate(made)
+    ]
+    with project(lines) as repo:
+        said: str = rk_said(repo, "show", "T-1", "T-1")
+        assert "duplicate" not in said and "title: first" in said, said
+        assert "also T-1 until" in said and "T-2 second" in said, said
+
+
+def late_lines() -> list[str]:
+    """A task and a stage with several changes that are older than their add; those of one
+    entry stand the later one first."""
+    return [
+        test_story.ev("2026-12-15T09:00", "set", "T-1", status="done"),
+        test_story.ev("2026-12-14T09:00", "set", "T-1", status="running"),
+        test_story.add("2026-12-21T10:00", "T-1", "task", "t", "open", ""),
+        test_story.add("2026-12-21T10:01", "S-1", "stage", "s", "open", ""),
+        test_story.ev("2026-12-17T09:00", "set", "S-1", status="open", note="later"),
+        test_story.ev("2026-12-16T09:00", "set", "S-1", status="done", note="before"),
+        test_story.ev("2026-12-22T09:00", "set", "T-1", note="n"),
+    ]
+
+
+def test_changes_older_than_their_add_count_by_their_time() -> None:
+    """In both forms alike, wherever they stand in the file."""
+    made: list[str] = late_lines()
+    with project(old_lines(*made)) as repo:
+        got: dict[str, Line] = entries(repo)
+        assert (got["T-1"]["status"], got["S-1"]["note"]) == ("done", "later"), got
+        for lines in (made, made[::-1]):
+            assert got == fold_old("\n".join(lines).encode("utf-8"))
+
+
+def test_the_log_of_changes_older_than_their_add() -> None:
+    """Each line of the viewer's log stands under its own day, and the status of an entry
+    has the time of the line that gave it."""
+    with project(old_lines(*late_lines())) as repo:
+        with contextlib.closing(index.exact(repo)) as con:
+            told: list[Line] = viewer_entries.log(
+                con, repo, viewer_entries.Piece(frozenset(), 0, 99, True)
+            )["events"]
+            assert len(told) == 7 and all(
+                str(x["ts"])[:10] == x["day"] for x in told
+            ), told
+            led: data.Ledger = data.Ledger(con)
+            assert led.ended["T-1"]["ts"].startswith("2026-12-15"), led.ended
+            assert [v["ev"] for v in led.of["S-1"]] == ["add", "set", "set"]
+
+
+def test_the_release_that_a_late_change_marked() -> None:
+    """A release is of the moment when its entry was done, also when the mark is older
+    than the add; what was finished later by its own late line came after it."""
+    made: list[str] = [
+        test_story.ev("2026-12-14T09:00", "set", "T-1", milestone="0.1"),
+        test_story.add("2026-12-21T10:00", "T-1", "task", "t", "done", ""),
+        test_story.ev("2026-12-15T09:00", "set", "T-2", status="done"),
+        test_story.add("2026-12-22T10:00", "T-2", "task", "u", "open", ""),
+    ]
+    with project(old_lines(*made)) as repo:
+        with contextlib.closing(index.exact(repo)) as con:
+            story: data.story.shapes.Story = data.build(con)
+            assert story["releases"][0]["date"] == "2026-12-21", story["releases"]
+            assert story["since_release"]["done"] == 1, story["since_release"]
+
+
+def test_damage_that_comes_back_is_told_again() -> None:
+    """Damage is told once, and once more when it was gone in between; rk doctor lists it
+    as long as it lasts."""
+    with project(old_lines(
+        test_story.add("2026-12-21T10:00", "T-1", "task", "t", "open", ""),
+        test_story.add("2026-12-28T10:00", "T-2", "task", "u", "open", ""),
+    )) as repo:
+        path: Path = repo / parts.DIR_REL / "2026/12-W52-ledger.jsonl"
+        good: bytes = path.read_bytes()
+        for _ in range(2):
+            assert "gone" not in rk_said(repo, "list")
+            path.unlink()
+            assert "gone (T-1)" in rk_said(repo, "list")
+            assert "gone" not in rk_said(repo, "list")
+            for _ in range(2):
+                assert "gone (T-1)" in rk_said(repo, "doctor")
+            path.write_bytes(good)
+        assert "gone" not in rk_said(repo, "doctor")
+
+
+def test_doctor_does_not_blame_the_index_of_weekly_files() -> None:
+    """Two computers gave one entry two numbers in one second: the text and the index may
+    show another one of the two (core/book.py), and no index built anew ends that."""
+    differ: int = 0
+    for n in range(8):
+        uid: str = f"{n:016x}"
+        lines: list[str] = [parts.summed({
+            "ts": f"2026-12-21T10:0{at}:00+01:00", "who": who, "ev": ev, "id": "T-1",
+            "f": f, "ids": {**({str(f["to"]): uid} if at else {}), "T-1": uid},
+        }).decode("ascii") for at, who, ev, f in (
+            (0, "lead", "add", {"type": "task", "title": "t", "status": "open"}),
+            (1, "a", "renumber", {"to": "T-2"}), (1, "b", "renumber", {"to": "T-3"}),
+        )]
+        with project(lines) as repo:
+            differ += list(entries(repo)) != list(model.fold(store.read_events(repo)))
+            assert "the index says" not in rk_said(repo, "doctor"), n
+    assert differ, "no such case among them"
+
+
+def test_the_place_of_a_line_that_moved_meanwhile() -> None:
+    """A line whose number is another one by now has no place, and stops nothing."""
+    with project(sample()) as repo, contextlib.closing(index.exact(repo)) as con:
+        (line,) = con.execute("SELECT max(line) FROM lines").fetchone()
+        assert list(partsindex.places_of(con, [line, line + 1])) == [line]
+
+
+def without(repo: Path, table: str) -> None:
+    """Takes `table` out of the index of `repo`, which is up to the ledger."""
+    with contextlib.closing(index.open_index(repo)) as con:
+        con.execute(f"DROP TABLE {table}")
+
+
+def test_a_broken_index_ends_in_no_traceback() -> None:
+    """The look for news after a command says nothing of it, whether the command had its
+    answer or named the index itself; rk story, rk trace and a brief name the reason."""
+    with project(sample()) as repo:
+        without(repo, "bad")
+        assert "T-1" in rk_said(repo, "list", "--all", "--limit", "0")
+        for table, *command in (
+            ("links", "show", "T-1"), ("events", "story"), ("files", "trace", "T-1"),
+        ):
+            without(repo, table)
+            said: str = rk_said(repo, *command)
+            assert said.count("error: the index: no such table") == 1, (command, said)
+        try:
+            brief._show(repo, "T-1")
+        except model.LedgerError as err:
+            assert "no such table" in str(err), err
+        else:
+            raise AssertionError("rk show did not fail")
 
 
 # ---- runner -------------------------------------------------------------------------

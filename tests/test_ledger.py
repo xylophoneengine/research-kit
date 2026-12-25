@@ -14024,7 +14024,7 @@ def test_order_of_times() -> None:  # D-655
         state: dict[str, Entry] = STORE.load(repo)
         one, two, three = state["T-1"], state["T-2"], state["T-3"]
         assert (three.owner, three.note) == ("above too", "above its add"), three
-        assert three.lines == [10, 8, 9], three
+        assert three.lines == [10, 9, 8], three
         assert (one.owner, one.note, one.desc) == (
             "nine again", "seven", "no time"
         ), one

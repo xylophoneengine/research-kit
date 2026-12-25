@@ -153,7 +153,10 @@ class Ledger:
             }
             for line, ts, ev, eid, sid, status, keys in all_rows(
                 con,
-                "SELECT line, ts, ev, id, sid, status, keys FROM events ORDER BY line")
+                # as they count: a change older than its entry's add right after that
+                "SELECT line, ts, ev, events.id, sid, events.status, keys "
+                "FROM events JOIN entries ON entries.id = events.id "
+                "ORDER BY max(line, first_line), line != first_line, line")
         ]
         self.home: Path = _home(con)
         self.prefixes: dict[str, str] = _prefixes(self.home)
@@ -223,7 +226,7 @@ def release(
     # a milestone is marked after the fact: the entry's own moment is its last
     # status event up to the mark (done; a decision added done: its add)
     settled: list[story.shapes.LogLine] = [
-        v for v in own if v["status"] and v["line"] <= marks[-1]["line"]]
+        v for v in own[:own.index(marks[-1]) + 1] if v["status"]]
     moment: story.shapes.LogLine = (settled or marks)[-1]
     day: object = e.extra.get("date")
     return {
@@ -237,12 +240,12 @@ def release(
 
 def _since_release(led: Ledger) -> story.shapes.SinceRelease:
     """What happened since the newest release: tasks that went done and decisions added
-    on ledger lines after its moment; {} without one."""
+    on ledger lines that count after its moment; {} without one."""
     if not led.releases:
         return {}
     newest: story.shapes.MarkedRelease = led.releases[0]
-    after: list[story.shapes.LogLine] = [
-        v for v in led.rows if v["line"] > newest["line"]]
+    at: int = [v["line"] for v in led.rows].index(newest["line"])
+    after: list[story.shapes.LogLine] = led.rows[at + 1:]
     return {
         "name": newest["name"],
         "done": sum(

@@ -10,6 +10,7 @@ function and one row there.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import os.path
 import posixpath
 import re
@@ -102,6 +103,7 @@ G_HALF: str = (
     "text with a character that is not valid UTF-8, shown as ? (an older kit took it; "
     "give the text again)"
 )
+G_DAMAGE: str = "damage in the weekly files (rk goes on with everything else)"
 G_INDEX: str = (
     "entry that the index has otherwise than the ledger (rk list and others show what "
     "the index has; the ledger is right)"
@@ -700,9 +702,21 @@ def _vanished(look: Look) -> Iterator[Line]:
         )
 
 
+def _damage(look: Look) -> Iterator[Line]:
+    """What is wrong with the weekly files, as long as it lasts."""
+    if core.store.weekly(look.repo) is None:
+        return
+    with contextlib.closing(search.index.exact(look.repo)) as con:
+        for said in search.partsindex.trouble(con):
+            yield G_DAMAGE, said
+
+
 def _wrong_index(look: Look) -> Iterator[Line]:
     """Entries that the index gives otherwise than the lines of the ledger do. Doctor
-    itself folds the lines, so that it can tell."""
+    itself folds the lines, so that it can tell. Not of weekly files: there the lines
+    come through the index, and a difference is a known limit of core/book.py."""
+    if core.store.weekly(look.repo) is not None:
+        return
     book: core.book.Book | None = core.book.opened(look.repo)
     if book is None or book == look.state:
         return
@@ -761,6 +775,7 @@ CHECKS: tuple[tuple[Callable[[Look], Iterator[Line]], bool], ...] = (
     (_half_texts, True),
     (_copies, True),
     (_vanished, True),
+    (_damage, True),
     (_wrong_index, True),
     (_agent_decisions, False),
 )

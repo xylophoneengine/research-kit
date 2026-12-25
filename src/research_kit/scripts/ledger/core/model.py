@@ -14,6 +14,7 @@ import functools
 import hashlib
 import itertools
 import json
+import math
 import os
 import re
 import string
@@ -424,8 +425,8 @@ def by_time(events: list[Line]) -> list[Line]:
     """The lines in the order of their times, so that of two changes the later one
     counts wherever a git pull put it (D-655). As they stand in the file: lines of
     the same time; one whose time cannot be read, after all above it. A line that is
-    older than the add of its entry (a clock that is behind) comes after the add, also
-    when it stands above it."""
+    older than the add of its entry (a clock that is behind) comes right after the add,
+    also when it stands above it; several of them by their own times."""
     last: float = 0.0
     added: dict[str, tuple[float, int]] = {}  # id -> when it was added, and where
     timed: list[tuple[float, int, Line]] = []
@@ -437,14 +438,17 @@ def by_time(events: list[Line]) -> list[Line]:
         if ev.get("ev") == "add":
             added.setdefault(str(ev.get("id")), (at, place))
 
-    def order(x: tuple[float, int, Line]) -> tuple[float, int, bool]:
-        """Where a line counts: its time, its place, and an add before the changes
-        that wait for it."""
+    def order(x: tuple[float, int, Line]) -> tuple[float, int, bool, float, int]:
+        """Where a line counts: its time and its place; for one that waits for its add
+        those of the add, then its own."""
         at, place, (_, ev) = x
         start, first = added.get(str(ev.get("id")), (0.0, 0))
-        if at < start:
-            at, place = start, max(place, first)
-        return at, place, ev.get("ev") != "add"
+        if at >= start:
+            return at, place, False, at, place
+        # without a time it comes last: so the same order comes out when the lines are
+        # sorted once more, now below their add
+        own: float | None = time_of(ev)
+        return start, first, True, math.inf if own is None else own, place
 
     return [x for _, _, x in sorted(timed, key=order)]
 

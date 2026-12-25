@@ -165,7 +165,8 @@ def _show(repo: Path, tid: str) -> str:
     with contextlib.redirect_stdout(out):
         rc: int = ledger.cli.main(["show", tid, "--repo", str(repo)])
     if rc != 0:
-        raise core.model.LedgerError(f"rk show {tid} failed")
+        why: str = out.getvalue().strip().removeprefix("error: ")
+        raise core.model.LedgerError(f"rk show {tid} failed: {why}")
     return out.getvalue().rstrip("\n")
 
 

@@ -21,6 +21,7 @@ import argparse
 import contextlib
 import datetime
 import json
+import sqlite3
 import sys
 from pathlib import Path
 
@@ -88,6 +89,9 @@ def main(argv: list[str]) -> int:
             ]
     except core.model.LedgerError as e:
         print(f"error: {e}", file=sys.stderr)
+        return 1
+    except sqlite3.Error as e:
+        print(core.store.index_error(e), file=sys.stderr)
         return 1
     if a.stage and not data["stages"]:
         print(f"error: no stage {a.stage}", file=sys.stderr)
