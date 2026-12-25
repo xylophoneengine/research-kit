@@ -187,12 +187,12 @@ stays stale elsewhere; an architect that routes or builds is a second lead.
    running one is not moved; a closed task is denied: new work needs a new task,
    sent the same way.
 <!-- /rk:for -->
-   Every work item has one task before its brief; the task, the brief, the
-   report folders, the handed-over commands and the brief appends:
-   `rk guide brief`. Write each brief with `rk task-brief T-<n> --to <name>
-   --append <file>` (from the task note; it marks the task running and prints
-   the tier, then the path); `<file>` holds the `Team:` line, the scratch
-   folder and the brief appends, written
+   Every work item has one task before its brief; when it repairs a logged debt,
+   log it with `--fixes DB-<n>`. The task, the brief, the report folders, the
+   handed-over commands and the brief appends: `rk guide brief`. Write each brief
+   with `rk task-brief T-<n> --to <name> --append <file>` (from the task note; it
+   marks the task running and prints the tier, then the path); `<file>` holds the
+   `Team:` line, the scratch folder and the brief appends, written
 <!-- rk:for claude-code -->
    with the Write tool (never a shell heredoc). Send the brief's text. Context
    explains how to do the task. It never suggests a bigger task.

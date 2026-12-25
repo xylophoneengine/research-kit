@@ -1640,6 +1640,94 @@ def test_trace_debt_and_its_tasks() -> None:  # DB-358, D-734
         ("DB-1", "up", "BECAUSE OF"), ("DB-2", "down", "RAISED")}, only["nodes"]
 
 
+def found_and_fixed(*more: str, fixes: bool = True) -> list[str]:
+    """D-1 led to T-1, which found DB-1 and repairs it, as T-2 does later; `more`
+    lines follow. Without `fixes` no task says that it repairs a debt."""
+    at: Callable[[int], str] = "2026-01-05T09:{:02}".format
+    mine: dict[str, str] = {"fixes": "DB-1"} if fixes else {}
+    return [
+        add(at(0), "S-1", "stage", "01-software-x", "open", ""),
+        add(at(1), "D-1", "decision", "build it", "done", "S-1"),
+        add(at(2), "T-1", "task", "builds, finds, fixes", "done", "S-1",
+            links=["D-1", "DB-1"], **mine),
+        add(at(3), "DB-1", "debt", "the fault", "open", "S-1", links=["T-1"]),
+        add(at(4), "T-2", "task", "fixes the rest", "done", "S-1", links=["DB-1"],
+            **mine),
+        *more,
+    ]
+
+
+def lineage(tr: dict[str, Any]) -> list[tuple[str, str, str, str]]:
+    """Parent, side, label and id of each node."""
+    return [(n["parent"], n["side"], n["label"], n["id"]) for n in tr["nodes"]]
+
+
+def test_trace_from_each_end_of_a_repair() -> None:
+    """The decision, the task and the debt that it found and repairs: each trace has the
+    other two, every entry once, and each label is true of the entry over it."""
+    want: dict[str, list[tuple[str, str, str, str]]] = {
+        "D-1": [("D-1", "down", "BUILT BY", "T-1"), ("T-1", "down", "REPAIRS", "DB-1")],
+        "T-1": [("T-1", "up", "RULED BY", "D-1"), ("T-1", "up", "REPAIRS", "DB-1"),
+                ("DB-1", "up", "BUILT BY", "T-2")],
+        "DB-1": [("DB-1", "down", "BUILT BY", "T-1"), ("T-1", "down", "RULED BY", "D-1"),
+                 ("DB-1", "down", "BUILT BY", "T-2")],
+        # the other task of its debt, whichever of the two is older
+        "T-2": [("T-2", "up", "REPAIRS", "DB-1"), ("DB-1", "up", "BUILT BY", "T-1")],
+    }
+    age: tuple[str, ...] = ("D-1", "T-1", "DB-1", "T-2")
+    with fixture(found_and_fixed()) as (_repo, con):
+        for root, nodes in want.items():
+            assert lineage(tr := trace_mod.trace(con, root)) == nodes, (root, lineage(tr))
+            assert all(
+                age.index(e["a"]) < age.index(e["b"]) for e in tr["edges"]), tr["edges"]
+        up: dict[str, Any] = trace_mod.trace(con, "T-1", side="up")
+        down: dict[str, Any] = trace_mod.trace(con, "T-1", side="down")
+        text: str = trace_mod.render_trace(trace_mod.trace(con, "DB-1"))
+    assert lineage(up) == want["T-1"] and down["nodes"] == [], (up, down)
+    assert "    T-1 task done" in text and "      RULED BY: D-1 " in text, text
+
+
+def test_trace_with_fixes_loses_no_entry() -> None:
+    """What a trace shows when no task says `fixes`, it shows when they do."""
+    at: Callable[[int], str] = "2026-01-05T10:{:02}".format
+    more: tuple[str, ...] = (
+        add(at(0), "T-3", "task", "Review: the fix", "done", "S-1",
+            links=["DB-1", "T-1"]),
+        add(at(1), "D-2", "decision", "later", "done", "S-1", links=["DB-1", "T-2"]),
+        add(at(2), "DB-2", "debt", "another", "open", "S-1", links=["T-2", "T-3"]),
+        add(at(3), "T-4", "task", "last", "open", "S-1", links=["DB-2", "D-2"]),
+    )
+    seen: list[dict[tuple[str, int], list[str]]] = []
+    for fixes in (False, True):
+        with fixture(found_and_fixed(*more, fixes=fixes)) as (_repo, con):
+            seen.append({
+                (root, depth): ids(trace_mod.trace(con, root, depth))
+                for root in ("D-1", "T-1", "DB-1", "T-2", "T-3", "D-2", "DB-2", "T-4")
+                for depth in (1, 2, 3)
+            })
+    old, new = seen
+    for k, now in new.items():
+        assert set(old[k]) <= set(now) and len(now) == len(set(now)), (k, old[k], now)
+
+
+def test_trace_shows_who_else_repairs_the_debt() -> None:
+    at: Callable[[int], str] = "2026-01-05T09:{:02}".format
+    lines: list[str] = [
+        add(at(0), "S-1", "stage", "01-software-x", "open", ""),
+        add(at(1), "DB-1", "debt", "the fault", "open", "S-1"),
+        *(add(at(n + 1), f"T-{n}", "task", f"part {n}", "done", "S-1",
+              links=["DB-1"], fixes="DB-1") for n in range(1, 7)),
+        add(at(9), "T-9", "task", "beside it", "done", "S-1", links=["DB-1"]),
+    ]
+    with fixture(lines) as (_repo, con):
+        tr: dict[str, Any] = trace_mod.trace(con, "T-2")
+        near: dict[str, Any] = trace_mod.trace(con, "T-2", depth=1)
+    assert lineage(tr) == [("T-2", "up", "REPAIRS", "DB-1"), *(
+        ("DB-1", "up", "BUILT BY", t) for t in ("T-1", "T-3", "T-4"))], lineage(tr)
+    assert node_of(tr, "DB-1")["more"] == 2, "T-5 and T-6"
+    assert ids(near) == ["DB-1"], near["nodes"]
+
+
 # ---- the overview: strip, chapters, threads (T-521) -------------------------
 
 

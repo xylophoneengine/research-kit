@@ -502,13 +502,17 @@ class Land(Deliver):
     status = "done"
     verb = "landed"
     stage: str = ""  # only entries of this stage
+    left: tuple[str, ...] = ()  # the debts that a bare land leaves out
 
     def find(self, state: core.model.State) -> tuple[list[str], list[str]]:
         """Without a name every staged entry of the stage (`_bare_land`)."""
         if self.a.stage:
             self.stage = core.model.resolve(state, self.a.stage, stage=True)
         ids, bad = super().find(state)
-        return ids if ids or bad else _bare_land(state, self.stage), bad
+        if not ids and not bad:
+            ids, left = _bare_land(state, self.stage)
+            self.left = tuple(left)
+        return ids, bad
 
     def check(self, state: core.model.State, e: core.model.Entry) -> None:
         """Refuses what is not staged, is in another stage or has no text for people."""
@@ -524,29 +528,38 @@ class Land(Deliver):
         ledger.inputs.need_desc(self.a.cmd, e, self.desc)
 
     def receipt(self, state: core.model.State) -> None:
-        """Says so when there was nothing to land."""
+        """Says so when there was nothing to land, and for which tasks a debt that was
+        left out waits, unless the line behind a task said it."""
         super().receipt(state)
         if not self.ids:
             print("landed 0")
+        theirs: dict[str, list[core.model.Entry]] = core.status.repairers(state)
+        for i in self.left:
+            if not any(t.id in self.ids for t in theirs[i]):
+                print(entry_ops.repairs.waits(state[i], theirs[i]))
 
 
-def _bare_land(state: core.model.State, sid: str) -> list[str]:
+def _bare_land(state: core.model.State, sid: str) -> tuple[list[str], list[str]]:
     """The staged entries a `land` without ids lands (D-240): those of stage
     `sid` (--stage), else of the stage the calling session claims, else of the
     single open stage. Without such a stage it refuses and lists every staged
     id per stage, unless nothing is staged (landed 0). A debt that waits for its
-    tasks is left out: it lands with the last of them, here or later."""
+    tasks is left out: it lands with the last of them, here or later. The second list
+    has those debts, without a stage all of them."""
     theirs: dict[str, list[core.model.Entry]] = core.status.repairers(state)
     waiting: set[str] = {
         i for i, tasks in theirs.items() if core.status.repaired(tasks) != "done"
     }
-    staged: list[core.model.Entry] = sorted(
-        (e for e in state.values() if e.status == "staged" and e.id not in waiting),
-        key=lambda x: x.lines[0],
+    every: list[core.model.Entry] = sorted(
+        (e for e in state.values() if e.status == "staged"), key=lambda x: x.lines[0]
     )
+    staged: list[core.model.Entry] = [e for e in every if e.id not in waiting]
     scope: str = sid or ledger.inputs.default_stage(state, "task", False)
     if scope or not staged:
-        return [e.id for e in staged if e.stage == scope]
+        left: list[str] = [
+            e.id for e in every if e.id in waiting and scope in ("", e.stage)
+        ]
+        return [e.id for e in staged if e.stage == scope], left
     who: str = (
         "this session claims no stage" if core.model.session_id()
         else f"no session id ({ledger.constants.SID_NAMES} unset)"
@@ -763,9 +776,16 @@ def run(a: argparse.Namespace) -> int:
     """The command `a.cmd`: changes all its entries in one write, or none; the debts
     that its tasks repair go with them."""
     change: entry_ops.steps.Change = CHANGES[a.cmd](a)
-    state: core.model.State = core.store.append(
-        change.repo, lambda s: change.debts.follow(s, change.events(s))
-    )
+    ended: list[str] = []
+
+    def events(state: core.model.State) -> list[entry_ops.steps.Fields]:
+        """What the command writes into `state`, and the moves of the debts."""
+        own: list[entry_ops.steps.Fields] = change.events(state)
+        ended.extend(entry_ops.repairs.ended(state, own))
+        return change.debts.follow(state, own)
+
+    state: core.model.State = core.store.append(change.repo, events)
     change.receipt(state)
-    change.debts.ask(state)
+    change.debts.warn()
+    entry_ops.repairs.ask_links(state, ended)
     return 0

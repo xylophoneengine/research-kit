@@ -595,7 +595,9 @@ def log(repo: Path, who: str, new: ledger.request.NewEntry) -> str:
     print(f"logged {e.id}: {e.title}{_where(e, state)}")
     debts.say(e.id)
     if not new.imported:  # history asks nothing
-        debts.ask(state)
+        debts.warn()
+        if e.status in ("staged", "done"):
+            entry_ops.repairs.ask_links(state, [e.id])
     _hints(e, state, new)
     if e.type == "stage" and not new.imported:
         _make_folders(repo, e, new)

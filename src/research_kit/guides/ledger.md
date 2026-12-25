@@ -2,10 +2,9 @@
 
 `rk` = the installed research-kit command; when it is not on PATH, the session start
 block prints the line to call it with. The reference is `rk --help` and
-`rk <cmd> --help`, the rules are core AGENTS.md 4.2; this page adds what the rules
-assume. `guide [<topic>] [--for <harness>]` prints a guide topic for the tool in use
-(no topic: the list); `caps` names that tool, its verb forms and which guards it
-enforces.
+`rk <cmd> --help`, the rules are core AGENTS.md 4.2; this page adds the
+rest. `guide [<topic>] [--for <harness>]` prints a guide topic for the tool in use
+(no topic: the list); `caps` names that tool, its verb forms and its guards.
 
 ## Decisions, events, proof, commits
 
@@ -19,7 +18,7 @@ enforces.
   the decision), `--then-task "<title>"` (repeatable; makes the task in the same
   write), `--then "later:<where it goes on>"` or `--then "nothing:<why>"`. A decision
   with two parts and one task leaves the other part undone and unseen: name both.
-  "nothing" is the easy answer; use it only when nothing is left to do.
+  Use "nothing" only when nothing is left to do.
 - **What triggered it**: `--because "<text>"`, the user's own words where there are
   any. `--rejected "<text>"` (optional): the options turned down.
 - `set D-<n> --then ...` (also `--because`, `--rejected`) replaces what is stored; so
@@ -41,9 +40,10 @@ enforces.
   closed and reads `done, not checked`.
 - **What a task repairs**: `--fixes DB-<n>` on `add task` or `set T-<n>` (`--fixes-drop`
   takes it back); a plain `--link` does not say it. The debt follows its tasks: staged
-  once all that name it are staged or done, done once all are done, open again when one
-  goes back or an open one joins. The receipt says so; do not move it by hand. A done
-  debt stays done: `reopen` it.
+  once all are staged or done, done once all are done, open again when one goes back or
+  an open one joins; do not move it by hand. Giving a task up (`drop`, `shelve`,
+  `--fixes-drop`) never stages or closes its debt, nor does landing close one that was
+  reopened: the receipt names the command. A done debt stays done: `reopen` it.
 - **Commits**: a line `Task: T-<n>` in the message ties a commit to its task;
   `Task: none` = no task needed (a release, a typo). `rk init` and `rk sync --write` install a git hook, once per
   clone, that adds the line from the branch `t/T-<n>` or an id in the first line of
@@ -213,8 +213,8 @@ stage like an open one. Out of staged: `close` or `land` (done), `start`
 (running, more work), `reopen` (open), `shelve` or `drop`. `land [ID...]` closes the named staged entries (a named entry that is not staged
 refuses the whole call), or with `--stage S-n` that stage's; a bare `land`
 closes the staged entries of the stage the calling session claims, else of
-the single open stage, else it refuses and lists every staged id per stage; it leaves
-out a debt until all its tasks are done.
+the single open stage, else it refuses and lists every staged id per stage; a debt
+waits for the last of its tasks.
 Close only what is on the base branch (`user commits`: what is done and checked).
 `teardown [ID...] [--run]` (lead) removes the worktrees and branches of finished tasks (done, dropped,
 superseded; no ID, stage or branch: all of them) and of explicitly named
@@ -227,7 +227,7 @@ judges every row again, runs `git worktree remove` (never `--force`) and
 receipt per row and exits 1 when a step failed; no ledger line. Show the plan to
 the user first; then `--run`, by whom and with whose yes as the plan's last line
 says; a teammate never runs it.
-`start`, `close`, `drop`, `shelve`, `reopen` and `set` take several ids (`ID...`): one
+`start`, `staged`, `close`, `drop`, `shelve`, `reopen` and `set` take several ids (`ID...`): one
 write, one receipt line each; one bad id refuses
 the whole call (one error line each, every refusal listed with the unknown ids).
 `reopen S-n T-m` (a closed stage and a task in it, either order) reopens both in
@@ -267,7 +267,7 @@ TODO; dropped or superseded ones are skipped), done entries titled `open:` or
 lack, stage folder absent in a clone, rule file behind the kit, `AGENTS.md`
 written for another git policy, mode or pm setting than the repo has now (`AGENTS.md
 does not fit mode=full (written for light)`; `rk guide sync`), and with `--stage` the
-decisions not owned by the user) are listed; no git repo: git checks are skipped. In a local-only repo (`pm/config.json`: `pm` = `local`) `doctor` starts with the line `pm: local only (pm/config.json): git checks on pm/ skipped`, runs no git check on a path under `pm/`, and a missing file (outside `pm/waste/`) or stage folder under `pm/` is HARD.
+decisions not owned by the user) are listed; no git repo: git checks are skipped. In a local-only repo (`pm/config.json`: `pm` = `local`) `doctor` says so first, runs no git check on a path under `pm/`, and a missing file (outside `pm/waste/`) or stage folder under `pm/` is HARD.
 `reref OLD NEW` replaces a leading path prefix in every ref that
 starts with it, all or nothing (refuses and writes nothing if a new path does
 not exist: move the files first). `stage-close` runs the stage checks and refuses on HARD; once closed it writes

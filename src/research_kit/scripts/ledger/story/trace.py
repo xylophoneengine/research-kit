@@ -195,13 +195,15 @@ def _repairs(task: core.model.Entry, debt: core.model.Entry) -> bool:
     return debt.id in core.status.fixes(task)
 
 
-def _label(side: str, parent: core.model.Entry, n: core.model.Entry) -> str:
-    """What `n` is to `parent`, of which it is on `side`. Only a task that says so has
-    repaired a debt; any other one is linked."""
-    if side == "up":
-        return "REPAIRS" if _repairs(parent, n) else UP_LABELS.get(n.type, "EARLIER")
+def _label(parent: core.model.Entry, n: core.model.Entry, older: bool) -> str:
+    """What `n` is to `parent`; `older`: it was logged before it. Only a task that says
+    so has repaired a debt, whichever of the two is older; any other one is linked."""
+    if _repairs(parent, n):
+        return "REPAIRS"
     if _repairs(n, parent):
         return DOWN_LABELS["task"]
+    if older:
+        return UP_LABELS.get(n.type, "EARLIER")
     if core.status.is_review(n):
         return "CHECKED BY"
     if n.type == "task":
@@ -231,12 +233,20 @@ def _tnode(
 
 
 class _Walk:
-    """What was reached from one root: each entry once, and what was left out."""
+    """What was reached from one root: each entry once, and what was left out.
 
-    def __init__(self, graph: _Graph, seen: set[str]) -> None:
-        """Nothing is reached yet; `seen`: the entries that never become a node."""
+    The walk goes by age alone, so what a task says of the debts it repairs hides no
+    entry; it only gives the label and, next to the root, the side."""
+
+    def __init__(
+        self, graph: _Graph, seen: set[str], sides: tuple[str, ...] = ("up", "down")
+    ) -> None:
+        """Nothing is reached yet; `seen`: the entries that never become a node;
+        `sides`: those of the root that are wanted."""
         self.graph: _Graph = graph
         self.seen: set[str] = seen
+        self.sides: tuple[str, ...] = sides
+        self.side: dict[str, str] = {}  # node: its side of the root
         self.nodes: list[story.shapes.Node] = []
         self.edges: list[story.shapes.Edge] = []
         self.cut: list[story.shapes.Cut] = []
@@ -244,29 +254,38 @@ class _Walk:
         self.room: int = TRACE_NODES
 
     def add(self, n: str, parent: str, level: int, side: str) -> None:
-        """Entry `n` becomes a node on `side` of `parent`."""
+        """Entry `n` becomes a node under `parent`, on `side` of the root."""
         e, p = self.graph.ents[n], self.graph.ents[parent]
+        older: bool = self._older(n, parent)
         self.seen.add(n)
-        self.nodes.append(_tnode(e, level, side, _label(side, p, e), parent))
-        self.edges.append(
-            {"a": n, "b": parent} if side == "up" else {"a": parent, "b": n})
+        self.side[n] = side
+        self.nodes.append(_tnode(e, level, side, _label(p, e, older), parent))
+        self.edges.append({"a": n, "b": parent} if older else {"a": parent, "b": n})
 
-    def go(self, root: str, side: str, depth: int) -> None:
-        """Walks `depth` steps from `root` to one side."""
+    def go(self, root: str, older: bool, depth: int) -> None:
+        """Walks `depth` steps from `root`, each to `older` entries or each to newer
+        ones."""
         self.room = TRACE_NODES  # each way its own: much above must not hide below
         frontier: list[str] = [root]
         for level in range(1, max(depth, 1) + 1):
-            frontier = [n for p in frontier for n in self._step(p, level, side)]
+            frontier = [n for p in frontier for n in self._step(p, level, older)]
 
-    def _step(self, p: str, level: int, side: str) -> list[str]:
+    def _step(self, p: str, level: int, older: bool) -> list[str]:
         """The new nodes one step from `p`; none from a hub that is not the root."""
         links: int = len(self.graph.nbr[p])
         if level > 1 and links > HUB:
             self.cut.append({"id": p, "why": f"hub: {links} links"})
             return []
-        found: list[str] = self._beyond(p, side)
+        return self._take(p, self._beyond(p, older), level)
+
+    def _take(self, p: str, found: list[str], level: int) -> list[str]:
+        """The entries of `found` that become nodes under `p`: on a side that is wanted
+        and as far as there is room."""
         out: list[str] = []
         for n in found:
+            side: str = self.side.get(p) or self._side(p, n)
+            if side not in self.sides:
+                continue
             if level > 1 and len(out) >= TRACE_PER_PARENT:
                 break
             if self.room <= 0:
@@ -276,28 +295,45 @@ class _Walk:
             self.room -= 1
             out.append(n)
         if level > 1:
-            self.left[p] = [n for n in found if n not in out]
+            self.left[p] = core.model.union(
+                self.left.get(p, []), [n for n in found if n not in out])
         return out
 
-    def _beyond(self, p: str, side: str) -> list[str]:
-        """The neighbours of `p` not reached yet: older ones up, newer ones down; a debt
-        always above the task that repairs it, which often found it."""
-        e: core.model.Entry = self.graph.ents[p]
+    def _older(self, n: str, p: str) -> bool:
+        """Whether entry `n` was logged before `p`."""
+        return self.graph.age(n) < self.graph.age(p)
 
-        def above(i: str) -> bool:
-            """Whether entry `i` is on the way up from `p`."""
-            n: core.model.Entry = self.graph.ents[i]
-            if _repairs(e, n) or _repairs(n, e):
-                return _repairs(e, n)
-            return self.graph.age(i) < self.graph.age(p)
+    def _side(self, root: str, n: str) -> str:
+        """The side of `root` on which its neighbour `n` stands: older ones up, newer
+        ones down, but a debt always above the task that repairs it, which often found
+        it."""
+        r, e = self.graph.ents[root], self.graph.ents[n]
+        if _repairs(e, r):
+            return "down"
+        return "up" if _repairs(r, e) or self._older(n, root) else "down"
 
+    def _beyond(self, p: str, older: bool) -> list[str]:
+        """The neighbours of `p` not reached yet, the `older` or the newer ones."""
         near: list[str] = self.graph.by_age(self.graph.nbr[p] - self.seen)
-        return [i for i in near if above(i) == (side == "up")]
+        return [i for i in near if self._older(i, p) == older]
+
+    def partners(self, depth: int) -> None:
+        """Adds under each debt that was reached from a task that repairs it the other
+        tasks that do, unless that is more than `depth` steps away or the debt is a
+        hub."""
+        for x in list(self.nodes):
+            links: set[str] = self.graph.nbr[x["id"]]
+            if x["label"] != "REPAIRS" or x["depth"] >= depth or len(links) > HUB:
+                continue
+            debt: core.model.Entry = self.graph.ents[x["id"]]
+            tasks: set[str] = {
+                i for i in links - self.seen if _repairs(self.graph.ents[i], debt)}
+            self._take(x["id"], self.graph.by_age(tasks), x["depth"] + 1)
 
     def reasons(self, i: str) -> None:
         """Adds the decisions and events behind entry `i` (a decision may have become an
         event, D-641)."""
-        for n in self._beyond(i, "up"):  # what is behind it was created before it
+        for n in self._beyond(i, older=True):  # what is behind it was created before
             if self.graph.ents[n].type not in ("decision", "event"):
                 continue
             if len(self.nodes) >= TRACE_NODES:
@@ -334,9 +370,10 @@ def trace(
     `repo`, of a commit (`root` 7 to 40 hex digits that are no path in the index).
 
     Entry: `up` = what it links to and came from, `down` = what links to it, each
-    side walked `depth` steps in time order (a neighbour created before a node is
+    side walked `depth` steps in time order (a neighbour created before the root is
     upstream of it, after is downstream; a debt is upstream of the tasks that repair
-    it, whatever their age); the supersede chain inline; stages are never walked.
+    it, whatever their age); under a debt that a task repairs the other tasks that do;
+    the supersede chain inline; stages are never walked.
     Path: the entries that name the file (changed it, renamed it or cite it), newest
     first, each with the decisions and events behind it. Commit: the entries that hold
     it or that its message names (`git.commits.of_commit`), each with its own lineage of
@@ -368,10 +405,10 @@ def _trace_entry(
     """The lineage of entry `root`, to one side or to both."""
     r: core.model.Entry = graph.ents[root]
     chain: list[str] = chain_of(graph.ents, root)
-    walk: _Walk = _Walk(graph, {root})
-    for way in ("up", "down"):
-        if side in ("both", way):
-            walk.go(root, way, depth)
+    walk: _Walk = _Walk(graph, {root}, ("up", "down") if side == "both" else (side,))
+    walk.go(root, older=True, depth=depth)
+    walk.go(root, older=False, depth=depth)
+    walk.partners(depth)
     return {
         "root": root, "kind": "entry",
         "head": {

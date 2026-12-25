@@ -578,10 +578,15 @@ def _repaired_debts(look: Look) -> Iterator[Line]:
             continue
         said: str = core.status.repaired(tasks[e.id])
         if core.status.STEPS.index(said) > core.status.step(e):
+            # someone may have reopened it by hand: then the tasks are wrong, not it
+            drop: str = "; ".join(
+                f"rk set {t.id} --fixes-drop {e.id}" for t in tasks[e.id]
+            )
             # not clipped: the end of the line is the command
             yield G_REPAIRED, (
                 f"{e.id} ({e.status}, its tasks: {said}): "
-                f"{core.status.repair_command(e, tasks[e.id])}"
+                f"{core.status.repair_command(e, tasks[e.id])}; if the repair did not "
+                f"hold: {drop}"
             )
 
 
