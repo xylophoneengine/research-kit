@@ -263,9 +263,9 @@ class Commits:
         rk command may have written the ledger; one that may have changed another file,
         or the index, makes that commit unknown. `> f` alone does not: a commit of the
         ledger alone would pass behind it."""
-        if not c.argv:
+        if not c.words:
             return
-        name: str = guard.shell.command_name(c.argv[0], win)
+        name: str = guard.shell.command_name(c.argv[0], win) if c.argv else ""
         if name == "rk" and c.argv[1:2] and c.argv[1] in guard.harmless.RK_LEDGER and (
             c.argv[1:3] != ["add", "stage"]  # it may write the stage's folder
         ):
