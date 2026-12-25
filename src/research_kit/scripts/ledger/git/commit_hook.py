@@ -55,9 +55,17 @@ entries() {
 }
 has=$(printf '%s\n' "$text" | entries)
 # git merge --squash joins the messages, each line indented by 4, in a file that is there
-# while this hook runs, also with -m, and gone after the commit
-squash=$(git rev-parse --git-path SQUASH_MSG)
-squash=$(sed -n 's/^    \([TR]\)/\1/p' "$squash" 2>/dev/null)
+# while this hook runs, also with -m, and gone after the commit. The file of a squash that
+# was given up may still be there: it counts when the commit has a file of the squash.
+squash=
+file=$(git rev-parse --git-path SQUASH_MSG)
+tip=$(sed -n 's/^commit \([0-9a-f]*\)$/\1/p' "$file" 2>/dev/null | sed -n 1p)
+if [ -n "$tip" ] && {
+  git diff --no-renames --name-only "HEAD...$tip"
+  git diff --cached --no-renames --name-only
+} 2>/dev/null | sort | uniq -d | grep -q .; then
+  squash=$(sed -n 's/^    \([TR]\)/\1/p' "$file")
+fi
 joined=$(printf '%s\n' "$squash" | entries)
 # a typed line stays, and says all about the tasks
 typed=$(printf '%s\n' "$text" | tasks)
@@ -106,7 +114,8 @@ seek() {
   git -c grep.lineNumber=false -c grep.column=false -c color.grep=false grep -ahF "$@"
 }
 # The lines with the text $1 in the files of the newest 31 weeks of the project $pm. All
-# at once: two entries may have one number, and the older line tells of the second one.
+# at once: two entries may have one number, and the older line tells of the second one. Of
+# a line in an older week nothing is known: the number may then get another entry's id.
 lines() {
   (
     CDPATH= cd -P "$pm/ledger" 2>/dev/null || exit
@@ -186,6 +195,18 @@ entry() {
       if (k == 1) print one
     }')
   [ -n "$one" ] || return
+  # a project whose ledger is still one file may have an entry with the number too
+  for pm in "$@"; do
+    grep -qF "\"ev\": \"add\", \"id\": \"$n\"" "$pm/ledger.jsonl" && return
+  done
+  # A commit just below, or one that is merged, gives the number an id that no project here
+  # knows: work of another computer, whose ledger is not here yet.
+  for x in $(git log -50 --format=%B HEAD $(git rev-parse -q --verify MERGE_HEAD) \
+    2>/dev/null | entries | grep -F ":=$n=" | grep -vF "=$one"); do
+    [ -n "$(for pm in "$main"/pm "$main"/*/pm "$main"/*/*/pm; do
+      lines "\"$n\": \"${x##*=}\""
+    done)" ] || return
+  done
   case "$clear" in
     *" $n "*) ;;
     *) [ -z "$(for pm in "$@"; do left; done)" ] || return ;;

@@ -2058,6 +2058,35 @@ def test_squash_names_all_its_entries() -> None:
         assert "T-1" not in message(repo), message(repo)
 
 
+def test_a_squash_that_was_given_up_marks_nothing() -> None:
+    """git keeps its text of joined messages until the next commit, which may be of
+    other files."""
+    for weekly, want in ((True, of(("T-9", 9))), (False, "Task: T-9")):
+        repo: Path = squashed(f"given-up-{weekly}")
+        fill(repo, added("T-9", 9), weekly=weekly)
+        git(repo, "merge", "-q", "--squash", "work")
+        git(repo, "restore", "--staged", "--worktree", ".")
+        assert (repo / ".git/SQUASH_MSG").exists()
+        touch(repo, "other")
+        git(repo, "commit", "-m", "T-9: something else")
+        assert trailers(repo) == want, message(repo)
+
+
+def test_no_id_above_a_commit_of_another_computer() -> None:
+    """A fetched branch names a T-5 that this ledger lacks: a commit on top of it, or
+    one that merges it, does not get the id of our T-5."""
+    repo: Path = id_repo("id-fetched", added("T-5", 5), branch="t/T-5")
+    commit(repo, "theirs", f"Task: T-5\nRk-Entry: T-5 {key(77)}")
+    commit(repo, "x")
+    assert trailers(repo) == "Task: T-5", message(repo)
+    git(repo, "checkout", "-q", "main")
+    git(repo, "merge", "-q", "--no-ff", "--no-edit", "t/T-5")
+    assert trailers(repo) == "Task: T-5", message(repo)
+    git(repo, "reset", "-q", "--hard", "HEAD^")
+    commit(repo, "T-5: ours")
+    assert trailers(repo) == of(("T-5", 5)), message(repo)
+
+
 def test_a_joined_message_keeps_its_ids() -> None:
     """A rebase joins messages without an indent: their lines are typed ones."""
     repo: Path = id_repo("joined", added("T-1", 1), added("T-2", 2))
@@ -2088,16 +2117,20 @@ def test_a_commit_of_a_stage() -> None:
 
 def test_id_in_a_repo_of_two_projects() -> None:
     """Each project has a T-5: the commit's files say whose it is, and one of both gets
-    no id. In a linked worktree the ledger of the main checkout counts."""
+    no id, also while one ledger is still one file. In a linked worktree the ledger of
+    the main checkout counts."""
     repo: Path = new_repo("id-projects", "main")
     for n, name in enumerate(("my code", "paper"), 5):
-        fill(repo / name, added("T-5", n))
+        fill(repo / name, added("T-5", n), weekly=name != "paper")
     commit(repo, "start")
     wt: Path = ROOT[0] / "id-projects-wt"
     git(repo, "worktree", "add", "-q", "-b", "t/T-5", str(wt))
     for paths, n in (
+        (("my code/z", "paper/z"), 0), (("my code/a",), 5),  # paper in one file
         (("my code/x",), 5), (("paper/x",), 6), (("my code/y", "paper/y"), 0),
     ):
+        if paths == ("my code/x",):
+            fill(repo / "paper", added("T-5", 6))
         for path in paths:
             (wt / path).parent.mkdir(exist_ok=True)
             put(wt, path, "x\n")
