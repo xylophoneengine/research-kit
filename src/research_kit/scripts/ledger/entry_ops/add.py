@@ -41,11 +41,11 @@ ONLY_SOME: dict[tuple[str, ...], str] = {
         "--before/--after: only when a stage is planned (add stage "
         "<kind>-<topic>, without --open)"
     ),
-    ("commit",): (
-        "--commit: only on add event (work that needs no task); on another entry "
-        "rk close, staged, land or set --commit records it"
-    ),
 }
+NO_COMMIT: str = (
+    "--commit: only on add event (work that needs no task); on another entry "
+    "rk close, staged, land or set --commit records it"
+)
 
 
 # ---- the kinds of entries -----------------------------------------------------------
@@ -58,6 +58,8 @@ class Kind:
     # a desc when it is new, a note when it is history that has ended
     needs_text: bool = True
     provable: bool = True  # when it is done, --checked says how we know it worked
+    no_owner: str = ""  # the refusal without --owner, for a kind that needs one
+    holds_commits: bool = False  # it takes --commit
 
     def start(self, new: ledger.request.NewEntry) -> str:
         """The status it gets when none is given."""
@@ -67,8 +69,15 @@ class Kind:
         """Which options of ONLY_SOME go with it."""
         return set()
 
+    def check_reasons(self, new: ledger.request.NewEntry) -> None:
+        """Refuses --then, --because and the like: they go only on a decision."""
+        entry_ops.decisions.check_decision(new, new.type, f"'{new.title}'")
+
     def check(self, new: ledger.request.NewEntry) -> None:
         """Refuses what this kind does not allow."""
+
+    def check_name(self, new: ledger.request.NewEntry) -> None:
+        """Refuses a title that is no name for this kind."""
 
     def title(self, new: ledger.request.NewEntry, state: core.model.State) -> str:
         """The title it is stored under."""
@@ -105,13 +114,14 @@ class Decision(Kind):
 
     start_status = "done"
     provable = False
+    no_owner = "a decision needs --owner (who decided: user, lead or a teammate name)"
+
+    def check_reasons(self, new: ledger.request.NewEntry) -> None:
+        """A decision of today says what follows from it and what led to it."""
+        entry_ops.decisions.why_fields(new, "" if new.imported else "add decision")
 
     def check(self, new: ledger.request.NewEntry) -> None:
-        """A decision names who made it, and is never open."""
-        if new.owner is None:
-            raise core.model.LedgerError(
-                "a decision needs --owner (who decided: user, lead or a teammate name)"
-            )
+        """A decision is never open."""
         if new.status in ledger.constants.OPEN_STATUSES:
             raise core.model.LedgerError(
                 "a decision is in force when logged (status done); an open question "
@@ -122,10 +132,8 @@ class Decision(Kind):
     def why(
         self, new: ledger.request.NewEntry, state: core.model.State, links: list[str]
     ) -> dict[str, object]:
-        """What follows from it, and what led to it."""
-        return entry_ops.decisions.why_fields(
-            new, "" if new.imported else "add decision"
-        )
+        """What led to it, and which options it turned down (`check_reasons`)."""
+        return entry_ops.decisions.why_fields(new)
 
 
 class Event(Kind):
@@ -134,10 +142,11 @@ class Event(Kind):
     start_status = "done"
     needs_text = False
     provable = False
+    holds_commits = True  # those that belong to no task
 
     def takes(self, new: ledger.request.NewEntry) -> set[str]:
-        """The next step, and commits that belong to no task."""
-        return {"next", "commit"}
+        """The next step."""
+        return {"next"}
 
     def check(self, new: ledger.request.NewEntry) -> None:
         """What has happened cannot be open."""
@@ -157,11 +166,9 @@ class Event(Kind):
 
 
 class OwnEvent(Kind):
-    """The project declared a type of its own by the name event."""
+    """The project declared a type of its own by the name event. It has no next step."""
 
-    def takes(self, new: ledger.request.NewEntry) -> set[str]:
-        """Commits, as the built-in event does; it has no next step."""
-        return {"commit"}
+    holds_commits = True  # as the built-in event
 
 
 class Stage(Kind):
@@ -182,16 +189,17 @@ class Stage(Kind):
         return {"open", "follows", "before", "after"}
 
     def check(self, new: ledger.request.NewEntry) -> None:
-        """Refuses a status of its own and a title that is no stage name."""
-        if new.imported:
-            return
-        if new.status not in (None, self.start(new)):
+        """A stage of today takes no status of its own."""
+        if not new.imported and new.status not in (None, self.start(new)):
             raise core.model.LedgerError(
                 f"--status {new.status}: a new stage is planned (add stage "
                 "<kind>-<topic>) or opened with --open, and closed with stage-close; "
                 "another status only with --imported"
             )
-        if not ledger.constants.PLAN_RE.match(new.title):
+
+    def check_name(self, new: ledger.request.NewEntry) -> None:
+        """Its title becomes the name of a folder; the one of history stays."""
+        if not new.imported and not ledger.constants.PLAN_RE.match(new.title):
             raise core.model.LedgerError(self._bad_name(new))
 
     @staticmethod
@@ -268,7 +276,9 @@ def check(
     new: ledger.request.NewEntry, types: dict[str, str], own: str
 ) -> tuple[ledger.request.NewEntry, Kind]:
     """`new` as it will be stored, and its kind; refuses what can be refused without a
-    look at the ledger. `types`: known_types of the repo; `own`: own_event of it."""
+    look at the ledger. `types`: known_types of the repo; `own`: own_event of it.
+
+    The order of the steps is the order in which rk names the faults of one call."""
     core.model.check_type(new.type, types)
     kind: Kind = KINDS.get(new.type, PLAIN)
     if new.type == "event" and own:
@@ -279,21 +289,26 @@ def check(
         _check_history(new, kind)
     else:
         _check_new(new, kind)
-    entry_ops.decisions.check_decision(new, new.type, f"'{title}'")
+    kind.check_reasons(new)
+    if new.imported:
+        _check_origin(new)
     kind.check(new)
     _check_options(new, kind)
-    return replace(
+    kind.check_name(new)
+    clean: ledger.request.NewEntry = replace(
         new,
         status=new.status or kind.start(new),
         note=ledger.inputs.full_note(full, new.note) if full else new.note,
-        desc=ledger.inputs.desc_of(new),
         label=None if new.label is None
         else ledger.inputs.valid_label(new.label, "--label"),
         milestone=ledger.inputs.milestone(new.milestone),
         checked=_checked(new, kind),
         # last: no owner is made up for an entry that is refused
         owner=core.model.valid_name(new.owner or "lead", "--owner"),
-    ), kind
+    )
+    if new.commit and not kind.holds_commits:
+        raise core.model.LedgerError(NO_COMMIT)
+    return clean, kind
 
 
 def _title(new: ledger.request.NewEntry) -> tuple[str, str]:
@@ -305,7 +320,7 @@ def _title(new: ledger.request.NewEntry) -> tuple[str, str]:
 
 
 def _check_history(new: ledger.request.NewEntry, kind: Kind) -> None:
-    """An imported entry: who did it, how it ended, where it was written."""
+    """An imported entry: who did it, and how it ended."""
     why: list[str] = []
     if not (new.owner or "").strip():
         why.append("owner is required (who did or decided it; there is no default)")
@@ -315,6 +330,10 @@ def _check_history(new: ledger.request.NewEntry, kind: Kind) -> None:
     if why:
         raise core.model.LedgerError("; ".join(why))
     _check_status(new)
+
+
+def _check_origin(new: ledger.request.NewEntry) -> None:
+    """An imported entry: where it was written, and when."""
     if not new.source:
         raise core.model.LedgerError("--imported needs --source FILE:LINE")
     if new.date is not None:
@@ -327,7 +346,10 @@ def _check_history(new: ledger.request.NewEntry, kind: Kind) -> None:
 
 
 def _check_new(new: ledger.request.NewEntry, kind: Kind) -> None:
-    """An entry of today: nothing that only history has, and a text for people."""
+    """An entry of today: an owner where the kind needs one, nothing that only history
+    has, and a text for people."""
+    if kind.no_owner and new.owner is None:
+        raise core.model.LedgerError(kind.no_owner)
     _check_status(new)
     past: list[str] = [
         f"--{o.replace('_', '-')}"
@@ -380,18 +402,13 @@ def _checked(new: ledger.request.NewEntry, kind: Kind) -> str | None:
 
 
 def build(
-    new: ledger.request.NewEntry,
-    kind: Kind,
-    state: core.model.State,
-    prefix: str,
-    key_links: bool = False,
+    new: ledger.request.NewEntry, kind: Kind, state: core.model.State, prefix: str
 ) -> tuple[str, dict[str, object]]:
     """The id and the fields of `new` (as `check` returned it) in this ledger; refuses
-    what does not go with its entries. `key_links`: links "@KEY" stay as they are, rk
-    import resolves them."""
+    what does not go with its entries."""
     title: str = kind.title(new, state)
     eid: str = core.model.next_id(state, prefix)
-    links: list[str] = _links(new, state, key_links)
+    links: list[str] = ledger.inputs.real_links(state, new.link)
     stage: str = _stage(new, state)
     if new.label is not None:
         ledger.inputs.check_label(state, new.label, eid)
@@ -410,19 +427,6 @@ def build(
         **kind.place(new, state, title),
         **_history(new),
     }
-
-
-def _links(
-    new: ledger.request.NewEntry, state: core.model.State, key_links: bool
-) -> list[str]:
-    """The ids of the entries it links to, each once."""
-    ids: list[str] = []
-    for x in new.link:
-        if key_links and x.startswith("@"):
-            ids.append(x)
-        else:  # one value may list several ids: A,B,C
-            ids += ledger.inputs.real_links(state, [x])
-    return list(dict.fromkeys(ids))
 
 
 def _stage(new: ledger.request.NewEntry, state: core.model.State) -> str:
@@ -454,8 +458,8 @@ def _extras(new: ledger.request.NewEntry, kind: Kind) -> dict[str, object]:
         f["milestone"] = new.milestone
     if new.label is not None:
         f["legacy_id"] = new.label
-    if new.desc:
-        f["desc"] = new.desc
+    if desc := ledger.inputs.desc_of(new):  # refuses the placeholder of an event
+        f["desc"] = desc
     return f
 
 

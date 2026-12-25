@@ -9,7 +9,6 @@ and looks whether git or a sync service has put another file in the ledger's pla
 from __future__ import annotations
 
 import errno
-import functools
 import hashlib
 import importlib
 import json
@@ -41,6 +40,8 @@ REPLACED: str = (
     f"{ledger.constants.LEDGER_REL} was replaced meanwhile (by git or a sync service): "
     "nothing was written; run the command again"
 )
+# repo -> the traces of the git that this process has waited for last (`_wait_once`)
+_WAITED: dict[Path, tuple[int, ...]] = {}
 
 
 class Repairs:
@@ -106,7 +107,7 @@ def read_events(repo: Path) -> list[core.model.Line]:
     except core.model.LedgerError:
         if not _git_at_work(repo):  # a line broken by hand: said at once
             raise
-        _wait_once(repo, _git_traces(repo))  # git wrote half a file
+        _wait_once(repo)  # git wrote half a file
         events = _read(repo)
     return _read(repo) if mended(repo, events) else events
 
@@ -443,12 +444,14 @@ def _git_traces(repo: Path) -> tuple[int, ...]:
     return tuple(out)
 
 
-@functools.lru_cache
-def _wait_once(repo: Path, traces: tuple[int, ...]) -> None:
-    """Waits for git before a second read, GIT_MAX_S at most. The cache is the point:
-    a killed git leaves its lock for ever, so a process waits once for the same
-    `traces`, and again only when git has changed something since (T-715)."""
-    let_git_finish(repo, time.monotonic() + GIT_MAX_S)
+def _wait_once(repo: Path) -> None:
+    """Waits for git before a second read, GIT_MAX_S at most. A killed git leaves its
+    lock for ever, so a process waits for it once, and again only when git has changed
+    something since (T-715)."""
+    traces: tuple[int, ...] = _git_traces(repo)
+    if _WAITED.get(repo) != traces:
+        let_git_finish(repo, time.monotonic() + GIT_MAX_S)
+        _WAITED[repo] = traces
 
 
 def joined(raw: bytes, own: list[bytes]) -> bytes:

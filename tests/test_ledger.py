@@ -3745,6 +3745,33 @@ def test_import_takes_only_a_link_with_an_at_sign_for_a_key() -> None:  # crit70
         assert STORE.load(repo)["T-2"].links == ["DB-1", "T-1"], jl(repo)
 
 
+def test_import_row_with_a_bad_value_takes_no_key() -> None:  # crit70 finding 3
+    """A line that is no row, here for its label, gives one error of its own: the next
+    row may have its key, and a link to the key means that one."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        bad: dict[str, object] = {
+            "type": "task", "title": "a", "source": "P.md:1", "key": "k", "label": "a b"
+        }
+        good: dict[str, object] = {
+            "type": "task", "title": "b", "source": "P.md:2", "key": "k"
+        }
+        link: dict[str, object] = {
+            "type": "task", "title": "c", "source": "P.md:3", "link": ["@k"]
+        }
+        for rows, more in (
+            ([bad, good, link], []),
+            ([good, bad, link], []),  # the label is named, not the key taken twice
+            ([bad, link], ["2: link @k: no row with that key"]),
+        ):
+            path: Path = write_rows(Path(d), rows)
+            code, out = lrun(repo, "import", str(path))
+            said: list[str] = [x.removeprefix(f"{path}:") for x in out.splitlines()]
+            at: int = rows.index(bad) + 1
+            assert code == 1 and said[0].startswith(f"{at}: label 'a b': "), out
+            assert said[1:] == more, out
+
+
 def test_import_help_documents_rows() -> None:
     buf: io.StringIO = io.StringIO()
     with contextlib.redirect_stdout(buf):
@@ -11931,6 +11958,91 @@ def test_add_builds_the_stand_in_owner_only_after_every_refusal() -> None:  # DB
         finally:
             MODEL.valid_name = real
         assert STORE.load(repo)["T-1"].owner == "lead"
+
+
+# a fault of rk add: an option, its value (None: left out), words of its refusal
+Fault = tuple[str, "str | None", str]
+LATE_FAULTS: list[Fault] = [  # the last ones, in the order rk names them
+    ("--label", "x", "--label 'x'"),
+    ("--milestone", "a\nb", "--milestone: one"),
+    ("--checked", "c", "--checked: only"),
+    ("--owner", "a b", "--owner 'a b'"),
+    ("--commit", "abcd", "--commit: only"),
+    ("--link", "T-9", "--link T-9"),
+    ("--stage", "S-9", "no stage 'S-9'"),
+]
+ADD_FAULTS: dict[str, list[Fault]] = {
+    "decision": [
+        ("--owner", None, "a decision needs --owner"),
+        ("--status", "planned", "--status planned"),
+        ("--date", "2026-01-01", "--date: only"),
+        ("--desc", None, "an entry needs --desc"),
+        ("--then", None, "add decision needs --then"),
+        ("--because", None, "add decision needs --because"),
+        ("--status", "open", "a decision is in force"),
+        ("--follows", "S-9", "--open and --follows"),
+        ("--next", "n", "--next: only"),
+        *LATE_FAULTS,
+    ],
+    "event": [
+        ("title", "a\nb", "the title is"),
+        ("--source", "A:1", "--source: only"),
+        ("--because", "b", "'x' is an event: --then"),
+        ("--status", "open", "--status open: an event"),
+        ("--why", "w", "--why, --why-by and --from"),
+        *(x for x in LATE_FAULTS if x[0] != "--commit"),  # an event takes it
+        ("--next", "<n>", "--next '<n>' is a placeholder"),
+        ("--desc", "<d>", "--desc '<d>' is a placeholder"),
+    ],
+    "stage": [
+        ("--status", "staged", "--status staged"),
+        ("--desc", "<d>", "--desc '<d>' is a placeholder"),
+        ("--then", "T-1", "is a stage: --then"),
+        ("--status", "done", "--status done: a new stage"),
+        ("--why", "w", "--why, --why-by and --from"),
+        ("--next", "n", "--next: only"),
+        ("title", "x", "stage title 'x' is not a stage name"),
+        *LATE_FAULTS,
+        ("--before", "S-9", "no stage 'S-9'"),
+    ],
+    "task --imported": [
+        ("--owner", None, "owner is required"),
+        ("--status", "staged", "--status staged"),
+        ("--because", "b", "'x' is a task: --then"),
+        ("--source", None, "--imported needs --source"),
+        ("--date", "x", "--date 'x'"),
+        ("--before", "S-9", "--before/--after: only"),
+        *LATE_FAULTS,
+    ],
+}
+
+
+def test_add_with_two_faults_names_the_same_one_first() -> None:  # crit70 finding 2
+    """Of two faults rk add names the one that stands first in ADD_FAULTS. That is the
+    order it had before its checks were put into a class per type; they had moved a
+    decision's owner and reasons, the name of a stage and --commit to other places."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        for kind, faults in ADD_FAULTS.items():
+            typ, *flags = kind.split()
+            good: dict[str, str | None] = {
+                "title": "software-x" if typ == "stage" else "x",
+                "--owner": "user", "--desc": "d", "--note": "n",
+            }
+            if typ == "decision":
+                good.update({"--then": "nothing:n", "--because": "b"})
+            if flags:
+                good["--source"] = "A:1"
+            for (one, a, said), (two, b, _) in itertools.combinations(faults, 2):
+                if one == two:
+                    continue
+                call: dict[str, str | None] = {**good, one: a, two: b}
+                title: str = str(call.pop("title"))
+                options: list[str] = [
+                    x for k, v in call.items() if v is not None for x in (k, v)
+                ]
+                out: str = raw_refused(repo, "add", typ, title, *flags, *options)
+                assert said in out.splitlines()[0], (kind, one, two, out)
 
 
 def test_supersede_requires_desc() -> None:

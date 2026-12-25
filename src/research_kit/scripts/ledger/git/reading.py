@@ -4,12 +4,11 @@ A part of the ledger store: __init__.py lists all of them.
 
 Every git command of rk runs through `run_git`, which takes only commands that read, or
 through `git_teardown`, which takes the few of rk teardown. What an entry stores of its
-work comes from `trace_fields`.
+work comes from `trace_fields` and `branch_fields`.
 """
 
 from __future__ import annotations
 
-import argparse
 import os
 import posixpath
 import re
@@ -18,7 +17,6 @@ import subprocess
 import sys
 from collections.abc import Iterable, Iterator
 from pathlib import Path, PureWindowsPath
-from typing import Any
 
 from research_kit.scripts import ledger
 from research_kit.scripts.ledger import core, git
@@ -436,56 +434,46 @@ def warn_unmerged(
 # ---- the work of an entry -----------------------------------------------------------
 
 
-def _trace_branch(
+def _branch_of_work(
     repo: Path,
-    state: dict[str, core.model.Entry],
+    state: core.model.State,
     e: core.model.Entry,
     branch: str | None,
     base: str | None,
-    staging: bool = False,
-) -> dict[str, Any]:
-    """Fields (files, branch, commits) from `<base>...<branch>` for entry `e`:
-    branch = the argument, else that of `_task_branch`; base = the argument, else
-    pm/config.json `base`, else main. {} when there is no git or no such branch; a
-    stderr note when the branch is there but the diff fails."""
+) -> str:
+    """The branch that holds the work of `e`: the one given, else that of
+    `_task_branch`; "" when there is none, or no git. Refuses a `branch` or `base` that
+    can be no branch name."""
     br: str = branch or ("" if skip_reason(repo) else _task_branch(repo, state, e))
     if not br:
-        return {}
+        return ""
     if not ledger.constants.GITNAME_RE.match(br):
         raise core.model.LedgerError(f"--branch {br}: not a branch name")
     if base is not None and not ledger.constants.GITNAME_RE.match(base):
         raise core.model.LedgerError(f"--base {base}: not a branch name")
-    if skip_reason(repo) or not _has_branch(repo, br):
-        return {}
-    bs: str = base or str(core.config.read_config(repo).get("base", "main"))
-    rng: str = f"{bs}...{br}"
-    res: list[subprocess.CompletedProcess[bytes] | None] = [
-        run_git(repo, ["diff", "--name-status", "--relative", "-M", "-z", rng, "--"]),
-        run_git(repo, ["diff", "--numstat", "--relative", "-M", "-z", rng, "--"]),
-        run_git(repo, ["show", "-s", "--format=%h", f"{bs}..{br}", "--"]),
-    ]
-    if any(r is None or r.returncode != 0 for r in res):
-        print(
-            f"note: no files recorded for {e.id}: git cannot diff {rng} (is "
-            f"'{bs}' the base branch? set it with --base or pm/config.json "
-            '{"base": "..."})',
-            file=sys.stderr,
-        )
-        return {"branch": br} if br != e.branch else {}
-    ns, nu, sh = res
-    assert ns is not None and nu is not None and sh is not None
-    files: list[dict[str, object]] = _parse_diff(ns.stdout, nu.stdout, "")
-    shorts: list[str] = sh.stdout.decode(errors="replace").split()[::-1]  # oldest first
-    f: dict[str, object] = {"branch": br} if br != e.branch else {}
-    if files or shorts:  # a merged branch diffs empty: keep what was recorded
-        f.update({"files": files, "commits": shorts})
-    elif staging and not e.files:  # the worker forgot to commit, most likely
-        print(
-            f"note: branch {br} has no commits beyond {bs}: no files recorded for "
-            f"{e.id} (is the work committed there?)",
-            file=sys.stderr,
-        )
-    return f
+    return br if not skip_reason(repo) and _has_branch(repo, br) else ""
+
+
+def _branch_diff(
+    repo: Path, base: str, branch: str
+) -> tuple[list[dict[str, object]], list[str]] | None:
+    """(files, short hashes with the oldest first) of what `branch` has beyond `base`;
+    None when git cannot say."""
+    rng: str = f"{base}...{branch}"
+    out: list[bytes] = []
+    for args in (
+        ["diff", "--name-status", "--relative", "-M", "-z", rng, "--"],
+        ["diff", "--numstat", "--relative", "-M", "-z", rng, "--"],
+        ["show", "-s", "--format=%h", f"{base}..{branch}", "--"],
+    ):
+        r: subprocess.CompletedProcess[bytes] | None = run_git(repo, args)
+        if r is None or r.returncode != 0:
+            return None
+        out.append(r.stdout)
+    names, counts, hashes = out
+    return (
+        _parse_diff(names, counts, ""), hashes.decode(errors="replace").split()[::-1]
+    )
 
 
 def _warn_reused(
@@ -511,32 +499,36 @@ def _warn_reused(
 
 
 def trace_fields(
-    repo: Path,
-    state: dict[str, core.model.Entry],
-    e: core.model.Entry,
-    a: argparse.Namespace,
+    repo: Path, state: core.model.State, e: core.model.Entry, commits: list[str]
 ) -> dict[str, object]:
-    """Event fields for the files of `e` from the options of close, staged or
-    land (`--commit` repeated; `--branch`, `--base` on staged and land); without
-    --commit also the commits whose Task: line names `e` (git/commits.py). A commit
-    given by --commit leaves its change too (git/commits.py `changes`). Reads git only;
-    {} when there is nothing to record."""
+    """Event fields for the files of `e` from `commits` (--commit), which leave their
+    change too (git/commits.py `changes`); without any, from the commits whose Task:
+    line names `e`. Reads git only; {} when there is nothing to record."""
     trace: _Trace = _Trace(repo, state, e)
-    given: list[str] = getattr(a, "commit", None) or []
-    if given:
-        if trace.add(given):
-            old: str = str(e.extra.get("changes", ""))
-            trace.f.update(git.commits.changes(repo, trace.last, old))
-    else:
-        again: list[str] = []
-        if a.cmd in ("staged", "land"):
-            again = trace.branch(
-                getattr(a, "branch", None), getattr(a, "base", None), a.cmd == "staged"
-            )
-        # close: warn_unmerged after the write
-        trace.add([*again, *trace.named(again, a.cmd == "staged")])
-    if trace.f:
-        _warn_reused(state, e, trace.f)
+    if not commits:  # no branch is read: close says so (`warn_unmerged`)
+        trace.add(trace.named([], False))
+    elif trace.add(commits):
+        old: str = str(e.extra.get("changes", ""))
+        trace.f.update(git.commits.changes(repo, trace.last, old))
+    return trace.f
+
+
+def branch_fields(
+    repo: Path,
+    state: core.model.State,
+    e: core.model.Entry,
+    branch: str | None,
+    base: str | None,
+    staging: bool,
+) -> dict[str, object]:
+    """Event fields for the files of `e` from its branch (`_branch_of_work`) and from
+    the commits whose Task: line names it. `base`: what the branch is compared with,
+    else pm/config.json `base`, else main. `staging`: the work has not landed. Reads
+    git only; {} when there is nothing to record."""
+    trace: _Trace = _Trace(repo, state, e)
+    again: list[str] = trace.branch(branch, base, staging)
+    trace.add([*again, *trace.named(again, staging)])
+    _warn_reused(state, e, trace.f)
     return trace.f
 
 
@@ -551,20 +543,18 @@ class _Trace:
         self.repo: Path = repo
         self.state: core.model.State = state
         self.e: core.model.Entry = e
-        self.f: dict[str, Any] = {}
+        self.f: dict[str, object] = {}
         self.files: list[dict[str, object]] = e.files
         self.commits: list[str] = e.commits
         self.last: list[str] = []  # the commits of the last `add`
 
     def branch(self, branch: str | None, base: str | None, staging: bool) -> list[str]:
-        """Takes the files and commits of the branch (`_trace_branch`) in place of those
-        there. The commits settled by hand are not on it, and stay: gives back those
-        whose files must be read again, since the last trace of the branch may have
-        stored them as its own; one gone from git leaves what is stored."""
-        self.f = _trace_branch(self.repo, self.state, self.e, branch, base, staging)
-        if "commits" not in self.f:
+        """Takes the files and commits of the branch in place of those there. The
+        commits settled by hand are not on it, and stay: gives back those whose files
+        must be read again, since the last trace of the branch may have stored them as
+        its own; one gone from git leaves what is stored."""
+        if not self._read_branch(branch, base, staging):
             return []
-        self.files, self.commits = self.f["files"], self.f["commits"]
         kept: list[str] = git.commits.given(self.repo, self.e, self.commits, base)
         again: list[str] = [h for h in kept if short_hash(self.repo, h)]
         gone: list[str] = [h for h in kept if h not in again]
@@ -575,6 +565,38 @@ class _Trace:
         self.commits = core.model.union(self.commits, gone)
         self.f.update(files=self.files, commits=self.commits)
         return again
+
+    def _read_branch(self, branch: str | None, base: str | None, staging: bool) -> bool:
+        """Puts the name of the branch into `f`, and what it has beyond the base into
+        `files` and `commits`; False when it has nothing. A stderr note says when git
+        cannot tell, or the work is not committed there."""
+        e: core.model.Entry = self.e
+        br: str = _branch_of_work(self.repo, self.state, e, branch, base)
+        if not br:
+            return False
+        bs: str = base or str(core.config.read_config(self.repo).get("base", "main"))
+        if br != e.branch:
+            self.f["branch"] = br
+        diff: tuple[list[dict[str, object]], list[str]] | None = _branch_diff(
+            self.repo, bs, br
+        )
+        if diff is None:
+            print(
+                f"note: no files recorded for {e.id}: git cannot diff {bs}...{br} (is "
+                f"'{bs}' the base branch? set it with --base or pm/config.json "
+                '{"base": "..."})',
+                file=sys.stderr,
+            )
+        elif any(diff):
+            self.files, self.commits = diff
+            return True
+        elif staging and not e.files:  # the worker forgot to commit, most likely
+            print(
+                f"note: branch {br} has no commits beyond {bs}: no files recorded for "
+                f"{e.id} (is the work committed there?)",
+                file=sys.stderr,
+            )
+        return False  # a merged branch has nothing: what was recorded stays
 
     def named(self, again: list[str], branches: bool) -> list[str]:
         """The commits whose Task: line names the entry, without those it has and those

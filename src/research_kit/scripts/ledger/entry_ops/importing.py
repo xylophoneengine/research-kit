@@ -2,8 +2,9 @@
 
 A part of the ledger store: __init__.py lists all of them.
 
-A `Batch` holds the rows of one call. Every row is checked by the code of rk add, and
-one bad row refuses them all, so that the reader gets every error at once.
+A `Row` is a line that asks for an entry, a `Batch` all lines of one call. Every row is
+checked by the code of rk add, and one bad line refuses them all, so that the reader
+gets every error at once.
 """
 
 from __future__ import annotations
@@ -11,8 +12,8 @@ from __future__ import annotations
 import argparse
 import json
 from collections import Counter
+from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any
 
 from research_kit.scripts import ledger
 from research_kit.scripts.ledger import core, entry_ops
@@ -72,8 +73,48 @@ Example FILE, one row per line (the task links the fetch by its key):
 # ---- one row ------------------------------------------------------------------------
 
 
-def _parse(line: bytes) -> dict[str, Any]:
-    """The row in `line`; refuses what is no row."""
+@dataclass
+class Row:
+    """A line that asks for an entry, and what the ledger gives it."""
+
+    where: str  # FILE:LINE
+    key: str | None  # its name for the "@KEY" links of this batch
+    new: ledger.request.NewEntry
+    id: str = ""
+    fields: dict[str, object] = field(default_factory=dict)  # also in its event
+
+
+def _row(where: str, line: bytes) -> Row:
+    """The row in `line`; refuses a wrong value, an unknown status and a bad key."""
+    values: dict[str, object] = _parse(line)
+    text: dict[str, str] = _texts(values)
+    lists: dict[str, list[str]] = _lists(values)
+    status: str | None = text.get("status")
+    if status is not None and status not in ledger.constants.STATUSES:
+        raise core.model.LedgerError(
+            f"status '{status}': one of {', '.join(ledger.constants.STATUSES)}"
+        )
+    key: str | None = text.get("key")
+    if key is not None:
+        core.model.valid_name(key, "key")
+    return Row(where, key, ledger.request.NewEntry(
+        type=text["type"],
+        title=text["title"],
+        owner=text.get("owner"),
+        stage=text.get("stage"),
+        note=text.get("note", ""),
+        link=lists["link"],
+        ref=lists["ref"],
+        status=status,
+        imported=True,
+        source=text["source"],
+        legacy_id=_legacy_id(text),
+        date=text.get("date"),
+    ))
+
+
+def _parse(line: bytes) -> dict[str, object]:
+    """The keys and values in `line`; refuses what is no row."""
     try:
         row: object = json.loads(line.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError):
@@ -89,31 +130,45 @@ def _parse(line: bytes) -> dict[str, Any]:
     return row
 
 
-def _check_values(row: dict[str, Any]) -> None:
-    """Refuses a value of the wrong type, an unknown status, a bad key."""
+def _texts(values: dict[str, object]) -> dict[str, str]:
+    """The values of STR_KEYS that were given; refuses one that is no string."""
+    out: dict[str, str] = {}
     for key in STR_KEYS:
-        if not isinstance(row.get(key, ""), str):
+        val: object = values.get(key, "")
+        if not isinstance(val, str):
             raise core.model.LedgerError(f"{key} must be a string")
+        if key in values:
+            out[key] = val
+    return out
+
+
+def _lists(values: dict[str, object]) -> dict[str, list[str]]:
+    """The values of LIST_KEYS, [] for one not given; refuses other types."""
+    out: dict[str, list[str]] = {}
     for key in LIST_KEYS:
-        val: object = row.get(key, [])
+        val: object = values.get(key, [])
         if not isinstance(val, list) or not all(isinstance(v, str) for v in val):
             raise core.model.LedgerError(f"{key} must be a list of strings")
-    if row.get("status", "open") not in ledger.constants.STATUSES:
-        raise core.model.LedgerError(
-            f"status '{row['status']}': one of {', '.join(ledger.constants.STATUSES)}"
-        )
-    if "key" in row:
-        core.model.valid_name(row["key"], "key")
-    if "label" in row and "legacy_id" in row:
+        out[key] = val
+    return out
+
+
+def _legacy_id(text: dict[str, str]) -> str | None:
+    """The row's id in the old system, under either of its two names."""
+    if "label" not in text:
+        return text.get("legacy_id")
+    if "legacy_id" in text:
         raise core.model.LedgerError("give label or legacy_id, not both")
+    return ledger.inputs.valid_label(text["label"], "label")
 
 
-def _new_entry(row: dict[str, Any]) -> ledger.request.NewEntry:
-    """The row as the entry that rk add would be asked for."""
-    given: dict[str, Any] = {k: v for k, v in row.items() if k not in ("key", "label")}
-    if "label" in row:
-        given["legacy_id"] = ledger.inputs.valid_label(row["label"], "label")
-    return ledger.request.NewEntry(**given, imported=True)
+def _links(state: core.model.State, links: list[str]) -> list[str]:
+    """The ids of the entries that `links` name. An "@KEY" stays: its row may come
+    later, and has no number before that."""
+    ids: list[str] = []
+    for x in links:
+        ids += [x] if x.startswith("@") else ledger.inputs.real_links(state, [x])
+    return list(dict.fromkeys(ids))
 
 
 def _same(source: object, legacy: object, title: object) -> tuple[str, str, str]:
@@ -134,9 +189,8 @@ class Batch:
         self.own: str = core.model.own_event(repo)
         self.lines: list[tuple[str, bytes]] = []  # (FILE:LINE, its text)
         self.errors: list[tuple[int, str]] = []  # (index of the line, message)
-        self.made: dict[int, dict[str, Any]] = {}  # index of the line: its event
-        self.keys: dict[str, str] = {}  # key of a row: FILE:LINE
-        self.ids: dict[str, str] = {}  # key of a row: the id it got
+        self.made: dict[int, Row] = {}  # index of the line: its row, once accepted
+        self.keys: dict[str, str] = {}  # key of a row, also a refused one: FILE:LINE
         self.seen: dict[tuple[str, str, str], str] = {}  # _same of an entry: its id
         for file in files:
             self._read(file)
@@ -154,7 +208,7 @@ class Batch:
             self.errors.append((len(self.lines), f"{file}: no rows"))
         self.lines += lines
 
-    def events(self, state: core.model.State) -> list[dict[str, Any]]:
+    def events(self, state: core.model.State) -> list[core.model.Event]:
         """The events that add all rows to `state`; refuses the batch when `errors` has
         any."""
         self.seen = {
@@ -162,79 +216,83 @@ class Batch:
             for e in state.values()
             if e.extra.get("imported")
         }
+        events: list[core.model.Event] = []
         for i, (where, line) in enumerate(self.lines):
             try:
-                self.made[i] = self._add(where, _parse(line), state)
+                row: Row = _row(where, line)
+                event: core.model.Event = self._add(row, state)
                 # the next row sees this one, and gets the next number
-                core.model.fold([(i + 1, self.made[i])], state)
+                core.model.fold([(i + 1, event)], state)
             except core.model.LedgerError as e:
                 self.errors.append((i, f"{where}: {e}"))
+                continue
+            self.made[i] = row
+            events.append(event)
         self._link_keys()
         if self.errors:
             raise core.model.LedgerError("import refused")
-        return list(self.made.values())
+        return events
 
-    def _add(
-        self, where: str, row: dict[str, Any], state: core.model.State
-    ) -> dict[str, Any]:
-        """The event that adds `row`."""
-        _check_values(row)
-        key: str | None = row.get("key")
-        if key is not None:
-            if key in self.keys:
+    def _add(self, row: Row, state: core.model.State) -> core.model.Event:
+        """The event that adds `row`, which gets its id and fields. Refuses a key that
+        another row has, what rk add refuses, and an entry that is there already."""
+        if row.key is not None:
+            if row.key in self.keys:
                 raise core.model.LedgerError(
-                    f"duplicate key '{key}' (first at {self.keys[key]})"
+                    f"duplicate key '{row.key}' (first at {self.keys[row.key]})"
                 )
-            self.keys[key] = where
-        new, kind = entry_ops.add.check(_new_entry(row), self.types, self.own)
-        eid, f = entry_ops.add.build(new, kind, state, self.types[new.type], True)
+            self.keys[row.key] = row.where
+        new, kind = entry_ops.add.check(row.new, self.types, self.own)
+        row.new = replace(new, link=_links(state, new.link))
+        row.id, row.fields = entry_ops.add.build(
+            replace(new, link=[]), kind, state, self.types[new.type]
+        )
+        row.fields["links"] = row.new.link  # rk add would not know an "@KEY"
         same: tuple[str, str, str] = _same(new.source, new.legacy_id, new.title)
         if same in self.seen:
             raise core.model.LedgerError(f"already imported as {self.seen[same]}")
-        self.seen[same] = eid
-        if key is not None:
-            self.ids[key] = eid
-        event: dict[str, Any] = core.model.make_event(self.who, "add", eid, f)
+        self.seen[same] = row.id
+        event: core.model.Event = core.model.make_event(
+            self.who, "add", row.id, row.fields
+        )
         core.model.refuse_half(event)  # here too: the message then names the row
         return event
 
     def _link_keys(self) -> None:
-        """Every link "@KEY" becomes the id of its row, now that every row has one."""
-        for i, event in self.made.items():
-            links: list[str] = []
-            for link in event["f"]["links"]:
-                if not link.startswith("@"):  # an id, even if a key reads like its end
-                    links.append(link)
-                    continue
-                if link[1:] not in self.keys:
-                    self.errors.append(
-                        (i, f"{self.lines[i][0]}: link {link}: no row with that key")
-                    )
-                links.append(self.ids.get(link[1:], link))
-            event["f"]["links"] = list(dict.fromkeys(links))
+        """Every link "@KEY" becomes the id of its row, now that every row has one;
+        a key that no row has is an error."""
+        ids: dict[str, str] = {
+            f"@{row.key}": row.id for row in self.made.values() if row.key is not None
+        }
+        for i, row in self.made.items():
+            self.errors += [
+                (i, f"{row.where}: link {x}: no row with that key")
+                for x in row.new.link
+                if x.startswith("@") and x[1:] not in self.keys
+            ]
+            row.new.link = list(dict.fromkeys(ids.get(x, x) for x in row.new.link))
+            row.fields["links"] = row.new.link
 
     def titles(self) -> list[str]:
         """One line per entry."""
-        return [
-            f"{e['id']} {e['f']['status']} {e['f']['title']}"
-            for e in self.made.values()
-        ]
+        return [f"{r.id} {r.new.status} {r.new.title}" for r in self.made.values()]
 
     def summary(self, dry_run: bool) -> list[str]:
         """One line per type, with the count of each status and the ids; the total."""
         out: list[str] = []
-        events: list[dict[str, Any]] = list(self.made.values())
-        for typ in dict.fromkeys(e["f"]["type"] for e in events):
-            rows: list[dict[str, Any]] = [e for e in events if e["f"]["type"] == typ]
-            count: Counter[str] = Counter(e["f"]["status"] for e in rows)
+        by_type: dict[str, list[Row]] = {}
+        for row in self.made.values():
+            by_type.setdefault(row.new.type, []).append(row)
+        for typ, rows in by_type.items():
+            count: Counter[str | None] = Counter(row.new.status for row in rows)
             said: str = ", ".join(
                 f"{s} {count[s]}" for s in ledger.constants.STATUSES if count[s]
             )
-            out.append(f"{typ}: {len(rows)} ({said}) {rows[0]['id']}..{rows[-1]['id']}")
+            out.append(f"{typ}: {len(rows)} ({said}) {rows[0].id}..{rows[-1].id}")
         done: str = (
             "would be imported (dry run, nothing written)" if dry_run else "imported"
         )
-        return [*out, f"total {len(events)} {done}"]
+        return [*out, f"total {len(self.made)} {done}"]
 
 
 # ---- rk import ----------------------------------------------------------------------

@@ -234,10 +234,11 @@ def settle(repo: Path, who: str, pairs: list[tuple[str, str]]) -> list[str]:
                 said.append(f"settled {short}: {eid} {state[eid].title}")
         free: list[str] = by.pop("none", [])
         out: list[dict[str, object]] = [
-            core.model.make_event(who, "set", i, git.reading.trace_fields(
-                repo, state, state[i], argparse.Namespace(cmd="set", commit=shorts)
-            )) for i, shorts in by.items()
-        ]  # fmt: skip
+            core.model.make_event(
+                who, "set", i, git.reading.trace_fields(repo, state, state[i], shorts)
+            )
+            for i, shorts in by.items()
+        ]
         if free:
             new, f = _no_task(repo, state, free, own)
             out.append(core.model.make_event(who, "add", new, f))

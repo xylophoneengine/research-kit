@@ -23,7 +23,10 @@ class Change:
 
     def __init__(self, a: argparse.Namespace) -> None:
         """Checks the options, as far as that needs no look at the ledger."""
-        self.a: argparse.Namespace = a
+        self.a: argparse.Namespace = a  # as typed, never changed
+        # what the entries get: the value a check gave back in place of the typed one,
+        # and none for an option that was refused
+        self.values: argparse.Namespace = argparse.Namespace(**vars(a))
         self.repo: Path = ledger.inputs.repo_of(a)
         self.who: str = core.model.valid_name(a.who, "--who")
         self.ids: list[str] = []  # the entries it changes
@@ -53,11 +56,9 @@ class Change:
         entries are then checked without the options that were refused."""
         bad: list[str] = ledger.inputs.one_id(self.own_values())
         if bad:
-            blank: dict[str, object] = {
-                o: [] if isinstance(getattr(self.a, o), list) else None
-                for o in self.one_entry
-            }
-            self.a = argparse.Namespace(**{**vars(self.a), **blank})
+            for o in self.one_entry:
+                several: bool = isinstance(getattr(self.a, o), list)
+                setattr(self.values, o, [] if several else None)
         if self.given("link"):  # a bad --link: one line, not one per id
             bad += ledger.inputs.refusal(
                 lambda: ledger.inputs.real_links(state, self.a.link)

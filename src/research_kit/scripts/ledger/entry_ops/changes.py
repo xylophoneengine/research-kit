@@ -29,15 +29,16 @@ class Start(entry_ops.steps.Change):
     def __init__(self, a: argparse.Namespace) -> None:
         """Refuses a name that is none for an owner or a branch, and an empty desc."""
         super().__init__(a)
+        self.new: entry_ops.steps.Fields = {}  # what the entry gets
         if a.owner is not None:
-            a.owner = core.model.valid_name(a.owner, "--owner")
-        if a.branch is not None and not ledger.constants.GITNAME_RE.match(a.branch):
-            raise core.model.LedgerError(f"--branch {a.branch}: not a branch name")
-        entry_ops.steps.check_desc(a.desc)
-        a.desc = ledger.inputs.desc_of(a) or None
-        self.new: entry_ops.steps.Fields = {
-            o: getattr(a, o) for o in ("owner", "branch", "desc") if self.given(o)
-        }
+            self.new["owner"] = core.model.valid_name(a.owner, "--owner")
+        if a.branch is not None:
+            if not ledger.constants.GITNAME_RE.match(a.branch):
+                raise core.model.LedgerError(f"--branch {a.branch}: not a branch name")
+            self.new["branch"] = a.branch
+        if a.desc is not None:
+            entry_ops.steps.check_desc(a.desc)
+            self.new["desc"] = ledger.inputs.desc_of(a)
 
     def change(
         self, state: core.model.State, e: core.model.Entry
@@ -108,7 +109,6 @@ class Move(entry_ops.steps.Change):
         self.note: str = ledger.inputs.need_note(a)
         self.refs: list[str] = git.files.check_refs(self.repo, a.ref)
         self.desc: str = ledger.inputs.desc_of(a)
-        a.desc = self.desc or None
         self.checked: str = ledger.inputs.checked_of(a)
 
     def change(
@@ -259,13 +259,17 @@ class Close(Settle):
     verb = "closed"
     one_entry = ("desc", "commit")
 
+    def own_values(self) -> list[str]:
+        """A --desc without text counts as none."""
+        return [x for x in super().own_values() if x != "--desc" or self.desc]
+
     def work(
         self, state: core.model.State, e: core.model.Entry
     ) -> entry_ops.steps.Fields:
         """How we know it worked, and the files of its commits."""
         return {
             "checked": self.proof(e),
-            **git.reading.trace_fields(self.repo, state, e, self.a),
+            **git.reading.trace_fields(self.repo, state, e, self.values.commit),
         }
 
     def receipt(self, state: core.model.State) -> None:
@@ -435,7 +439,14 @@ class Deliver(Move):
         }
         if self.desc and not e.desc:
             f["desc"] = self.desc
-        f.update(git.reading.trace_fields(self.repo, state, e, self.a))
+        f.update(
+            git.reading.trace_fields(self.repo, state, e, self.a.commit)
+            if self.a.commit
+            else git.reading.branch_fields(
+                self.repo, state, e, self.a.branch, self.a.base,
+                staging=self.status == "staged",
+            )
+        )
         if self.refs:
             f["refs"] = core.model.union(e.refs, self.refs)
         return f
