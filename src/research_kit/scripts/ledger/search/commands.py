@@ -68,6 +68,5 @@ def main(argv: list[str]) -> int:
         print(f"error: {e}")
         return 1
     except sqlite3.Error as e:  # `rk index` asks the file itself: busy, read-only
-        print(f"error: the index: {e} (try again; `rk index drop` removes it, the "
-              "next command builds a new one)")
+        print(core.store.index_error(e))
         return 1

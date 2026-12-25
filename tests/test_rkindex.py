@@ -74,6 +74,9 @@ ledger_cli: ModuleType = importlib.import_module("research_kit.scripts.ledger.cl
 rkindex: ModuleType = importlib.import_module(
     "research_kit.scripts.ledger.search.index"
 )
+search_commands: ModuleType = importlib.import_module(
+    "research_kit.scripts.ledger.search.commands"
+)
 search_query: ModuleType = importlib.import_module(
     "research_kit.scripts.ledger.search.query"
 )
@@ -2130,6 +2133,31 @@ def test_a_long_id_does_not_push_its_row_in_the_list() -> None:
             if (m := re.match(r"[A-Z]+-\d+ +", line))
         ]
         assert len(rows) > 2 and len({m.end() for m in rows}) == 1, out.getvalue()
+
+
+def test_an_index_without_a_table_is_an_error_and_no_traceback() -> None:
+    """The commands of the ledger and those of the lookup name the index, exit code 1;
+    after `rk index drop` they answer again."""
+    with repo_dir() as repo:
+        fixture(repo)
+        con: sqlite3.Connection = rkindex.open_index(repo)
+        con.execute("DROP TABLE entries")
+        con.close()
+
+        def said(run: Callable[[list[str]], int], *argv: str) -> tuple[int, str]:
+            """(exit code, what the command prints)."""
+            out: io.StringIO = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                rc: int = run([*argv, "--repo", str(repo)])
+            return rc, out.getvalue()
+
+        for run, *argv in (
+            (ledger_cli.main, "list"), (search_commands.main, "inforce")
+        ):
+            rc, text = said(run, *argv)
+            assert rc == 1 and "error: the index: no such table" in text, (argv, text)
+        assert said(search_commands.main, "index", "drop")[0] == 0
+        assert said(ledger_cli.main, "list")[0] == 0
 
 
 def test_doctor_names_what_the_index_says_otherwise() -> None:

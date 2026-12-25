@@ -104,3 +104,8 @@ def main(argv: list[str]) -> int:
             "look with rk recent whether it logged something"
         )
         return 1
+    except Exception as e:
+        if not (said := core.store.index_error(e)):
+            raise
+        print(said)
+        return 1

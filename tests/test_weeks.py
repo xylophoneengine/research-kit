@@ -712,8 +712,10 @@ def test_the_viewer_sees_every_file() -> None:
         path.write_bytes(path.read_bytes() + b"\n")
         assert answers.head(repo)["ledger"] != before
         text: list[model.Line] = store.read_events(repo)
-        for eid, e in store.load(repo).items():
-            own: list[model.Line] = book.lines_of(repo, [eid])[eid]
+        state: model.State = store.load(repo)
+        lines: dict[str, list[model.Line]] = book.lines_of(repo, iter(state))
+        for eid, e in state.items():
+            own: list[model.Line] = lines[eid]
             assert [(n, ev["ts"], ev["f"]) for n, ev in own] == [
                 (n, ev["ts"], ev["f"]) for n, ev in text if ev["id"] == eid
             ], eid

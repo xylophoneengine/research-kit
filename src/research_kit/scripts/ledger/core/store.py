@@ -455,6 +455,19 @@ def file_error(err: OSError) -> str:
     return f"{err.filename or ledger.constants.LEDGER_REL}: {err.strerror or err}"
 
 
+def index_error(err: Exception) -> str:
+    """What the user reads of an error of SQLite, "" for any other error. A command that
+    has not loaded sqlite3 cannot have one, and does not load it for this."""
+    sqlite: ModuleType | None = sys.modules.get("sqlite3")
+    if sqlite is None or not isinstance(err, sqlite.Error):
+        return ""
+    return (
+        f"error: the index: {err}; look with rk recent whether the command logged "
+        "something before you run it again. If the error stays, `rk index drop` "
+        "removes the index and the next command builds a new one"
+    )
+
+
 def _not_written(err: OSError) -> core.model.LedgerError:
     """The refusal for a file error before the write."""
     return core.model.LedgerError(

@@ -266,11 +266,11 @@ def entry_of(repo: Path, state: core.model.State, uid: str) -> str:
 
 def lines_of(repo: Path, ids: Iterable[str]) -> dict[str, list[core.model.Line]]:
     """The lines about each entry of `ids`, in the order of their times. For all of
-    them at once, as each call reads the whole ledger."""
+    them at once, as each call reads the whole ledger or opens the index."""
+    found: dict[str, list[core.model.Line]] = {eid: [] for eid in ids}
     if core.store.weekly(repo) is not None:
         with contextlib.closing(search.index.exact(repo)) as con:
-            return search.partsindex.lines_of(con, repo, list(ids))
-    found: dict[str, list[core.model.Line]] = {eid: [] for eid in ids}
+            return search.partsindex.lines_of(con, repo, found)
     for n, ev in core.store.read_events(repo):
         if (eid := str(ev["id"])) in found:
             found[eid].append((n, ev))
