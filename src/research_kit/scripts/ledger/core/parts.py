@@ -204,6 +204,12 @@ def line_ids(ev: core.model.Event) -> dict[str, str]:
     return {str(k): v for k, v in ids.items() if isinstance(v, str)}
 
 
+def in_week(ev: core.model.Event) -> bool:
+    """The line `ev` stands in a weekly file. The text of the old form that is made of
+    one may keep its `ids`, but never as the last field."""
+    return next(reversed(ev), "") in ("ids", "sum")
+
+
 def with_ids(line: bytes, ids: dict[str, str]) -> bytes:
     """The old line `line` with `ids` as its last field. The caller takes the line end
     off, CR too, and gives no line that has `ids` already."""

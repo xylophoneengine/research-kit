@@ -399,9 +399,11 @@ def line_key(ev: Event) -> str:
 
 def entry_key(add: Event) -> str:
     """The name of the entry that the line `add` made, whatever its number is: what
-    `on` of other lines holds of the line_key. A line of weekly files says its id."""
-    said: str = core.parts.line_ids(add).get(str(add.get("id")), "")
-    return (said or line_key(add))[:ledger.constants.ON_HEX]
+    `on` of other lines holds of the line_key. A line of weekly files says its id; in
+    the old form the line_key counts, since an rk 0.3.9 reads that one too."""
+    said: dict[str, str] = core.parts.line_ids(add) if core.parts.in_week(add) else {}
+    key: str = said.get(str(add.get("id"))) or line_key(add)
+    return key[:ledger.constants.ON_HEX]
 
 
 def time_of(ev: Event) -> float | None:
