@@ -819,6 +819,7 @@ class _TeamLine:
         ]
         self.rows: list[_Row] = []
         self.loop: bool = False  # a command may run more than once
+        self.bare: bool = False  # a redirection without a command writes a file
         for p, pipe in enumerate(self.pipes):
             for c in pipe:
                 self._add(p, c)
@@ -830,6 +831,7 @@ class _TeamLine:
     def _add(self, pipe: int, c: guard.shell.Cmd) -> None:
         """Adds a command as a row, unless it is flow words alone; notes a loop."""
         m: list[str] = c.words
+        self.bare = self.bare or (c.writes and not m)
         while m and m[0] in TEAM_FLOW:
             self.loop = self.loop or m[0] in ("while", "do")
             m = m[1:]
@@ -894,6 +896,8 @@ class _TeamLine:
                 part = self._form(row) or self._rule(row) or self._race(row)
             if part:
                 return part
+        if self.copies and self.bare:  # as in _race, wherever it stands
+            return "`>` without a command (a write in a line with cp or mv)"
         return "" if len(self.copies) <= 1 else "a second cp or mv"
 
     def _text(self) -> str:

@@ -65,23 +65,27 @@ def no_patterns(toks: list[tuple[bool, str]], win: bool) -> list[tuple[bool, str
     while k < len(toks):
         out.append(toks[k])
         k += 1
-        if out[-1] in CLAUSE_ENDS or _opens_case(out[-5:]):
+        if out[-1] in CLAUSE_ENDS or _opens_case(out):
             k = _pattern_end(toks, k, win)
     return out
 
 
-def _opens_case(last: list[tuple[bool, str]]) -> bool:
-    """`last` ends in `case x in`, the `in` maybe on the next line, and that `case`
-    stands where a command starts: `ls | xargs -a case -E in rm` deletes."""
-    if last[-1] != (False, "in"):
+def _opens_case(out: list[tuple[bool, str]]) -> bool:
+    """`out` ends in `case x in`, the `in` maybe on a later line, and that `case` stands
+    where a command starts: `ls | xargs -a case -E in rm` deletes."""
+    if out[-1] != (False, "in"):
         return False
-    head: list[tuple[bool, str]] = last[:-2] if last[-2:-1] == [BREAK] else last[:-1]
-    if head[-2:-1] != [(False, "case")]:
+    k: int = len(out) - 2
+    while k > 0 and out[k] == BREAK:
+        k -= 1
+    if k < 1 or out[k][0] or out[k - 1] != (False, "case"):
         return False
-    op, before = head[-3] if len(head) > 2 else BREAK
-    if op:  # behind a redirection stands a file
-        return "<" not in before and ">" not in before
-    return before in hook.constants.RESERVED
+    k -= 2
+    # a `do` opens a command only where it starts one: `find do case x in -delete`
+    while k >= 0 and not out[k][0] and out[k][1] in guard.lexer.OPENERS:
+        k -= 1
+    # behind a redirection stands a file
+    return k < 0 or (out[k][0] and not set("<>") & set(out[k][1]))
 
 
 def _pattern_end(toks: list[tuple[bool, str]], k: int, win: bool) -> int:
@@ -131,10 +135,17 @@ class _Grouper:
         self.fd: str = ""  # the descriptor before it: 3<<EOF, 2>&1
 
     def end_command(self) -> None:
-        """The command so far, if there is one, is complete."""
-        if self.cur.words or self.cur.bodies:
+        """The command so far, if there is one, is complete. `> f` alone is one: it
+        empties f. A 2>&1 or 2>&- alone is none."""
+        if self.cur.words or self.cur.bodies or any(
+            t != "-" and not t.isdigit() for t in self.cur.targets
+        ):
+            alone: bool = not (self.cur.words or self.cur.bodies)
+            writes: bool = alone and self.cur.writes
             self.pipe.append(self.cur)
             self.cur = Cmd()
+            # stricter than the shell: what follows `> f` alone counts as a writer too
+            self.cur.writes = writes
 
     def end_pipeline(self) -> None:
         """The pipeline so far, if there is one, is complete."""

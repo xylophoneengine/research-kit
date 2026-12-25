@@ -150,7 +150,9 @@ def is_harmless(c: guard.shell.Cmd, notes: bool) -> bool:
     command word. Limit: a file that the line writes into Python's own folders (a .pth
     in site-packages) is loaded by the next Python of the line, -I or not, rk too."""
     w: list[str] = c.words
-    if not w or w != c.argv:
+    if not w:  # `> f` alone runs nothing; a heredoc alone is not judged here
+        return not c.bodies
+    if w != c.argv:
         return False
     if w[0] in HARMLESS:
         return HARMLESS[w[0]](w, notes)

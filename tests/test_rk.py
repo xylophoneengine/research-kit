@@ -4424,23 +4424,11 @@ SMALL_FAULTS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
             'rm f\necho "$(case x in a) esac"',
         ),
     ),
-    # T-727: a word before the ) of a case is no command
+    # T-727: a word before the ) of a case is no command; more that pass: CASE_PATTERNS
     "the patterns of a case": (
         (
-            "case $x in add) echo a;; rm) echo b;; esac",
-            "case $x in rm|mv) echo a;; (rmdir | unlink) echo b;; esac",
-            "case $x in\n  # drop it\n  rm|mv)\n    echo a\n    ;;\n\n  rm) ;;\nesac",
-            "case $x in a) echo a;& rm) echo b;;& unlink) echo c;; esac",
-            "case $x\nin a|rm) echo a;; esac",
-            "f() { case $1 in a|rm) echo a;; esac; }; f rm",
-            "if true; then case \"$x y\" in 'a b'|rm) echo a;; esac; fi",
-            "case $x in a) case $y in b|rm) echo b;; rm) ;; esac;; rm) ;; esac",
-            "bash -c 'case $x in a|rm) echo a;; rm) echo b;; esac'",
-            "y=$(case $x in a) echo b;; rm) echo c;; esac)",
-            "echo $(case $x in a|rm) echo b;; (rm | mv) echo c;; esac)",
-            'y="$(case $x in rm|mv) echo b;; a|rm) echo c;; esac)"',
-            'y="$( (case $x in\nrm)\n echo b;;\na|rm) echo c;;\nesac) )"',
-            "y=`case $x in rm|mv) echo b;; rm) echo c;; esac`",
+            "if ! case $x in rm) true;; esac; then ls; fi",
+            "while { case $x in rm) false;; esac; }; do ls; done",
         ),
         (
             "case $x in rm) rm f;; esac", "case $x in a) echo a;; b|c) rm f;; esac",
@@ -4459,7 +4447,12 @@ SMALL_FAULTS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
             # case as an argument or a file starts no pattern
             "ls | xargs -a case -E in rm", "(ls | xargs -a case -E in rm)",
             "echo $(ls | xargs -a case -E in rm)", "ls | xargs 2> case -E in rm",
-            "ls | xargs &> case -E in rm",
+            "ls | xargs &> case -E in rm", "find case x in -delete",
+            # nor behind a reserved word that is an argument or a file itself
+            "find do case x in -delete", "git branch do case x in -D",
+            "rsync -a then case x in --delete", "find > do case x in -delete",
+            "find > { case x in -delete", "ssh h do case x in 'a) rm -rf d;; esac'",
+            "echo $(find do case x in -delete)", "bash -c 'find ! case x in -delete'",
             "(echo 'case x in a'; rm f; echo 'b')", "(case $x in a) ;; esac; rm f)",
             "echo rm f | case $x in a|bash) bash;; esac",
             "echo rm f | case $x in a|eval) bash;; esac",
@@ -4482,22 +4475,85 @@ SMALL_FAULTS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
         ),
     ),
 }
+# more lines of "the patterns of a case" that pass. On Windows they are refused: there the
+# PowerShell rules read the text of a Bash line too, and `rm)` is a delete to them
+CASE_PATTERNS: tuple[str, ...] = (
+    "case $x in add) echo a;; rm) echo b;; esac",
+    "case $x in rm|mv) echo a;; (rmdir | unlink) echo b;; esac",
+    "case $x in\n  # drop it\n  rm|mv)\n    echo a\n    ;;\n\n  rm) ;;\nesac",
+    "case $x in a) echo a;& rm) echo b;;& unlink) echo c;; esac",
+    "case $x\nin a|rm) echo a;; esac",
+    "f() { case $1 in a|rm) echo a;; esac; }; f rm",
+    "if true; then case \"$x y\" in 'a b'|rm) echo a;; esac; fi",
+    "case $x in a) case $y in b|rm) echo b;; rm) ;; esac;; rm) ;; esac",
+    "bash -c 'case $x in a|rm) echo a;; rm) echo b;; esac'",
+    "y=$(case $x in a) echo b;; rm) echo c;; esac)",
+    "echo $(case $x in a|rm) echo b;; (rm | mv) echo c;; esac)",
+    'y="$(case $x in rm|mv) echo b;; a|rm) echo c;; esac)"',
+    'y="$( (case $x in\nrm)\n echo b;;\na|rm) echo c;;\nesac) )"',
+    "y=`case $x in rm|mv) echo b;; rm) echo c;; esac`",
+)
 
 
 def test_guard_small_faults() -> None:  # T-650
     """SMALL_FAULTS: what deletes nothing passes, what looks like it and deletes, or
-    may, stays refused. The lines are read, never run."""
+    may, stays refused; CASE_PATTERNS pass where the PowerShell rules do not hold. Asked
+    with the rules of Windows on every system. The lines are read, never run."""
     h: ModuleType = _hook_module()
-    wrong: list[tuple[str, str, str]] = []
+    wrong: list[tuple[bool, str, str]] = []
     with tempfile.TemporaryDirectory() as d:
         at: str = os.path.realpath(d)
-        for point, lines in SMALL_FAULTS.items():
-            for want, some in zip(("", "deny"), lines):
-                got: list[tuple[str, str]] = [
-                    (c, judged(h, c, cwd=at)[0]) for c in some
-                ]
-                wrong += [(point, c, kind) for c, kind in got if kind != want]
+        for windows in (False, True) if os.name != "nt" else (True,):
+            h.hook.constants.WINDOWS = windows
+            for passes, refused in (
+                *SMALL_FAULTS.values(),
+                ((), CASE_PATTERNS) if windows else (CASE_PATTERNS, ()),
+            ):
+                for want, some in (("", passes), ("deny", refused)):
+                    wrong += [
+                        (windows, c, kind) for c in some
+                        if (kind := judged(h, c, cwd=at)[0]) != want
+                    ]
     assert not wrong, wrong
+
+
+def test_guard_sees_a_redirection_without_a_command() -> None:  # T-727
+    """`> f` alone empties f: the ledger is refused so, any other file passes, and the
+    command after it does not write f. The lines are read, never run."""
+    h: ModuleType = _hook_module()
+    for line in (
+        "case $1 in reset) > pm/ledger.jsonl;; esac", "> pm/ledger.jsonl",
+        "(> pm/ledger.jsonl)", "echo a; > pm/ledger.jsonl", "> pm/ledger.jsonl &",
+        "ls && > pm/ledger.jsonl", ">> pm/ledger.jsonl", ">| pm/ledger.jsonl",
+        "&> pm/ledger.jsonl", ">& pm/ledger.jsonl", "2> pm/ledger.jsonl",
+        "(ls) > pm/ledger.jsonl", "echo $(> pm/ledger.jsonl)",
+        "bash -c '> pm/ledger.jsonl'", "ls | > pm/ledger.jsonl",
+        "{ > pm/ledger.jsonl; }", "true && > pm/ledger.jsonl",
+        "tee then case x in pm/ledger.jsonl",  # case is an argument there
+    ):
+        assert judged(h, line)[0] == "ledger", line
+    for line in (
+        "> /tmp/x", "> out.txt; ls", "case $1 in a) > out.txt;; esac", "ls; 2>&1",
+        "< pm/ledger.jsonl", "ls; < pm/ledger.jsonl", "> /dev/null",
+        "> notes.md; cat > b.md <<'E'\nrm f\nE",
+    ):
+        assert judged(h, line)[0] == "", line
+    assert judged(h, "> f; rm g")[0] == judged(h, "> f && rm g")[0] == "deny"
+    for toks, words in (
+        ([(True, ">"), (False, "f"), (True, ";"), (False, "ls")], [[], ["ls"]]),
+        ([(True, ">&"), (False, "1"), (True, ";"), (False, "ls")], [["ls"]]),
+        ([(True, "<"), (False, "f")], []),
+    ):
+        got: list[list[str]] = [
+            c.words for pipe in h.hook.guard.shell.pipelines(toks, []) for c in pipe
+        ]
+        assert got == words, toks
+    with tempfile.TemporaryDirectory() as d:  # a teammate's line
+        repo: str = os.path.realpath(d)
+        for bad in ("> out.txt", "ls; > out.txt", "> /tmp/x; cp a /tmp/b",
+                    "cp a /tmp/b; > /tmp/x"):
+            assert h.hook.guard.team.why(bad, repo, repo), bad
+        assert h.hook.guard.team.why("> /tmp/x; ls", repo, repo) == ""
 
 
 def test_guard_takes_an_odd_digit_for_no_heredoc() -> None:
