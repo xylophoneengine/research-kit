@@ -88,8 +88,8 @@ class Sync:
         self.files: list[tuple[Path, Path]] = []
 
     def _check(self) -> None:
-        """Refuses a setup that does not go together, a file that cannot be read, and an
-        AGENTS.md in which rk's part has no end."""
+        """Refuses a setup that does not go together, a file that cannot be read, an
+        AGENTS.md in which rk's part has no end, and a kind file that is not UTF-8."""
         if not self.local and self.git_policy == "integrator":
             raise kit.setup.Stop(kit.setup.INTEGRATOR_REFUSAL)
         # DB-113 F2: the appendix's own policy counts too
@@ -105,6 +105,13 @@ class Sync:
                 f"owns from yours. Add a line '{kit.files.APPENDIX}' by hand above "
                 "your own project rules, then run sync again. Nothing was written."
             )
+        kinds: list[str] = ["paper"] if self.legacy else kit.files.active_kinds(
+            kit.files.split(self.agents, "repo AGENTS.md")[1]
+        )
+        for k in kinds:  # those that `_kind_files` reads, before the report begins
+            path: Path = self.repo_dir / "pm" / "kinds" / f"{k}.md"
+            if path.exists() and kit.setup.kind_template(k).exists():
+                kit.setup.read_rules(path)
 
     def report(self) -> bool:
         """Prints what differs from the kit; whether there is something to write."""

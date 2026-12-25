@@ -2562,11 +2562,13 @@ def test_windows_text_io_and_stdio() -> None:
             led.WINDOWS = windows
             out: io.BytesIO = io.BytesIO()
             sys.stdout = io.TextIOWrapper(out, encoding="cp1252", newline="\r\n")
-            sys.stdin = io.TextIOWrapper(io.BytesIO("T-1 →\r\n".encode()), "cp1252")
+            sys.stdin = io.TextIOWrapper(
+                io.BytesIO("T-1 →\r\n".encode() + b"\xe9"), "cp1252"
+            )
             sys.stderr = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
             rk._utf8_stdio()
-            if windows:
-                assert sys.stdin.read() == "T-1 →\n"
+            if windows:  # the last byte, no UTF-8, stays one that brief-check refuses
+                assert sys.stdin.read() == "T-1 →\n\udce9"
                 print("T-1 → ü")
                 sys.stdout.flush()
                 assert out.getvalue() == "T-1 → ü\n".encode("utf-8"), out.getvalue()
@@ -3552,6 +3554,33 @@ def test_unreadable_file_stops_before_the_first_write() -> None:
                 code, out = run(*call)
                 assert code == 1 and "nothing was written" in out, (call, out)
                 assert snapshot(repo) == before, call
+
+
+def test_rules_that_are_not_utf8_stop_before_the_first_write() -> None:
+    """AGENTS.md or an active kind file saved in another encoding: one line that names
+    the file and says so, and nothing was written, whichever command reads it."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = setup(Path(d))
+        assert run(kit_setup.cmd_init, repo, ["paper"], "light", "user")[0] == 0
+        syncs: list[tuple[object, ...]] = [
+            (kit_sync.cmd_sync, repo, write, False) for write in (False, True)
+        ]
+        for name, calls in (
+            ("AGENTS.md", [*syncs, (kit_setup.cmd_add_kind, repo, "software"),
+                           (kit_setup.cmd_upgrade, repo)]),
+            ("pm/kinds/paper.md", syncs),
+        ):
+            file: Path = repo / name
+            good: bytes = file.read_bytes()
+            file.write_bytes(good + "café\n".encode("latin-1"))
+            before: dict[str, bytes | None] = snapshot(repo)
+            for fn, *args in calls:
+                assert callable(fn)
+                code, out = run(fn, *args)
+                assert code == 1 and out.count("\n") == 1, (name, args, out)
+                assert f"{file} is not UTF-8" in out, (name, args, out)
+                assert snapshot(repo) == before, (name, args)
+            file.write_bytes(good)
 
 
 def test_hook_call_loads_ledger_only_when_it_needs_it() -> None:

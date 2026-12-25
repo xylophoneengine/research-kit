@@ -40,14 +40,20 @@ WORKING: tuple[str, ...] = ("open", "staged", "running")  # what brief-check acc
 Tier = Callable[[Path, str, str], tuple[str, str, str]]
 
 
-def _read_file(file: str, what: str) -> str:
-    """The text of `file`; one that cannot be read is refused, in a line that begins
-    with `what`."""
+def _read_text(file: str | None, what: str) -> str:
+    """The text of `file`, None: of stdin. One that cannot be read or is not UTF-8 is
+    refused, in a line that begins with `what`."""
     try:
-        return Path(file).read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError) as err:
-        why: str = getattr(err, "strerror", None) or str(err)
-        raise core.model.LedgerError(f"{what} {file}: {why}") from None
+        if file is not None:
+            return Path(file).read_text(encoding="utf-8")
+        text: str = sys.stdin.read()
+        text.encode("utf-8")  # under the C locale stdin lets a wrong byte pass
+        return text
+    except UnicodeError:
+        why: str = "not UTF-8 text; save it as UTF-8"
+    except OSError as err:
+        why = err.strerror or str(err)
+    raise core.model.LedgerError(f"{what} {file or 'stdin'}: {why}")
 
 
 # ---- the note of a task -------------------------------------------------------------
@@ -186,7 +192,7 @@ def read_append(file: str | None) -> str:
     before anything is written; "" without the option, an empty file is refused."""
     if file is None:
         return ""
-    text: str = _read_file(file, "--append")
+    text: str = _read_text(file, "--append")
     if not text.strip():
         raise core.model.LedgerError(f"--append {file}: the file is empty")
     return text
@@ -558,9 +564,7 @@ def cmd_brief_check(a: argparse.Namespace) -> int:
     T-422: `rk brief-check FILE` reads the brief from FILE, else from stdin.
     T-601: a brief that passes gets the notes of _guard_notes.
     """
-    text: str = (
-        sys.stdin.read() if a.file is None else _read_file(a.file, "brief-check")
-    )
+    text: str = _read_text(a.file, "brief-check")
     if not BRIEF_RE.search(text):
         return 0
     try:

@@ -576,8 +576,11 @@ def _utf8_stdio() -> None:
         return
     for s in (sys.stdin, sys.stdout, sys.stderr):
         if isinstance(s, io.TextIOWrapper):
-            s.reconfigure(encoding="utf-8", errors="replace",
-                          newline=None if s is sys.stdin else "\n")
+            given: bool = s is sys.stdin
+            s.reconfigure(  # a byte on stdin that is not UTF-8: brief-check refuses it
+                encoding="utf-8", errors="surrogateescape" if given else "replace",
+                newline=None if given else "\n",
+            )
 
 
 def _vibe_session_env() -> None:

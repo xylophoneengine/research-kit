@@ -123,12 +123,23 @@ def read_config(repo_dir: Path) -> dict[str, object]:
         raise Stop(str(e)) from None
 
 
+def read_rules(path: Path) -> str:
+    """The text of a rule file of the repo; refuses one that is not UTF-8."""
+    try:
+        return kit.files.read(path)
+    except UnicodeDecodeError:
+        raise Stop(
+            f"error: {path} is not UTF-8 text; nothing was written; save it as UTF-8 "
+            "and run this again"
+        ) from None
+
+
 def read_agents(repo_dir: Path) -> str:
     """The repo's AGENTS.md; refuses a repo without one."""
     path: Path = repo_dir / "AGENTS.md"
     if not path.exists():
         raise Stop(f"{path} missing; run: init {repo_dir}")
-    return kit.files.read(path)
+    return read_rules(path)
 
 
 def check_files(repo_dir: Path, local: bool) -> None:

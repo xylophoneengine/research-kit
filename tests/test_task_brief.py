@@ -625,6 +625,32 @@ def test_append_adds_the_file_and_the_result_is_checked() -> None:
     assert "fix the appended lines in the file below" in p.stdout, p.stdout
 
 
+def test_a_text_that_is_not_utf8_is_refused_in_one_line() -> None:
+    """A brief on stdin or in a file, and the lines for --append, in another encoding:
+    one line names where the text came from and says so, and no task starts. Stdin
+    under the C locale too, where Python itself lets such a byte pass."""
+    r: Path = repo("latin")
+    raw: bytes = "DELIVERABLE: café\nTASK: T-1\n".encode("latin-1")
+    file: Path = TMP / "latin.txt"
+    file.write_bytes(raw)
+    for args, code, name in (
+        (["brief-check"], 1, "stdin"), (["brief-check", str(file)], 1, str(file)),
+        (["task-brief", "T-1", "--to", "sr2", "--append", str(file)], 2, str(file)),
+    ):
+        for locale in ("C", "en_US.UTF-8"):
+            p: subprocess.CompletedProcess[bytes] = subprocess.run(
+                [sys.executable, "-I", str(RK), *args], cwd=r, input=raw,
+                capture_output=True, check=False, timeout=120,
+                env={**{k: v for k, v in os.environ.items() if k not in DENY_ENV},
+                     "HOME": str(TMP), "RK_INDEX_DIR": str(TMP / "i"),
+                     "LC_ALL": locale},
+            )
+            out: str = p.stdout.decode("utf-8")
+            assert p.returncode == code and p.stderr == b"", (args, locale, p)
+            assert out.count("\n") == 1 and f"{name}: not UTF-8 text" in out, out
+    assert status_of(r, "T-1") == "open" and not team_dir(r).exists()
+
+
 def test_crit1_cases_a_b_d_e() -> None:
     """crit1 T-424: (A) a cut title, then a short --title; (B) then another long
     --title: task-brief builds the brief, the note keeps one full-title line at
