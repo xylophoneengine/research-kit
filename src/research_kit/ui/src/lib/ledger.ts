@@ -1354,7 +1354,7 @@ export function logRows(
     .sort((a, b) => dir * (a.day < b.day ? -1 : a.day > b.day ? 1 : ms(a.v.ts) - ms(b.v.ts)));
 }
 
-// kit, sid and rules of an event as one line ("" when it has none); mirrors ledger._meta
+// kit, sid and rules of an event as one line ("" when it has none); mirrors show/views.py `_meta`
 export function evMeta(ev: Ev): string {
   const parts: string[] = [];
   if (ev.kit !== undefined) parts.push(`kit=${ev.kit}`);
