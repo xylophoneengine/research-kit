@@ -15,6 +15,7 @@ import subprocess
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
+from typing import Literal, NamedTuple
 
 from research_kit.scripts.ledger import core, git
 
@@ -157,6 +158,28 @@ CONFIG: str = "pm/config.json"
 
 # ---- the commit hook ----------------------------------------------------------------
 
+State = Literal["ok", "old", "missing", "foreign", "no-git"]
+
+
+class Hook(NamedTuple):
+    """The commit hook of a clone: "ok"; "old": the copy of an older rk works, rk can
+    renew it; "missing": rk can install it; "foreign": only the user can (another hook,
+    or core.hooksPath is set); "no-git"."""
+
+    state: State
+    path: Path | None  # the user's hook file as in `_places`; None without git
+
+    def renewable(self) -> bool:
+        """Whether rk sync --write helps."""
+        return self.state in ("missing", "old")
+
+    def said(self, missing: str, old: str) -> str:
+        """The one sentence for the user, "" when there is nothing to do. What rk can
+        do itself each command says in its own words, `missing` and `old`."""
+        if self.state == "foreign":
+            return foreign_line(self.path)
+        return {"missing": missing, "old": old}.get(self.state, "")
+
 
 def _text(path: Path) -> str | None:
     """The text of the file, None when it cannot be read."""
@@ -200,32 +223,30 @@ def _places(repo: Path) -> tuple[Path, Path, bool] | None:
     return hook, common / COPY, own
 
 
-def hook_state(repo: Path) -> tuple[str, Path | None]:
-    """(state, the user's hook file as in `_places`): "ok"; "old": the copy of an older
-    rk works, rk can renew it; "missing": rk can install it; "foreign": only the user
-    can (another hook, or core.hooksPath is set); "no-git"."""
+def hook_state(repo: Path) -> Hook:
+    """The commit hook of the clone `repo` as it is now."""
     found: tuple[Path, Path, bool] | None = _places(repo)
     if found is None:
-        return "no-git", None
+        return Hook("no-git", None)
     hook, copy, own = found
     text: str | None = _text(hook)
     if text is None:
         free: bool = own and not os.path.lexists(hook)
-        return ("missing" if free else "foreign"), hook
+        return Hook("missing" if free else "foreign", hook)
     # git skips a file that is not executable; husky does not
     runs: bool = _husky(hook) or os.access(hook, os.X_OK)
     calls: bool = any(
         COPY in x and not x.lstrip().startswith("#") for x in text.splitlines()
     )
     if text == SHIM or (calls and runs):
-        return (_copy_state(copy) if runs else "missing"), hook
+        return Hook(_copy_state(copy) if runs else "missing", hook)
     if runs and MARK in text and COPY not in text:  # HOOK itself, tracked in the repo
-        return "ok", hook
-    return "foreign", hook
+        return Hook("ok", hook)
+    return Hook("foreign", hook)
 
 
-def _copy_state(copy: Path) -> str:
-    """"ok", "old" or "missing" as in `hook_state`, for rk's copy of HOOK. MARK is in
+def _copy_state(copy: Path) -> State:
+    """"ok", "old" or "missing" as in `Hook`, for rk's copy of HOOK. MARK is in
     every text rk ever wrote there: a file without it is none of rk's."""
     text: str = _text(copy) or ""
     if text == HOOK:
@@ -248,7 +269,7 @@ def install_hook(repo: Path) -> list[str]:
         return []
     hook, copy, own = found
     write: Callable[[Path, str], None] = core.model.write_utf8
-    before: str = hook_state(repo)[0]
+    before: State = hook_state(repo).state
     try:
         if _text(copy) != HOOK:
             copy.parent.mkdir(exist_ok=True)
@@ -261,7 +282,7 @@ def install_hook(repo: Path) -> list[str]:
         lines: list[str] = _start(repo)
     except OSError as e:
         return [f"commit hook: not installed: {e}"]
-    after: str = hook_state(repo)[0]
+    after: State = hook_state(repo).state
     if after == "foreign":
         return [foreign_line(hook), *lines]
     if before != after:

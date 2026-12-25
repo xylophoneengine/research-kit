@@ -621,13 +621,13 @@ def _old_rules(look: Look) -> Iterator[Line]:
 
 def _commit_hook(look: Look) -> Iterator[Line]:
     """What is wrong with the commit hook of this clone; nothing without git."""
-    state, hook = git.commit_hook.hook_state(look.repo)
-    if state == "missing":
-        yield G_HOOK, "commit hook missing: rk sync --write"
-    elif state == "old":
-        yield G_OLD_HOOK, "rk sync --write brings the new one"
-    elif state == "foreign":
-        yield G_HOOK, git.commit_hook.foreign_line(hook)
+    hook: git.commit_hook.Hook = git.commit_hook.hook_state(look.repo)
+    said: str = hook.said(
+        missing="commit hook missing: rk sync --write",
+        old="rk sync --write brings the new one",
+    )
+    if said:
+        yield G_OLD_HOOK if hook.state == "old" else G_HOOK, said
 
 
 def _unknown_keys(look: Look) -> Iterator[Line]:
