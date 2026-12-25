@@ -49,7 +49,6 @@ each stage by hand from the rules below.
 
 ## Running agents
 
-17. Commands that wait for input, stopping processes, git variables: core 6.
 18. Anything that cannot run unattended is parked per core 5.4 and work continues: unattended runs must not stall on prompts.
 19. Runs that can touch real user data work only inside a gitignored sandbox dir, and destructive calls live in one allowlisted file enforced by lint: a critic once found a test using the real trash.
 20. Agent GUI runs: pin the window to a named screen, drive by pid not by frontmost app, never open the user's own bundle: agents typed into other applications.
@@ -60,16 +59,8 @@ each stage by hand from the rules below.
 
 23. Third-party binaries, firmware, data and captures are gitignored; a README says where to get them and which build is accepted: redistribution rights are not ours.
 24. Decide per artifact whether it is publishable (analysis notes may embed third-party strings): an accidental publish cannot be taken back.
-25. Deleting follows core 7 (move to waste): vendored or generated files are no exception.
-26. README near the top states what has been verified on the real target and the AI assistance behind the work (core 7): readers judge provenance from it; an agent that finds the assistance missing suggests adding it, never edits the README unasked.
-27. Commit messages and PR bodies start with a task id or area prefix, name their task (`Task:` line, core 7) and carry no AI attribution (core 7): no Co-Authored-By trailers, no "Generated with" lines, no model or harness names; the appendix may override this default.
+25. Vendored and generated files are never deleted either; they go to waste (core 7).
+26. README near the top states what has been verified on the real target, beside the AI assistance (core 7): readers judge provenance from it.
+27. Commit messages and PR bodies start with a task id or area prefix and name their task; `Task:` line and AI attribution: core 7.
 28. CI runs the smallest hardware-free test command on an OS and Python matrix: portability is the claim.
 29. CHANGELOG is drawn from git history between tags; the hand-check list names exactly what the user must try and drops sections once passed: release notes written from memory drift.
-
-## Git policy
-
-Moved to core `AGENTS.md` section 7: it holds the rules of this repo's own policy, for every kind.
-
-## Benchmarks / computational experiments
-
-Moved to `rk guide bench`: read it before the first bench or timed run.

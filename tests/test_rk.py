@@ -1008,9 +1008,6 @@ def test_core_template_variants() -> None:
         wrong: list[str] = [s for s, has in only.items() if (s in text) != has]
         assert not wrong, (v, wrong)
     assert max(sizes.values()) <= 24_576, sizes
-    kind: str = (REAL_TEMPLATE / "kinds/software.md").read_text()
-    sec: str = kind.split("## Git policy", 1)[1].split("\n## ", 1)[0]
-    assert len(sec.strip().splitlines()) == 1 and "section 7" in sec, sec
 
 
 def _block(repo: Path) -> str:
