@@ -9,7 +9,7 @@ import { EntryIndex, IdLink } from "@/components/IdLink";
 import { NotesTab } from "@/components/Notes";
 import { Log } from "@/components/timeline/Log";
 import { entry, newServer, stubFetch, traced } from "@/lib/fakeServer";
-import { neighbour, noteGroups, type Entry, type Ev, type Ledger, type Note } from "@/lib/ledger";
+import { neighbour, noteGroups, TABS, type Entry, type Ev, type Ledger, type Note } from "@/lib/ledger";
 import { POLL_MS } from "@/useLedger";
 
 beforeEach(() => {
@@ -508,4 +508,31 @@ test("\"entries\" beside a file finds exactly this path, the File field finds pa
   expect(listed()).toEqual(["T-1", "T-2", "T-3", "T-4"]);
   expect(location.hash).not.toContain("whole");
   expect(chip()).toMatch(/^file: README\.m /);
+});
+
+// jsdom has no layout, so this reads the classes. An `sr-only` text is `absolute`: where no box up to
+// its scroll area is positioned, it hangs from the page and makes the page itself scroll.
+test("a hidden text stays inside its scroll area on every tab (T-752)", async () => {
+  const has = (el: Element, word: RegExp): boolean => [...el.classList].some((c) => word.test(c));
+  const server = newServer([entry("T-1"), entry("D-1", { type: "decision" }), entry("S-1", { type: "stage" })]);
+  server.traces["T-1"] = traced("T-1");
+  stubFetch(server);
+  let seen = 0;
+  for (const tab of [...TABS, "trace?root=T-1"]) {
+    location.hash = `#/${tab}`;
+    const v = render(<App />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20);
+    });
+    for (const text of v.container.querySelectorAll(".sr-only")) {
+      const area = text.parentElement?.closest('[class*="overflow-"][class*="auto"]');
+      if (!area) continue; // in the header, which does not scroll
+      seen += 1;
+      let box = text.parentElement as Element;
+      while (box !== area && !has(box, /^(relative|absolute|fixed|sticky)$/)) box = box.parentElement as Element;
+      expect(has(box, /^(relative|absolute|fixed|sticky)$/), `${tab}: ${text.textContent}`).toBe(true);
+    }
+    cleanup();
+  }
+  expect(seen).toBeGreaterThan(3);
 });

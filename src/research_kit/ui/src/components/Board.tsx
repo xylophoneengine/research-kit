@@ -267,7 +267,8 @@ export function Board({
       {visibleCols.length === 0 && (
         <p className="text-xs text-muted-foreground">all columns hidden</p>
       )}
-      <div className="flex gap-3 overflow-x-auto">
+      {/* relative: it holds the cards' sr-only ids, which else make the page itself scroll (T-752) */}
+      <div className="relative flex gap-3 overflow-x-auto">
         {visibleCols.map((c) => {
           // the board's own default: newest `updated` first (descending sort reverses it);
           // any other sort key arrives already applied in `entries` (see visible())
