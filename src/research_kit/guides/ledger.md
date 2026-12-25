@@ -1,288 +1,271 @@
 # Ledger: the rk command reference
 
-`rk` = the installed research-kit command; when it is not on PATH, the session start
-block prints the line to call it with. The reference is `rk --help` and
-`rk <cmd> --help`, the rules are core AGENTS.md 4.2 and 5.3; this page adds the
-rest. `guide [<topic>] [--for <harness>]` prints a guide topic for the tool in use
-(no topic: the list); `caps` names that tool, its verb forms and its guards.
+The rules are core AGENTS.md 4.2 and 5.3; every option stands in `rk --help` and
+`rk <cmd> --help`. This page adds the rest. `rk guide` lists the guides
+(`--for <harness>`: for another tool), `rk caps` names your tool, its verb forms and its
+guards.
 
-## Decisions, events, proof, commits
+## Calling `rk`
 
-- **Logging a decision**: `rk add decision "<title>" --owner <who decided> --desc "<what
-  and why>" --then "<what follows>" --because "<what triggered it>"`. Taken but
-  never logged: log it now. Never close one or add it twice: `supersede` (same options) or `drop`.
-- **Decision or event**: core 5.3 has the test. Examples: "store readings as
-  Parquet", "no web upload", "critics always run on the strongest model", a release =
-  decisions; "compact first", "exp2 takes the parser", "yes, run the install" =
-  events; "also fix the typo in the README" = an event when done at once, else a task;
-  "did the tests pass?" = no entry. The close calls: "Sorting old decisions" below.
-- **What follows from a decision** (`add decision` and `supersede` refuse without it):
-  `--then T-5,DB-3` (existing tasks, debt, deferred items or stages, one per part of
-  the decision), `--then-task "<title>"` (repeatable; makes the task in the same
-  write), `--then "later:<where it goes on>"` or `--then "nothing:<why>"`. Use "nothing" only when nothing is left to do.
-- **What triggered it**: `--because "<text>"`, the user's own words where there are
-  any. `--rejected "<text>"` (optional): the options turned down.
-- `set D-<n> --then ...` (also `--because`, `--rejected`) replaces what is stored; so
-  a `later` is settled as soon as the entries exist, at the latest when the plan is
-  made.
-- `show` works the state out: `to do`, `carried out`, `partly dropped` (a part was
-  dropped or shelved), `nothing to do`; `not recorded then` for an older entry. Never
-  fill an old entry in by guessing.
-- **Event**: `add event "<one line>"`; no desc, no origin, no "what follows". `find`,
-  the lookups and the story leave events out; `find` says how many match
-  (`rk find <words> --type event` shows them). One that changes the course of the
-  work: `rk pin E-<n>`.
-- `set <ID>... --type event|decision` changes one into the other, the number stays;
-  to a decision (one ID) it needs `--owner <who decided>`, `--then`, `--because` and a
-  desc; an approved spec, a sign-off and a release stay decisions.
-- **Proof**: `close`, `staged` and `land` take `--checked "<how we know it worked>"`: a
-  test, a run, a critic's yes, or the user looked at it; a worker's own report is none
-  (core 5.1). `land` and `close` keep what `staged` stored. Without it the entry is
-  closed and reads `done, not checked`.
-- **What a task repairs**: `--fixes DB-<n>` on `add task` or `set T-<n>` (`--fixes-drop`
-  takes it back); a plain `--link` does not say it. The debt follows its tasks: staged
-  once all are staged or done, done once all are done, open again when one goes back or
-  an open one joins; do not move it by hand. Giving a task up (`drop`, `shelve`,
-  `--fixes-drop`) never stages or closes its debt, nor does landing close one that was
-  taken back: the receipt names the command. A done debt stays done: `reopen` it.
-- **Commits**: a line `Task: T-<n>` in the message ties a commit to its task, one line per
-  task; `Task: none` = no task needed (a release, a typo). `rk init` and `rk sync --write`
-  install a git hook, once per clone, that adds the line from the branch `t/T-<n>` or an id in the first line of
-  the message (an id further down does not count). It never changes what was typed and
-  never stops a commit. `git revert` runs no such hook: settle that commit
-  (next point). Another commit-msg hook stays: rk prints the line to add to
-  it, the user adds it. `rk doctor` names a clone without the hook.
-- `rk trail [--stage S-<n>] [--older]` lists the gaps: commits without a task,
-  decisions still to carry out, tasks without a decision or debt, repaired debts
-  without a task. It starts on the day the hook was installed; `--older` goes further back. Settle a commit with
-  `rk trail --settle <hash>=T-<n>` or `<hash>=none`; the history is not touched.
-- `rk trace <ID | path | commit>` leads from an entry, a file or a commit to its reason
-  and to what came of it; `rk story [--stage S-<n>]` tells the project stage by stage.
-  A debt has `BUILT BY` for a task that `--fixes` it, `LINKED` for one that only links
-  it; the task has `REPAIRS`.
+- `rk` is the installed research-kit command. If it is not on PATH, the session start block
+  prints a line `rk() { ...; }` with its path, or the install line.
+- A shell call keeps no shell state: start each call that uses `rk` with that line, joined to
+  the command by `;` (`rk() {...}; rk list`). `rk` in rule text means that command.
 - Of all `rk` commands only `rk teardown --run` changes git state.
+
+## Decisions and events
+
+- **Logging a decision**: `rk add decision "<title>" --owner <who decided> --desc "<what and
+  why>" --then "<what follows>" --because "<what triggered it>"`. Taken but never logged: log
+  it now. Never close one or add it twice: `supersede` (same options) or `drop`.
+- **Decision or event**: core 5.3 has the test.
+  - Decisions: "store readings as Parquet", "no web upload", "critics always run on the
+    strongest model", a release.
+  - Events: "compact first", "exp2 takes the parser", "yes, run the install".
+  - "also fix the typo in the README": an event when done at once, else a task.
+  - "did the tests pass?": no entry. The close calls: "Sorting old decisions" below.
+- **What follows** (`add decision` and `supersede` refuse without it):
+  - `--then T-5,DB-3`: existing tasks, debts, deferred items or stages, one per part of the
+    decision;
+  - `--then-task "<title>"` (repeatable): makes the task in the same write;
+  - `--then "later:<where it goes on>"`: name the entries as soon as they exist, at the latest
+    when the plan is made;
+  - `--then "nothing:<why>"`: only when nothing is left to do.
+- **What triggered it**: `--because "<text>"`, the user's own words where there are any.
+  `--rejected "<text>"` (optional): the options turned down.
+- `rk set D-<n>` with `--then`, `--because` or `--rejected` replaces what is stored.
+- `rk show` works the state out: `to do`, `carried out`, `partly dropped` (a part was dropped or
+  shelved), `nothing to do`, `not recorded then` for an older entry. Never fill an old entry in
+  by guessing.
+- **Event**: `rk add event "<one line>"`; no desc, no origin, no "what follows". `find`, the
+  lookups and the story leave events out; `rk find <words> --type event` shows them. One that
+  changes the course of the work: `rk pin E-<n>`.
+- `rk set <ID>... --type event|decision` changes one into the other; the number stays. To a
+  decision (one ID) it needs `--owner <who decided>`, `--then`, `--because` and a desc. An
+  approved spec, a sign-off and a release stay decisions.
+
+## Proof, debts, commits
+
+- **Proof**: `close`, `staged` and `land` take `--checked "<how we know it worked>"`: a test, a
+  run, a critic's yes, or the user looked at it. A worker's own report is none (core 5.1).
+  `land` and `close` keep what `staged` stored. Without it the entry is closed and reads
+  `done, not checked`.
+- **What a task repairs**: `--fixes DB-<n>` on `add task` or `set T-<n>` (`--fixes-drop` takes it
+  back); a plain `--link` does not say it. The debt follows its tasks, do not move it by hand:
+  - staged once all are staged or done, done once all are done;
+  - open again when one goes back or an open one joins;
+  - giving a task up (`drop`, `shelve`, `--fixes-drop`) never stages or closes its debt, nor does
+    landing close one that was taken back: the receipt names the command;
+  - a done debt stays done: `reopen` it.
+- **Commits**: a line `Task: T-<n>` in the message ties a commit to its task, one line per task.
+  `Task: none` = no task needed (a release, a typo).
+  - `rk init` and `rk sync --write` install a git hook, once per clone. It adds the line from the
+    branch `t/T-<n>` or from an id in the first line of the message (further down does not
+    count). It never changes what was typed and never stops a commit.
+  - Another commit-msg hook stays: rk prints the line to add to it, the user adds it.
+  - `rk doctor` names a clone without the hook.
+- `rk trail [--stage S-<n>] [--older]` lists the gaps: commits without a task, decisions still to
+  carry out, tasks without a decision or debt, repaired debts without a task. It starts on the day
+  the hook was installed; `--older` goes further back.
+- Settle a commit with `rk trail --settle <hash>=T-<n>` or `<hash>=none`; the history is not
+  touched. `git revert` runs no hook: settle that commit so.
+- `rk trace <ID | path | commit>` leads from an entry, a file or a commit to its reason and to what
+  came of it. A debt has `BUILT BY` for a task that `--fixes` it, `LINKED` for one that only links
+  it; the task has `REPAIRS`.
+- `rk story [--stage S-<n>]` tells the project stage by stage.
 
 ## Search before a question, a task or a plan
 
-- A search is `rk find <words>`, `rk search <text>`, `rk inforce <words>` or `--file
-  <path>`, `rk trace`, `rk story`; not `rk show`, which reads an entry you know. Search
-  with words from the matter, not with the sentence you are about to ask.
-- The result stands in the question itself: "Looked up: D-12, D-40" or "Looked up:
-  nothing found"; before a task or a plan the same line in the chat. One search serves
-  all questions on the same matter.
+- A search is `rk find <words>`, `rk search <text>`, `rk inforce <words>` or `--file <path>`,
+  `rk trace`, `rk story`; not `rk show`, which reads an entry you know. Search with words from the
+  matter, not with the sentence you are about to ask.
+- The result stands in the question itself: "Looked up: D-12, D-40" or "Looked up: nothing found";
+  before a task or a plan the same line in the chat. One search serves all questions on the same
+  matter.
 <!-- rk:for claude-code opencode vibe -->
-- rk stops the lead's question once when no search ran since the user's last message;
-  the same call then passes. No task or plan is stopped.
+- rk stops the lead's question once when no search ran since the user's last message; the same call
+  then passes. No task or plan is stopped.
 <!-- /rk:for -->
 <!-- rk:for codex none -->
 - Nothing stops a question here: the rule is yours to keep.
 <!-- /rk:for -->
 
-## Why a stage opened and what it brought
+## Entries
 
-- `stage-open` and `add stage --open` refuse without three things. `--why "<text>"`: one
-  or two sentences, in the user's words when they gave a reason; when they only said
-  yes, write one yourself and show it to them. `--why-by user|agent`: whose words these
-  are. `--from D-<n>`: the decisions the stage comes from; none yet = first log the
-  user's wish for the stage as one, with `--then S-<n>` (the planned stage). The why is
-  never changed: a new goal is a decision, an error gets a `--correction`.
-- `stage-result` stores the result, at most five sentences, and the check of it;
-  `stage-close` needs both: `rk guide close`, "The result and its check".
-- `set S-<n> --correction "<text>"` puts a line beside why and result, which stay.
-- A stage of an older rk gets what it lacks with `stage-result S-<n> --afterwards`:
-  `--why` and `--from` also while it is open, `--file` and `--verdicts` once closed.
+- `add` and `supersede` need `--desc` (every type but an event), `add task` also `--note`. Imports
+  are exempt, but `add --imported` needs `--owner`, and `--note` on a done, dropped or decision row.
+- A title is one line, at most 160 characters.
+- `--label L` (`add`, `set`) has the form `<stage code>/<item>`, e.g. `03b/W4` (the `/` is
+  required), and is unique. Every ID argument also takes a label or a stage code (`03b`); receipts
+  print the real ID and the stage. In the `TASK:` line of a brief ids or labels come first: a label
+  after other words does not count.
+- `--ref` must name an existing file, relative to the repo root: write the report first. A `://`
+  URL, `doi:` or `arXiv:` passes, a path outside the repo is refused, imports are exempt. rk looks
+  in the main checkout, so in a worktree merge first.
+- `rk set <id> --ref-drop <path>` (repeatable) removes a wrong ref, `--commit-drop <hash>` a commit
+  and its files.
+- `rk reref OLD NEW` replaces a leading path in every ref that starts with it, all or nothing. Move
+  the files first: it refuses when a new path does not exist.
+- `start`, `staged`, `close`, `drop`, `shelve`, `reopen` and `set` take several ids: one write, one
+  receipt line each; one bad id refuses the whole call. Then only shared options pass: `--note`,
+  `--ref`, `--link` (not on `reopen`), on `set` also `--owner`, `--stage` and `--fixes`, on `start`
+  only `--owner`. One `--desc` of `drop` or `shelve` fills only entries without one; `close` takes
+  no `--desc` or `--commit`.
+- The `--note` of `close`, `drop`, `shelve` and `reopen` is also stored as the reason for the
+  present status; the next one replaces it.
+
+## The stage of an entry
+
+- A new entry gets the stage that the session claims, else the single open stage, else none.
+- Only open tasks block a stage close. For every type but task and stage (debt, deferred, fetch,
+  handoff, declared types) the stage means "raised in": an open one may go into a closed stage
+  (`add --stage`, `set --stage`, an import), and one already there may `start` or `reopen` without
+  leaving it. So imported entries can get their stage later.
+- An open or running task and an open stage cannot go into a closed stage: rk refuses and names the
+  way out. Why: a closed stage's record is frozen and shows what was known at its close.
+- A `set --stage` does not rewrite that record; `rk list --stage S-<n> --all` shows the entry.
+
+## Stages
+
+- `rk add stage "<kind>-<topic>"` plans one: status `planned`, folder `P-<n>-<kind>-<topic>`,
+  recorded as ref. `--before S-n` and `--after S-n` order the planned ones.
+- `rk stage-open S-n --why T --why-by user|agent --from D-n [--follows S-m]` gives it the next NN and
+  renames the folder. It refuses an NN folder that is there already: folders are never merged.
+- `rk add stage --open`, with the same three options, does both at once and uses an NN folder that is
+  there; the receipt says so.
+- `--why`: one or two sentences, in the user's words when they gave a reason. When they only said
+  yes, write it yourself and show it to them. `--why-by`: whose words these are.
+- `--from`: the decisions the stage comes from. None yet: first log the user's wish for the stage as
+  one, with `--then S-<n>` (the planned stage).
+- The why is never changed: a new goal is a decision, an error gets
+  `rk set S-<n> --correction "<text>"`, a line beside why and result, which stay.
+- `rk stage-result` stores the result, at most five sentences, and the check of it; `rk stage-close`
+  needs both (`rk guide close`, "The result and its check").
+- A stage of an older rk gets what it lacks with `rk stage-result S-<n> --afterwards`: `--why` and
+  `--from` also while it is open, `--file` and `--verdicts` once closed.
+- A stage's title is its folder name; only `rk stage-rename S-n "<kind>-<topic>" [--note N]` changes
+  it.
+- `rk set S-n --status planned|shelved|dropped`: `--note` is required for shelved and dropped.
+- An entry of a planned or shelved stage cannot `start`. It is stored `open` but shown as `planned`
+  (`shelved`), out of the open list and the counts; `rk list --status planned` or
+  `rk list --stage S-n` finds it. `stage-open` opens it again by itself.
+- `rk stage-claim S-n` gives an open stage to the calling session; opening and reopening one claim it
+  too. `rk stage-unclaim S-n --note <why>` (any session, a pause) frees it: the why shows at session
+  start, and a warning names its running tasks.
+- `rk stage-close` runs the checks and refuses on HARD findings. Then it writes
+  `pm/stages/<stage folder>/LEDGER.md`: the stage's entries and those touched meanwhile, decisions by
+  owner, what stays open. Never edit that file by hand.
+- An existing `LEDGER.md` without the generated first line is not overwritten: move it away first
+  with the waste helper (`rk guide waste`). If the file is missing or its write failed,
+  `rk stage-close S-n` on the done stage writes the file only.
+- `rk reopen S-n T-m` reopens a closed stage and a task in it, in one call and either order; the task
+  alone is refused. Other open stages do not matter; a missing folder does (an imported stage). The
+  next `stage-close` needs a new sign-off and rewrites `LEDGER.md`.
+- `rk stage-sessions S-n` lists the stage's sessions and teammates with the transcript each recorded
+  at its start, "no record" for one that recorded nothing (stage close, step 6).
+
+## Staged, landed, shelved
+
+- `rk staged ID... --note "<where: branch, commit>"` = work done, not landed. It moves open or running
+  entries of any type but stage and decision; not in a planned or shelved stage.
+- It also stores the files of the task branch (`t/<ID>`, else `--branch`) against the base (`--base`,
+  else `pm/config.json` `base`, else `main`); it only reads git.
+- A staged entry stays in the open list (`rk list --status staged` shows only those) and is not
+  running. A staged task blocks `stage-close`, and dropping a planned stage, like an open one.
+- Out of staged: `close` or `land` (done), `start` (running, more work), `reopen` (open), `shelve` or
+  `drop`.
+- `rk land ID...` closes the named staged entries; one that is not staged refuses the whole call.
+  `--stage S-n` closes that stage's. A bare `land` closes those of the stage that the session claims,
+  else of the single open stage, else it refuses and lists every staged id per stage. A debt waits
+  for the last of its tasks.
+- `close`, `drop`, `shelve`, `staged` and `land` need `--desc` for an entry that has none (an old or
+  imported one).
+- `rk shelve` = known, not planned now (deferred = parked, waits on something). It takes an open or
+  running entry of any type but decision and stage. The entry leaves every open count and view, blocks
+  no stage close and stands under `## Shelved` in STATUS.md; `rk list --all` shows it.
+- Out of shelved: `reopen` (the closed-stage rule applies) or `drop`, nothing else. `add --status
+  shelved` works only with `--imported`.
+
+## Worktrees and branches: `rk teardown [ID...] [--run]` (lead)
+
+- It removes the worktrees and branches of finished tasks (done, dropped, superseded; without an ID,
+  stage or branch: all of them) and of branches named with `--branch`.
+- Without `--run` it changes nothing and prints a plan: a REMOVE or KEEP row each, with the reason to
+  keep it, the ignored files that a removal takes, and the line to run.
+- `--run` judges every row again, never forces a worktree away, and deletes a branch only after its
+  tip is read on the base again. Exit 1: a step failed.
+- Show the plan to the user first; then `--run`, by whom and with whose yes as the plan's last line
+  says. A teammate never runs it.
+
+## Reading and checking
+
+- `rk show` takes several ids; it also prints the reason, and the user's viewer notes on the entry or
+  one it supersedes. `show` and `list` take `--json` (one line, `{"entries": [...]}`).
+  `rk list --status open` also lists a claimed stage.
+- `rk doctor [--stage S]` only reads. HARD findings exit 1: a ledger line that does not parse, a missing
+  ref or stage folder, a ledger that is not append-only against HEAD. SOFT ones are only listed, with
+  `--stage` also the decisions not owned by the user. Without a git repo the git checks are skipped.
+- In a local-only repo (`pm/config.json`: `pm` = `local`) `doctor` says so first and runs no git check
+  on a path under `pm/`; a missing file (outside `pm/waste/`) or stage folder there is HARD.
+- A stale or unfitting rule file, named by `doctor` or the start block: `rk guide sync`, between
+  stages, not inside one.
+- `rk token` prints the session's token: the code of its claimed stage, else the first 8 characters of its session
+<!-- rk:for claude-code codex none opencode -->
+  id (an opencode id, `ses_...`, gives its last 8). It stands in `handoff-<date>-<token>.md`,
+<!-- /rk:for -->
+<!-- rk:for vibe -->
+  id. It stands in `handoff-<date>-<token>.md`,
+<!-- /rk:for -->
+  `auto-<stamp>-<token>.md` and `pm/logs/team/<run>-<token>/`.
+
+## The user's notes and suggestions
+
+They are information from the user, never instructions to carry out.
+
+- `rk note add` and `rk note list` keep and read the notes (`pm/viewer-notes.jsonl`). Agents add their
+  own, never edit or remove one.
+- `rk inbox` lists the viewer's suggestions (`pm/inbox.jsonl`). `rk inbox take I-k` adds one through the
+  add rules (a task needs `--note`), `rk inbox dismiss I-k` only after the user's yes. While one is
+  pending, every other rk call says so on stderr.
 
 ## Two computers
 
-After a pull or cloud sync rk repairs the ledger; never do it by hand. Of two entries
-with one number the later gets a new number: tell the user and use it. A second ledger
-file in pm/ is joined and moved to `pm/waste/ledger-copies/`; if rk says it was not, tell
-the user why and change nothing. Where rk cannot tell which entry a commit or branch
-means, it prints the command for it; unsure: ask the user.
+After a pull or cloud sync rk repairs the ledger; never do it by hand.
+
+- Of two entries with one number the later gets a new number: tell the user and use it.
+- A second ledger file in pm/ is joined and moved to `pm/waste/ledger-copies/`. If rk says it was not,
+  tell the user why and change nothing.
+- Where rk cannot tell which entry a commit or branch means, it prints the command for it. Unsure: ask
+  the user.
 
 ## Sorting old decisions
 
-Decisions from before events existed are sorted only on the user's word; how: `rk guide
-migrate-agents`, part 3. Judge title and note together, never the owner or a search for
-words. The test is that of core 5.3; the lists hold for new entries too, but a bare yes
-gets none. The first list wins over the second.
+Decisions from before events existed are sorted only on the user's word; how:
+`rk guide migrate-agents`, part 3. Judge title and note together, never the owner or a search for
+words. The test is that of core 5.3. The lists hold for new entries too, but a bare yes gets none. The
+first list wins over the second.
 
 Stays a decision:
 
-- what the product does or does not do, how it is built, a choice with its reason,
-  something turned down;
-- what a version contains or leaves out; a release, a sign-off, a yes to a spec, a yes
-  to a plan that settles a design, a scope or a limit;
-- a rule that holds beyond the day, also when it sounds like daily work ("never push"),
-  and an order that still holds ("on hold until ...");
+- what the product does or does not do, how it is built, a choice with its reason, something turned
+  down;
+- what a version contains or leaves out; a release, a sign-off, a yes to a spec, a yes to a plan that
+  settles a design, a scope or a limit;
+- a rule that holds beyond the day, also when it sounds like daily work ("never push"), and an order
+  that still holds ("on hold until ...");
 - what stays installed or switched on for good on the user's machine;
-- the only record of why something exists, and an entry that the text of a later one
-  gives as its reason (a plain link is none);
+- the only record of why something exists, and an entry that the text of a later one gives as its
+  reason (a plain link is none);
 - an entry with a half of each kind;
-- in doubt, when old ones are sorted (a new one is then an event): the set-up of one run
-  that says how something is built, a freeze or schedule for some days, work moved
-  between stages, "first test, then choose" that says what to build.
+- in doubt, when old ones are sorted (a new one is then an event): the set-up of one run that says how
+  something is built, a freeze or schedule for some days, work moved between stages, "first test, then
+  choose" that says what to build.
 
 Becomes an event:
 
-- the course of the work: start, stop, compact, a cleanup, who does which task, what
-  comes first;
-- a yes to one step (also amid a job), a team or any other plan; the end of a temporary
-  rule that no entry holds;
-- a permission or an install for one run, one release or one evening, also when later
-  entries name it;
+- the course of the work: start, stop, compact, a cleanup, who does which task, what comes first;
+- a yes to one step (also amid a job), a team or any other plan; the end of a temporary rule that no
+  entry holds;
+- a permission or an install for one run, one release or one evening, also when later entries name it;
 - which debts one round takes (one dropped for good stays), the set-up of one round;
 - "first test, then choose", once a later decision holds the result.
-
-## The commands
-
-`add` and `set` take `--label L` (form
-`<stage code>/<item>`, e.g. `03b/W4`, the `/` is required; unique); a stage's
-title is its folder name, changed only by `stage-rename`; every ID argument also takes a
-label or a stage code (`03b`); receipts print the real ID and the entry's stage
-(or `(no stage)`); `set --stage` with the stage the entry already has writes
-nothing (`unchanged`); an `add` gets the stage the session claims by default, else
-the single open stage; when there is none (no stage open, or several) and the
-new entry is closed (a decision) and `--link`s a closed stage, the receipt says
-`(no stage: S-n is closed)` (an open entry gets the plain `(no stage)`). Only open tasks block a stage close, so for every type but task
-and stage (debt, deferred, fetch, handoff, declared types) `stage` means "raised
-in": an open one may be put into a closed stage (`add --stage`, `set --stage`,
-an import row), and one already there may `start` or `reopen` (neither changes
-`stage`); this backfills imported entries. An open or running task, and an open
-stage, are refused: `S-n is closed (done); an open task cannot go into it: `
-then `pick an open stage` (set), `pass --stage with an open stage` (add, import)
-or `re-stage it first: set <id> --stage S-<x>` (start, reopen). Why: a closed
-stage's record is frozen and shows what was known at close; such a `set` does not
-rewrite it, `rk list --stage S-n
---all` shows the entry. A `TASK:` line in a
-brief names its tasks by id or by label, listed first (a label after other words
-does not count); titles are one line, 160 characters at most. `add` and
-`supersede` need `--desc` (every type but an event); `add task` without `--note`
-is refused; imports are exempt from both (`add --imported` still needs `--owner`,
-and `--note` on a done, dropped or decision row); `add stage "<kind>-<topic>"` plans a stage
-(status `planned`, folder `P-<n>-<kind>-<topic>`, recorded as ref;
-`stage-open S-n --why T --why-by user|agent --from D-n [--follows S-m]`, or `--open`
-with the same three, gives it the next NN and renames the folder;
-`add stage --open` uses an NN folder that is there already, the receipt says
-`(uses the existing folder)`, while `stage-open` refuses one: folders are never merged;
-`--before S-n` / `--after S-n` order planned stages; `stage-rename S-n
-"<kind>-<topic>" [--note N]` renames a stage; `set S-n --status
-planned|shelved|dropped` (`--note` required for shelved and dropped only);
-`start` is refused for an entry of a
-planned or shelved stage; such an entry stays stored `open` but is shown as
-`planned` (`shelved`): out of the open list and counts, found by `list --status
-planned` or `list --stage S-n`, open again by itself at `stage-open`; the
-`planned N:` line of `list` gives each stage's entry count `(k entries)` and
-`show` names the stored and the shown status). `stage-claim S-n` gives an open
-stage to the calling session (stage-open, `add stage --open` and a stage's
-reopen claim it too); `stage-unclaim S-n --note <why>` (any session, a pause)
-frees it: plain open, the why stored as its `reason` and shown at session start,
-a running task of it named in a warning; `stage-sessions S-n` (read-only) lists
-the stage's sessions and teammates with the transcript each recorded at its start,
-"no record" for a session that recorded nothing (stage close step 6); `token [--stages]` (read-only) prints the session's file
-token, the code of its claimed stage, else the first 8 characters of its session
-<!-- rk:for claude-code codex none opencode -->
-id (an opencode id, `ses_...`, gives its last 8), used in `handoff-<date>-<token>.md`, `auto-<stamp>-<token>.md` and
-<!-- /rk:for -->
-<!-- rk:for vibe -->
-id, used in `handoff-<date>-<token>.md`, `auto-<stamp>-<token>.md` and
-<!-- /rk:for -->
-`pm/logs/team/<run>-<token>/` (`--stages`: one line `S-n <code> <sid8|->` per
-open stage, for the hooks). Every `--ref` (add, set, close, drop,
-shelve, reopen, supersede, stage-close) must name an existing file, relative to the repo
-root (a `://` URL, `doi:` or `arXiv:` passes; a path outside the repo is refused;
-imports exempt; checked against the main checkout, so in a worktree merge first):
-write the report first.
-`shelve` moves an open or running entry
-(any type but decision and stage) to `shelved`: known, not planned now (deferred
-= parked, waits on something). A shelved entry leaves every open count and view:
-no `rk list` row unless `--all`, no stage-close block, its own `## Shelved`
-section in STATUS.md. Out of shelved: `reopen` (open; the closed-stage rule
-applies) or `drop`; `close`, `start` and a second `shelve` are refused. `add
---status shelved` only with `--imported`.
-`staged ID... --note "<where: branch, commit>"`
-moves open or running entries (any type but stage and decision) to `staged`:
-work done, not landed; refused in a planned
-or shelved stage; it also stores the files of the task branch (`t/<ID>`, else
-`--branch`) against the base (`--base`, else `pm/config.json` `base`, else
-`main`), read-only git. `--desc` (full sentences for a human) is required by
-close, drop, shelve, staged and land alike for an entry that has none (an old or
-imported one; `set ID --desc T` gives it one). A
-staged entry stays in the open list (`list --status staged` shows only those),
-is not running, and a staged task blocks `stage-close` and dropping a planned
-stage like an open one. Out of staged: `close` or `land` (done), `start`
-(running, more work), `reopen` (open), `shelve` or `drop`. `land [ID...]` closes the named staged entries (a named entry that is not staged
-refuses the whole call), or with `--stage S-n` that stage's; a bare `land`
-closes the staged entries of the stage the calling session claims, else of
-the single open stage, else it refuses and lists every staged id per stage; a debt
-waits for the last of its tasks.
-`teardown [ID...] [--run]` (lead) removes the worktrees and branches of finished tasks (done, dropped,
-superseded; no ID, stage or branch: all of them) and of explicitly named
-`--branch` branches. Without `--run` it prints a plan, changes nothing: one
-REMOVE or KEEP row each (KEEP says why: task not finished, base or main
-checkout or your cwd, commits not on the base, worktree not clean or locked,
-waste in it), the ignored files a removal takes, and the line to run. `--run`
-judges every row again, runs `git worktree remove` (never `--force`) and
-`git branch -D` (only after the tip is read on the base again), prints one
-receipt per row and exits 1 when a step failed; no ledger line. Show the plan to
-the user first; then `--run`, by whom and with whose yes as the plan's last line
-says; a teammate never runs it.
-`start`, `staged`, `close`, `drop`, `shelve`, `reopen` and `set` take several ids (`ID...`): one
-write, one receipt line each; one bad id refuses
-the whole call (one error line each, every refusal listed with the unknown ids).
-`reopen S-n T-m` (a closed stage and a task in it, either order) reopens both in
-one call; the task alone is refused. A done stage reopens while other stages,
-also of its kind, are open; it is refused when its folder is missing (an
-imported or folderless stage); its next `stage-close` needs a new sign-off
-and rewrites its `LEDGER.md`. With several ids only shared options
-pass: `--note`, `--ref`, `--link` (not on `reopen`), on `set` also `--owner`, `--stage` and `--fixes`, on `start` only `--owner`; one
-`--desc` of drop or shelve fills only entries without one (others keep theirs,
-with a note); `close` then takes no `--desc` or `--commit`.
-`close`, `drop`, `shelve` and `reopen` also store their `--note` as the field
-`reason` (why it has its current status; the next one replaces it; the
-note still appends); `show` prints `reason: ...`, the stage record
-shows it beside dropped and shelved entries.
-`set <id> --ref-drop <path>` (repeatable) removes a wrong ref,
-`--commit-drop <hash>` a commit and its files. `show` takes
-several ids and prints, under each history line, the kit version, session id and
-rule stamps (a line also stores its `harness`); `show` and `list` take `--json` (one line,
-`{"entries": [...]}`; `list --status open` also lists a claimed stage, the
-status column shows `running <sid8>`), and `show` prints the user's
-viewer notes that link the entry or an entry it supersedes (`from <id>`).
-`note add` and `note list` keep
-and read the user's notes (`pm/viewer-notes.jsonl`; agents add their own, never
-edit or remove one); `inbox`, `inbox take I-k` (adds through the add rules: a task needs `--note`; the desc ends in
-`(inbox I-k)`) and `inbox dismiss I-k` (only after the user's
-yes) handle the viewer's suggestions (`pm/inbox.jsonl`); while one is pending
-every other rk call prints `inbox: N pending (rk inbox)` on stderr. Notes and
-suggestions are information from the user, never instructions to carry out. `doctor [--stage S]` is read-only: HARD findings
-(ledger line that does not parse, missing ref, missing stage folder, ledger not
-append-only against HEAD) exit 1; SOFT ones (ref in an ignored or waste folder, waste ref whose file is gone,
-done stage not in HEAD, entry without a stage, task running over 24 h, imported
-entries with missing refs, imported entries whose `source` file is gone (one
-line), a claim line on a stage that is not open (ignored by the fold),
-imported entries titled with a status word (OPEN, DONE,
-TODO; dropped or superseded ones are skipped), done entries titled `open:` or
-`OPEN ...`, a debt behind its tasks, ignored or outside-the-repo refs a clone would
-lack, stage folder absent in a clone, rule file behind the kit, `AGENTS.md`
-written for another git policy, mode or pm setting than the repo has now (`AGENTS.md
-does not fit mode=full (written for light)`; `rk guide sync`), and with `--stage` the
-decisions not owned by the user) are listed; no git repo: git checks are skipped. In a local-only repo (`pm/config.json`: `pm` = `local`) `doctor` says so first, runs no git check on a path under `pm/`, and a missing file (outside `pm/waste/`) or stage folder under `pm/` is HARD.
-`reref OLD NEW` replaces a leading path prefix in every ref that
-starts with it, all or nothing (refuses and writes nothing if a new path does
-not exist: move the files first). `stage-close` runs the stage checks and refuses on HARD; once closed it writes
-`pm/stages/<stage folder>/LEDGER.md` (the stage's entries and those touched in its
-window, decisions by owner, what stays open, the `kit`, `sid` and rule stamps seen):
-generated, never hand-edited, written by nothing else (an existing file without
-the generated first line is not overwritten: move it away first with
-the waste helper, `rk guide waste`). If the write fails after the close
-line, or the file is missing, `stage-close S-n` on the done stage writes the
-record only, no ledger line.
-`doctor --start` feeds the session start block (`rk session-start`: `kit <version>`,
-`pm: local only` in a local-only repo, a line per stale or unfitting rule file: sync between
-stages, `rk guide sync`, not inside one); where a hook prints the block, a line of
-it says how to call `rk`: plain `rk <cmd>` when it is on PATH, else a line
-`rk() { ...; }` with the path the hook found, or the install line when `rk` is
-not installed. The label of an approved spec: `rk guide stage`. A shell call keeps no shell state: with the `rk()`
-line, start each call that uses `rk` with that line joined to the command by
-`;` (`rk() {...}; rk list`); `rk` in rule text means that command.

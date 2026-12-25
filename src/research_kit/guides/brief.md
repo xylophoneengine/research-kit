@@ -1,80 +1,103 @@
 # Brief: tasks, the teammate brief, report folders, handed-over commands
 
-Step 4 of the team rules (`rk guide team`). The brief of a teammate is written by
-`rk task-brief T-<n> --to <name>` from the task's note: you never type it.
+Step 4 of the team rules (`rk guide team`). `rk task-brief T-<n> --to <name>` writes a
+teammate's brief from the note of its task: you never type it.
 
 ## One task per brief
 
-In a repo with `pm/ledger.jsonl`, every work item has one task before its
-brief. (`rk` = the installed command; when it is not on PATH, the
-session start block prints the line to call it with.) An item the stage BRIEF lists already has it (opened with its label
-when the stage opened): hand it out with `rk set <label> --owner <name>`,
-and add no second task. Any other item gets a new one: `rk add task "<work item>" --owner <name> --note "DELIVERABLE: <artifact at exact path> NOT IN SCOPE: <what to leave alone> CHECK: <command>" --desc "<for a human>" [--ref <brief file>] [--label <stage code>/<item>] [--stage S-<n>] [--link D-<n>]...`.
-The note is required (a task without one is refused): the keys `DELIVERABLE:`,
-`NOT IN SCOPE:` and, when there is one, `CHECK:`, in this order, each at most
-once (`rk task-brief` refuses a note that lacks the first two and prints the
-`rk set T-<n> --note-replace "DELIVERABLE: ..."` line that fixes it). A title
-over 160 characters is cut at the last word that fits; its full text becomes
-the note's first line. `--ref` when the brief is saved to a
-file; `--label` when the stage plan names the item (form `<stage code>/<item>`, e.g. `03b/W4`, the `/` is required; later
-commands may use it in place of the id). Link the decisions that bind the
-task now (`--link`). The receipt gives the real id. Lead with the deliverable
-and fence off the rest: rich context invites solving an interesting adjacent
-problem instead of the requested one. One task per brief; announce any
-bundling to the user. A task that changes code names the files and the change, and quotes
-the decision behind it with its date.
+In a repo with `pm/ledger.jsonl` every work item has one task before its brief.
+
+- An item that the stage BRIEF lists has its task already, opened with its label when the
+  stage opened. Hand it out with `rk set <label> --owner <name>`; add no second task.
+- Any other item gets a new one:
+  `rk add task "<work item>" --owner <name> --note "DELIVERABLE: <artifact at exact path> NOT IN SCOPE: <what to leave alone> CHECK: <command>" --desc "<for a human>" [--ref <brief file>] [--label <stage code>/<item>] [--stage S-<n>] [--link D-<n>]...`
+- The note is required. It holds the keys `DELIVERABLE:`, `NOT IN SCOPE:` and, when there is
+  one, `CHECK:`, in this order, each at most once. `rk task-brief` refuses a note without
+  the first two and prints the line that repairs it
+  (`rk set T-<n> --note-replace "DELIVERABLE: ..."`).
+- A title over 160 characters is cut at the last word that fits; its full text becomes the
+  note's first line.
+- `--ref` when the brief is saved to a file. `--label` when the stage plan names the item, in
+  the form `<stage code>/<item>`, e.g. `03b/W4` (the `/` is required); later commands take it
+  in place of the id. `--link` now, for the decisions that bind the task.
+- The receipt gives the real id.
+- Lead with the deliverable and fence off the rest. Why: rich context invites a teammate to
+  solve an interesting neighboring problem instead of yours.
+- One task per brief. If you bundle some, tell the user.
+- A task that changes code names the files and the change, and quotes the decision behind it
+  with its date.
 
 ## The brief
 
-`rk task-brief T-<n> --to <name> [--round N] [--append <file>]` (the id or the
-label; `<name>` is `jr1`, `sr2`, `exp1`, `arch1`, `crit1` or `blind3`, a reused
-name with its `-2`) writes the brief file into the report folder (below) as
-`<name>-brief-T-<n>-r<round>.md`, marks the task running, and prints
-`started T-<n>: <title>` (only when it marked it), `tier <role>: <cli>, <model>,
-effort <effort>` (the tier of the role, `rk guide team`) and, last and alone, the
-brief's path. `--append <file>` adds that file's text at the end of the brief and
-checks the result as `rk brief-check` does (a failed check: exit 2, the file is
-written, a line says how to fix it, its path still last). A closed or dropped
-task, a task in a planned or
-shelved stage, a note without the keys and a missing or empty `--append` file are
-refused (exit 2); a file is never overwritten; `--round` is the next free number
-for that name unless you give it.
+### Write it
 
-The brief it writes holds, in this order: who the teammate is and that you lead;
-`DELIVERABLE:`; `TASK: T-<n>` and a pointer to `rk show T-<n>` (its desc and
-linked decisions; never the whole ledger or the whole stage BRIEF);
-`NOT IN SCOPE:`; `CHECK:` (`none` without one); the report path
-`<REPORTS>/<name>-r<round>.md` and what the report holds (paths produced, how
-verified, open points, every claim tagged CONFIRMED / LIKELY / GUESS, the
-`Ready to commit:` line); how the teammate signals you (the form of the
-verb DONE in your tool); never commit, `TO-WASTE:` lines, `DECIDED:` lines (you log each one), ESCALATE, the
-scratch-file prefix; the command rules (in a ledger repo a teammate runs only a
-read-only or temp-folder line, a test run, a single rk command or a script in a
-temp folder, and hands the rest to you); and, where your tool has them, its own
-rules (file-name limits, how the guards treat a line, the subagent types). Its last
-line says what you add before you send it: the `Team:` line (one line per
-teammate), the scratch folder `<lead's scratch folder>/<name>/`, and the brief
-appends below. Write them into a file once with your file tool and pass it as
-`--append <file>`: one rk call, no shell append, no `$(...)` to find the path.
-An npm or vitest CHECK names the
-absolute folder to run it in
-(`rk run -C <task worktree> -- npm --prefix <abs ui folder> test`, the form a
-helper's guard lets through), never the repo root: a run from the root leaves its
-cache there.
+`rk task-brief T-<n> --to <name> [--round N] [--append <file>]`
 
-Send it (via {{SPAWN}} or {{MESSAGE}}) as the brief file's text. The brief guard
-(`rk caps`) runs `rk brief-check` on a brief (a message with a `DELIVERABLE:`
-line, by spawn or message): a `TASK:` line that names no open task is refused;
-where the guard is advisory, run `rk brief-check <brief file>` yourself before
-sending (`--append` runs that check already). Without a ledger there is no task
-and no `rk task-brief`: write the
-brief by hand from the parts above, without a `TASK:` line.
+- `T-<n>` may be the label. `<name>` is `jr1`, `sr2`, `exp1`, `arch1`, `crit1` or `blind3`; a
+  reused name has its `-2`.
+- It writes `<name>-brief-T-<n>-r<round>.md` into the report folder (below) and marks the task
+  running. It never overwrites a file: the round is the next free number for that name, unless
+  you give one.
+- It prints `started T-<n>: <title>` (only when it marked it),
+  `tier <role>: <cli>, <model>, effort <effort>` (`rk guide team`) and, last and alone, the
+  brief's path.
+- `--append <file>` adds that file's text at the end and checks the result as
+  `rk brief-check` does. If the check fails: exit 2, the brief is written, a line says how to
+  fix it, and the path still comes last.
+- It refuses (exit 2) a closed or dropped task, a task in a planned or shelved stage, a note
+  without the keys, and a missing or empty `--append` file.
+
+### What it holds
+
+In this order:
+
+1. who the teammate is, and that you lead;
+2. `DELIVERABLE:`, `TASK: T-<n>`, a pointer to `rk show T-<n>` (its desc and linked decisions;
+   never the whole ledger or the whole stage BRIEF), `NOT IN SCOPE:` and `CHECK:` (`none`
+   without one);
+3. the report path `<REPORTS>/<name>-r<round>.md` and what the report holds: paths produced,
+   how verified, open points, every claim tagged CONFIRMED / LIKELY / GUESS, the
+   `Ready to commit:` line;
+4. how the teammate signals you (the verb DONE in your tool);
+5. never commit; `TO-WASTE:` lines; `DECIDED:` lines (you log each one); ESCALATE; the prefix
+   of its scratch files;
+6. the command rules: in a ledger repo it runs only a read-only or temp-folder line, a test
+   run, a single `rk` command or a script in a temp folder, and hands the rest to you;
+7. where your tool has them, its own rules: file-name limits, how the guards treat a line, the
+   subagent types.
+
+### What you add
+
+- The last line of the brief names it: the `Team:` line (one line per teammate), the scratch
+  folder `<lead's scratch folder>/<name>/`, its task worktree if it has one (absolute path),
+  and the brief appends (below).
+- Write all of it into one file with your file tool and pass that as `--append <file>`: one rk
+  call, no shell append, no `$(...)` to find the path.
+- An npm or vitest CHECK names the absolute folder to run it in, never the repo root:
+  `rk run -C <task worktree> -- npm --prefix <abs ui folder> test` (a helper's guard lets this
+  form through). Why: a run from the root leaves its cache there.
+
+### Send it
+
+<!-- rk:for claude-code none opencode vibe -->
+- Send it (via {{SPAWN}} or {{MESSAGE}}) as the brief file's text.
+<!-- /rk:for -->
+<!-- rk:for codex -->
+- Send it (via {{SPAWN}} or {{MESSAGE}}) as the brief file's path in one line, never as text.
+<!-- /rk:for -->
+- The brief guard (`rk caps`) runs `rk brief-check` on every spawn or message with a
+  `DELIVERABLE:` line. It refuses a `TASK:` line that names no open task. Where the guard is
+  advisory, run `rk brief-check <brief file>` yourself first (`--append` has done it already).
+- Without a ledger there is no task and no `rk task-brief`: write the brief by hand from the
+  parts above, without a `TASK:` line.
 
 ## Report folders
 
-`<REPORTS>` = absolute path, tracked with the repo (local-only repo: not in git),
-never `pm/waste/` (a ref to a report must outlive the waste folder):
-- `pm/` repo in full mode with a stage this session claims: `<repo>/pm/stages/NN-<kind>-<topic>/notes/team/`;
+`<REPORTS>` is an absolute path, tracked with the repo (local-only repo: not in git), never in
+`pm/waste/`: a ref to a report must outlive the waste folder.
+
+- `pm/` repo in full mode with a stage this session claims:
+  `<repo>/pm/stages/NN-<kind>-<topic>/notes/team/`;
 - `pm/` repo in light mode or with no claimed stage: `<repo>/pm/logs/team/<run>-<token>/`
 <!-- rk:for claude-code codex none opencode -->
   (`<token>` = `rk token`: the first 8 characters of the session id (an opencode
@@ -84,130 +107,159 @@ never `pm/waste/` (a ref to a report must outlive the waste folder):
   (`<token>` = `rk token`: the first 8 characters of the session id when no
 <!-- /rk:for -->
   stage is claimed, so two sessions never share a folder);
-- no `pm/`: `team-reports/<run>/` in the lead's scratch folder
-  (fallback `$TMPDIR/team-reports/<run>/`).
+- no `pm/`: `team-reports/<run>/` in the lead's scratch folder (else
+  `$TMPDIR/team-reports/<run>/`).
 
-`rk task-brief` takes the first form for a task of a stage and the second, with
-`<run>` = the date, for a task without one. `<run>` = `YYYY-MM-DD-HHMM` when you
-first spawn this team; keep it for the whole team. `<round>` = the next free number for that name in
-`<REPORTS>`: a file is never overwritten (a stage folder holds the reports
-of every team of the stage). Create the folder with the first brief. This
-is for worker reports only; critic reviews go to `<REVIEWS>` (`rk guide team`, step 5).
-Reports live on disk, not in the lead's context; the lead reads a report
-only when a decision needs it, and then only the needed section. Report
-files are team comms (kept in the stage `notes/`, never cited as a
-result), not deliverables.
+How they are used:
+
+- `rk task-brief` takes the first form for a task of a stage. For a task without one it takes
+  the second, with `<run>` = the date.
+- By hand, `<run>` = `YYYY-MM-DD-HHMM` of the team's first spawn; keep it for the whole team.
+- `<round>` = the next free number for that name in `<REPORTS>`. A file is never overwritten: a
+  stage folder holds the reports of every team of the stage.
+- Create the folder with the first brief.
+- Only workers' reports go there. Reviews go to `<REVIEWS>` (`rk guide team`, step 5).
+- Reports live on disk, not in your context: read one only when a decision needs it, and then
+  only the section you need.
+- A report is team communication, no deliverable, and never cited as a result.
 
 ## Handed-over commands
 
-The teammate-line guard (`rk caps`) refuses a teammate's other commands, and where it is
-advisory the rule holds the same; they reach you as plain lines with
-absolute paths in a scratch file, before any attempt; teammate files
-hold code under test, never operations. Run the lines you understand
-inline, one plain command per shell call (no heredoc, `$(...)` or `&&` chains:
-such a line can prompt the user unnoticed) and `rk teardown` alone; ask the user
-about the rest (over ~20 lines: split by step); send back the exit code and the
-output needed. A teammate's refusal names the part of the line that broke the rule
-and the way out.
+What a teammate may run itself, searches and downloads by script included, and what stays
+yours: `rk guide helper`. Read such a script once before its first run. The teammate-line guard
+(`rk caps`) refuses the rest; where it is advisory, the rule holds the same. A refusal names the
+part of the line that broke the rule and the way out.
 
-What a teammate may run itself, searches and downloads by script included, and what
-stays yours: `rk guide helper`. Read such a script once before its first run.
+- The rest reaches you before any attempt, as plain lines with absolute paths in a scratch
+  file. A teammate's own files hold code under test, never operations.
+- Run the lines you understand inline, one plain command per shell call: no heredoc, no
+  `$(...)`, no `&&` chain. Why: such a line can prompt the user unnoticed.
+- `rk teardown` runs in a call of its own.
+- Ask the user about the lines you do not understand. Over about 20 lines: split by step.
+- Send back the exit code and the output the teammate needs.
+- Never run a command that executes the handed-over file (`bash`, `sh`, `source`, `eval`,
+  `python3`, `make`, `xargs` on it). Why: a script hides its content from the safety check and
+  from the user.
+- A denied command is not handed over. Why: a denial holds for the whole session.
 
-A script that writes only inside the teammate's own task worktree need not come
-to you: on macOS and Linux, `rk run -C <task worktree> -- <command> [args]` runs it
-in that worktree (where a teammate's `cd` lasts, `rk run -- ...` from inside it
-does the same) under an operating-system sandbox (sandbox-exec on macOS, Landlock
-on Linux) that lets it write only inside that worktree and the temp folders, so
-any script may run
-there; caches go to a temp folder of the run, and a commit fails (the worktree's
-git folder lies in the main repo). `uv run` works there only in a project that is
-synced, and a new worktree has no `.venv`: ask the user to run `uv sync` there (the
-line with the worktree's absolute path, in its own message; core 6: agents never
-install) before you send the brief, and again when its dependencies change (after any other edit of `pyproject.toml` the teammate can use
-`uv run --no-sync`). A teammate without a task worktree (a critic) runs the repo's own
-test and lint commands (AGENTS.md appendix), e.g. `uv run pytest`, as
-`rk run -- sh -c 'cd <folder under review> && <line>'`: it writes only to the temp
-folders, so that folder must be synced too. A command under rk run reaches no
-program outside the sandbox that could write for it: no network (TCP, UDP,
-localhost included; name lookups only on macOS, none on Linux), no Unix sockets, and
-on macOS no Mach services, Apple Events or launchd jobs, no `launchctl` and no
-`pmset`. So installs (pip, npm, uv sync), ssh, a local test server and daemon tools (podman, docker, tmux,
-D-Bus, systemd-run, ssh-agent) fail inside it with the command's own error
-(`Operation not permitted`, not an rk run refusal): such a line comes to you, and an
-install goes on to the user. A search or download fails there too
-(`rk guide helper`, Network). Python's multiprocessing Manager fails too, and
-on Linux with Python 3.14+ so does the default process pool (forkserver; the fork
-start method works). Not limited: the temp folders,
-which every session shares (read a teammate's temp script before you run it), and
-on Linux signals (`pkill` can stop your other processes; on macOS a command under
-`rk run` reaches only programs it started). So a brief for a test with made-up or
-random shell lines says: the program under test judges them, nothing runs them on this
-computer. Where only a run can prove something, you start it in a throwaway container
-without the user's folders and without network, by this line:
-`podman run --rm -i --pull=never --network none <image> sh -c 'cat >/tmp/t && sh /tmp/t </dev/null' < <script>`
-It saves the script first: read straight from stdin, a line that reads stdin too can
-swallow the rest, and the run looks green. No `-v`, `--mount`, `--volumes-from`,
-`--privileged` or `--pid=host`; not in podman's own VM (`podman machine ssh`), which has
-the user's folders. A Linux container does not show what only macOS does. No container: a
-few lines written by hand, each one understood, under `rk run`, with stand-ins for every
-tool that changes or ends something. Read such a test script before its first run. Why: a random letter made
-`Pgrep x` of `grep x`, and on macOS that ended every program of the user with an x in
-its name. The guard passes a single
-`rk run -- ...` or `rk run -C <path> -- ...` line without `VAR=` words (the path
-plain or quoted, nothing the shell expands: $, backtick, glob, brace list, leading
-~), alone or piped into read-only filters (grep, head, tail, wc and the like), to
-the normal permission check; any other compound line (`cd <worktree> && rk run
-...` too) is refused as before. Where no sandbox can be applied, rk run refuses
-with one line ending `hand the line to the lead as a plain line.` (not in a linked
-worktree on a task branch t/<T-id>, so never your dev worktree; Windows, Linux
-older than 6.7 or without Landlock, inside
-another sandbox such as the agent tool's own), and the line comes to you as
-before. `rk task-brief` tells the teammate all this by the repo's git policy; append
-its task worktree's absolute path. Under `user commits` teammates share the working
-tree: the brief names no task worktree and only the form `rk run -- sh -c 'cd <folder>
-&& <line>'`, so a script that writes into the repo comes to you.
+Why all this: a teammate's prompt can sit unseen (one missed the user over Remote Control).
 
-The user can switch this off: `{"sandbox": "off"}` in the main checkout's
-`pm/config.json` (set it only on the user's word; a teammate's file tools are refused
-that file). Then the guard passes a teammate's line on to the agent tool's own
-permission check, `rk run` starts nothing (one line, exit 126) and `rk task-brief`
-writes the brief for it. It helps where `rk run` can only refuse: on Windows, and in
-an agent tool whose own sandbox allows no second one inside. Given up: a teammate can
-write outside its own worktree wherever the tool allows it; rk itself no longer stops
-its `git push`, `git commit`, `git rebase` or package install (the tool's permission
-check does, or nothing does where the tool runs such commands without asking, by
-default or because the user has allowed it; the brief still forbids them); and its
-permission prompts may appear in its own window. The other rules hold: deletes, git
-commands that lose work, ledger files, briefs.
+### Commits
 
-Under `orchestrator commits` and `integrator commits` commits are yours
-alone (under `user commits` the user's): commit the files of a report's `Ready to commit:`
-line in the teammate's worktree (`git -C <worktree> add <files>`,
-`git -C <worktree> commit`), naming teammate and task in the message (on
-`t/T-<n>` the git hook adds the `Task:` line, else you write it, core 7);
-the work stays on the teammate's branch until you (or the integrator)
-merge it. Never a command that executes the file (`bash`, `sh`, `source`, `eval`,
-`python3`, `make`, `xargs` on it); a denied command is not handed over.
-Why: a teammate's prompt can sit unseen (one missed the user over Remote
-Control); a script hides its content from the safety check and the user;
-a denial holds session-wide; a single `rk` command stays with the
-teammates as the ledger rules expect; the prefix names the owner.
+Under `orchestrator commits` and `integrator commits` commits are yours alone, under
+`user commits` the user's.
+
+- Commit the files of a report's `Ready to commit:` line in the teammate's worktree:
+  `git -C <worktree> add <files>`, `git -C <worktree> commit`.
+- The message names teammate and task. On `t/T-<n>` the git hook adds the `Task:` line, else you
+  write it (core 7).
+- The work stays on the teammate's branch until you (or the integrator) merge it.
+
+### `rk run`: a sandbox for scripts
+
+A script that writes only inside the teammate's own task worktree need not come to you: `rk run`
+runs it in a sandbox of the operating system (sandbox-exec on macOS, Landlock on Linux).
+
+- With a task worktree: `rk run -C <task worktree> -- <command> [args]`. Where a teammate's `cd`
+  lasts, `rk run -- ...` from inside the worktree does the same. It writes only inside that
+  worktree and the temp folders, so any script may run there.
+- Without one (a critic): `rk run -- sh -c 'cd <folder under review> && <line>'`, for the repo's
+  own test and lint commands (AGENTS.md appendix), e.g. `uv run pytest`. It writes only to the
+  temp folders.
+- Under `user commits` teammates share the working tree: the brief names no task worktree and
+  only the second form, and a script that writes into the repo comes to you.
+- Caches go to a temp folder of the run. A commit fails: the worktree's git folder lies in the
+  main repo.
+- `rk task-brief` tells the teammate all this, by the repo's git policy.
+
+Before you send the brief, with `uv`:
+
+- `uv run` works in the sandbox only in a synced project, and a new worktree has no `.venv`. So
+  ask the user to run `uv sync` there: the line with the worktree's absolute path, in a message
+  of its own (core 6: agents never install). A critic's folder must be synced too.
+- Ask again when the dependencies change. After any other edit of `pyproject.toml` the teammate
+  can use `uv run --no-sync`.
+
+What fails in the sandbox, with the command's own error (`Operation not permitted`), not with an
+`rk run` refusal. Such a line comes to you, and an install goes on to the user:
+
+- the network (TCP, UDP, localhost too; name lookups work only on macOS) and Unix sockets, on
+  macOS also Mach services, Apple Events, launchd jobs, `launchctl` and `pmset`. Why: a program
+  outside the sandbox could write for the command;
+- so installs (pip, npm, uv sync), ssh, a local test server, daemon tools (podman, docker, tmux,
+  D-Bus, systemd-run, ssh-agent), searches and downloads (`rk guide helper`, Network);
+- Python's multiprocessing Manager, and on Linux with Python 3.14+ the default process pool
+  (forkserver; the fork start method works).
+
+What the sandbox does not limit:
+
+- the temp folders, which every session shares: read a teammate's temp script before you run it;
+- on Linux signals: `pkill` can stop your other processes. On macOS a command under `rk run`
+  reaches only programs it started.
+
+Which lines the guard passes on to the normal permission check:
+
+- a single `rk run -- ...` or `rk run -C <path> -- ...`, without `VAR=` words, alone or piped
+  into read-only filters (grep, head, tail, wc and the like). The path is plain or quoted, with
+  nothing the shell expands ($, backtick, glob, brace list, leading ~);
+- no other compound line, `cd <worktree> && rk run ...` neither.
+
+Where no sandbox can be applied, `rk run` refuses with one line ending
+`hand the line to the lead as a plain line.`, and the line comes to you:
+
+- on Windows, on Linux older than 6.7 or without Landlock;
+- inside another sandbox, such as the agent tool's own;
+- outside a linked worktree on a task branch `t/<T-id>`, so never in your dev worktree.
+
+### Tests with made-up shell lines
+
+- A brief for a test with random or made-up shell lines says: the program under test judges
+  them, nothing runs them on this computer. Why: a random letter made `Pgrep x` of `grep x`, and
+  on macOS that ended every program of the user with an x in its name.
+- Where only a run can prove something, you start it in a throwaway container without the user's
+  folders and without network, by this line:
+  `podman run --rm -i --pull=never --network none <image> sh -c 'cat >/tmp/t && sh /tmp/t </dev/null' < <script>`
+  It saves the script first. Why: read straight from stdin, a line that reads stdin too can
+  swallow the rest, and the run looks green.
+- No `-v`, `--mount`, `--volumes-from`, `--privileged` or `--pid=host`. Not in podman's own VM
+  (`podman machine ssh`): it has the user's folders.
+- A Linux container does not show what only macOS does.
+- No container: a few lines written by hand, each one understood, under `rk run`, with stand-ins
+  for every tool that changes or ends something.
+- Read such a test script before its first run.
+
+### When the user switches the sandbox off
+
+`{"sandbox": "off"}` in the main checkout's `pm/config.json`. Set it only on the user's word; a
+teammate's file tools are refused that file.
+
+- Then the guard passes a teammate's line on to the agent tool's own permission check, `rk run`
+  starts nothing (one line, exit 126), and `rk task-brief` writes the brief for it.
+- It helps where `rk run` can only refuse: on Windows, and in an agent tool whose own sandbox
+  allows no second one inside.
+- Given up: a teammate can write outside its worktree wherever the tool allows it, and its
+  permission prompts may appear in its own window.
+- Given up too: rk no longer stops its `git push`, `git commit`, `git rebase` or package install.
+  The brief still forbids them, but only the tool's permission check stops them, and nothing does
+  where the tool runs such commands without asking (by default, or because the user allowed it).
+- The other rules hold: deletes, git commands that lose work, ledger files, briefs.
 
 ## Brief appends
 
 Append the lines that apply, with the edit tool, never a shell heredoc:
-- Research: "You only read the repo's code. Every claim carries its source (DOI, URL, or file:page).
-  Mark what you verified in the source vs. inferred. Unsourced claims
-  do not go in the deliverable."
-- Code: "Meet the repo's typing and quality bar (AGENTS.md appendix); run
-  the check and paste its tail."
-- A teammate that writes ledger entries (e.g. a fetch failure): "Add
-  `--who <name>` to every `rk` write."
+
+- Research: "You only read the repo's code. Every claim carries its source (DOI, URL, or
+  file:page). Mark what you verified in the source vs. inferred. Unsourced claims do not go in
+  the deliverable."
+- Code: "Meet the repo's typing and quality bar (AGENTS.md appendix); run the check and paste its
+  tail."
+- A teammate that writes ledger entries (e.g. a fetch failure): "Add `--who <name>` to every `rk`
+  write."
 - The brief appends that the active kind files list.
-- Zotero: the stop conditions of `rk guide zotero` and the verdict of the
-  preflight you ran, with the guide's one exception (no attachments) also the id of
-  the user's decision (the guide also names how such a teammate is spawned).
-- Browser: no append; `BROWSER: yes` in the task's note, before `NOT IN SCOPE:`, lets the
-  teammate use `rk browser` while the task runs (`rk guide browser`), and the brief shows it.
+- Zotero: the stop conditions of `rk guide zotero` and the verdict of the preflight you ran; with
+  the guide's one exception (no attachments) also the id of the user's decision. The guide also
+  says how such a teammate is spawned.
+- Browser: no append. `BROWSER: yes` in the task's note, before `NOT IN SCOPE:`, lets the teammate
+  use `rk browser` while the task runs (`rk guide browser`), and the brief shows it.
 
 Context explains how to do the task. It never suggests a bigger task.
