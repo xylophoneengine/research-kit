@@ -237,10 +237,30 @@ def swapped(**modules: ModuleType | None) -> Iterator[None]:
 #   unixy PATH      the path as an entry of PATH (no colon in it)
 #   TESTS, PKG, SCRIPTS, PLUGIN, HOOKS  the folders above, and the plugin's hooks
 #   PATIENT         python3 -I "$PATIENT" rk.py ...: rk with longer time limits
+#   fake ARGS...    starts a process with ARGS in its command line and prints its pid,
+#                   the system's: $! in Git's bash is a number of its own, which rk
+#                   and Windows do not know
+#   unfake PID...   ends them: kill in Git's bash takes its own numbers only
 # and, on Windows, a jq that writes \n and gets its arguments as they are (Git's bash
 # would make C:/Program Files/Git/x of an argument /x; so name it files with native), an
 # ln -s that makes links, not copies (to what is there, not to a missing file), and a git
 # without the installer's core.autocrlf
+SHELL_ALL: str = """\
+fake() {
+  local f i=0
+  f="$(mktemp)"  # it sleeps longer than a suite may take (ci_suites.py)
+  python3 -c 'import os, time; os.write(1, str(os.getpid()).encode()); time.sleep(3600)' \\
+    fake-claude "$@" </dev/null >"$f" 2>&1 &
+  while [ $i -lt 600 ] && [ ! -s "$f" ]; do sleep 0.1; i=$((i + 1)); done
+  case "$(cat "$f")" in
+    ""|*[!0-9]*) echo "FAIL fake $*: no pid, but: $(cat "$f")" >&2;;
+    *) cat "$f";;
+  esac
+}
+unfake() {
+  python3 -c 'import os, sys; [os.kill(int(p), 15) for p in sys.argv[1:]]' "$@"
+}
+"""
 SHELL: str = """\
 X=""
 runnable() { chmod +x "$@"; }
@@ -264,7 +284,7 @@ def shell_lines() -> str:
     }
     head: str = "".join(
         f"{name}={shlex.quote(p.as_posix())}\n" for name, p in places.items()
-    )
+    ) + SHELL_ALL
     if not WINDOWS:
         return head + SHELL
     py, me = (Path(p).as_posix() for p in (sys.executable, __file__))

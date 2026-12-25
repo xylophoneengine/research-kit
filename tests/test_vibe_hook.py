@@ -65,7 +65,6 @@ vibe: ModuleType = importlib.import_module("research_kit.scripts.hook.vibe")
 hook_const: ModuleType = importlib.import_module("research_kit.scripts.hook.constants")
 kit_const: ModuleType = importlib.import_module("research_kit.scripts.constants")
 LAUNCHER: Path = cx.PLUGIN / "hooks" / "rk-hook.sh"
-NO_PARENTS: str = "rk finds Vibe's process with ps, which Windows has not"
 IDS: dict[str, str] = {
     "ses": "01a270a7-0000-4000-8000-{:012d}", "child": "child-{:024d}",
     "turn": "turn-{:032d}", "call": "call{:05d}", "proc": "process-{:012d}",
@@ -487,12 +486,9 @@ def test_a_question_waits_for_a_search() -> None:  # D-640
         got: str = why(ask, launcher, **cache)
         assert got.startswith("[rk lookup] The user has NOT seen this question"), got
         assert why(ask, launcher, **cache) == ""  # the same call passes
-    if cx.stand.WINDOWS:
-        print(f"left out: a search from Vibe's shell counts: {NO_PARENTS}")
-    else:
-        says("go")
-        find()
-        assert why(ask, **cache) == ""
+    says("go")
+    find()
+    assert why(ask, **cache) == ""
     # another session's message, a worker's answer: no message of the user, no new turn
     says(f'<session_message from_session_id="{IDS["child"].format(1)}">\ndone, see x')
     says("", input_kind="context", context="DONE report.md")
@@ -682,12 +678,9 @@ def test_session_record() -> None:  # W3, K1
     vb("start", rec("start-clear", r), **env)  # /clear: a new id in the same process
     assert recorded(cache) == {"session": rec("start-clear", r)["session_id"]}
     # rk in Vibe's shell, a child of this runner, finds it (T-397 reads the file)
-    if cx.stand.WINDOWS:
-        print(f"left out: rk in Vibe's shell finds the record: {NO_PARENTS}")
-    else:
-        p: subprocess.CompletedProcess[str] = cx.run_rk(
-            ["token"], r, VIBE_SESSION="1", CODEX_THREAD_ID="codex-parent", **env)
-        assert p.stdout.strip() == rec("start-clear", r)["session_id"][:8], p
+    p: subprocess.CompletedProcess[str] = cx.run_rk(
+        ["token"], r, VIBE_SESSION="1", CODEX_THREAD_ID="codex-parent", **env)
+    assert p.stdout.strip() == rec("start-clear", r)["session_id"][:8], p
     for pid in ("", "x", "../1", "0"):
         other: Path = new_cache()
         vb("pre-tool", d, XDG_CACHE_HOME=str(other), RK_VIBE_PID=pid)
@@ -700,10 +693,9 @@ def test_start_drops_dead_pids() -> None:
     d: Path = vibe_dir(cache)
     d.mkdir(parents=True)
     gone: subprocess.Popen[bytes] = subprocess.Popen([sys.executable, "-I", "-c", ""])
-    gone.wait()
+    gone.wait()  # and nobody gets its pid: on Windows `gone` keeps it, a handle
     live: int = os.getppid()
-    dead: tuple[int | str, ...] = (gone.pid, "9" * 30)
-    for name in (live, *dead):
+    for name in (live, gone.pid, "9" * 30):
         (d / f"{name}.json").write_text('{"session": "s"}', encoding="utf-8")
     for name, age in (("count-old", 31), ("count-new", 29)):
         (d / f"{name}.json").write_text('{"count": 1}', encoding="utf-8")
@@ -714,9 +706,6 @@ def test_start_drops_dead_pids() -> None:
     os.utime(d / f"{os.getpid()}.json", (1, 1))  # an old record of a live process
     vb("start", rec("start", r), XDG_CACHE_HOME=str(cache))
     stay: tuple[int | str, ...] = (live, os.getpid(), "count-new")
-    if hook_mod.hook.constants.WINDOWS:
-        print("left out: the records of dead processes go: the hook cannot ask there")
-        stay += dead
     assert sorted(p.name for p in d.iterdir()) == sorted(f"{x}.json" for x in stay)
 
 

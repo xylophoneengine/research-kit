@@ -1382,15 +1382,6 @@ done
 # with --agent); its Claude Code process (CLAUDE_PID, counted while CLAUDE_CODE_SESSION_ID is
 # the input's session_id) was started with --team-name. It gets the subagent rules: the waste
 # helper, an ask and M are denied. The --agent lead and another session's pid get the lead's.
-if [ -n "$X" ]; then
-  echo "left out: pane teammates (Windows has no ps that shows a command line)"
-else
-fake() { # fake <args>: pid of a process whose command line holds the args
-  python3 -c 'import time; time.sleep(600)' fake-claude "$@" </dev/null >/dev/null 2>&1 &
-  local p=$! i=0
-  while [ $i -lt 600 ] && ! grep -q -e "$1" <<<"$(ps -o args= -p "$p")"; do sleep 0.1; i=$((i + 1)); done
-  echo "$p"
-}
 TP="$(fake --team-name t --agent-id m@t --agent-type general-purpose)"
 LP="$(fake --agent general-purpose)"
 pane() { # pane <CLAUDE_PID> <env session id> <command> [reason]: the decision (none for
@@ -1413,10 +1404,13 @@ done
 case "$(pane "$TP" s-pane "bash $W sr1 t f" reason)" in
   *"Lead:"*|"") echo "FAIL pane teammate waste reason text"; fail=1;; esac
 # a ps that needs a second is waited for
+if [ -n "$X" ]; then
+  echo "left out: a ps of 1 s (rk starts none on Windows)"
+else
 PL="$(mktemp -d)"; printf '#!/bin/sh\nsleep 1\nexec "%s" "$@"\n' "$(command -v ps)" > "$PL/ps"; chmod +x "$PL/ps"
 [ "$(PATH="$PL:$PATH" pane "$TP" s-pane 'touch notes.md')" = deny ] || { echo "FAIL a ps of 1 s: pane teammate not denied"; fail=1; }
-kill "$TP" "$LP" 2>/dev/null
 fi
+unfake "$TP" "$LP"
 # DB-197: a hook started with an open stdin that sends nothing returns in time (no decision)
 s0=$SECONDS; out="$(REAL_LIMITS=1 "$BASH" "$G" < <(sleep $((9 + 2 * LATE))))"
 [ $((SECONDS - s0)) -le $((6 + LATE)) ] && [ -z "$out" ] || { echo "FAIL silent open stdin: $((SECONDS - s0)) s, out=$out"; fail=1; }

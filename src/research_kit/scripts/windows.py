@@ -1,4 +1,4 @@
-"""How rk finds a program that it starts on Windows.
+"""How rk finds a program that it starts on Windows, and what it asks about a process.
 
 A file of its own below the hooks and the ledger, which both need it. It imports the
 standard library only, and a hook loads it on Windows only.
@@ -6,8 +6,14 @@ standard library only, and a hook loads it on Windows only.
 
 from __future__ import annotations
 
+import contextlib
+import functools
 import os
+import struct
+import sys
+from collections.abc import Iterator
 from pathlib import PureWindowsPath
+from types import SimpleNamespace
 
 
 def exe(name: str) -> str:
@@ -21,3 +27,165 @@ def exe(name: str) -> str:
         if PureWindowsPath(folder).root and os.path.isfile(path):
             return path
     return ""
+
+
+# ---- processes ----------------------------------------------------------------------
+
+# There is no `ps`, and os.kill ends the process it asks about. A pid here is Windows'
+# own, as os.getpid() gives it; the shell of Git Bash counts its own ($$, $PPID).
+
+# names and values of Microsoft's headers winnt.h, winbase.h, winerror.h, tlhelp32.h
+PROCESS_QUERY_LIMITED_INFORMATION: int = 0x1000
+SYNCHRONIZE: int = 0x100000
+WAIT_OBJECT_0: int = 0
+ERROR_INVALID_PARAMETER: int = 87
+TH32CS_SNAPPROCESS: int = 2
+PROCESSENTRY32W: str = "@IIIPIIIiI520s0P"  # [0] its size, [2] the pid, [6] the parent
+UNICODE_STRING: str = "@HHP"  # the bytes of the text, the bytes of its room, the text
+# for NtQueryInformationProcess, from Windows 8.1 on. Microsoft's page does not list it:
+# it is the only quick way, and any status but success counts as "not known"
+COMMAND_LINE_INFORMATION: int = 60
+
+
+def parents() -> dict[int, int]:
+    """The parent of every process whose parent runs; {} when Windows does not say.
+    Windows keeps the pid of a parent that has ended and soon gives it to another
+    process: one that started after its child is not its parent. Without that a walk
+    upward could get into another session."""
+    try:
+        above: dict[int, int] = _snapshot()
+    except OSError:
+        return {}
+    born: dict[int, int] = {pid: _started(pid) for pid in above}
+    return {
+        pid: up for pid, up in above.items() if up in born and born[up] <= born[pid]
+    }
+
+
+def command_line(pid: int) -> str:
+    """The command line process `pid` was started with, '' when Windows does not say."""
+    import ctypes
+
+    # room for the longest there is: its length in bytes is a 16-bit number
+    buffer: ctypes.Array[ctypes.c_char] = ctypes.create_string_buffer(1 << 17)
+    try:
+        with _process(pid, PROCESS_QUERY_LIMITED_INFORMATION) as handle:
+            failed: int = _api().NtQueryInformationProcess(
+                handle, COMMAND_LINE_INFORMATION, buffer, len(buffer), None
+            )
+    except OSError:
+        return ""
+    size, _, text = struct.unpack_from(UNICODE_STRING, buffer)
+    return ctypes.wstring_at(text, size // 2) if text and not failed else ""
+
+
+def running(pid: int) -> bool:
+    """Whether process `pid` runs, whoever owns it; True also when Windows does not say.
+    By a wait of no length, which ends at once for a process that has ended: its exit
+    code says "still active" (259) for one that ended with 259 too."""
+    try:
+        with _process(pid, SYNCHRONIZE) as handle:
+            return _api().WaitForSingleObject(handle, 0) != WAIT_OBJECT_0
+    except ProcessLookupError:
+        return False
+    except OSError:  # it is there, and not ours to open
+        return True
+
+
+@functools.cache
+def _api() -> SimpleNamespace:
+    """The functions of Windows used here, by their names; OSError on another system.
+    Each with the types of its result and arguments: without them ctypes cuts a handle
+    to 32 bits."""
+    import ctypes  # in each function: rk loads this file on every system, for `exe`
+
+    if sys.platform == "win32":
+        kernel32: ctypes.CDLL = ctypes.WinDLL("kernel32", use_last_error=True)
+        ntdll: ctypes.CDLL = ctypes.WinDLL("ntdll")
+    else:
+        raise OSError("these functions are in Windows only")
+    handle, pointer = ctypes.c_void_p, ctypes.c_void_p
+    number, whole = ctypes.c_uint32, ctypes.c_int32  # DWORD; BOOL, NTSTATUS, an enum
+    api: SimpleNamespace = SimpleNamespace()
+    for dll, name, result, *arguments in (
+        (kernel32, "OpenProcess", handle, number, whole, number),
+        (kernel32, "CloseHandle", whole, handle),
+        (kernel32, "WaitForSingleObject", number, handle, number),
+        (kernel32, "GetProcessTimes", whole, handle, *[pointer] * 4),
+        (kernel32, "CreateToolhelp32Snapshot", handle, number, number),
+        (kernel32, "Process32FirstW", whole, handle, pointer),
+        (kernel32, "Process32NextW", whole, handle, pointer),
+        (ntdll, "NtQueryInformationProcess", whole, handle, whole, pointer, number,
+         pointer),
+    ):
+        if not hasattr(dll, name):  # Microsoft may take the one of ntdll away
+            raise OSError(f"this Windows has no {name}")
+        function = getattr(dll, name)
+        function.restype, function.argtypes = result, arguments
+        setattr(api, name, function)
+    return api
+
+
+@contextlib.contextmanager
+def _process(pid: int, right: int) -> Iterator[int]:
+    """A handle on process `pid` with the access `right`, closed afterwards.
+    ProcessLookupError when there is no such process, another OSError when Windows
+    refuses it."""
+    import ctypes
+
+    api: SimpleNamespace = _api()
+    if not 0 <= pid < 1 << 32:  # ctypes would cut it to the pid of another process
+        raise ProcessLookupError(f"{pid} is no pid")
+    handle: int | None = api.OpenProcess(right, False, pid)
+    if handle is None:
+        error: int = ctypes.get_last_error() if sys.platform == "win32" else 0
+        kind: type[OSError] = (
+            ProcessLookupError if error == ERROR_INVALID_PARAMETER else OSError
+        )
+        raise kind(f"OpenProcess of {pid}: error {error}")
+    try:
+        yield handle
+    finally:
+        api.CloseHandle(handle)
+
+
+def _snapshot() -> dict[int, int]:
+    """The pid of every process with the pid it was started from, which may have ended
+    since; OSError when Windows gives no list."""
+    import ctypes
+
+    api: SimpleNamespace = _api()
+    handle: int | None = api.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+    if handle == ctypes.c_void_p(-1).value:  # INVALID_HANDLE_VALUE
+        raise OSError("CreateToolhelp32Snapshot gives no list")
+    entry: ctypes.Array[ctypes.c_char] = ctypes.create_string_buffer(
+        struct.calcsize(PROCESSENTRY32W)
+    )
+    struct.pack_into("@I", entry, 0, len(entry))
+    above: dict[int, int] = {}
+    try:
+        more: int = api.Process32FirstW(handle, entry)
+        while more:
+            row: tuple[int, ...] = struct.unpack_from(PROCESSENTRY32W, entry)
+            above[row[2]] = row[6]
+            more = api.Process32NextW(handle, entry)
+    finally:
+        api.CloseHandle(handle)
+    return above
+
+
+def _started(pid: int) -> int:
+    """When process `pid` started, in Windows' own count; 0 when Windows does not say
+    (a process of the system), as if it had always been there."""
+    import ctypes
+
+    # started, ended, time in the kernel, time in the program
+    times: ctypes.Array[ctypes.c_uint64] = (ctypes.c_uint64 * 4)()
+    try:
+        with _process(pid, PROCESS_QUERY_LIMITED_INFORMATION) as handle:
+            _api().GetProcessTimes(
+                handle, *(ctypes.byref(times, 8 * n) for n in range(4))
+            )
+    except OSError:
+        return 0
+    return times[0]

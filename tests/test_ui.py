@@ -2308,11 +2308,15 @@ def put_state(state: Path, port: int, pid: int, repo: str) -> Path:
     return f
 
 
+ENDED: list[subprocess.Popen[bytes]] = []  # their pids, while these objects live, are
+# given to no other process on Windows, which else does so at once
+
+
 def dead_pid() -> int:
     """pid of a process this test started and has already reaped."""
-    proc: subprocess.Popen[bytes] = subprocess.Popen([sys.executable, "-c", "pass"])
-    proc.wait()
-    return proc.pid
+    ENDED.append(subprocess.Popen([sys.executable, "-c", "pass"]))
+    ENDED[-1].wait()
+    return ENDED[-1].pid
 
 
 def test_state_file_while_serving() -> None:
@@ -2483,10 +2487,7 @@ def test_status_lists_live_viewers_only() -> None:
                 v.server_close()
         assert rc == 0 and err == "" and asked, (rc, err, asked)
         assert out == f"{ports[0]}  {repo}\n", out
-        if WINDOWS:  # the file stays
-            print("left out: a dead viewer's file goes (rk cannot ask there who lives)")
-        else:
-            assert not (state / f"{ports[1]}.json").exists()
+        assert not (state / f"{ports[1]}.json").exists()
         for p in (ports[2], ports[3], 7, 8, 9):  # skipped, not removed
             assert (state / f"{p}.json").exists(), p
 
@@ -2696,10 +2697,7 @@ def test_statusline() -> None:
         state: Path = tmp / "state"
         put_state(state, 51001, os.getpid(), str(repo))
         put_state(state, 51000, os.getpid(), str(repo))  # lowest wins
-        if WINDOWS:
-            print("left out: a dead viewer is not shown (rk cannot ask who lives)")
-        else:
-            put_state(state, 51002, dead_pid(), str(other))  # dead pid: not shown
+        put_state(state, 51002, dead_pid(), str(other))  # dead pid: not shown
         put_state(state, 51003, os.getpid(), str(other))
 
         def line(argv: list[str], stdin: str = "") -> str:

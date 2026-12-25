@@ -548,24 +548,14 @@ out="$(cj post)"; lacks trig-agent "$AUTO" "$out"; has trig-agent "$mf" "$out"
 out="$(cj post ', "agent_id": "ajr1-1"')"; has trig-own "$(state)" "$out"; lacks trig-own "$AUTO" "$out"
 # a pane teammate is a session of its own, without agent_id: its process tells (as in
 # test-ledger-guard.sh); a lead started with --agent still names the compact
-fake() { # fake <args>: pid of a process whose command line holds the args
-  python3 -c 'import time; time.sleep(600)' fake-claude "$@" </dev/null >/dev/null 2>&1 &
-  local p=$! i=0
-  while [ $i -lt 600 ] && ! grep -q -e "$1" <<<"$(ps -o args= -p "$p")"; do sleep 0.1; i=$((i + 1)); done
-  echo "$p"
-}
 pj() { # pj <CLAUDE_PID> <mode> <more input>
   printf '{"session_id": "pppppppp-hook-test", "agent_type": "general-purpose"%s}' "${3:-}" |
     CLAUDE_PID="$1" CLAUDE_CODE_SESSION_ID=pppppppp-hook-test CLAUDE_PROJECT_DIR="$AT" bash "$H" "$2"; }
-if [ -n "$X" ]; then
-  echo "left out: pane teammates (Windows has no ps that shows a command line)"
-else
 TP="$(fake --agent-id m@t --agent-name m --team-name t)"; LP="$(fake --agent general-purpose)"
 sleep 1; pj "$TP" pre ', "trigger": "auto"' >/dev/null; mf="$(state)"
 out="$(pj "$TP" post)"; lacks trig-pane "$AUTO" "$out"; has trig-pane "State file written" "$out"; has trig-pane "$mf" "$out"
 out="$(pj "$LP" post)"; has trig-pane-lead "$AUTO" "$out"
-kill "$TP" "$LP" 2>/dev/null
-fi
+unfake "$TP" "$LP"
 sleep 1; cj pre ', "trigger": "auto\n## x"' >/dev/null; lacks trig-odd "trigger:" "$(cat "$(state)")"
 out="$(cj post)"; lacks trig-unknown "$AUTO" "$out"; has trig-unknown "$(state)" "$out"
 # T-696 (D-728): Claude Code's background compact keeps the messages written while its summary
@@ -600,11 +590,9 @@ has helper-pre "$OWN" "$out"; lacks helper-pre "andoff file" "$out"; has helper-
 out="$(nj post ', "agent_id": "ajr1-1"')"
 has helper-post "$JUST" "$out"; has helper-post "$OWN" "$out"; has helper-post "State file written" "$out"
 lacks helper-post "$NH" "$out"; lacks helper-post "Resume steps" "$out"; lacks helper-post "next to the handoff" "$out"
-if [ -z "$X" ]; then  # a teammate in a pane too (Windows: left out, as above)
-TP="$(fake --agent-id m@t --agent-name m --team-name t)"
+TP="$(fake --agent-id m@t --agent-name m --team-name t)"  # a teammate in a pane too
 out="$(printf '{"session_id": "llllllll-hook-test"}' | CLAUDE_PID="$TP" CLAUDE_CODE_SESSION_ID=llllllll-hook-test CLAUDE_PROJECT_DIR="$NW" bash "$H" post)"
-has helper-pane "$OWN" "$out"; lacks helper-pane "$NH" "$out"; kill "$TP" 2>/dev/null
-fi
+has helper-pane "$OWN" "$out"; lacks helper-pane "$NH" "$out"; unfake "$TP"
 # a typed /compact is the old kind, whatever the log holds
 sleep 1; nj pre ', "trigger": "manual"' >/dev/null
 out="$(nj post)"; old kind-typed "$out"; lacks kind-typed "$AUTO" "$out"
@@ -661,11 +649,9 @@ g="$(mbash ls mmmmmmmm-mark ', "agent_id": "ajr1-1"')"; lacks mark-sub "$BG" "$g
 g="$(mprompt mmmmmmmm-mark)"; has mark-own "$BG" "$g"
 # a teammate's compact leaves none and keeps the lead's
 mpre auto ', "agent_id": "ajr1-1"'; unmarked mark-teammate
-if [ -z "$X" ]; then  # (Windows: left out, as above)
 TP="$(fake --agent-id m@t --agent-name m --team-name t)"
 printf '{"session_id": "mmmmmmmm-mark", "trigger": "auto"}' | CLAUDE_PID="$TP" CLAUDE_CODE_SESSION_ID=mmmmmmmm-mark mh "$H" pre >/dev/null
-unmarked mark-pane; kill "$TP" 2>/dev/null
-fi
+unmarked mark-pane; unfake "$TP"
 # Codex, opencode, Vibe: no mark
 for h in codex opencode vibe; do
   printf '{"session_id": "mmmmmmmm-mark", "trigger": "auto", "cwd": "%s"}' "$MR" | RK_HARNESS=$h mh "$H" pre >/dev/null

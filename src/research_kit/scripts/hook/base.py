@@ -477,12 +477,11 @@ class Call:
         """True for a call from a subagent (its input carries agent_id) or from a pane
         teammate (DB-218, D-399). A pane teammate is its own session, so its input has
         no agent_id; its Claude Code process (CLAUDE_PID) was started with --team-name
-        and --agent-id (both, D-403; ps gives it two seconds, a timeout is the lead's
-        rules). A lead started with --agent carries agent_type as a teammate does, never
-        those flags. CLAUDE_PID counts only while CLAUDE_CODE_SESSION_ID is the input's
-        session_id (Claude Code sets both for its hooks; a test run from inside a
-        session inherits them, without that id). No ps (Windows) or no match: False, the
-        lead's rules."""
+        and --agent-id (both, D-403). A lead started with --agent carries agent_type as
+        a teammate does, never those flags. CLAUDE_PID counts only while
+        CLAUDE_CODE_SESSION_ID is the input's session_id (Claude Code sets both for its
+        hooks; a test run from inside a session inherits them, without that id). No
+        command line or no match: False, the lead's rules."""
         if field(data, "agent_id"):
             return True
         sid: str = field(data, "session_id")
@@ -490,14 +489,24 @@ class Call:
         if (
             not sid
             or sid != os.environ.get("CLAUDE_CODE_SESSION_ID")
-            or not pid.isdigit()
+            or not pid.isdecimal()  # what int() reads
         ):
             return False
+        line: str = self._command_line(pid)
+        # both flags (they go together): a prompt that mentions one makes no teammate
+        return " --team-name " in line and " --agent-id " in line
+
+    def _command_line(self, pid: str) -> str:
+        """The command line of process `pid`, from Windows itself or by ps, which gets
+        two seconds; '' when there is no answer."""
+        if hook.constants.WINDOWS:
+            from research_kit.scripts import windows
+
+            return windows.command_line(int(pid))
         # -ww: procps may cut the line at 80 columns when piped, and the flags sit far
         # right
         rc, out = self.look(["ps", "-ww", "-o", "args=", "-p", pid], 2.0)
-        # both flags (they go together): a prompt that mentions one makes no teammate
-        return rc == 0 and " --team-name " in out and " --agent-id " in out
+        return out if rc == 0 else ""
 
 
 # ---- the repo and its ledger --------------------------------------------------------

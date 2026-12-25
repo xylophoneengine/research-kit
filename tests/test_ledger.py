@@ -4251,11 +4251,10 @@ def _vibe_file(cache: Path, pid: int, text: str) -> None:
 def _rk_token(repo: Path, cache: Path, **extra: str) -> str:
     """`rk token` as a child of this runner, VIBE_SESSION set, a clean environment. It
     waits long for a slow ps (stand.PATIENT)."""
-    e: dict[str, str] = {
-        "PATH": "/usr/bin:/bin", "HOME": str(cache), "XDG_CACHE_HOME": str(cache),
-        "RK_INDEX_DIR": str(cache / "i"), "VIBE_SESSION": "1",
-    }
-    e.update(extra)
+    e: dict[str, str] = stand.bare_env(**{
+        "HOME": str(cache), "XDG_CACHE_HOME": str(cache),
+        "RK_INDEX_DIR": str(cache / "i"), "VIBE_SESSION": "1", **extra,
+    })
     r: subprocess.CompletedProcess[str] = subprocess.run(
         [sys.executable, "-I", str(stand.PATIENT), str(RK_PY),
          "token", "--repo", str(repo)],
@@ -4267,11 +4266,8 @@ def _rk_token(repo: Path, cache: Path, **extra: str) -> str:
 
 def no_ps(name: str) -> bool:
     """True, with a printed reason, when the OS refuses to start ps: the test is
-    skipped (DB-284: macOS starts no setuid program inside a sandbox, as rk run's;
-    Windows has no ps that lists parents)."""
-    if stand.WINDOWS:
-        print(f"SKIP {name}: Windows has no ps that lists parents")
-        return True
+    skipped (DB-284: macOS starts no setuid program inside a sandbox, as rk run's).
+    On Windows rk needs none."""
     try:
         subprocess.run(["/bin/ps"], capture_output=True, check=False)
     except PermissionError:
@@ -4307,8 +4303,10 @@ def test_vibe_session_lookup() -> None:  # 0.3.5 T1, W3, K1
         # a relative XDG_CACHE_HOME is ignored (XDG spec): ~/.cache under HOME
         _vibe_file(cache / ".cache", me, json.dumps({"session": "viahome0-3333"}))
         assert _rk_token(repo, cache, XDG_CACHE_HOME="rel") == "viahome0\n"
-        # no ps on PATH: ''
-        assert _rk_token(repo, cache, PATH=str(Path(d) / "nobin")) == ""
+        if stand.WINDOWS:
+            print("left out: no ps on PATH (rk starts none on Windows)")
+        else:
+            assert _rk_token(repo, cache, PATH=str(Path(d) / "nobin")) == ""
 
 
 def test_no_session_texts_of_the_claim_commands() -> None:  # T-397 review, finding 1
@@ -4342,7 +4340,10 @@ def test_no_session_texts_of_the_claim_commands() -> None:  # T-397 review, find
 
 
 def test_vibe_session_walk_limits() -> None:  # 0.3.5 T1: 20 steps, cycles, timeout
-    with tempfile.TemporaryDirectory() as d:
+    """The way by ps, with a stand-in for it, so on Windows too, where rk asks Windows
+    itself (test_windows.py)."""
+    with tempfile.TemporaryDirectory() as d, \
+            mock.patch.object(CONST, "WINDOWS", False):
         cache: Path = Path(d) / "cache"
         bindir: Path = Path(d) / "bin"
         bindir.mkdir()

@@ -16,6 +16,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from research_kit.scripts import ledger, windows
 from research_kit.scripts.ledger import core
 
 # One <port>.json per running viewer, for --status and --statusline.
@@ -205,11 +206,11 @@ def read_small(f: Path, most: int = STATE_BYTES) -> bytes | None:
 
 
 def _pid_alive(pid: int) -> bool:
-    """Whether a process `pid` runs, whoever owns it; always true on Windows."""
+    """Whether a process `pid` runs, whoever owns it."""
     if pid <= 0:  # os.kill(0, 0) would address a whole process group
         return False
-    if sys.platform == "win32":  # os.kill terminates the process there
-        return True  # ponytail: no liveness check on Windows; --status still probes
+    if ledger.constants.WINDOWS:  # os.kill terminates the process there
+        return windows.running(pid)
     try:
         os.kill(pid, 0)
     except PermissionError:

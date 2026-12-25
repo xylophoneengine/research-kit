@@ -25,7 +25,7 @@ from datetime import datetime
 from fractions import Fraction
 from pathlib import Path, PurePath
 
-from research_kit.scripts import constants, harness, ledger
+from research_kit.scripts import constants, harness, ledger, windows
 
 WIN_REPLACE_TRIES: int = 40  # about 2 s for an editor or scanner to let go
 # the `ev` values fold knows
@@ -697,8 +697,8 @@ def session_id() -> str:
 def vibe_session() -> str:
     """The id of the Vibe session this process runs under (0.3.5 W3, K1): from this
     process's parent upward, at most VIBE_WALK_MAX pids, the first one with a file of
-    hook/vibe.py (`_vibe_sid`). '' when `ps` is missing, fails or is slow, or no pid
-    has a usable file: never an id of another tool."""
+    hook/vibe.py (`_vibe_sid`). '' when the parents cannot be had, or no pid has a
+    usable file: never an id of another tool."""
     folder: Path | None = cache_folder()
     if folder is None:
         return ""
@@ -716,8 +716,10 @@ def vibe_session() -> str:
 
 
 def _parents() -> dict[str, str] | None:
-    """The parent pid of every process, by one `ps -A -o pid=,ppid=` call (2 s limit);
-    None when that fails."""
+    """The parent pid of every process, from Windows itself or by one
+    `ps -A -o pid=,ppid=` call (2 s limit); None when that fails."""
+    if ledger.constants.WINDOWS:
+        return {str(k): str(v) for k, v in windows.parents().items()} or None
     try:
         text: str = subprocess.check_output(
             ["ps", "-A", "-o", "pid=,ppid="], stderr=subprocess.DEVNULL, timeout=2,

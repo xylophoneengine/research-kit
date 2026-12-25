@@ -251,15 +251,6 @@ mate() { # mate <CLAUDE_PID> <env session id> <tool> <field> <value>
 }
 [ "$(mate "" "" Agent prompt $'DELIVERABLE: lookup\nfind a DOI')" = deny ] ||
   { echo "FAIL agent_type alone skipped the brief check"; fail=1; }
-if [ -n "$X" ]; then
-  echo "left out: pane teammates and a slow ps (Windows has no ps that shows a command line)"
-else
-fake() { # fake <args>: pid of a process whose command line holds the args
-  python3 -c 'import time; time.sleep(600)' fake-claude "$@" </dev/null >/dev/null 2>&1 &
-  local p=$! i=0
-  while [ $i -lt 600 ] && ! grep -q -e "$1" <<<"$(ps -o args= -p "$p")"; do sleep 0.1; i=$((i + 1)); done
-  echo "$p"
-}
 TP="$(fake --team-name t --agent-id m@t --agent-type general-purpose)"
 LP="$(fake --agent general-purpose)"
 [ -z "$(mate "$TP" s-pane Agent prompt $'DELIVERABLE: lookup\nfind a DOI')" ] ||
@@ -281,6 +272,9 @@ MP="$(fake --team-name t)"
 # rk still runs for the rest of the hook call, so the brief naming an open task passes and
 # starts it. If Call.look did not put `hung` back, the brief would be refused ("rk did
 # not answer").
+if [ -n "$X" ]; then
+  echo "left out: a slow ps (rk starts none on Windows)"
+else
 SP="$(mktemp -d)"
 printf '#!/bin/sh\nexec sleep 30\n' >"$SP/ps"
 chmod +x "$SP/ps"
@@ -293,8 +287,8 @@ got="$(REAL_LIMITS=1 PATH="$SP:$PATH" mate "$TP" s-pane Agent prompt "DELIVERABL
   { echo "FAIL the brief after a slow ps did not start $SLOWT"; fail=1; }
 [ $((SECONDS - s0)) -le 15 ] ||
   { echo "FAIL a slow ps held the hook for $((SECONDS - s0)) s (ps is killed after 2 s)"; fail=1; }
-kill "$TP" "$LP" "$MP" 2>/dev/null
 fi
+unfake "$TP" "$LP" "$MP"
 
 # corrupt ledger: a brief is refused and names the line; edits stay denied
 C="$(mktemp -d)"

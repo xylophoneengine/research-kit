@@ -313,18 +313,7 @@ has prompt-subfolder "pointers $R s1aaaaaa-recall-test prompt ${#Q} 599" "$(cat 
 # DB-218, D-399: a pane teammate: agent_type, no agent_id, and its Claude Code process
 # (CLAUDE_PID, counted while CLAUDE_CODE_SESSION_ID is the input's session_id) was started
 # with --team-name. A lead started with --agent has agent_type too, never that flag.
-fake() { # fake <args>: pid of a process whose command line holds the args
-  python3 -c 'import time; time.sleep(600)' fake-claude "$@" </dev/null >/dev/null 2>&1 &
-  local p=$! i=0
-  while [ $i -lt 600 ] && ! grep -q -e "$1" <<<"$(ps -o args= -p "$p")"; do sleep 0.1; i=$((i + 1)); done
-  echo "$p"
-}
-if [ -n "$X" ]; then
-  TP=""; LP=""
-  echo "left out: 3 pane teammate rows (Windows has no ps that shows a command line)"
-else
-  TP="$(fake --team-name t --agent-id m@t)"; LP="$(fake --agent general-purpose)"
-fi
+TP="$(fake --team-name t --agent-id m@t)"; LP="$(fake --agent general-purpose)"
 MATE=', "agent_type": "general-purpose"'
 out="$(CLAUDE_PID="$LP" CLAUDE_CODE_SESSION_ID=s1aaaaaa-recall-test pin "$Q" "$MATE")"
 [ -n "$out" ] || { echo "FAIL prompt-agent-lead printed nothing"; fail=1; }
@@ -332,7 +321,7 @@ out="$(CLAUDE_PID="$LP" CLAUDE_CODE_SESSION_ID=s1aaaaaa-recall-test pin "$Q" "$M
 : > "$L"
 out="$(pin yes ', "agent_id": "a1"')"; [ -z "$out" ] || { echo "FAIL prompt-agent-short printed: $out"; fail=1; }
 out="$(pin "$Q" ', "agent_id": "a1"')"; [ -z "$out" ] || { echo "FAIL prompt-agent printed: $out"; fail=1; }
-[ -n "$X" ] || out="$(CLAUDE_PID="$TP" CLAUDE_CODE_SESSION_ID=s1aaaaaa-recall-test pin "$Q" "$MATE")"
+out="$(CLAUDE_PID="$TP" CLAUDE_CODE_SESSION_ID=s1aaaaaa-recall-test pin "$Q" "$MATE")"
 [ -z "$out" ] || { echo "FAIL prompt-pane-teammate printed: $out"; fail=1; }
 out="$(printf '%s' "{\"prompt\": \"$Q\"}" | bash "$PR")"; [ -z "$out" ] || { echo "FAIL prompt-nosid printed: $out"; fail=1; }
 out="$(RK_RECALL=off pin "$Q")"; [ -z "$out" ] || { echo "FAIL prompt-RK_RECALL=off printed: $out"; fail=1; }
@@ -371,7 +360,7 @@ has file-opencode "file_pointers $R s1aaaaaa-recall-test src/a.py 499" "$(cat "$
 : > "$L"
 out="$(edit Edit "/etc/hosts")"; [ -z "$out" ] || { echo "FAIL file-outside printed: $out"; fail=1; }
 out="$(edit Edit "$R/src/a.py" ', "agent_id": "a1"')"; [ -z "$out" ] || { echo "FAIL file-agent printed: $out"; fail=1; }
-[ -n "$X" ] || out="$(CLAUDE_PID="$TP" CLAUDE_CODE_SESSION_ID=s1aaaaaa-recall-test edit Edit "$R/src/a.py" "$MATE")"
+out="$(CLAUDE_PID="$TP" CLAUDE_CODE_SESSION_ID=s1aaaaaa-recall-test edit Edit "$R/src/a.py" "$MATE")"
 [ -z "$out" ] || { echo "FAIL file-pane-teammate printed: $out"; fail=1; }
 out="$(printf '%s' "{\"cwd\": \"$R\", \"tool_name\": \"Edit\", \"tool_input\": {\"file_path\": \"$R/src/a.py\"}}" | bash "$LG")"
 [ -z "$out" ] || { echo "FAIL file-nosid printed: $out"; fail=1; }
@@ -418,7 +407,7 @@ for v in RK_SESSION_ID OPENCODE_SESSION_ID CODEX_THREAD_ID; do
 done
 out="$(RK_SESSION_ID=other oask)"; [ -z "$out" ] || { echo "FAIL ask-opencode-other-id printed: $out"; fail=1; }
 out="$(ask ', "agent_id": "a1"')"; [ -z "$out" ] || { echo "FAIL ask-agent printed: $out"; fail=1; }
-[ -n "$X" ] || out="$(CLAUDE_PID="$TP" CLAUDE_CODE_SESSION_ID=s1aaaaaa-recall-test ask "$MATE")"
+out="$(CLAUDE_PID="$TP" CLAUDE_CODE_SESSION_ID=s1aaaaaa-recall-test ask "$MATE")"
 [ -z "$out" ] || { echo "FAIL ask-pane-teammate printed: $out"; fail=1; }
 out="$(printf '%s' "{$ASK}" | bash "$LG")"; [ -z "$out" ] || { echo "FAIL ask-nosid printed: $out"; fail=1; }
 out="$(RK_RECALL=off ask)"; [ -z "$out" ] || { echo "FAIL ask-RK_RECALL=off printed: $out"; fail=1; }
@@ -517,7 +506,7 @@ done
 J="$(cat "$HOOKS/hooks.json")"
 has hooks-json '"matcher": "Agent|SendMessage|Edit|Write|MultiEdit|AskUserQuestion"' "$J"
 has hooks-json '"matcher": "startup|resume|clear|fork"' "$J"
-kill "$TP" "$LP" 2>/dev/null
+unfake "$TP" "$LP"
 
 [ -s "$HUNG" ] && echo "note: $(($(wc -c <"$HUNG"))) waits ran out, though ten times as long (test-patient.py)"
 [ "$fail" = 0 ] && green=1 && echo "recall hook tests ok"

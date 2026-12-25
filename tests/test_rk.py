@@ -3313,13 +3313,11 @@ def test_search_is_still_the_ledger_command() -> None:  # contract 5
 def test_vibe_lookup_never_takes_an_inherited_id() -> None:  # 0.3.5 T1, Review 1
     """Under VIBE_SESSION a plain rk call takes the id of the Vibe session found
     through the parent processes, never one a Claude Code, Codex or opencode shell
-    left in the environment; an RK_SESSION_ID wins and no `ps` runs."""
-    if stand.WINDOWS:
-        print("SKIP test_vibe_lookup_never_takes_an_inherited_id: Windows has no ps "
-              "that lists parents")
-        return
+    left in the environment; an RK_SESSION_ID wins and no `ps` runs (on Windows none
+    ever does)."""
     try:
-        subprocess.run(["/bin/ps"], capture_output=True, check=False)
+        if not stand.WINDOWS:
+            subprocess.run(["/bin/ps"], capture_output=True, check=False)
     except PermissionError:  # DB-284: macOS starts no setuid program in a sandbox
         print("SKIP test_vibe_lookup_never_takes_an_inherited_id: ps cannot start "
               "here (inside a macOS sandbox)")
@@ -3341,11 +3339,11 @@ def test_vibe_lookup_never_takes_an_inherited_id() -> None:  # 0.3.5 T1, Review 
         stub.chmod(0o755)
 
         def rk_out(argv: list[str], **extra: str) -> str:
-            e: dict[str, str] = {
-                "PATH": f"{bindir}:/usr/bin:/bin", "HOME": d,
+            e: dict[str, str] = stand.bare_env(**{
+                "PATH": stand.bare_path(bindir), "HOME": d,
                 "XDG_CACHE_HOME": str(cache), "RK_INDEX_DIR": str(Path(d) / "i"),
-            }
-            e.update(extra)
+                **extra,
+            })
             r: subprocess.CompletedProcess[str] = subprocess.run(
                 [sys.executable, "-I", str(RK_PY), *argv], env=e, input="",
                 capture_output=True, text=True, timeout=60, check=False,
@@ -3357,14 +3355,14 @@ def test_vibe_lookup_never_takes_an_inherited_id() -> None:  # 0.3.5 T1, Review 
 
         vibe: dict[str, str] = {"VIBE_SESSION": "1", **inherited}
         assert token(**vibe) == "", "an inherited id was taken"
-        assert calls.is_file(), "the parent walk did not run"
+        assert calls.is_file() or stand.WINDOWS, "the parent walk did not run"
         folder: Path = cache / "research-kit" / "vibe"
         folder.mkdir(parents=True)
         (folder / f"{os.getpid()}.json").write_text(
             json.dumps({"session": "vibe-sess-1"}), encoding="utf-8"
         )
         assert token(**vibe) == "vibe-ses\n"
-        calls.unlink()
+        calls.unlink(missing_ok=True)
         assert token(**vibe, RK_SESSION_ID="x") == "x\n", "RK_SESSION_ID must win"
         assert not calls.exists(), "ps ran although RK_SESSION_ID was set"
         rk_out(["hook", "start"], **vibe)  # the hook never looks the session up
