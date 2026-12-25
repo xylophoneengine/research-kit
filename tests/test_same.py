@@ -6,6 +6,7 @@ Run: python3 -I tests/test_same.py
 
 from __future__ import annotations
 
+import os
 import shutil
 import sys
 import tempfile
@@ -113,11 +114,71 @@ def test_one_name_in_several_folders_is_fine() -> None:
         ], names
 
 
+def test_a_row_gone_from_a_table_is_named() -> None:
+    """Each table at the top of a test file that lost a row, a part of one or itself is
+    named with the place. Another order, a new row, a sum and a longer set are none."""
+    was: str = (
+        "CASES = {'a': (('x', 'y'), ('z',)), 'b': ((), ('w',))}\n"
+        "PAIRS: list = [('a', 1), ('b', 2), ('b', 2)]\nMORE = PAIRS + [('c', 3)]\n"
+        "NAMES = frozenset({'n', 'm'})\nGONE = ('g',)\nTEXT = 'no table'\n"
+    )
+    kept: str = (
+        "CASES = {'b': ((), ('w',)), 'a': (('y', 'new', 'x'), ('z',))}\n"
+        "PAIRS: list = [('b', 2), ('a', 1), ('b', 2), ('d', 4)]\n"
+        "MORE = [('c', 3)] + PAIRS\nNAMES = frozenset({'l', 'm', 'n'})\n"
+        "GONE = ('g',)\nTEXT = 'another'\n"
+    )
+    less: str = (
+        "CASES = {'a': (('x',), ('z', 'y')), 'b': ((), ('w',))}\n"
+        "PAIRS: list = [('a', 1), ('b', 3)]\nMORE = [('c', 3)]\n"
+        "NAMES = frozenset({'n'})\nTEXT = 'no table'\n"
+    )
+    program: object = same_tests.Program(set(), {}, {}, {}, {})
+    old, same, new = (same_tests.TestFile(x, program) for x in (was, kept, less))
+    assert same_tests.table_changes("t.py", old, same, set()) == []
+    found: list[str] = same_tests.table_changes("t.py", old, new, set())
+    assert found == [
+        "t.py: row gone: CASES['a'][0][1]: 'y'", "t.py: GONE: table gone",
+        "t.py: row gone: MORE[0]: PAIRS", "t.py: row gone: NAMES[1]: 'm'",
+        "t.py: row gone: PAIRS[1]: ('b', 2)", "t.py: row gone: PAIRS[2]: ('b', 2)",
+    ], found
+
+
+def test_a_looser_delete_guard_is_seen() -> None:
+    """A guard that lets every `git rm` pass answers the lines of the guard's own tests
+    otherwise. They are handed to the hook as text, in a folder of its own; none runs."""
+    if os.name == "nt":
+        print("SKIP test_a_looser_delete_guard_is_seen: same_rk.py runs on POSIX only")
+        return
+    calls: list[tuple[str, str, str, str]] = [
+        c for c in same_rk.guard_calls() if "git rm" in c.label
+    ]
+    assert len(calls) >= 10 and len(same_rk.guard_lines()) > 250
+    with tempfile.TemporaryDirectory() as d:
+        base: Path = Path(d).resolve()
+        codes: dict[str, Path] = {w: base / "code" / w for w in ("old", "new")}
+        for code in codes.values():
+            same_rk.copy_tree(code)
+        guard: Path = codes["new"] / same_rk.SCRIPTS / "hook/guard/delete.py"
+        text: str = guard.read_text("utf-8")
+        planted: str = text.replace(
+            "    if judge.deny:\n", '    if judge.deny and "git rm" not in cmd:\n'
+        )
+        assert planted != text, "the guard refuses in another place now"
+        guard.write_text(planted, encoding="utf-8")
+        found: list[str] = same_rk.both(
+            "hooks", base, codes, "file", same_rk.hooks_run([], {}, calls)
+        )
+    assert any("guard child=False 'git rm f'" in x for x in found), found
+    assert not any("git rm --cached big.bin" in x for x in found), found
+
+
 if __name__ == "__main__":
     for test in (
         test_scenario_faults_are_reported, test_scenarios_are_known_after_a_move,
         test_old_module_beside_its_folder_is_refused,
         test_one_name_in_several_folders_is_fine,
+        test_a_row_gone_from_a_table_is_named, test_a_looser_delete_guard_is_seen,
     ):
         test()
         print("PASS", test.__name__)

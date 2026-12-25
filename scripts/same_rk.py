@@ -29,7 +29,9 @@ replay  the commands of same_rk_commands.txt: output, error text and exit code o
 hooks   every input of the four fixture files (and a few made here), per harness:
         the answer, the rk modules loaded (by file name; not counted: files that hold
         only values, and harness.py, once caps.py, which every call loads since T-689),
-        sys.path, and at the end the files left, those in its TMPDIR too
+        sys.path, and at the end the files left, those in its TMPDIR too. Then the
+        answer to each line that the tests of the guard judge (GUARD_TABLES), by the
+        lead and a teammate of Claude Code. A line is a text for the hook, never run
 moved   the text of every function, class head, module value and other module-level
         statement, found by name wherever it lives now (a name that several modules
         have: within its module), every changed line; a module loaded by one of rk's
@@ -119,6 +121,29 @@ def leave(code: int, really=os._exit) -> None:
 os._exit = leave
 atexit.register(report)
 runpy.run_path(target, run_name="__main__")
+"""
+# `rk hook pre-tool` for many inputs, in one process: one for each takes minutes
+MANY: str = """\
+import contextlib, io, json, os, runpy, sys, tempfile
+given, out, target = sys.argv[1:4]
+sys.argv = [target, "hook", "pre-tool"]
+answers = []
+with open(given, encoding="utf-8") as fh:
+    inputs = json.load(fh)
+for text in inputs:
+    said, end = io.StringIO(), None
+    with tempfile.TemporaryFile() as fh:  # the hook reads the descriptor
+        fh.write(text.encode("utf-8"))
+        fh.seek(0)
+        os.dup2(fh.fileno(), 0)
+    with contextlib.redirect_stdout(said), contextlib.redirect_stderr(said):
+        try:
+            runpy.run_path(target, run_name="__main__")
+        except SystemExit as e:
+            end = e.code
+    answers.append(f"exit {end}\\n{said.getvalue()}")
+with open(out, "w", encoding="utf-8") as fh:
+    json.dump(answers, fh)
 """
 
 
@@ -429,6 +454,19 @@ class Side:
             out += f"\n--- loaded ---\n{loaded}"
         return out
 
+    def judged(self, inputs: list[str], extra: dict[str, str]) -> list[str]:
+        """The exit code and answer of `rk hook pre-tool` to each of `inputs`."""
+        given: Path = self.dir / "given.json"
+        said: Path = self.dir / "said.json"
+        given.write_text(json.dumps(inputs), encoding="utf-8")
+        p: subprocess.CompletedProcess[str] = self.run(
+            [sys.executable, "-I", "-c", MANY, str(given), str(said), str(self.target)],
+            extra,
+        )
+        assert p.returncode == 0, p.stderr
+        answers: list[str] = json.loads(said.read_text("utf-8"))
+        return answers
+
     def files(self) -> dict[str, str]:
         """Every file of the project, HOME, the cache and TMPDIR; of .git only what
         rk writes (the exclude block, the commit-msg hook)."""
@@ -728,6 +766,54 @@ def _delete_calls() -> list[Call]:
     return out
 
 
+# the tables of shell lines in GUARD_TESTS: what passes, and what deletes
+GUARD_TESTS: str = "tests/test_rk.py"
+GUARD_TABLES: tuple[str, ...] = (
+    "SMALL_FAULTS", "CASE_PATTERNS", "DRY_RUNS", "REAL_DELETES"
+)
+
+
+def _strings(table: object) -> list[str]:
+    """The texts in a table of tuples, or in the values of a dict of them."""
+    if isinstance(table, str):
+        return [table]
+    if isinstance(table, dict):
+        return _strings(tuple(table.values()))
+    return [x for t in table for x in _strings(t)] if isinstance(table, tuple) else []
+
+
+def guard_lines() -> list[str]:
+    """The lines of GUARD_TABLES. Of the test file only these tables and what they are
+    made of (`NOTE`, `_py`) are evaluated: to import it would load rk."""
+    made: dict[str, ast.stmt] = {}
+    for s in ast.parse((ROOT / GUARD_TESTS).read_text(encoding="utf-8")).body:
+        if isinstance(s, ast.FunctionDef):
+            made[s.name] = s
+        if isinstance(s, ast.AnnAssign) and isinstance(s.target, ast.Name):
+            made[s.target.id] = s
+    needed: list[str] = list(GUARD_TABLES)
+    for name in needed:  # grows while it is walked
+        needed += [
+            n.id for n in ast.walk(made[name])
+            if isinstance(n, ast.Name) and n.id in made and n.id not in needed
+        ]
+    code: ast.Module = ast.Module(
+        body=[s for name, s in made.items() if name in needed], type_ignores=[]
+    )
+    values: dict[str, object] = {}
+    exec(compile(code, GUARD_TESTS, "exec"), values)
+    return list(dict.fromkeys(x for t in GUARD_TABLES for x in _strings(values[t])))
+
+
+def guard_calls() -> list[Call]:
+    """Each of `guard_lines` by the lead and by a teammate, under Claude Code: how the
+    others word an answer is in the calls above."""
+    return [
+        shell_call("claude-code", line, f"guard child={child} {line!r}", child)
+        for line in guard_lines() for child in (False, True)
+    ]
+
+
 def _made_calls() -> list[Call]:
     """Events and tools that no fixture file has, then two bad inputs."""
     out: list[Call] = []
@@ -795,9 +881,10 @@ HOOK_REPO: tuple[list[str], ...] = (
 
 
 def hooks_run(
-    calls: list[Call], parts: dict[str, str]
+    calls: list[Call], parts: dict[str, str], guarded: list[Call]
 ) -> Callable[[Side], Results]:
-    """A run of `calls` on a side with a ledger repo; `parts`: see `part_of`."""
+    """A run of `calls` on a side with a ledger repo, then of the shell calls `guarded`
+    in one process (their answers only); `parts`: see `part_of`."""
 
     def run(side: Side) -> Results:
         """Set-up outputs, the answer of each call, then each file."""
@@ -821,6 +908,11 @@ def hooks_run(
             out.append(
                 (label, side.rk(args, hook_env(side, c.harness), stdin, probed=parts))
             )
+        inputs: list[str] = [
+            c.stdin.replace("{cwd}", str(side.repo)) for c in guarded
+        ]
+        answers: list[str] = side.judged(inputs, hook_env(side, "claude-code"))
+        out += [(c.label, text) for c, text in zip(guarded, answers)]
         out += [(f"file {k}", v) for k, v in side.files().items()]
         return out
 
@@ -857,7 +949,7 @@ def time_mode(base: Path, codes: dict[str, Path]) -> list[str]:
         w: Side(base / w, codes[w], "installed") for w in ("old", "new")
     }
     for each in sides.values():
-        hooks_run([], {})(each)
+        hooks_run([], {}, [])(each)
     # two commands the user waits for, beside the hooks
     commands: tuple[list[str], ...] = (["list"], ["find", "plain text"])
     out: list[str] = []
@@ -1517,7 +1609,7 @@ def jobs(
         out.append(lambda: missing_commands(base / "table", codes, lines))
         run = replay_run(lines)
     if mode == "hooks":
-        run = hooks_run(hook_calls(), parts)
+        run = hooks_run(hook_calls(), parts, guard_calls())
     for way in WAYS:
         out.append(
             lambda w=way: both(mode, base / f"{mode}-{w}", codes, w, run)  # type: ignore[misc]

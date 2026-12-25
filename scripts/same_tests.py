@@ -13,6 +13,8 @@ Found:
 - a test file, a test or an assert that is gone, a test with other decorators; in an
   assert `module.` in front of a name and the way a module is named (rk_x,
   research_kit.scripts.x) may change, and is listed;
+- a row (or a part of one) gone from a tuple, list, set or dict at the top of a Python
+  test file, or the whole table; the order may change;
 - a line gone from a test that is no Python file (but one that copies program files,
   a `cp` of them: it and the new ones are listed);
 - a fixture or golden file (every other test file) with other bytes;
@@ -30,8 +32,8 @@ Found:
 - a test that reads the text of a module which has new files (named after it, or
   with a name that left it) that the test does not name.
 What the old commit shows against itself is left out.
-Not found: other changes of a test's code (set-up, an expected value kept in a
-variable, an early return); read the test diff for those.
+Not found: other changes of a test's code (set-up, a table or an expected value kept
+in a variable of the test, an early return); read the test diff for those.
 Both sides are read as same_rk.flat_copy gives them: ledger/store.py is ledger_store.py.
 """
 
@@ -45,6 +47,7 @@ import re
 import shutil
 import sys
 import tempfile
+from collections.abc import Callable
 from importlib.machinery import ModuleSpec
 from pathlib import Path
 from types import ModuleType
@@ -486,6 +489,108 @@ class TestFile:
         return out
 
 
+# ---- the tables at the top of a test file -----------------------------------------
+
+
+MAKERS: tuple[str, ...] = ("tuple", "list", "set", "frozenset", "sorted", "dict")
+Text = Callable[[ast.AST], str]  # how a piece of code reads when it is compared
+
+
+def cells(value: ast.expr, text: Text) -> list[tuple[str, ast.expr]] | None:
+    """The rows of a table as it is written, each with its key ("" in a tuple, list or
+    set), also inside `frozenset(...)` and in a sum of tables; None for no table."""
+    if isinstance(value, ast.Dict):
+        return [
+            (text(k) if k else "**", v) for k, v in zip(value.keys, value.values)
+        ]
+    if isinstance(value, (ast.Tuple, ast.List, ast.Set)):
+        return [("", v) for v in value.elts]
+    if isinstance(value, ast.Call) and len(value.args) == 1 and not value.keywords:
+        return cells(value.args[0], text) if text(value.func) in MAKERS else None
+    if isinstance(value, ast.BinOp) and isinstance(value.op, ast.Add):
+        sides: list[list[tuple[str, ast.expr]] | None] = [
+            cells(x, text) for x in (value.left, value.right)
+        ]
+        if sides != [None, None]:  # `OTHER + [...]`: OTHER counts as one row
+            return [
+                row for x, side in zip((value.left, value.right), sides)
+                for row in ([("", x)] if side is None else side)
+            ]
+    return None
+
+
+def rows_gone(at: str, old: ast.expr, new: ast.expr, text: Text) -> list[str]:
+    """The rows of `old` that `new` lacks, each with its place (`at` and below). The
+    order does not count. Where a row was changed, the part of it that is gone."""
+    was: list[tuple[str, ast.expr]] | None = cells(old, text)
+    now: list[tuple[str, ast.expr]] | None = cells(new, text)
+    if was is None or now is None:
+        return [] if text(old) == text(new) else [f"{at}: {text(old)}"]
+    lost, left = rows_without(was, now, text), rows_without(now, was, text)
+    keyed: dict[str, ast.expr] = {key: v for _, key, v in left if key}
+    out: list[str] = []
+    for i, (n, key, v) in enumerate(lost):
+        # the row it became: the one of its key, else, when as many are new as are
+        # lost, the one in its place
+        became: ast.expr | None = keyed.get(key)
+        if not key and len(left) == len(lost):
+            became = left[i][2]
+        place: str = f"{at}[{key or n}]"
+        if became is None:
+            out.append(f"{place}: {text(v)}")
+        else:
+            out += rows_gone(place, v, became, text)
+    return out
+
+
+def rows_without(
+    mine: list[tuple[str, ast.expr]], theirs: list[tuple[str, ast.expr]], text: Text
+) -> list[tuple[int, str, ast.expr]]:
+    """(number, key, row) of each row that `mine` has more often than `theirs`."""
+    there: collections.Counter[tuple[str, str]] = collections.Counter(
+        (key, text(v)) for key, v in theirs
+    )
+    out: list[tuple[int, str, ast.expr]] = []
+    for n, (key, v) in enumerate(mine):
+        row: tuple[str, str] = (key, text(v))
+        if there[row]:
+            there[row] -= 1
+        else:
+            out.append((n, key, v))
+    return out
+
+
+def table_changes(rel: str, a: TestFile, b: TestFile, modules: set[str]) -> list[str]:
+    """What the tables at the top of `a` have lost in `b`: a row is a case that a test
+    goes through, though no assert names it."""
+
+    def text(node: ast.AST) -> str:
+        """`node` without module names, on one line."""
+        return " ".join(same_rk.normal(node, modules).split())
+
+    def tables(f: TestFile) -> dict[str, ast.expr]:
+        """The tables of a file by name; those of a name that is given several are the
+        rows of one."""
+        out: dict[str, ast.expr] = {}
+        for name, values in f.bound[id(f.tree)].items():
+            found: list[ast.expr] = [v for v in values if cells(v, text) is not None]
+            if found:
+                several: ast.List = ast.List(elts=found, ctx=ast.Load())
+                out[name] = several if found[1:] else found[0]
+        return out
+
+    now: dict[str, ast.expr] = tables(b)
+    out: list[str] = []
+    for name, old in sorted(tables(a).items()):
+        if name not in now:
+            out.append(f"{rel}: {name}: table gone")
+            continue
+        out += [
+            f"{rel}: row gone: {x[:200]}" for x in rows_gone(name, old, now[name], text)
+        ]
+    return out
+
+
 # ---- the findings -----------------------------------------------------------------
 
 
@@ -715,6 +820,7 @@ def per_test_findings(
         )
         gone_asserts, renamed = assert_changes(rel, a, b, modules)
         out += gone_asserts
+        out += table_changes(rel, a, b, modules)
         listed += renamed
         heads: tuple[dict[str, str], ...] = (a.classes(modules), b.classes(modules))
         out += [
