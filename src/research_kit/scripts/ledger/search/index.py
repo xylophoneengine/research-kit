@@ -51,6 +51,8 @@ from research_kit.scripts.ledger import core, entry_ops
 # 12: fts.note also holds `because` and `rejected` of a decision (D-636)
 # 13: events.line, first_line and last_line go by the times of the lines (`_by_time`)
 # 14: files.path of a ref keeps a "#" in a folder name: other rows
+# It goes up with each field that core.model.Entry gets or loses too: entries.json holds
+# them all, and two states of rk with one version number would read each other's rows.
 SCHEMA: int = 14
 LEDGER_REL: str = "pm/ledger.jsonl"
 INDEX_FILE: str = "index.sqlite"
@@ -316,12 +318,14 @@ def open_index(repo: Path, sync: bool = True) -> sqlite3.Connection:
     try:
         con: sqlite3.Connection = open_file(repo)
         try:
-            if not sync or _sync(con, repo) != "stale" or _meta(con).get("size"):
+            if not sync or _sync(con, repo) != "stale" or _same_ledger(
+                _meta(con), _ledger_path(repo)
+            ):
                 return con
         except BaseException:
             con.close()
             raise
-        con.close()  # locked before its first build: nothing to query yet
+        con.close()  # locked before its first build, or with another version's rows
     except (sqlite3.Error, OSError):
         pass
     return _memory(repo)

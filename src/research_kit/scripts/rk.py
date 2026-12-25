@@ -241,10 +241,10 @@ imported entries are exempt):
       view; it writes your notes and inbox items, never the ledger or STATUS.md,
       except when two computers used one number: rk repairs that on reading)
 
-Lookup (lookup.py reads a derived index in pm/.index, ignored by git, rebuilt from
-pm/ledger.jsonl whenever in doubt; story.py reads the ledger; only pin and
-unpin write the ledger, as a `set` line; `rk search` above is unchanged;
-each command prints its options with --help):
+Lookup (from a derived index in pm/.index, ignored by git, rebuilt from
+pm/ledger.jsonl whenever in doubt; only pin and unpin write the ledger, as a
+`set` line; `rk search` above is unchanged; each command prints its options
+with --help):
   rk find TEXT... [--type T] [--in-force] [--stage S] [--limit N]
       [--json] [--explain]   (ranked; a line is `<ID> <state> <0.00-1.00>
       <title> [pin,S-n]`; no hit: one line `no match for: ...` naming what to
@@ -268,7 +268,7 @@ each command prints its options with --help):
   rk story ...   rk trace <ID | PATH | COMMIT> ...
       (the project's story by stage and release; why an entry exists and what
       came of it)
-  rk trail [--older] [--stage S] [--json]   (read-only, git/commits.py: what the trail
+  rk trail [--older] [--stage S] [--json]   (read-only: what the trail
       lacks since the commit hook came: commits without a task on the base branch
       and on open t/T-* branches, decisions still to carry out, tasks without a
       decision or debt; --older: what is older too, where an id anywhere in the

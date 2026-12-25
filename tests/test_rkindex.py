@@ -7,6 +7,7 @@ Run: python3 -I test_rkindex.py (prints PASS/FAIL per test)."""
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import hashlib
 import importlib.util
 import json
@@ -1726,6 +1727,39 @@ def test_locked_index_goes_stale() -> None:
         finally:
             other.close()
             con.close()
+
+
+def test_a_busy_index_of_another_rk_is_not_read() -> None:  # T-748
+    """Another session holds the write lock on an index that another version built, so
+    its rows may have fields this rk does not know: the answer comes from the ledger."""
+    with repo_dir() as repo:
+        fixture(repo)
+        con: sqlite3.Connection = rkindex.open_index(repo)
+        other: sqlite3.Connection = sqlite3.connect(
+            db_file(con), isolation_level=None
+        )
+        con.close()
+        try:
+            other.execute("UPDATE meta SET value = '9.9.9' WHERE key = 'kit'")
+            other.execute("BEGIN IMMEDIATE")
+            con = rkindex.open_index(repo)
+            assert rkindex.is_memory(con)
+            assert rkindex.entry(con, "D-2") is not None
+        finally:
+            other.close()
+            con.close()
+
+
+def test_another_field_of_an_entry_needs_another_schema() -> None:  # T-748
+    """The index holds every field of an entry. Two states of rk with one version number
+    (the installed one, and one that is being written) tell their rows apart by SCHEMA
+    alone: who changes the fields raises it, and then both values here."""
+    names: str = " ".join(f.name for f in dataclasses.fields(model.Entry))
+    assert (rkindex.SCHEMA, names) == (
+        14,
+        "id type title status owner stage note links refs created updated extra lines "
+        "started desc files branch commits claim unclaimed",
+    )
 
 
 WORKERS: int = 4
