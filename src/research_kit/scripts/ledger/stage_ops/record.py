@@ -430,8 +430,10 @@ def _is_joined(text: str) -> bool:
 
 def remake_joined(repo: Path) -> list[str]:
     """Makes the record of each closed stage anew that git joined from two computers'; a
-    receipt for each. rk's main calls it before a command. What cannot be done now (git
-    at work, a broken ledger, no right to write) is tried again by the next one."""
+    receipt for each, which waits in the told file until a command or a hook has shown
+    it (as in core.merge.join_copies). rk's main calls it before a command. What cannot
+    be done now (git at work, a broken ledger, no right to write) is tried again by the
+    next one."""
     joined: list[Path] = [
         x.parent
         for x in repo.glob(f"pm/stages/*/{ledger.constants.STAGE_RECORD}")
@@ -441,15 +443,21 @@ def remake_joined(repo: Path) -> list[str]:
     until: float = time.monotonic() + core.store.GIT_MAX_S
     if not joined or not core.store.let_git_finish(repo, until):
         return said
+    stages: list[core.model.Entry] = []
     with contextlib.suppress(core.model.LedgerError, OSError):
-        for st in core.store.load(repo).values():
-            if st.type != "stage" or st.status != "done":
-                continue
-            if folder_of(repo, st) in joined:
-                write_stage_record(repo, st)
-                said.append(
-                    f"{core.model.stage_dir(st)}{ledger.constants.STAGE_RECORD} was "
-                    f"made anew from the ledger: {st.id} was closed on two computers; "
-                    "commit the file"
-                )
+        stages = [
+            st for st in core.store.load(repo).values()
+            if st.type == "stage" and st.status == "done"
+            and folder_of(repo, st) in joined
+        ]
+    for st in stages:
+        # each on its own: one that cannot be written stops no other
+        with contextlib.suppress(core.model.LedgerError, OSError):
+            write_stage_record(repo, st)
+            said.append(
+                f"{core.model.stage_dir(st)}{ledger.constants.STAGE_RECORD} was "
+                f"made anew from the ledger: {st.id} was closed on two computers; "
+                "commit the file"
+            )
+    core.store.keep_told(repo, {core.merge.LATER + x for x in said}, set())
     return said

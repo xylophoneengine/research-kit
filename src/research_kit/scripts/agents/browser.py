@@ -38,7 +38,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from research_kit.scripts import agents
+from research_kit.scripts import agents, hook, windows
 from research_kit.scripts.hook import guard
 from research_kit.scripts.ledger import core
 
@@ -119,9 +119,13 @@ def _orca(*words: str) -> dict[str, object]:
     """The `result` of one Orca command; OrcaError for an error Orca reports."""
     name: str = _program()
     prog: str | None = shutil.which(name)
-    if prog is None:
+    where: str = "not found"
+    if hook.constants.WINDOWS:  # Orca installs an orca.exe there
+        prog = windows.exe(name.removesuffix(".exe"))
+        where = "not found as an .exe on PATH (rk starts no .cmd)"
+    if not prog:
         raise agents.sandbox.Refused(
-            f"Orca's command line tool ({name}) is not found: tell the lead"
+            f"Orca's command line tool ({name}) is {where}: tell the lead"
         )
     env: dict[str, str] = {  # pictures: a temp folder, whatever the environment says
         **os.environ,

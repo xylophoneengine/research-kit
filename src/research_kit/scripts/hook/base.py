@@ -109,19 +109,14 @@ def shipped(name: str) -> str:
 
 
 def _which(name: str) -> str:
-    """The program `name` on PATH, '' without one. On Windows only <name>.exe in a full
-    folder of PATH: shutil.which looks in the current folder first, where a program came
-    with the project, and takes a .bat, whose arguments cmd.exe would read."""
-    if not hook.constants.WINDOWS:
-        import shutil
+    """The program `name` on PATH, '' without one."""
+    if hook.constants.WINDOWS:
+        from research_kit.scripts import windows
 
-        return shutil.which(name) or ""
-    for folder in os.environ.get("PATH", "").split(os.pathsep):
-        exe: str = os.path.join(folder, f"{name}.exe")
-        # .root, not isabs: from Python 3.13 on isabs refuses Git Bash's /usr/bin
-        if PureWindowsPath(folder).root and os.path.isfile(exe):
-            return exe
-    return ""
+        return windows.exe(name)
+    import shutil
+
+    return shutil.which(name) or ""
 
 
 def rk_bin() -> str:

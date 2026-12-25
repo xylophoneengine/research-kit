@@ -13164,6 +13164,54 @@ def test_a_record_with_conflict_marks_is_left_alone() -> None:  # T-728
         assert path.read_text(encoding="utf-8") == marked
 
 
+def test_a_record_made_anew_by_a_hook_is_told() -> None:  # T-746
+    """The hook of a session start is often the first rk after a pull, and what it says
+    is dropped: the next command tells of the record it made anew, once."""
+    said: str = "pm/stages/01-paper-x/LEDGER.md was made anew"
+    for shows in ("session-start", "list"):
+        with tempfile.TemporaryDirectory() as d, clock():
+            repo: Path = two_computers(Path(d))[0]
+            log_decision(repo, "ok", "--link", "S-1")
+            rk_run(repo, "stage-close", "S-1", "--unchecked", "w", "--sign-off", "D-1")
+            path: Path = repo / "pm/stages/01-paper-x/LEDGER.md"
+            text: str = path.read_text(encoding="utf-8")
+            path.write_text(text * 2, encoding="utf-8")  # as merge=union leaves it
+            with env(RK_HOOK_CALL="1"):  # its stderr is dropped
+                rk_run(repo, "token")
+            assert path.read_text(encoding="utf-8") == text
+            assert rk_run(repo, shows).count(said) == 1, shows
+            assert said not in rk_run(repo, "list") + rk_run(repo, "session-start")
+
+
+def test_a_record_that_cannot_be_written_stops_no_other() -> None:  # T-746
+    """Two records that git joined, and the first cannot be written: the second is made
+    anew and told, and the first by the next command that can."""
+    with tempfile.TemporaryDirectory() as d, clock():
+        repo: Path = two_computers(Path(d))[0]
+        log_decision(repo, "why", "--link", "S-1")
+        rk_run(repo, "add", "stage", "paper-y", "--open", "--desc", "d", *WHY)
+        (repo / "pm/stages/02-paper-y/BRIEF.md").write_text("x\n")
+        paths: list[Path] = []
+        texts: list[str] = []
+        for n, name in ((1, "01-paper-x"), (2, "02-paper-y")):
+            log_decision(repo, f"ok {n}", "--link", f"S-{n}")
+            rk_run(repo, "stage-close", f"S-{n}", "--unchecked", "w",
+                   "--sign-off", f"D-{n + 1}")
+            paths.append(repo / "pm/stages" / name / "LEDGER.md")
+            texts.append(paths[-1].read_text(encoding="utf-8"))
+        for path, text in zip(paths, texts):
+            path.write_text(text * 2, encoding="utf-8")
+        block: Path = paths[0].with_name("LEDGER.md.tmp")
+        block.mkdir()  # a folder where rk writes first: no file can be made there
+        out: str = rk_run(repo, "list")
+        assert out.count("was made anew") == 1 and "02-paper-y/LEDGER.md was" in out, out
+        assert [p.read_text(encoding="utf-8") for p in paths] == [texts[0] * 2, texts[1]]
+        block.rmdir()
+        out = rk_run(repo, "list")
+        assert out.count("was made anew") == 1 and "01-paper-x/LEDGER.md was" in out, out
+        assert [p.read_text(encoding="utf-8") for p in paths] == texts
+
+
 def test_a_sign_off_moves_with_its_decision() -> None:  # crit36 finding 6
     """B closes S-1 with D-1, a number A's earlier decision has too. The stage names
     the decision that signed it off under its new number, and only that one is refused

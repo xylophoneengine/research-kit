@@ -38,6 +38,8 @@ browser: ModuleType = importlib.import_module("research_kit.scripts.agents.brows
 hook_team: ModuleType = importlib.import_module("research_kit.scripts.hook.guard.team")
 store: ModuleType = importlib.import_module("research_kit.scripts.ledger.core.store")
 model: ModuleType = importlib.import_module("research_kit.scripts.ledger.core.model")
+hook_constants: ModuleType = importlib.import_module(
+    "research_kit.scripts.hook.constants")
 
 TMP: Path = Path(tempfile.mkdtemp(prefix="test_browser-")).resolve()
 OUTSIDE: Path = Path(os.environ.get("SYSTEMROOT", "/usr"))  # no temp folder
@@ -659,6 +661,48 @@ def test_the_program_on_each_system() -> None:
             assert browser._program() == name, system
             os.environ["ORCA_CLI_COMMAND"] = "orca-dev"
             assert browser._program() == "orca-dev", system
+
+
+def test_windows_runs_the_installed_orca_exe() -> None:  # T-746
+    """On Windows rk starts the orca.exe of a full folder on PATH, or the one that Orca
+    names by its full path, not an orca.exe of the project, which Windows finds first.
+    An orca.cmd is refused with the reason: cmd.exe would read the text of a page."""
+    batch, installed, project = (
+        TMP / "windows" / n for n in ("batch", "installed", "project")
+    )
+    for file in (batch / "orca.cmd", installed / "orca.exe", project / "orca.exe"):
+        file.parent.mkdir(parents=True)
+        file.touch()
+        file.chmod(0o755)
+    both: str = os.pathsep.join([".", "", str(batch), str(installed)])
+    exe: str = str(installed / "orca.exe")
+    script: str = str(batch / "orca.cmd")
+    done: subprocess.CompletedProcess[str] = subprocess.CompletedProcess(
+        [], 0, '{"result": {}}', "")
+    first: str = os.path.join(".", "orca.exe")  # what Python's own search finds
+    here: str = os.getcwd()
+    os.chdir(project)
+    try:
+        for named, path, found, want in (
+            ("", both, first, exe), ("orca", both, first, exe),
+            ("orca.exe", both, first, exe), (exe, both, exe, exe),
+            ("", f".{os.pathsep}{batch}", first, ""), (script, both, script, ""),
+        ):
+            with mock.patch.dict(os.environ, ORCA_CLI_COMMAND=named, PATH=path), \
+                    mock.patch.object(hook_constants, "WINDOWS", True), \
+                    mock.patch.object(sys, "platform", "win32"), \
+                    mock.patch.object(shutil, "which", return_value=found), \
+                    mock.patch.object(subprocess, "run", return_value=done) as run:
+                said: str = ""
+                try:
+                    browser._orca("tab", "list")
+                except browser.agents.sandbox.Refused as e:
+                    said = str(e)
+            ran: str = run.call_args.args[0][0] if run.call_args else ""
+            assert ran == want, (named, path, ran)
+            assert want or ".cmd" in said and "tell the lead" in said, (named, said)
+    finally:
+        os.chdir(here)
 
 
 def test_rk_runs_it() -> None:
