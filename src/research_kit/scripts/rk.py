@@ -276,8 +276,9 @@ with --help):
   rk trail [--older] [--stage S] [--json]   (read-only: what the trail
       lacks since the commit hook came: commits without a task on the base branch
       and on open t/T-* branches, decisions still to carry out, tasks without a
-      decision or debt; --older: what is older too, where an id anywhere in the
-      message counts; --stage: only its decisions and tasks)
+      decision or debt, repaired debts that no task names with --fixes; --older:
+      what is older too, where an id anywhere in the message counts; --stage: only
+      its decisions, tasks and debts)
   rk trail --settle HASH=T-n|none [HASH=T-n|none ...] [--who NAME]
       (such a commit gets its task, as rk set T-n --commit, or one event says that it
       needs none; all or nothing; the git history stays as it is)

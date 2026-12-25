@@ -1265,6 +1265,56 @@ def test_tasks_without_a_decision_or_debt() -> None:
     assert "tasks without" not in rk_out(repo, "trail", "--older")
 
 
+def test_repaired_debts_without_a_task() -> None:
+    """A done debt that no task names with --fixes is a gap; a link alone is none."""
+    repo: Path = trail_repo("repaired", 2)
+    rk_out(repo, "add", "stage", "software-x", "--desc", "d")
+    for n in range(1, 7):
+        rk_out(repo, "add", "debt", f"debt {n}", *TASK)
+    rk_out(repo, "set", "DB-1", "--stage", "S-1")
+    rk_out(repo, "set", "T-1", "--link", "DB-1")
+    rk_out(repo, "set", "T-2", "--fixes", "DB-3")
+    rk_out(repo, "close", "T-2", *TASK)  # DB-3 is done with it
+    rk_out(repo, "drop", "DB-5", *TASK)  # DB-4 stays open: neither was repaired
+    ledger_store.append(repo, lambda state: [
+        model.make_event("lead", "set", "DB-6", {"imported": True, "status": "done"})
+    ])
+    head: str = "repaired debts without a task (name it: rk set T-<n> --fixes DB-<n>)\n"
+    assert head not in rk_out(repo, "trail", "--older")
+    rk_out(repo, "close", "DB-1", *TASK)
+    rk_out(repo, "close", "DB-2", *TASK)
+    both: str = head + "  DB-2 debt 2\n  DB-1 debt 1\n"  # and no other debt
+    assert rk_out(repo, "trail").endswith(both), rk_out(repo, "trail")
+    assert rk_out(repo, "trail", "--older").endswith(both)
+    data: dict[str, Any] = json.loads(rk_out(repo, "trail", "--json"))
+    assert data["no_repair"] == [
+        {"id": "DB-2", "title": "debt 2"}, {"id": "DB-1", "title": "debt 1"}
+    ], data
+    assert rk_out(repo, "trail", "--stage", "S-1").endswith(head + "  DB-1 debt 1\n")
+    config(repo, trail_since="2999-01-01")  # all of it is older
+    assert head not in rk_out(repo, "trail")
+    assert rk_out(repo, "trail", "--older").endswith(both)
+    rk_out(repo, "set", "T-1", "--fixes", "DB-1,DB-2")
+    assert head not in rk_out(repo, "trail", "--older")
+    rk_out(repo, "drop", "T-1", *TASK)  # a task that was given up repairs nothing
+    assert "  DB-2 debt 2\n" in rk_out(repo, "trail", "--older")
+
+
+def test_an_old_debt_closed_today_is_a_gap_of_today() -> None:
+    """The day of its repair counts, not the day it was logged."""
+    repo: Path = trail_repo("old-debt", 0, hook=False)
+    old: dict[str, object] = {
+        **model.make_event("lead", "add", "DB-1", {
+            "type": "debt", "title": "old", "status": "open", "owner": "lead",
+            "note": "n", "desc": "d"}),
+        "ts": "2020-01-02T03:04:05+00:00",
+    }
+    ledger_store.append(repo, lambda state: [old])
+    trail("commit_hook").install_hook(repo)
+    rk_out(repo, "close", "DB-1", *TASK)
+    assert "  DB-1 old\n" in rk_out(repo, "trail")
+
+
 def test_merges_without_a_task_are_not_judged() -> None:
     repo: Path = trail_repo("merges")
     commit(repo, "main", "Task: none")

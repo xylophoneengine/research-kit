@@ -1,5 +1,5 @@
 """rk trail: what the trail from decision to commit lacks: commits without a task,
-decisions still to carry out, tasks without a reason.
+decisions still to carry out, tasks without a reason, repaired debts without a task.
 
 --settle stores the task of such a commit in the ledger; the git history stays.
 """
@@ -55,13 +55,28 @@ def _reasons(repo: Path, state: core.model.State) -> set[str]:
     return reasons
 
 
+def _on_trail(at: str, since: datetime | None, older: bool) -> bool:
+    """Whether the time `at` counts: since the trail started, or any with `older`."""
+    then: datetime | None = git.commits.when(at)
+    return older or (since is not None and then is not None and then >= since)
+
+
 def _needs_reason(e: core.model.Entry, since: datetime | None, older: bool) -> bool:
     """Whether `e` is a task that should have a reason: one logged since the trail
     started, or any with `older`; not a dropped or an imported one."""
     if e.type != "task" or e.status == "dropped" or core.model.is_imported(e):
         return False
-    at: datetime | None = git.commits.when(e.created)
-    return older or (since is not None and at is not None and at >= since)
+    return _on_trail(e.created, since, older)
+
+
+def _is_repaired(e: core.model.Entry, since: datetime | None, older: bool) -> bool:
+    """Whether `e` is a debt that is done, since the trail started or any with `older`;
+    not an imported one. Its last change counts: an old debt may be repaired today."""
+    return (
+        (e.type, e.status) == ("debt", "done")
+        and not core.model.is_imported(e)
+        and _on_trail(e.updated, since, older)
+    )
 
 
 class Named(TypedDict):
@@ -110,6 +125,7 @@ class Gaps(TypedDict):
     gaps: list[Gap]
     to_do: list[ToDo]
     no_reason: list[Named]
+    no_repair: list[Named]
     nothing: int  # decisions with nothing to do
     decisions: int  # those of which this is recorded
 
@@ -120,8 +136,9 @@ def gaps(
     """What the trail lacks: `gaps` (commits without a task), `to_do` (decisions in
     force that are not carried out), `no_reason` (tasks without a decision, debt or
     event of their own or of a task they link, since the trail started unless
-    `older`), and the counts. `stage`: only its decisions and tasks; a commit without
-    a task has no stage."""
+    `older`), `no_repair` (debts that are done and that no task says it repairs, with
+    the same limit), and the counts. `stage`: only its decisions, tasks and debts; a
+    commit without a task has no stage."""
     found, why = git.commits.judged_commits(repo, state, older)
     since: datetime | None = git.commits.trail_since(repo)
     mine: list[core.model.Entry] = [
@@ -132,6 +149,7 @@ def gaps(
         if e.type == "decision" and e.status == "done"
     ]
     reasons: set[str] = _reasons(repo, state)
+    repaired: dict[str, list[core.model.Entry]] = core.status.repairers(state)
     how: list[str] = [c.source for c in found]
     states: list[str] = [s for _, s in decided]
     return {
@@ -154,6 +172,10 @@ def gaps(
         "no_reason": [
             {"id": e.id, "title": e.title} for e in reversed(mine)  # newest first
             if _needs_reason(e, since, older) and e.id not in reasons
+        ],
+        "no_repair": [
+            {"id": e.id, "title": e.title} for e in reversed(mine)
+            if _is_repaired(e, since, older) and e.id not in repaired
         ],
         "nothing": states.count("nothing to do"),
         "decisions": len(states) - states.count(ledger.constants.NOT_RECORDED),
@@ -195,6 +217,10 @@ def render(d: Gaps) -> str:
         *_block(
             "tasks without a decision or debt",
             [f"{e['id']} {clip(e['title'])}" for e in d["no_reason"]],
+        ),
+        *_block(
+            "repaired debts without a task (name it: rk set T-<n> --fixes DB-<n>)",
+            [f"{e['id']} {clip(e['title'])}" for e in d["no_repair"]],
         ),
     ]  # fmt: skip
     if d["decisions"]:
@@ -312,13 +338,13 @@ def main(argv: list[str]) -> int:
     p: argparse.ArgumentParser = argparse.ArgumentParser(
         prog="rk trail",
         description="What the trail lacks: commits without a task, decisions still to "
-        "carry out, tasks without a decision or debt.",
+        "carry out, tasks without a decision or debt, repaired debts without a task.",
     )
     p.add_argument("--repo", type=Path, help="dir holding pm/ledger.jsonl")
     p.add_argument("--older", action="store_true",
                    help="also what is older than the commit hook; there an id "
                    "anywhere in the message counts")
-    p.add_argument("--stage", metavar="S-n", help="only its decisions and tasks")
+    p.add_argument("--stage", metavar="S-n", help="only its decisions, tasks and debts")
     p.add_argument("--json", action="store_true", help="all of it as one JSON line")
     p.add_argument("--settle", nargs="+", metavar="HASH=T-n|none",
                    help="store the task of these commits, or that they need none")

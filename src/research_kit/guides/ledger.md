@@ -53,8 +53,8 @@ rest. `guide [<topic>] [--for <harness>]` prints a guide topic for the tool in u
   (next point). Another commit-msg hook stays: rk prints the line to add to
   it, the user adds it. `rk doctor` names a clone without the hook.
 - `rk trail [--stage S-<n>] [--older]` lists the gaps: commits without a task,
-  decisions still to carry out, tasks without a decision or debt. It starts on the
-  day the hook was installed; `--older` goes further back. Settle a commit with
+  decisions still to carry out, tasks without a decision or debt, repaired debts
+  without a task. It starts on the day the hook was installed; `--older` goes further back. Settle a commit with
   `rk trail --settle <hash>=T-<n>` or `<hash>=none`; the history is not touched.
 - `rk trace <ID | path | commit>` leads from an entry, a file or a commit to its reason
   and to what came of it; `rk story [--stage S-<n>]` tells the project stage by stage.

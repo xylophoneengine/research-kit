@@ -812,9 +812,9 @@ def test_migrate_guide_in_every_tool() -> None:  # T-566
             assert f'rk guide setup | grep -A {n} "{words}"' in flat, (h, words)
             at: int = next(i for i, x in enumerate(setup) if words in x)
             assert last in "\n".join(setup[at:at + n + 1]), (h, words)
-        # both briefs carry the common end: --repo, refused commands, cut entries
+        # all three briefs carry the common end: --repo, refused commands, cut entries
         assert "Every rk call except `rk guide` ends in `--repo <wt>`" in out, h
-        assert len(re.findall(r"<end>\n *```", out)) == 2, h
+        assert len(re.findall(r"<end>\n *```", out)) == 3, h
         for s in ("report its exact line and leave it",
                   "Never judge an entry you saw only in part",
                   "In doubt `stays`", "An event is what both call one",
