@@ -128,8 +128,8 @@ verb forms and its guards.
 
 ## Stages
 
-- `rk add stage "<kind>-<topic>"` plans one: status `planned`, folder `P-<n>-<kind>-<topic>`,
-  recorded as ref. `--before S-n` and `--after S-n` order the planned ones.
+- `rk add stage "<kind>-<topic>" --desc "<for a human>"` plans one: status `planned`, folder
+  `P-<n>-<kind>-<topic>`, recorded as ref. `--before S-n` and `--after S-n` order the planned ones.
 - `rk stage-open S-n --why T --why-by user|agent --from D-n [--follows S-m]` gives it the next NN and
   renames the folder. It refuses an NN folder that is there already: folders are never merged.
 - `rk add stage --open`, with the same three options, does both at once and uses an NN folder that is
@@ -158,7 +158,7 @@ verb forms and its guards.
   owner, what stays open. Never edit that file by hand.
 - An existing `LEDGER.md` without the generated first line is not overwritten: move it away first
   with the waste helper (`rk guide waste`). If the file is missing or its write failed,
-  `rk stage-close S-n` on the done stage writes the file only.
+  `stage-close S-n` on the done stage writes the file only.
 - `rk reopen S-n T-m` reopens a closed stage and a task in it, in one call and either order; the task
   alone is refused. Other open stages do not matter; a missing folder does (an imported stage). The
   next `stage-close` needs a new sign-off and rewrites `LEDGER.md`.
