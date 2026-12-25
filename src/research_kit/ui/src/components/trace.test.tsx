@@ -886,6 +886,198 @@ describe("one selection for chart and time line, one origin (D-712)", () => {
   });
 });
 
+describe("the zoom of the chart (T-815)", () => {
+  const TAB = "#/trace?root=DB-293";
+  const OVER = "#/list?e=DB-293&trace=DB-293";
+  const zoomed = (): HTMLElement => document.querySelector<HTMLElement>("[data-zoom]") ?? expect.fail("no chart");
+  const shown = (): number => Number(zoomed().dataset.zoom);
+  const area = (): HTMLElement => document.querySelector<HTMLElement>("[data-scroll]") ?? expect.fail("no chart");
+  const press = (key: string, more: object = {}, at: Element = document.body): boolean => fireEvent.keyDown(at, { key, ...more });
+  const button = (v: RenderResult, name: RegExp | string): HTMLButtonElement => v.getByRole("button", { name }) as HTMLButtonElement;
+
+  test("the buttons go by steps and stop at 30 and 200 %; the number leads back to 100 and is read out", async () => {
+    const v = await open(TAB);
+    expect(shown()).toBe(100);
+    const walk = (name: string): number[] => {
+      const out: number[] = [];
+      for (let n = 0; n < 20 && !button(v, name).disabled; n++) {
+        fireEvent.click(button(v, name));
+        out.push(shown());
+      }
+      return out;
+    };
+    expect(walk("zoom in")).toEqual([110, 125, 150, 175, 200]);
+    expect(walk("zoom out")).toEqual([175, 150, 125, 110, 100, 90, 80, 67, 50, 40, 30]);
+    expect(zoomed().style.zoom).toBe("0.3");
+    expect(v.container.querySelector("[aria-live]")?.textContent).toContain("30 %");
+    fireEvent.click(button(v, /back to 100 %/));
+    expect(shown()).toBe(100);
+  });
+
+  test.each([TAB, OVER])("the keys + - 0, on the tab and in the layer: %s", async (hash) => {
+    await open(hash);
+    press("+");
+    press("+");
+    expect(shown()).toBe(125);
+    press("-");
+    expect(shown()).toBe(110);
+    for (const mod of [{ ctrlKey: true }, { metaKey: true }]) {
+      expect(press("+", mod)).toBe(true); // the browser's own
+      expect(press("0", mod)).toBe(true);
+    }
+    expect(shown()).toBe(110);
+    press("0");
+    expect(shown()).toBe(100);
+  });
+
+  test("in a text field the keys write", async () => {
+    const v = await open(`${TAB}&e=T-481`);
+    const box = v.getByLabelText("new note on T-481");
+    box.focus();
+    for (const key of ["+", "-", "0"]) expect(press(key, {}, box)).toBe(true);
+    expect(shown()).toBe(100);
+  });
+
+  test("the wheel zooms with Ctrl or Cmd and keeps the page from it; without them it scrolls", async () => {
+    await open(TAB);
+    const wheel = (init: WheelEventInit): boolean => fireEvent.wheel(area(), init);
+    expect(wheel({ deltaY: -10 })).toBe(true);
+    expect(shown()).toBe(100);
+    expect(wheel({ deltaY: -10, ctrlKey: true })).toBe(false);
+    expect(shown()).toBe(111);
+    expect(wheel({ deltaY: 10, metaKey: true })).toBe(false);
+    expect(shown()).toBe(100);
+    for (let n = 0; n < 30; n++) wheel({ deltaY: 500, ctrlKey: true });
+    expect(shown()).toBe(30);
+    for (let n = 0; n < 30; n++) wheel({ deltaY: -500, ctrlKey: true });
+    expect(shown()).toBe(200);
+  });
+
+  test("it is kept for the next trace and after a reload; what is no zoom counts as 100", async () => {
+    await open(TAB);
+    press("-");
+    await go("#/trace?root=T-481");
+    server.traces["T-481"] = traced("T-481");
+    await go(TAB);
+    expect(shown()).toBe(90);
+    for (const [kept, want] of [[null, 90], ["500", 100], ["x", 100], ["", 100]] as const) {
+      cleanup();
+      if (kept !== null) localStorage.setItem("rk-ui-trace-zoom", kept);
+      await open(TAB);
+      expect(shown()).toBe(want);
+    }
+  });
+
+  test("a file and a commit have it too, without any relation to name", async () => {
+    server.traces["x.py"] = { root: "x.py", kind: "path", head: { named_by: 0, traced: 0 }, cut: [], nodes: [] };
+    server.traces.c6366c6 = {
+      root: "c6366c6", kind: "commit", nodes: [], cut: [], entries: [traced("T-481")],
+      head: { short: "c6366c6", date: "2026-12-22T10:00:00+01:00", subject: "s", source: "line", why: "" },
+    };
+    const v = await open("#/trace?root=x.py");
+    fireEvent.click(button(v, "zoom in"));
+    await go("#/trace?root=c6366c6");
+    expect(shown()).toBe(110);
+    expect(button(v, "fit")).toBeTruthy();
+  });
+
+  test.each(["button", "key"])("back to the origin by its %s: to the middle, with the focus, the zoom stays", async (how) => {
+    const calls: [string, ScrollIntoViewOptions][] = [];
+    Element.prototype.scrollIntoView = function (this: Element, how?: boolean | ScrollIntoViewOptions): void {
+      calls.push([this.getAttribute("data-card") ?? "", how as ScrollIntoViewOptions]);
+    };
+    const back = (v: RenderResult): void => {
+      calls.length = 0;
+      if (how === "key") press("o");
+      else fireEvent.click(button(v, "to the origin of this trace"));
+    };
+    const v = await open(TAB);
+    press("-");
+    await follow(card(v, "D-622")); // another box is selected and in the middle
+    back(v);
+    expect(calls).toEqual([["DB-293", { block: "center", inline: "center", behavior: "smooth" }]]);
+    expect(document.activeElement).toBe(card(v, "DB-293"));
+    expect(shown()).toBe(90);
+    vi.stubGlobal("matchMedia", () => ({ matches: true })); // less motion
+    back(v);
+    expect(calls[0][1].behavior).toBe("auto");
+    // a file, and a commit's first entry
+    server.traces["x.py"] = { root: "x.py", kind: "path", head: { named_by: 0, traced: 0 }, cut: [], nodes: [] };
+    server.traces.c6366c6 = {
+      root: "c6366c6", kind: "commit", nodes: [], cut: [], entries: [traced("T-481"), traced("T-478")],
+      head: { short: "c6366c6", date: "2026-12-22T10:00:00+01:00", subject: "s", source: "line", why: "" },
+    };
+    for (const [root, id] of [["x.py", "x.py"], ["c6366c6", "T-481"]]) {
+      await go(`#/trace?root=${root}`);
+      back(v);
+      expect(calls.map((c) => c[0])).toEqual([id]);
+      expect(document.activeElement).toBe(card(v, id));
+    }
+  });
+
+  test("in a text field o is a letter", async () => {
+    const v = await open(`${TAB}&e=T-481`);
+    const box = v.getByLabelText("new note on T-481");
+    box.focus();
+    seen = [];
+    expect(press("o", {}, box)).toBe(true);
+    expect(seen).toEqual([]);
+    expect(document.activeElement).toBe(box);
+  });
+
+  // a window of 800 x 400 px at (0, 0) and one card of 200 x 100 with 700 px of chart on both
+  // sides; `own`: a browser that tells sizes before the zoom. The room at the ends does not
+  // grow in step with the chart: half the window less half a card
+  const layOut = (own: boolean): (() => DOMRect) => {
+    const z = (): number => shown() / 100;
+    const rect = (x: number, y: number, w: number, h: number): DOMRect => {
+      const k = own ? z() : 1;
+      return new DOMRect(x / k, y / k, w / k, h / k);
+    };
+    const cardAt = (): [number, number, number, number] => [
+      400 - 100 * z() + 700 * z() - area().scrollLeft, 300 * z() - area().scrollTop, 200 * z(), 100 * z(),
+    ];
+    for (const [key, size] of [["clientWidth", 800], ["clientHeight", 400]] as const) {
+      Object.defineProperty(area(), key, { configurable: true, value: size });
+    }
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element): DOMRect {
+      if (this === area()) return new DOMRect(0, 0, 800, 400);
+      if (this === zoomed()) return rect(-area().scrollLeft, -area().scrollTop, 800, 700 * z());
+      if (this.matches("section")) return rect(cardAt()[0] - 700 * z(), 0, 1600 * z(), 700 * z());
+      return this.matches('[data-card="DB-293"]') ? rect(...cardAt()) : new DOMRect();
+    });
+    return () => new DOMRect(...cardAt());
+  };
+
+  test.each([false, true])("the point under the pointer stays; sizes told before the zoom: %s", async (own) => {
+    await open(TAB);
+    const at = layOut(own);
+    area().scrollLeft = 650;
+    area().scrollTop = 200;
+    const spot = (): number[] => [(500 - at().left) / at().width, (150 - at().top) / at().height];
+    const before = spot();
+    for (const deltaY of [-10, -10, 5]) {
+      fireEvent.wheel(area(), { deltaY, ctrlKey: true, clientX: 500, clientY: 150 });
+      spot().forEach((x, i) => expect(x).toBeCloseTo(before[i], 1));
+    }
+    expect(shown()).toBe(116);
+    vi.restoreAllMocks();
+  });
+
+  test.each([false, true])("fit: the whole chart, in the middle; sizes told before the zoom: %s", async (own) => {
+    const v = await open(TAB);
+    const at = layOut(own);
+    for (const start of ["zoom in", "zoom out"]) {
+      fireEvent.click(button(v, start));
+      area().scrollLeft = 0;
+      fireEvent.click(button(v, "fit"));
+      expect(shown()).toBe(50); // 1600 px into 800; the height alone would give 57
+      expect(at().left + at().width / 2).toBeCloseTo(400, 0);
+    }
+    vi.restoreAllMocks();
+  });
+});
+
 describe("the joining lines and the height of the chart", () => {
   test("the shared piece of line is well visible and has no head (A9)", async () => {
     server.traces["T-481"] = traced("T-481", {
