@@ -149,13 +149,9 @@ def _numbers_at(
 ) -> tuple[dict[str, str], set[tuple[str, str]]]:
     """core.clashes.numbers_in of the ledger that commit `full` holds; nothing without
     one or when it does not parse."""
-    r: subprocess.CompletedProcess[bytes] | None = git.reading.run_git(
-        repo, ["show", f"{full}:./{ledger.constants.LEDGER_REL}"]
-    )
+    raw: bytes = git.reading.ledger_at(repo, full)
     try:
-        return core.clashes.numbers_in(
-            r.stdout if r and r.returncode == 0 else b"", numbers
-        )
+        return core.clashes.numbers_in(raw, numbers)
     except core.model.LedgerError:
         return {}, set()
 
@@ -226,7 +222,7 @@ class Reader:
         numbers: tuple[str, ...] = tuple(sorted({*both, *before}))
         at, moved = _numbers_at(self.repo, full, numbers)
         now: dict[str, str] = core.clashes.numbers_in(
-            (self.repo / ledger.constants.LEDGER_REL).read_bytes(), numbers
+            core.store.read_file(self.repo)[0], numbers
         )[0]
         return (
             [now.get(x, "") for x, n in at.items() if n == number],

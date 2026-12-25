@@ -94,6 +94,11 @@ def parse(raw: bytes) -> list[core.model.Line]:
     )
 
 
+def files(repo: Path) -> list[Path]:
+    """The files that hold the ledger, for those who ask for size and time only."""
+    return [repo / ledger.constants.LEDGER_REL]
+
+
 def read_file(repo: Path) -> tuple[bytes, int]:
     """(the ledger file as it is at this moment, the time of its last change in ns).
     Refuses one that cannot be read, with the path and the reason."""

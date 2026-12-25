@@ -11,7 +11,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from research_kit.scripts import ledger
-from research_kit.scripts.ledger import search
+from research_kit.scripts.ledger import core, search
 
 # rk index on a damaged file
 INDEX_MENDED: str = (
@@ -74,7 +74,7 @@ def _refresh(con: sqlite3.Connection, repo: Path, anew: bool) -> str:
         search.index.rebuild(con, repo)
         return f"{int((time.monotonic() - t0) * 1000)} ms"
     state: str = search.index.sync(con, repo)
-    kb: int = round((repo / ledger.constants.LEDGER_REL).stat().st_size / 1024)
+    kb: int = round(sum(f.stat().st_size for f in core.store.files(repo)) / 1024)
     return f"{state} (ledger {kb} KB)"
 
 

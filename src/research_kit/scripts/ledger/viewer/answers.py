@@ -18,7 +18,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from urllib.parse import parse_qs
 
-from research_kit.scripts import constants, ledger
+from research_kit.scripts import constants
 from research_kit.scripts.ledger import core, search, show, story, viewer
 
 Data = dict[str, object]  # the answer to a POST, or its body
@@ -127,7 +127,7 @@ def head(repo: Path) -> dict[str, str]:
     """/api/head (B1): a few stat calls the open viewer polls, so it fetches
     /api/entries or /api/notes again only when what they read has changed."""
     kinds: Path = repo / "pm" / "kinds"
-    lp: list[Path] = [repo / ledger.constants.LEDGER_REL]
+    lp: list[Path] = core.store.files(repo)
     lp += sorted(kinds.glob("*.md")) if kinds.is_dir() else []
     return {
         "ledger": _stamp(lp),
@@ -350,7 +350,7 @@ def _lines_now(repo: Path, text: str) -> str:
     n: int = constants.LINE_KEY
     try:
         keys: list[str] = story.overview.line_keys(repo)
-    except OSError:  # no ledger to read just now
+    except core.model.LedgerError:  # no ledger to read just now
         keys = []
     known: list[str] = [text[k : k + n] for k in range(0, len(text), n)]
     return "".join(dict.fromkeys([*known, *keys]))

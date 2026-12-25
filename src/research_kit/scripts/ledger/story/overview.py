@@ -85,7 +85,7 @@ def lines_then(repo: Path, folder: Path, visit: str) -> frozenset[str] | None:
 
 def _keyed(repo: Path) -> list[tuple[str, bytes]]:
     """Each line of the ledger with its short hash, in the order of the file."""
-    raw: bytes = (repo / ledger.constants.LEDGER_REL).read_bytes()
+    raw: bytes = core.store.read_file(repo)[0]
     size: int = constants.LINE_KEY // 4 * 3  # base64: four characters for three bytes
     return [
         (base64.b64encode(hashlib.sha256(x).digest()[:size]).decode(), x)

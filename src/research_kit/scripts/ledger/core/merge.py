@@ -41,8 +41,10 @@ def untold(repo: Path) -> dict[str, str]:
     kept: set[str] = set(core.store.told_keys(path)) if path else set()
     out.update((k[len(LATER):], k) for k in sorted(kept) if k.startswith(LATER))
     try:
-        raw: bytes = (repo / ledger.constants.LEDGER_REL).read_bytes()
-        out.update(_untold_gone(repo, raw, kept))
+        raw: bytes
+        mtime: int
+        raw, mtime = core.store.read_file(repo)
+        out.update(_untold_gone(repo, raw, mtime, kept))
         if path is not None:
             out.update(_untold_moves(raw, kept, path.parent))
     except (OSError, core.model.LedgerError):
@@ -351,16 +353,15 @@ def gone_lines(repo: Path, raw: bytes) -> list[bytes]:
     return gone
 
 
-def _untold_gone(repo: Path, raw: bytes, kept: set[str]) -> dict[str, str]:
+def _untold_gone(
+    repo: Path, raw: bytes, mtime: int, kept: set[str]
+) -> dict[str, str]:
     """What the user does not know yet of `gone_lines`, as in `untold`. Looks only
     when the ledger changed since the last look found nothing new: then the kept file
     has the ledger's time."""
     path: Path | None = core.store.wrote_file(repo, raw)
     try:
-        st: os.stat_result = (repo / ledger.constants.LEDGER_REL).stat()
-        if path is None or st.st_size != len(raw) or (
-            path.stat().st_mtime_ns == st.st_mtime_ns
-        ):
+        if path is None or path.stat().st_mtime_ns == mtime:
             return {}
         new: dict[str, bytes] = {
             key: x
@@ -368,7 +369,7 @@ def _untold_gone(repo: Path, raw: bytes, kept: set[str]) -> dict[str, str]:
             if (key := f"gone {hashlib.sha256(x).hexdigest()[:16]}") not in kept
         }
         if not new:
-            os.utime(path, ns=(st.st_mtime_ns, st.st_mtime_ns))
+            os.utime(path, ns=(mtime, mtime))
             return {}
     except OSError:  # this computer wrote nothing yet
         return {}

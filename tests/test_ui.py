@@ -61,6 +61,9 @@ viewer_entries: ModuleType = importlib.import_module(
 viewer_running: ModuleType = importlib.import_module(
     "research_kit.scripts.ledger.viewer.running"
 )
+viewer_notes: ModuleType = importlib.import_module(
+    "research_kit.scripts.ledger.viewer.notes"
+)
 ledger_git: ModuleType = importlib.import_module(
     "research_kit.scripts.ledger.git.reading"
 )
@@ -705,7 +708,7 @@ def test_notes_viewer_writes_as_user() -> None:
         )
         assert status == 400 and set(got) == {"error"}, got
         # N-2
-        viewer_answers.ledger.viewer.notes.add_note(repo, "sr1", "agent note", [])
+        viewer_notes.add_note(repo, "sr1", "agent note", [])
         before = pm_snapshot(repo)
         status, got = post_json(base, "/api/notes/edit", {"id": "N-2", "text": "x"})
         assert status == 400 and set(got) == {"error"}, got
@@ -748,7 +751,7 @@ def test_withdraw_route() -> None:
         assert last["f"]["note"] == "withdrawn by user" and last["f"]["desc"], last
         assert got["inbox"][1]["status"] == "pending", got
         # I-3
-        viewer_answers.ledger.viewer.notes.add_item(repo, "user", "debt", "t3", "x", [])
+        viewer_notes.add_item(repo, "user", "debt", "t3", "x", [])
         line: str = json.dumps(model.make_event(
             "lead", "take", "I-3", {"entry": "T-1"}
         ))
@@ -822,7 +825,7 @@ def test_write_guard() -> None:
     """R9: WRITE-GUARD (a)-(f) on each route, the status named there; a refusal
     opens no file under pm/ (listing and bytes unchanged)."""
     with running(TWO) as (repo, _dist, base):
-        viewer_answers.ledger.viewer.notes.add_note(
+        viewer_notes.add_note(
             repo, "user", "seed", []
         )  # N-1 for edit and remove
         port: int | None = urlsplit(base).port
@@ -3741,6 +3744,13 @@ def test_visit_broken_file_is_no_error() -> None:
             assert post_json(base, "/api/visit", {}) == (200, {"stored": True}), text
             d: dict[str, Any] = json.loads(visit_file(repo).read_text())
             assert d["before"] == before and is_now(d["last"]), (text, d)
+
+
+def test_visit_while_the_ledger_is_missing() -> None:
+    """A visit while the ledger is being replaced is stored all the same."""
+    with running(TWO) as (repo, _dist, base):
+        (repo / "pm" / "ledger.jsonl").unlink()
+        assert post_json(base, "/api/visit", {}) == (200, {"stored": True})
 
 
 def shift_visits(repo: Path, hours: float) -> dict[str, Any]:

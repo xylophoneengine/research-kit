@@ -146,9 +146,9 @@ def _entries(repo: Path) -> tuple[dict[str, str], set[tuple[str, str]]]:
     of its line key (core.clashes.numbers_in); nothing from a ledger that cannot be
     read."""
     try:
-        raw: bytes = (repo / ledger.constants.LEDGER_REL).read_bytes()
+        raw: bytes = core.store.read_file(repo)[0]
         return core.clashes.numbers_in(raw, ["add"])
-    except (OSError, core.model.LedgerError):
+    except core.model.LedgerError:
         return {}, set()
 
 

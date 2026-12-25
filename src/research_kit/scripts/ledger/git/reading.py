@@ -174,6 +174,14 @@ def git_tracked(repo: Path, rel: str) -> bool:
     return r is not None and r.returncode == 0 and bool(r.stdout)
 
 
+def ledger_at(repo: Path, commit: str) -> bytes:
+    """The ledger as `commit` holds it; b"" without one."""
+    r: subprocess.CompletedProcess[bytes] | None = run_git(
+        repo, ["show", f"{commit}:./{ledger.constants.LEDGER_REL}"]
+    )
+    return r.stdout if r is not None and r.returncode == 0 else b""
+
+
 def warn_uncommitted(repo: Path, e: core.model.Entry) -> None:
     """Close with uncommitted `--ref` files (DB-78): a stderr warning that names
     them and `rk staged`. Reads git only (`status`); silent outside a git repo

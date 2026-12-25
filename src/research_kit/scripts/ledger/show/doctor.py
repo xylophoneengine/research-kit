@@ -153,10 +153,7 @@ def _head_lines(repo: Path, raw: bytes) -> tuple[int, int | None]:
 
     A ledger not in HEAD counts as 0 lines committed. git on Windows may write \\r\\n
     into the checkout: that is no difference."""
-    r: subprocess.CompletedProcess[bytes] | None = git.reading.run_git(
-        repo, ["show", f"HEAD:./{ledger.constants.LEDGER_REL}"]
-    )
-    head: bytes = r.stdout if r is not None and r.returncode == 0 else b""
+    head: bytes = git.reading.ledger_at(repo, "HEAD")
     head, raw = head.replace(b"\r\n", b"\n"), raw.replace(b"\r\n", b"\n")
     tail: bytes = raw[len(head):len(head) + 1]
     if raw.startswith(head) and (not head or head.endswith(b"\n") or tail in b"\n"):
@@ -950,7 +947,7 @@ def cmd_doctor(a: argparse.Namespace) -> int:
         core.model.resolve(state, a.stage, stage=True) if a.stage else None
     )
     # after a repair (`mended`)
-    raw: bytes = (repo / ledger.constants.LEDGER_REL).read_bytes()
+    raw: bytes = core.store.read_file(repo)[0]
     found, notes = findings(repo, raw, events, state, only, True, local)
     cap: int = ledger.inputs.nonneg(a.limit, "--limit")
     what: str = f"doctor {only or ''}".strip()

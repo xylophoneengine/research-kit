@@ -343,7 +343,7 @@ def _stage_checks(repo: Path, ref: str, local: bool, hard_only: bool = False) ->
     they find; refuses (LedgerError) on a missing ref or stage folder.
     `local`: pm/ is local only (`findings`). `hard_only`: the rerun under the
     lock (DB-21), silent unless it refuses."""
-    raw: bytes = (repo / ledger.constants.LEDGER_REL).read_bytes()
+    raw: bytes = core.store.read_file(repo)[0]
     events: stage_ops.record.Events = core.store.parse(raw)
     state: core.model.State = core.model.fold(events)
     sid: str = core.model.resolve(state, ref, stage=True)
