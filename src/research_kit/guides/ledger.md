@@ -72,7 +72,8 @@ verb forms and its guards.
   touched. `git revert` runs no such hook: settle that commit so.
 - `rk trace <ID | path | commit>` leads from an entry, a file or a commit to its reason and to what
   came of it. A debt has `BUILT BY` for a task that `--fixes` it, `LINKED` for one that only links
-  it; the task has `REPAIRS`.
+  it; the task has `REPAIRS`. A decision has `BUILT BY` for a task that its `--then` names, `LINKED`
+  for the others, and `BUILT BY?` (a guess) when nothing is recorded: `rk set D-<n> --then T-<n>`.
 - `rk story [--stage S-<n>]` tells the project stage by stage.
 
 ## Search before a question, a task or a plan

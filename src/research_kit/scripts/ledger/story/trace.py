@@ -31,17 +31,21 @@ UP_LABELS: dict[str, str] = {
     "task": "FOLLOWS",
 }
 DOWN_LABELS: dict[str, str] = {
-    "task": "BUILT BY", "debt": "RAISED", "deferred": "RAISED",
+    "task": "BUILT BY?", "debt": "RAISED", "deferred": "RAISED",
     "decision": "DECIDED AFTER",
 }
+GUESSED: str = "?"  # ends a label that no record confirms
+GUESS_NOTE: str = (
+    '"?": guessed from the link and the date; the ledger does not record it')
 DOWN_ORDER: tuple[str, ...] = (
-    "BUILT BY", "WORK", "CHECKED BY", "REVIEW", "LINKED", "THEN", "RAISED",
-    "DECIDED AFTER")
+    "BUILT BY", "WORK", "BUILT BY?", "WORK?", "CHECKED BY", "REVIEW", "LINKED", "THEN",
+    "RAISED", "DECIDED AFTER")
 # how an entry names a path, by the kind of its row in the index
 PATH_LABELS: dict[str, str] = {
     "file": "CHANGED BY", "old": "RENAMED BY", "ref": "NAMED BY"}
 # nothing is built or checked by a task that is not finished: its heading in the text
-UNFINISHED_HEADS: dict[str, str] = {"BUILT BY": "WORK", "CHECKED BY": "REVIEW"}
+UNFINISHED_HEADS: dict[str, str] = {
+    "BUILT BY": "WORK", "BUILT BY?": "WORK?", "CHECKED BY": "REVIEW"}
 CHECKS_MAX: int = 3  # reviews named for a task, newest first
 FINISHED: tuple[str, ...] = ("done", "staged")  # built; a missing check is said
 # the tasks a title names: "T-6", "T-2..T-4", "T-120 to T-126", "T-309-T-316"
@@ -190,24 +194,29 @@ def chain_of(ents: core.model.State, root: str) -> list[str]:
 # ---- the walk -----------------------------------------------------------------------
 
 
-def _repairs(task: core.model.Entry, debt: core.model.Entry) -> bool:
-    """Whether `task` says that it repairs `debt`."""
-    return debt.id in core.status.fixes(task)
+def _carries_out(task: core.model.Entry, e: core.model.Entry) -> bool:
+    """Whether the ledger records that `task` does what `e` asks for: the task says that
+    it repairs this debt, or this decision names the task in its `then`."""
+    return e.id in core.status.fixes(task) or (
+        task.type == "task" and task.id in core.model.then_ids(e))
 
 
 def _label(parent: core.model.Entry, n: core.model.Entry, older: bool) -> str:
-    """What `n` is to `parent`; `older`: it was logged before it. Only a task that says
-    so has repaired a debt, whichever of the two is older; any other one is linked."""
-    if _repairs(parent, n):
-        return "REPAIRS"
-    if _repairs(n, parent):
-        return DOWN_LABELS["task"]
+    """What `n` is to `parent`; `older`: it was logged before it. Where the ledger
+    records who did the work, that counts, whichever of the two is older; any other task
+    is linked. Without such a record the label of a later task ends in GUESSED."""
+    if _carries_out(parent, n):
+        return "REPAIRS" if n.type == "debt" else UP_LABELS.get(n.type, "EARLIER")
+    if _carries_out(n, parent):
+        return "BUILT BY"
     if older:
         return UP_LABELS.get(n.type, "EARLIER")
     if core.status.is_review(n):
         return "CHECKED BY"
-    if n.type == "task":
-        return {"task": "THEN", "debt": "LINKED"}.get(parent.type, DOWN_LABELS["task"])
+    if n.type == "task" and parent.type == "task":
+        return "THEN"
+    if n.type == "task" and (parent.type == "debt" or parent.extra.get("then")):
+        return "LINKED"
     return DOWN_LABELS.get(n.type, "LATER")
 
 
@@ -235,8 +244,8 @@ def _tnode(
 class _Walk:
     """What was reached from one root: each entry once, and what was left out.
 
-    The walk goes by age alone, so what a task says of the debts it repairs hides no
-    entry; it only gives the label and, next to the root, the side."""
+    The walk goes by age alone, so what is recorded of a task and its debt or decision
+    hides no entry; it only gives the label and, next to the root, the side."""
 
     def __init__(
         self, graph: _Graph, seen: set[str], sides: tuple[str, ...] = ("up", "down")
@@ -306,11 +315,11 @@ class _Walk:
     def _side(self, root: str, n: str) -> str:
         """The side of `root` on which its neighbour `n` stands: older ones up, newer
         ones down, but a debt always above the task that repairs it, which often found
-        it."""
+        it, and a decision above the task it names, which often was planned before."""
         r, e = self.graph.ents[root], self.graph.ents[n]
-        if _repairs(e, r):
+        if _carries_out(e, r):
             return "down"
-        return "up" if _repairs(r, e) or self._older(n, root) else "down"
+        return "up" if _carries_out(r, e) or self._older(n, root) else "down"
 
     def _beyond(self, p: str, older: bool) -> list[str]:
         """The neighbours of `p` not reached yet, the `older` or the newer ones."""
@@ -320,15 +329,17 @@ class _Walk:
     def partners(self, depth: int) -> None:
         """Adds under each debt that was reached from a task that repairs it the other
         tasks that do, unless that is more than `depth` steps away or the debt is a
-        hub."""
+        hub. They are not walked further: `more` counts what the next step would add."""
         for x in list(self.nodes):
             links: set[str] = self.graph.nbr[x["id"]]
             if x["label"] != "REPAIRS" or x["depth"] >= depth or len(links) > HUB:
                 continue
             debt: core.model.Entry = self.graph.ents[x["id"]]
             tasks: set[str] = {
-                i for i in links - self.seen if _repairs(self.graph.ents[i], debt)}
-            self._take(x["id"], self.graph.by_age(tasks), x["depth"] + 1)
+                i for i in links - self.seen if _carries_out(self.graph.ents[i], debt)}
+            for n in self._take(x["id"], self.graph.by_age(tasks), x["depth"] + 1):
+                if x["depth"] + 1 < depth:
+                    self.left[n] = self._beyond(n, older=x["side"] == "up")
 
     def reasons(self, i: str) -> None:
         """Adds the decisions and events behind entry `i` (a decision may have become an
@@ -372,8 +383,9 @@ def trace(
     Entry: `up` = what it links to and came from, `down` = what links to it, each
     side walked `depth` steps in time order (a neighbour created before the root is
     upstream of it, after is downstream; a debt is upstream of the tasks that repair
-    it, whatever their age); under a debt that a task repairs the other tasks that do;
-    the supersede chain inline; stages are never walked.
+    it and a decision of those its `then` names, whatever their age); under a debt that
+    a task repairs the other tasks that do; the supersede chain inline; stages are never
+    walked.
     Path: the entries that name the file (changed it, renamed it or cite it), newest
     first, each with the decisions and events behind it. Commit: the entries that hold
     it or that its message names (`git.commits.of_commit`), each with its own lineage of
@@ -618,8 +630,8 @@ def _commit_lines(tr: story.shapes.CommitTrace) -> list[str]:
     ids: list[str] = [x["root"] for x in tr["entries"]]
     if len(ids) > 1:  # a release names dozens: the line cap hides most of them
         out.append(f"  names {', '.join(ids)}")
-    for x in tr["entries"]:
-        out += render_trace(x).splitlines()
+    for x in tr["entries"]:  # the note on guesses stands once, below all of them
+        out += [ln for ln in render_trace(x).splitlines() if ln != GUESS_NOTE]
     if h["source"] == "none":
         out.append("  no task needed")
     elif not ids:
@@ -670,10 +682,15 @@ def _side_lines(tree: _Tree, side: str, title: str) -> list[str]:
 
 
 def _foot(tr: story.shapes.Trace) -> list[str]:
-    """What is still open and what was not walked through, the first few of each."""
+    """What is still open and what was not walked through, the first few of each; before
+    them what GUESSED means, if a label ends in it."""
     ends: list[str] = tr["open_ends"]
     cut: list[str] = [f"{c['id']} ({c['why']})" for c in tr["cut"]]
-    return [
+    parts: list[story.shapes.EntryTrace] = (
+        tr["entries"] if tr["kind"] == "commit" else [])
+    guessed: bool = any(
+        n["label"].endswith(GUESSED) for x in (tr, *parts) for n in x["nodes"])
+    return [GUESS_NOTE] * guessed + [
         f"{word}: {', '.join(items[:most])}"
         + (f" +{len(items) - most}" if len(items) > most else "")
         for word, items, most in (("open ends", ends, 8), ("not expanded", cut, 6))

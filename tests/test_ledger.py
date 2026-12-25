@@ -15856,6 +15856,26 @@ def test_question_about_a_link_comes_seldom() -> None:
             "so: rk set T-1 --fixes DB-1,DB-2; rk set T-2 --fixes DB-3; +2 more")
 
 
+def test_question_about_a_link_of_a_task_logged_as_done() -> None:
+    for status, asked in (("done", True), ("open", False)):
+        with tempfile.TemporaryDirectory() as d:
+            repo: Path = with_debts(Path(d), 1)
+            out: str = do(repo, "add task", "x", "--note", "n", "--desc", "d",
+                          "--link", "DB-1", "--status", status)
+            assert ("rk set T-1 --fixes DB-1" in out) == asked, (status, out)
+
+
+def test_new_task_on_a_done_debt_is_noted() -> None:
+    """The debt stays done, and the receipt of the open task that repairs it says so."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = with_debts(Path(d), 1, "DB-1")
+        do(repo, "close T-1")
+        out: str = do(repo, "add task", "x", "--note", "n", "--desc", "d",
+                      "--fixes", "DB-1")
+        assert "note: DB-1 stays done, but T-2 repairs it too and is open" in out, out
+        assert "rk reopen DB-1" in out and words(repo, "DB-1") == "done", out
+
+
 def test_doctor_debt_behind_its_tasks() -> None:
     """Two computers can leave a debt behind its tasks; only that way round, and never
     for a plain link."""

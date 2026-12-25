@@ -1219,7 +1219,7 @@ def test_trace_labels_a_review_checked_by() -> None:  # T-561
         below_t: dict[str, Any] = trace_mod.trace(con, "T-1", side="down")
     got: dict[str, str] = {n["id"]: n["label"] for n in below_d["nodes"]}
     assert got["T-11"]== "CHECKED BY", got  # below a decision, "Review:"
-    assert got["T-1"] == "BUILT BY", got
+    assert got["T-1"] == "BUILT BY?", got  # D-1 does not say what carries it out
     mine: dict[str, str] = {n["id"]: n["label"] for n in below_t["nodes"]}
     assert mine["T-10"] == "CHECKED BY", mine  # by its owner
     assert mine["T-12"] == "THEN", mine  # "review" in the middle of a title
@@ -1343,7 +1343,8 @@ def test_trace_says_built_and_checked_only_of_what_is_finished() -> None:  # A8
         "open", "running", "staged", "done", "shelved", "dropped")
     lines: list[str] = [
         add("2026-01-05T09:00", "S-1", "stage", "01-software-x", "open", ""),
-        add("2026-01-05T09:01", "D-1", "decision", "use a store", "done", "S-1"),
+        add("2026-01-05T09:01", "D-1", "decision", "use a store", "done", "S-1",
+            then=", ".join(f"T-{10 + k}" for k in range(len(states)))),
         add("2026-01-05T09:02", "T-1", "task", "the store", "done", "S-1", "exp1"),
     ]
     for k, status in enumerate(states):
@@ -1666,7 +1667,8 @@ def test_trace_from_each_end_of_a_repair() -> None:
     """The decision, the task and the debt that it found and repairs: each trace has the
     other two, every entry once, and each label is true of the entry over it."""
     want: dict[str, list[tuple[str, str, str, str]]] = {
-        "D-1": [("D-1", "down", "BUILT BY", "T-1"), ("T-1", "down", "REPAIRS", "DB-1")],
+        "D-1": [("D-1", "down", "BUILT BY?", "T-1"),
+                ("T-1", "down", "REPAIRS", "DB-1")],
         "T-1": [("T-1", "up", "RULED BY", "D-1"), ("T-1", "up", "REPAIRS", "DB-1"),
                 ("DB-1", "up", "BUILT BY", "T-2")],
         "DB-1": [("DB-1", "down", "BUILT BY", "T-1"), ("T-1", "down", "RULED BY", "D-1"),
@@ -1726,6 +1728,81 @@ def test_trace_shows_who_else_repairs_the_debt() -> None:
         ("DB-1", "up", "BUILT BY", t) for t in ("T-1", "T-3", "T-4"))], lineage(tr)
     assert node_of(tr, "DB-1")["more"] == 2, "T-5 and T-6"
     assert ids(near) == ["DB-1"], near["nodes"]
+
+
+def test_trace_counts_what_is_behind_another_repairer() -> None:
+    """T-2, which repairs the debt of T-1 too, is not walked further: what the next step
+    would show is counted, and only when the depth allows that step."""
+    at: Callable[[int], str] = "2026-01-05T09:{:02}".format
+    lines: list[str] = [
+        add(at(0), "S-1", "stage", "01-software-x", "open", ""),
+        add(at(1), "D-1", "decision", "why T-2 exists", "done", "S-1"),
+        add(at(2), "DB-1", "debt", "the fault", "open", "S-1"),
+        add(at(3), "T-1", "task", "one half", "done", "S-1", fixes="DB-1"),
+        add(at(4), "T-2", "task", "other half", "done", "S-1", links=["D-1"],
+            fixes="DB-1"),
+    ]
+    with fixture(lines) as (_repo, con):
+        for depth, more in ((2, 0), (3, 1)):
+            tr: dict[str, Any] = trace_mod.trace(con, "T-1", depth, "up")
+            assert ids(tr) == ["DB-1", "T-2"], tr["nodes"]
+            assert node_of(tr, "T-2")["more"] == more, (depth, tr["nodes"])
+
+
+def test_trace_adds_no_other_repairer_at_a_hub() -> None:
+    at: Callable[[int], str] = "2026-01-05T09:{:02}".format
+    lines: list[str] = [
+        add(at(0), "S-1", "stage", "01-software-x", "open", ""),
+        add(at(1), "DB-1", "debt", "the fault", "open", "S-1"),
+        *(add(at(n + 1), f"T-{n}", "task", f"part {n}", "done", "S-1", fixes="DB-1")
+          for n in range(1, trace_mod.HUB + 2)),
+    ]
+    with fixture(lines) as (_repo, con):
+        tr: dict[str, Any] = trace_mod.trace(con, "T-2")
+    assert ids(tr) == ["DB-1"], tr["nodes"]
+    assert [c["id"] for c in tr["cut"]] == ["DB-1"], "said, not left out silently"
+
+
+def then_lines(**then: str) -> list[str]:
+    """T-1, then D-1 with `then`, then the tasks T-2 and T-3; each task is linked with
+    the decision."""
+    at: Callable[[int], str] = "2026-01-05T09:{:02}".format
+    return [
+        add(at(0), "S-1", "stage", "01-software-x", "open", ""),
+        add(at(1), "T-1", "task", "planned before", "done", "S-1", commits=["abc1234"]),
+        add(at(2), "D-1", "decision", "do it", "done", "S-1", links=["T-1"], **then),
+        add(at(3), "T-2", "task", "a second part", "done", "S-1", links=["D-1"]),
+        add(at(4), "T-3", "task", "beside it", "open", "S-1", links=["D-1"]),
+    ]
+
+
+def test_trace_builder_of_a_decision() -> None:  # DB-364
+    """The tasks that a decision names built it, whatever their age, and the others are
+    linked; without a record a later task is a guess that says so."""
+    for then, want in (
+        ({"then": "T-1, T-2"}, [
+            ("T-1", "down", "BUILT BY"), ("T-2", "down", "BUILT BY"),
+            ("T-3", "down", "LINKED")]),
+        ({"then": "later: in the next stage"}, [
+            ("T-1", "up", "FOLLOWS"), ("T-2", "down", "LINKED"),
+            ("T-3", "down", "LINKED")]),
+        ({}, [
+            ("T-1", "up", "FOLLOWS"), ("T-2", "down", "BUILT BY?"),
+            ("T-3", "down", "BUILT BY?")]),
+    ):
+        with fixture(then_lines(**then)) as (_repo, con):
+            tr: dict[str, Any] = trace_mod.trace(con, "D-1", depth=1)
+            task: dict[str, Any] = trace_mod.trace(con, "T-1", depth=1)
+        got: list[tuple[str, str, str]] = [
+            (n["id"], n["side"], n["label"]) for n in tr["nodes"]]
+        assert got == want, (then, got)
+        text: str = trace_mod.render_trace(tr)
+        assert text.count(trace_mod.GUESS_NOTE) == (not then), text
+        assert ("  WORK?\n" in text) == (not then), text  # T-3 is not finished
+        named: bool = "T-1" in then.get("then", "")
+        assert lineage(task) == [
+            ("T-1", "up", "RULED BY", "D-1") if named
+            else ("T-1", "down", "DECIDED AFTER", "D-1")], (then, task["nodes"])
 
 
 # ---- the overview: strip, chapters, threads (T-521) -------------------------
