@@ -7,7 +7,8 @@ import { MORE } from "@/components/Rows";
 import { Split } from "@/components/Split";
 import { StatusBadge } from "@/components/StatusBadge";
 import { Origin, SELECTED, TimeStrip } from "@/components/TimeStrip";
-import { roomAt, toOrigin, useDrag, useKeys, useZoom, ZoomBar } from "@/components/TraceCanvas";
+import { roomAt, toOrigin, useDrag, useGround, useKeys, useZoom, ZoomBar } from "@/components/TraceCanvas";
+import "@/components/trace-ground.css";
 import { TypeBadge } from "@/components/TypeBadge";
 import { buttonVariants } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
@@ -277,7 +278,7 @@ function Legend({ t }: { t: EntryTrace | PathTrace | CommitTrace }) {
   const one = rels.filter((r, i) => rels.findIndex((x) => LOOKS[x] === LOOKS[r]) === i);
   if (one.length === 0) return null;
   return (
-    <ul data-legend aria-label="relations in this chart" className="flex min-w-0 flex-wrap gap-x-4 py-1 text-xs">
+    <ul data-legend aria-label="relations in this chart" className="flex min-w-0 flex-1 basis-60 flex-wrap gap-x-4 py-1 text-xs">
       {one.map((r) => {
         // the words that stand on the boxes of this chart: "built by / work" (A8)
         const of = nodes.filter((n) => n.label === r);
@@ -374,18 +375,20 @@ function Kids({
 
 // one column of the chart: its heading, then its cards in the middle of the chart's height
 function Part({
+  side,
   title,
   empty,
   pad,
   children,
 }: {
+  side?: "before" | "after"; // of the origin: its ground goes on to the end of the chart
   title?: string; // none: the middle, a blank of the same height keeps the three columns level
   empty?: string | false;
   pad?: string;
   children?: ReactNode;
 }) {
   return (
-    <section className="flex flex-col">
+    <section data-side={side} className="flex flex-col">
       {title ? (
         <h3 className={HEAD}>
           <span className={cn("sticky left-4 block w-fit", pad)}>{title}</span>
@@ -428,12 +431,13 @@ function Chart({ t, selected, start, end, origin }: {
     // room at both ends to scroll the outermost cards to the middle: half the width less half a card
     <div
       className={cn(
-        "flex w-max px-[max(1rem,calc(50%-7rem))] pb-4",
+        "trace-ground flex w-max px-[max(1rem,calc(50%-7rem))] pb-4",
         start && "[--above:var(--room)]",
         end && "[--below:var(--room)]",
       )}
     >
       <Part
+        side="before"
         title="Why it exists"
         pad="pr-12"
         empty={
@@ -472,6 +476,7 @@ function Chart({ t, selected, start, end, origin }: {
       </Part>
       {t.kind === "entry" && (
         <Part
+          side="after"
           title="What came of it"
           pad="pl-24"
           empty={
@@ -576,6 +581,7 @@ export function Trace({
   const zoom = useZoom(area, !!t);
   useDrag(area, !!t);
   useKeys(area, zoom.step);
+  const ground = useGround();
   const viewed = useRef<string | null>(null);
   useEffect(() => {
     if (has && viewed.current !== selected) {
@@ -614,9 +620,10 @@ export function Trace({
       )}
       {t?.kind === "entry" && <Chain h={t.head} ids={ids} className="px-4 pt-2" />}
       {t && (
-        <div className="flex items-start gap-4 border-b px-4 py-0.5">
+        // the buttons go below the legend only where less than 15rem would be left for it
+        <div className="flex flex-wrap items-start gap-x-4 border-b px-4 py-0.5">
           <Legend t={t} />
-          <ZoomBar zoom={zoom} onOrigin={() => toOrigin(area.current)} />
+          <ZoomBar zoom={zoom} ground={ground} onOrigin={() => toOrigin(area.current)} />
         </div>
       )}
       {/* a smallest height for the chart: in a lower window the pane scrolls (A12) */}
@@ -625,6 +632,7 @@ export function Trace({
           <div
             ref={area}
             data-scroll
+            data-ground={ground[0] ? "" : undefined}
             // it moves by the mouse: no text is selected, and a swipe past its end is not the browser's "back"
             className="min-h-0 flex-1 cursor-grab overflow-auto overscroll-contain select-none data-moving:cursor-grabbing data-moving:**:cursor-grabbing"
             style={{ scrollPaddingTop: `${zoom.z / 50}rem` }} // the row of headings: 2rem at 100 %
@@ -635,7 +643,7 @@ export function Trace({
           >
             <div
               data-zoom={Math.round(zoom.z)}
-              style={{ zoom: zoom.z / 100, "--room": roomAt(zoom.z) } as React.CSSProperties}
+              style={{ zoom: zoom.z / 100, "--z": zoom.z / 100, "--room": roomAt(zoom.z) } as React.CSSProperties}
             >
               {t.kind === "commit" ? (
                 t.entries.map((x, i) => (

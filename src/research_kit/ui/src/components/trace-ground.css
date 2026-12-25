@@ -1,0 +1,54 @@
+/* The ground of the trace's chart (T-828): it says without a word on which side of the origin one
+   is. Slanted lines before it ("why it exists"), dots after it ("what came of it"), the origin's
+   own column plain. Only greys: every colour is a relation's. The faintest line keeps 3:1 or more
+   where it crosses a slanted line or a dot. A button turns it off: [data-ground] is gone then. */
+[data-ground] .trace-ground {
+  position: relative;
+  isolation: isolate;
+  overflow: clip; /* cuts the sides off at the room's end; it does not scroll, so the headings stick */
+  --u: calc(1px / var(--z, 1)); /* one px of the window: the pattern keeps its size at every zoom */
+  --ink: oklch(0.88 0 0);
+  --dot: oklch(0.87 0 0);
+
+  & > section {
+    position: relative;
+  }
+  & > [data-side="before"] {
+    --ground: repeating-linear-gradient(135deg, var(--ink) 0 var(--u), transparent var(--u) calc(8 * var(--u)));
+  }
+  & > [data-side="after"] {
+    --ground: radial-gradient(circle, var(--dot) calc(1.2 * var(--u)), transparent calc(1.6 * var(--u)))
+      0 0 / calc(10 * var(--u)) calc(10 * var(--u));
+  }
+  /* each side goes on to the end of the room: far beyond it, and is cut off there */
+  & > [data-side]::before {
+    content: "";
+    position: absolute;
+    z-index: -1;
+    inset: 0 0 -1rem;
+    background: var(--ground);
+  }
+  & > [data-side="before"]::before {
+    left: -400vw;
+  }
+  & > [data-side="after"]::before {
+    right: -400vw;
+  }
+  /* the row of headings hides the cards that pass under it */
+  & > [data-side] > :first-child {
+    background: var(--ground), var(--background);
+  }
+  & h3,
+  & [data-empty] {
+    color: oklch(0.45 0 0);
+  }
+}
+.dark [data-ground] .trace-ground {
+  --ink: oklch(0.25 0 0);
+  --dot: oklch(0.33 0 0);
+
+  & h3,
+  & [data-empty] {
+    color: oklch(0.75 0 0);
+  }
+}

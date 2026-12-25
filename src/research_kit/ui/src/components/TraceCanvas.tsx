@@ -4,7 +4,7 @@
 import { useCallback, useContext, useEffect, useLayoutEffect, useState, type RefObject } from "react";
 import { InOverlay } from "@/components/IdLink";
 import { Button } from "@/components/ui/button";
-import { CrosshairIcon, MinusIcon, PlusIcon } from "lucide-react";
+import { CrosshairIcon, MinusIcon, PlusIcon, SquareSplitHorizontalIcon } from "lucide-react";
 
 const ZOOM_KEY = "rk-ui-trace-zoom";
 const ZOOMS = [30, 40, 50, 67, 80, 90, 100, 110, 125, 150, 175, 200]; // %, the steps of buttons and keys
@@ -28,6 +28,28 @@ function saveZoom(z: number): void {
   } catch {
     // storage blocked: the zoom just does not persist
   }
+}
+
+const GROUND_KEY = "rk-ui-trace-ground";
+
+// whether the ground of the chart shows its two sides (trace-ground.css), and the turning of it
+export function useGround(): [boolean, () => void] {
+  const [on, set] = useState(() => {
+    try {
+      return localStorage.getItem(GROUND_KEY) !== "off";
+    } catch {
+      return true; // storage blocked
+    }
+  });
+  const turn = (): void => {
+    set(!on);
+    try {
+      localStorage.setItem(GROUND_KEY, on ? "off" : "on");
+    } catch {
+      // storage blocked: it just does not persist
+    }
+  };
+  return [on, turn];
 }
 
 // Where `el`, a part of the zoomed content of `area`, is in the window. Some embedded browsers
@@ -299,17 +321,28 @@ export function useKeys(area: RefObject<HTMLDivElement | null>, step: Zoom["step
   }, [area, over, step]);
 }
 
-// to the origin, smaller, the number, larger, fit. A step at the end is not `disabled`: the button
-// would lose the focus, and the arrow keys would then move the list under the layer
-export function ZoomBar({ zoom: { z, step, fit }, onOrigin }: { zoom: Zoom; onOrigin: () => void }) {
+// to the origin, the ground, smaller, the number, larger, fit. A step at the end is not `disabled`:
+// the button would lose the focus, and the arrow keys would then move the list under the layer
+export function ZoomBar({ zoom: { z, step, fit }, ground: [ground, turn], onOrigin }: {
+  zoom: Zoom;
+  ground: ReturnType<typeof useGround>;
+  onOrigin: () => void;
+}) {
   const shown = Math.round(z);
   return (
     <div role="group" aria-label="view of the chart" className="relative ml-auto flex shrink-0 items-center gap-1">
       <Button
         variant="outline" size="icon-xs" aria-label="to the origin of this trace" title="to the origin of this trace (o); drag the chart to move it"
-        className="mr-2" onClick={onOrigin}
+        onClick={onOrigin}
       >
         <CrosshairIcon />
+      </Button>
+      <Button
+        variant="outline" size="icon-xs" aria-label="pattern behind the two sides" aria-pressed={ground}
+        title={`${ground ? "hide" : "show"} the pattern behind the two sides: lines before the origin, dots after it`}
+        className="mr-2 aria-pressed:bg-input dark:aria-pressed:bg-input" onClick={turn}
+      >
+        <SquareSplitHorizontalIcon />
       </Button>
       <Button
         variant="outline" size="icon-xs" aria-label="zoom out" title="zoom out (-, wheel)"

@@ -1354,6 +1354,27 @@ describe("the chart moves with the mouse (T-823)", () => {
   });
 });
 
+test("the pattern behind the two sides: on at first, off by its button, also after a reload (T-828)", async () => {
+  let v = await open("#/trace?root=DB-293");
+  const button = (): HTMLElement => v.getByRole("button", { name: "pattern behind the two sides" });
+  const state = (): [boolean, string | null] => [
+    v.container.querySelector("[data-scroll]")?.hasAttribute("data-ground") ?? expect.fail("no chart"),
+    button().getAttribute("aria-pressed"),
+  ];
+  const sides = (): (string | undefined)[] => // of the headings: they stay in both states
+    ["Why it exists", "What came of it"].map((x) => v.getByText(x).closest<HTMLElement>("section")?.dataset.side);
+  expect(state()).toEqual([true, "true"]);
+  fireEvent.click(button());
+  expect(state()).toEqual([false, "false"]);
+  expect(sides()).toEqual(["before", "after"]);
+  cleanup();
+  v = await open("#/trace?root=DB-293");
+  expect(state()).toEqual([false, "false"]);
+  fireEvent.click(button());
+  expect(state()).toEqual([true, "true"]);
+  expect(sides()).toEqual(["before", "after"]);
+});
+
 describe("the joining lines and the height of the chart", () => {
   test("the shared piece of line is well visible and has no head (A9)", async () => {
     server.traces["T-481"] = traced("T-481", {
