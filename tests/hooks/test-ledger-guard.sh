@@ -150,6 +150,22 @@ for c in "cp a.py src/pm/ledger/" 'cd "$X" && ln -s ../data/ledger ledger' "rm -
   'cd "$X" && mv ../../ledger old' 'cd "$X" && mv ledger/ old'; do  # crit87, round 2: 2, 3
   t deny Bash command "$c"
 done
+# in the ledger's folders, a target the shell still changes may be any of its files (DB-378)
+D="$(mktemp -d)"; mkdir -p "$D/pm/ledger/2026" "$D/docs"  # a cd before ; needs the folder
+for c in "cd '$D/pm/ledger/2026'; for f in *.jsonl; do sed -i '' s/a/b/ \"\$f\"; done" \
+  'cd pm/ledger/2026 && tee $f' 'cd pm/ledger/2026 && tee {a,b}-ledger.jsonl' \
+  'cd pm/ledger && echo x >> "$f"' 'cd pm/ledger && mv 2026 "$old"' \
+  'cd pm/ledger/2026 && cp /tmp/x "$(cat n)"' 'cd pm/ledger && sed -i "" s/a/b/ $y/*' \
+  'cd pm/ledger/2026 && mv x.tmp "old/$f"'; do
+  t deny Bash command "$c"
+done
+for c in "for f in *.jsonl; do sed -i '' s/a/b/ \"\$f\"; done" 'cd docs && tee $f' \
+  "cd '$D/docs'; for f in *.jsonl; do sed -i '' s/a/b/ \"\$f\"; done" \
+  'cd pm/notes && tee {a,b}.md' "cd '$D/pm/ledger/2026'; for f in *.jsonl; do cat \"\$f\"; wc -l \$f; done" \
+  'cd pm/ledger/2026 && cp "$f" /tmp/' 'cd pm/ledger/2026 && cat $f > /tmp/$f' \
+  'cd pm/ledger/2026 && cat $f | tee ~/copy.txt' 'cd pm/ledger/2026 && cat $f > ../../../x/$f'; do
+  t none Bash command "$c"
+done
 # a project whose own folder is .../pm/ledger/: judged below its root (crit87 1b)
 P="$(mktemp -d)/pm/ledger"; mkdir -p "$P/pm"; : > "$P/pm/ledger.jsonl"
 for f in README.md data.jsonl 2026/notes.md; do CLAUDE_PROJECT_DIR="$P" t none Edit file_path "$P/$f"; done
