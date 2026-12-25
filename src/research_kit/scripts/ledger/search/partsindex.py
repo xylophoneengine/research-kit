@@ -52,16 +52,27 @@ class Changed(core.model.LedgerError):
         )
 
 
+class Move(NamedTuple):
+    """An entry that needs another number, since an earlier one has it."""
+
+    uid: str
+    old: str
+    new: str
+    title: str
+
+
 class Doubles(core.model.DuplicateId):
     """Entries that have one number."""
 
-    def __init__(self, twice: dict[str, list[str]]) -> None:
-        """`twice`: number -> its entries, the one that was added first in front."""
+    def __init__(self, twice: dict[str, list[str]], moves: list[Move]) -> None:
+        """`twice`: number -> its entries, the one that was added first in front;
+        `moves`: what gives each of the others a number of its own."""
         super().__init__(
             f"{core.parts.DIR_REL}: duplicate id {', '.join(twice)}; "
             f"{core.model.fix_hint()}"
         )
         self.twice: dict[str, list[str]] = twice
+        self.moves: list[Move] = moves
 
 
 # ---- reading a file -----------------------------------------------------------------
@@ -671,7 +682,38 @@ class _Change:
             for eid in sorted(having) if len(having[eid]) > 1
         }
         if twice:
-            raise Doubles(twice)
+            raise Doubles(twice, self._moves(twice, events, numbers))
+
+    def _moves(
+        self, twice: dict[str, list[str]], events: list[core.model.Line],
+        numbers: dict[str, tuple[int, str]],
+    ) -> list[Move]:
+        """A free number for every entry of `twice` but the first of each: one that no
+        entry has or had."""
+        con: sqlite3.Connection = self.con
+        used: set[str] = {eid for _, eid in numbers.values()}
+        used.update(str(ev["id"]) for _, ev in events)
+        for r in con.execute("SELECT old, new FROM moves"):
+            used.update((r["old"], r["new"]))
+        used.update(r["id"] for r in con.execute("SELECT id FROM orphans"))
+        # the highest of each prefix will do, and there may be many entries
+        used.update(r["id"] for r in con.execute(
+            "SELECT id, max(num) FROM entries GROUP BY prefix"
+        ))
+        titles: dict[str, str] = {}
+        for _, ev in events:
+            f: object = ev["f"]
+            if ev["ev"] == "add" and isinstance(f, dict):
+                titles[_own(ev)] = str(f.get("title"))
+        out: list[Move] = []
+        for old, uids in twice.items():
+            for uid in uids[1:]:
+                new: str = core.model.next_id(used, old.split("-")[0])
+                used.add(new)
+                for r in con.execute("SELECT title FROM entries WHERE uid = ?", (uid,)):
+                    titles.setdefault(uid, r["title"])  # one that was there before
+                out.append(Move(uid, old, new, titles[uid]))
+        return out
 
     def _clear(self) -> set[str]:
         """Takes the rows of the `touched` entries out; the numbers they linked to."""
@@ -756,6 +798,13 @@ def counted(con: sqlite3.Connection, repo: Path) -> list[tuple[int, bytes]]:
     """(number, bytes) of every line that counts for an entry, by their numbers."""
     with Reader(con, repo) as reader:
         return list(reader.lines("lines.line IN (SELECT line FROM events)"))
+
+
+def holds(con: sqlite3.Connection, line: bytes) -> bool:
+    """Whether the very line `line` stands in one of the files."""
+    return con.execute(
+        "SELECT 1 FROM places WHERE hash = ?", (_hash(line),)
+    ).fetchone() is not None
 
 
 def places_of(con: sqlite3.Connection, numbers: Iterable[int]) -> dict[int, str]:

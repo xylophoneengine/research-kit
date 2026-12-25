@@ -23,6 +23,7 @@ import os
 import posixpath
 import re
 import sqlite3
+import time
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
@@ -70,6 +71,7 @@ FTS_ENV: str = "RK_INDEX_FTS"  # "0" forces the scan backend
 SCRIPT: Path = Path(__file__).resolve()
 KIT_VERSION: Path = SCRIPT.parents[3] / "VERSION"
 LOCK_TIMEOUT_S: float = 0.25  # wait for another session's sync, then go stale
+WAIT_MAX_S: float = 10.0  # so long a write waits for it, then it reads all lines itself
 SHOWN_DAYS: int = 30  # `shown` rows older than this go on a full rebuild
 MAX_NUM: int = 2**63 - 1  # the highest number a column holds
 WEEKLY: tuple[str, ...] = (  # empty for a ledger in one file (search/partsindex.py)
@@ -351,11 +353,12 @@ def _delete_damaged(repo: Path) -> bool:
     return True
 
 
-def _memory(repo: Path) -> sqlite3.Connection:
-    """An index of `repo` that dies with the process, for when no file can be had."""
+def _memory(repo: Path, held: bool = False) -> sqlite3.Connection:
+    """An index of `repo` that dies with the process, for when no file can be had.
+    `held` as in `_sync`."""
     con: sqlite3.Connection = _connect(":memory:")
     _schema(con)
-    _sync(con, repo)
+    _sync(con, repo, held)
     return con
 
 
@@ -413,6 +416,49 @@ def exact(repo: Path) -> sqlite3.Connection:
     return up_to_date(repo) or _memory(repo)
 
 
+def is_built(repo: Path, project: str) -> bool:
+    """The index file holds the weekly ledger `project` of `repo`, if perhaps not its
+    newest lines. Builds nothing."""
+    try:
+        con: sqlite3.Connection = open_file(repo)
+    except (sqlite3.Error, OSError):
+        return False
+    try:
+        meta: dict[str, str] = _meta(con)
+    finally:
+        con.close()
+    return meta.get("project") == project and _same_ledger(meta, _ledger_path(repo))
+
+
+def awaited(repo: Path) -> sqlite3.Connection:
+    """As `exact`, for who holds the lock of a weekly ledger and is about to write: a
+    session that has the index is waited for, WAIT_MAX_S at most, since a new number
+    comes out of it. `partsindex.Doubles` when a number is used twice: the caller
+    repairs that."""
+    until: float = time.monotonic() + WAIT_MAX_S
+    while time.monotonic() < until:
+        try:
+            con: sqlite3.Connection = open_file(repo)
+        except (sqlite3.Error, OSError) as e:
+            if _is_busy(e):
+                continue
+            break
+        good: bool = False
+        try:
+            _sync(con, repo, held=True)
+            con.execute("BEGIN")  # the first read after it fixes the rows
+            good = _fresh(con, repo)
+        except sqlite3.Error as e:
+            if not _is_busy(e):
+                break
+        finally:
+            if not good:
+                con.close()
+        if good:
+            return con
+    return _memory(repo, held=True)
+
+
 # ---- sync ---------------------------------------------------------------------------
 
 
@@ -460,19 +506,32 @@ def _begin(con: sqlite3.Connection) -> bool:
     try:
         con.execute("BEGIN IMMEDIATE")
     except sqlite3.OperationalError as e:
-        if "locked" in str(e) or "busy" in str(e):
+        if _is_busy(e):
             return False
         raise
     return True
 
 
-def _sync(con: sqlite3.Connection, repo: Path) -> str:
-    """`sync`, under a name that the argument `sync` of open_index does not hide."""
+def _is_busy(err: Exception) -> bool:
+    """SQLite says that another session holds the index."""
+    return isinstance(err, sqlite3.OperationalError) and (
+        "locked" in str(err) or "busy" in str(err)
+    )
+
+
+def _sync(con: sqlite3.Connection, repo: Path, held: bool = False) -> str:
+    """`sync`, under a name that the argument `sync` of open_index does not hide.
+    `held`: the caller has the ledger's lock and itself repairs a number that is used
+    twice; else that is done here, with no write transaction open, since a writer waits
+    for the index while it holds the ledger."""
     for _ in range(TRIES - 1):
         try:
             return _synced(con, repo)
         except search.partsindex.Changed:  # a sync service at work: look again
             continue
+        except search.partsindex.Doubles:
+            if held or not core.store.end_doubles(repo):
+                raise
     return _synced(con, repo)
 
 

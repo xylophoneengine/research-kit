@@ -27,6 +27,8 @@ from research_kit.scripts.ledger import core, search
 COMMANDS: tuple[str, ...] = ("session-start", "pointers")  # rk.py dispatches them
 POINTER_KINDS: tuple[str, ...] = ("prompt", "ask", "file")
 
+BUILD_MAX: int = 50_000_000  # bytes of weekly files that a session start may index
+NOT_BUILT: str = "[rk] the ledger's index is not built yet: run rk list"
 RUN_ROW_RE: re.Pattern[str] = re.compile(r"(?!S-)([A-Z]+-\d+)\s+running\s")  # rk list
 EVENT_ROW_RE: re.Pattern[str] = re.compile(  # rk recent
     r"\d{4}-\d\d-\d\dT\d\d:\d\d \S+ \S+ ([A-Z]+-\d+) running: "
@@ -466,6 +468,20 @@ def _pointers(a: argparse.Namespace, repo: Path) -> tuple[str, list[Confirm | No
     return news + found, [confirm, told]
 
 
+def _too_early(repo: Path, cmd: str) -> bool:
+    """The ledger is kept in weekly files and has no index yet, and to build it takes
+    longer than this hook may: a prompt or an edit never does it, a session start up
+    to BUILD_MAX bytes."""
+    try:
+        project: str | None = core.store.weekly(repo)
+        if project is None or search.index.is_built(repo, project):
+            return False
+        sizes: list[int] = [size for size, _ in core.store.week_files(repo).values()]
+    except core.model.LedgerError:  # what reads the ledger says it
+        return False
+    return cmd == "pointers" or sum(sizes) > BUILD_MAX
+
+
 def _stdin() -> str:
     """Stdin to its end, as UTF-8 text."""
     return sys.stdin.buffer.read().decode("utf-8", "replace")
@@ -478,7 +494,11 @@ def main(argv: list[str], run: Run) -> int:
     repo: Path | None = _repo(a.repo)
     found: str = ""
     marks: list[Confirm | None] = []
-    if repo is not None and argv[0] == "session-start":
+    if repo is not None and _too_early(repo, argv[0]):
+        # not for a question to the user, which any text would stop, nor at each edit
+        if argv[0] == "session-start" or a.kind == "prompt":
+            found = _fit(NOT_BUILT + "\n", a.budget) and NOT_BUILT + "\n"
+    elif repo is not None and argv[0] == "session-start":
         a.budget -= _at_once(_corrections(repo, a.budget))
         if a.mode == "helper":  # its brief can cite the rule files
             rules: str = _rules_line(repo)
@@ -487,6 +507,7 @@ def main(argv: list[str], run: Run) -> int:
             a.budget -= _at_once(_handoffs(a, run))
             found, marks = _session_start(a, repo, run)
     elif repo is not None:
+        core.store.REPAIRS.stop()  # a prompt or an edit writes nothing into the ledger
         found, marks = _pointers(a, repo)
     if found:
         sys.stdout.write(found)

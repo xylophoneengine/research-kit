@@ -216,7 +216,10 @@ def repair_double(repo: Path, who: str) -> list[str]:
     with open_ledger(repo) as fh:
         try:
             fh.seek(0)
-            _, said, state = _mend(fh, fh.read(), who)
+            raw: bytes = fh.read()
+            if _project(raw) is not None:
+                return core.book.repair(repo, who)
+            _, said, state = _mend(fh, raw, who)
             if said:
                 core.status.write_status(repo, state, after_write=True)
         finally:
@@ -230,6 +233,14 @@ def mended(repo: Path, events: list[core.model.Line]) -> bool:
     be written stays as it is, and the double number is the error it was."""
     ids: list[str] = [str(ev.get("id")) for _, ev in events if ev.get("ev") == "add"]
     if not REPAIRS.on or len(ids) == len(set(ids)):
+        return False
+    return end_doubles(repo)
+
+
+def end_doubles(repo: Path) -> bool:
+    """Under rk (REPAIRS.on): repairs the numbers that two entries have, REPAIRS keeps
+    the receipts. False when it may not, or when the ledger cannot be written."""
+    if not REPAIRS.on:
         return False
     try:
         REPAIRS.keep(repair_double(repo, "rk"))
@@ -438,7 +449,7 @@ def write_whole(fh: BinaryIO, data: bytes) -> None:
         raise
 
 
-def _to_disk(fh: BinaryIO) -> None:
+def to_disk(fh: BinaryIO) -> None:
     """After a write: a disk that does not confirm it is a warning, no error."""
     try:
         os.fsync(fh.fileno())
@@ -569,13 +580,19 @@ def _put_back(repo: Path, data: bytes) -> bool:
         try:
             fh.seek(0)
             raw: bytes = fh.read()
-            own: list[bytes] = [x for x in data.split(b"\n") if x and x not in raw]
+            lines: list[bytes] = [x for x in data.split(b"\n") if x]
+            weeks: bool = _project(raw) is not None
+            if weeks != (core.parts.sum_fits(lines[0]) is not None):
+                raise core.model.LedgerError(REPLACED)  # by one of the other form
+            if weeks:
+                return core.book.put_back(repo, lines)
+            own: list[bytes] = [x for x in lines if x not in raw]
             if not own:
                 return False
             both, said, state = _fitted(raw, own)
             write_whole(fh, both[len(raw):])
             REPAIRS.keep(said)
-            _to_disk(fh)
+            to_disk(fh)
             core.status.write_status(repo, state, after_write=True)
         finally:
             unlock(fh)
@@ -633,11 +650,14 @@ def _say_on(
             ev["on"] = on
 
 
-def _date(new: list[core.model.Event], state: core.model.State, raw: bytes) -> None:
-    """Sees to it that each line of `new`, about to be written behind the ledger
-    `raw`, counts (D-656): not dated before the last change of its entry in `state`
-    (a clock that is behind, `by_time`), and a second later while the same line is
-    there already (`numbered_lines` takes one of two)."""
+def dated(
+    new: list[core.model.Event], state: core.model.State,
+    is_there: Callable[[core.model.Event], bool],
+) -> None:
+    """Sees to it that each line of `new`, about to be written, counts (D-656): not
+    dated before the last change of its entry in `state` (a clock that is behind,
+    `by_time`), and a second later while the ledger has the same line already
+    (`is_there`; `numbered_lines` takes one of two)."""
     latest: dict[object, object] = {}  # id -> ts of its last line in `new`
     done: list[bytes] = []
     for ev in new:
@@ -646,7 +666,7 @@ def _date(new: list[core.model.Event], state: core.model.State, raw: bytes) -> N
         at: float | None = core.model.time_of(ev)
         if at is not None and at < (core.model.time_of({"ts": known}) or 0.0):
             ev["ts"] = known
-        while (line := json.dumps(ev).encode("ascii")) in raw or line in done:
+        while (line := json.dumps(ev).encode("ascii")) in done or is_there(ev):
             if at is None:
                 break
             ev["ts"] = (
@@ -669,6 +689,7 @@ class _Write:
         self.until: float = time.monotonic() + GIT_MAX_S
         self.raw: bytes = b""  # the ledger as it was read
         self.rows: list[core.model.Line] = []  # its lines
+        self.weeks: core.book.Book | None = None  # the entries of weekly files
         self.data: bytes = b""  # the new lines
         self.written: bool = False  # from then on nothing is undone
         self.sure: bool = True  # the lines are in the file that is the ledger
@@ -687,6 +708,9 @@ class _Write:
         """The entries of the ledger; under rk, double numbers are repaired first."""
         fh.seek(0)
         self.raw = fh.read()
+        if _project(self.raw) is not None:
+            self.weeks = core.book.current(self.repo)
+            return self.weeks
         try:
             return self._fold()
         except core.model.DuplicateId:
@@ -708,10 +732,12 @@ class _Write:
     ) -> core.model.State:
         """Appends the lines `new` to the ledger, whose entries are `state`; the entries
         after it. Refuses, and writes nothing, when a line does not fit."""
+        if self.weeks is not None:
+            return self._write_weeks(fh, new, self.weeks)
         for ev in new:
             core.model.refuse_half(ev)
         _say_on(new, state, self.rows)
-        _date(new, state, self.raw)
+        dated(new, state, lambda ev: json.dumps(ev).encode("ascii") in self.raw)
         self.data = _line_bytes(self.raw, new)
         after: core.model.State = core.model.fold(parse(self.raw + self.data))
         if not ledger.constants.WINDOWS:  # there git waits: it replaces no open file
@@ -719,7 +745,7 @@ class _Write:
         if is_file(fh, self.path):
             write_whole(fh, self.data)
             self.written = True
-            _to_disk(fh)
+            to_disk(fh)
             core.status.write_status(self.repo, after, after_write=True)
         else:  # replaced since it was read: `build` does not run twice
             _put_back(self.repo, self.data)
@@ -728,6 +754,21 @@ class _Write:
             _wrote(self.repo, self.raw, self.data)
         self.sure = is_file(fh, self.path) and not _git_at_work(self.repo)
         return after
+
+    def _write_weeks(
+        self, fh: BinaryIO, new: list[core.model.Event], before: core.book.Book
+    ) -> core.model.State:
+        """As `write`, into weekly files; `fh` is the marker and holds the lock."""
+        lines, after = core.book.ready(before, new)
+        self.data = b"\n".join(lines) + b"\n"
+        if not ledger.constants.WINDOWS:
+            let_git_finish(self.repo, self.until)
+        if not is_file(fh, self.path):  # and with it, perhaps, the form of the ledger
+            raise core.model.LedgerError(REPLACED)
+        stays: bool = core.book.write_lines(self.repo, lines)
+        self.written = True
+        self.sure = stays and not _git_at_work(self.repo)
+        return core.book.reopened(self.repo, before, after)
 
 
 def append(
@@ -745,7 +786,7 @@ def append(
 
     A new line never gets an earlier time than the last change of its entry that
     this computer knows. One that already stands in the file gets a second more
-    (`_date`, D-656).
+    (`dated`, D-656).
 
     A file error before the write is a LedgerError that says nothing was written;
     one after it is a warning, since a command that fails is run again and would

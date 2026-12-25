@@ -1,26 +1,32 @@
 #!/usr/bin/env python3
-"""Tests for a ledger kept as one file per week: how it is read (search/partsindex.py,
-core/book.py). The judge is the reader of the old form, over the same lines in one file.
+"""Tests for a ledger kept as one file per week: how it is read and written
+(search/partsindex.py, core/book.py). The judge is the old form, with the same lines.
 Run: python3 -I test_weeks.py (PASS/FAIL per test)."""
 
 from __future__ import annotations
 
+import concurrent.futures
 import contextlib
+import io
 import json
 import os
 import random
 import sqlite3
 import sys
 import tempfile
+import time
 import traceback
 from collections.abc import Callable, Iterator
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import BinaryIO
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # -I drops it
 import ledger_lines  # noqa: E402
 import test_story  # noqa: E402
+from research_kit.scripts.hook import start_text  # noqa: E402
+from research_kit.scripts.ledger import cli  # noqa: E402
 from research_kit.scripts.ledger.core import (  # noqa: E402
     book, clashes, merge, model, parts, store,
 )
@@ -754,6 +760,348 @@ def test_no_record_of_a_stage_is_stale() -> None:
         assert not record.is_current(
             record.render_stage_record(old[:4], "S-2"), events, "S-2"
         )
+
+
+# ---- writing ------------------------------------------------------------------------
+
+
+def rk(repo: Path, *argv: str) -> str:
+    """What a ledger command prints; it must succeed."""
+    out: io.StringIO = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        code: int = cli.main([*argv, "--repo", str(repo)])
+    assert code == 0, (argv, out.getvalue())
+    return out.getvalue()
+
+
+def log(repo: Path, title: str, ts: str = "") -> str:
+    """Logs a task, dated `ts` when that is given; the number it got."""
+    made: list[str] = []
+
+    def build(state: model.State) -> list[model.Event]:
+        """The line of the new task."""
+        made.append(model.next_id(state, "T"))
+        ev: model.Event = model.make_event("lead", "add", made[0], {
+            "type": "task", "title": title, "status": "open",
+        })
+        return [{**ev, "ts": ts or ev["ts"]}]
+
+    assert store.append(repo, build)[made[0]].title == title
+    return made[0]
+
+
+def titles(repo: Path) -> list[str]:
+    """The titles of all entries, as a command reads them."""
+    return [e.title for e in store.load(repo).values()]
+
+
+def weeks(repo: Path) -> dict[str, bytes]:
+    """The weekly files with what is in them."""
+    folder: Path = repo / parts.DIR_REL
+    return {name: (folder / name).read_bytes() for name in sorted(parts.stats(repo))}
+
+
+def now_file(repo: Path) -> Path:
+    """The file of the week of now."""
+    ts: str = str(model.make_event("lead", "set", "T-1", {})["ts"])
+    return repo / parts.DIR_REL / parts.week_name(ts)
+
+
+@contextlib.contextmanager
+def repairing() -> Iterator[None]:
+    """As under rk, which repairs numbers that are used twice."""
+    store.REPAIRS.start()
+    try:
+        yield
+    finally:
+        store.REPAIRS.stop()
+
+
+def test_commands_write_the_same_entries_as_into_one_file() -> None:
+    """R2, R5: the same commands on both forms give the same entries; each new line
+    stands in the week of its own date, has the id of every number and a sum that fits,
+    and pm/ledger.jsonl stays the marker."""
+    made: list[str] = [
+        test_story.add("2026-12-21T10:00", "S-1", "stage", "one", "open", ""),
+        test_story.add("2026-12-21T10:01", "S-2", "stage", "two", "open", ""),
+        test_story.add("2026-12-21T10:02", "T-1", "task", "first", "open", "S-1"),
+    ]
+    commands: tuple[tuple[str, ...], ...] = (
+        ("add", "task", "second", "--desc", "d", "--note", "n", "--link", "T-1",
+         "--stage", "S-1"),
+        ("add", "decision", "third", "--desc", "d", "--then", "T-2", "--because", "y",
+         "--link", "T-2", "--owner", "lead"),
+        ("set", "T-1", "--note", "n", "--link", "D-1"),
+        ("stage-claim", "S-1"),
+        ("stage-claim", "S-2"),  # ends the claim on S-1
+        ("close", "T-2", "--note", "done", "--checked", "seen"),
+        ("reopen", "T-2", "--note", "again"),
+    )
+    with project(old_lines(*made)) as repo, tempfile.TemporaryDirectory() as d:
+        one: Path = Path(d).resolve() / "repo"
+        ledger_lines.write(one, made)
+        before: dict[str, bytes] = weeks(repo)
+        with mock.patch.dict(os.environ, {"RK_SESSION_ID": "one-session"}):
+            for argv in commands:
+                assert rk(repo, *argv) == rk(one, *argv), argv
+        got, want = (
+            [{**plain(e), "created": "", "updated": "", "started": ""}
+             for e in store.load(x).values()]
+            for x in (repo, one)
+        )
+        assert got == want, (got, want)
+        assert (repo / "pm/ledger.jsonl").read_bytes() == parts.marker(PROJECT)
+        for name, data in weeks(repo).items():
+            for line in data[len(before.get(name, b"")):].split(b"\n")[:-1]:
+                ev: Line = json.loads(line)
+                if "ledger" in ev:
+                    continue
+                assert parts.week_name(str(ev["ts"])) == name, line
+                assert set(clashes.named_ids(ev)) == set(parts.line_ids(ev)), line
+                assert parts.sum_fits(line), line
+        with contextlib.closing(index.open_index(repo)) as con:
+            same(repo, con, "commands")
+
+
+def test_a_line_goes_by_its_own_date() -> None:
+    """R2: also when the clock is behind the entry's last change, whose time it gets."""
+    with project() as repo:
+        eid: str = log(repo, "dated", "2027-01-05T10:00:00+01:00")
+        store.append(repo, lambda _: [{
+            **model.make_event("lead", "set", eid, {"note": "clock behind"}),
+            "ts": "2026-12-22T10:00:00+01:00",
+        }])
+        assert list(weeks(repo)) == ["2027/01-W01-ledger.jsonl"], weeks(repo)
+        assert store.load(repo)[eid].note == "clock behind"
+
+
+def test_twenty_writers_at_once() -> None:
+    """R8: each gets a number of its own."""
+    with project() as repo:
+        with concurrent.futures.ThreadPoolExecutor(20) as pool:
+            got: list[str] = list(pool.map(
+                lambda n: log(repo, f"at once {n}"), range(20)
+            ))
+        assert len(set(got)) == len(store.load(repo)) == 20, got
+
+
+def test_a_writer_and_a_busy_index() -> None:
+    """R8: another program holds the index, which lacks the newest line. The writer
+    waits for it, and when that takes too long it reads the files itself: the number is
+    right both times."""
+    with project() as repo:
+        log(repo, "first")
+        path: Path = index.index_dir(repo) / index.INDEX_FILE
+        for limit, frees in ((10.0, True), (0.3, False)):
+            other: sqlite3.Connection = sqlite3.connect(path, isolation_level=None)
+            state: model.State = store.load(repo)
+            theirs: str = model.next_id(state, "T")
+            other.execute("BEGIN IMMEDIATE")
+            ev: model.Event = model.make_event("lead", "add", theirs, {
+                "type": "task", "title": "from elsewhere", "status": "open",
+            })
+            book.write_lines(repo, [parts.summed(
+                {**ev, "ids": {theirs: f"{model.num(theirs):016x}"}}
+            )])
+            real: Callable[[Exception], bool] = index._is_busy
+
+            def busy(err: Exception) -> bool:
+                """The other program ends once somebody has met its lock."""
+                if frees and other.in_transaction:
+                    other.execute("ROLLBACK")
+                return real(err)
+
+            with mock.patch.object(index, "WAIT_MAX_S", limit), mock.patch.object(
+                index, "_is_busy", busy
+            ):
+                got: str = log(repo, "while the index is busy")
+            assert model.num(got) == model.num(theirs) + 1, (limit, got, theirs)
+            other.close()
+            assert got in store.load(repo)
+
+
+def test_a_write_beside_damage() -> None:
+    """R9, R10: half a line stays alone, a damaged first line is written once more, and
+    a file of another project is not touched."""
+    with project() as repo:
+        log(repo, "first")
+        week: Path = now_file(repo)
+        week.write_bytes(week.read_bytes() + b'{"ts": "2026-12-25T10:00:00+01:00", "wh')
+        log(repo, "after half a line")
+        assert titles(repo) == ["first", "after half a line"]
+        good: bytes = week.read_bytes()
+        week.write_bytes(b"#" + good)
+        log(repo, "after a damaged first line")
+        assert len(titles(repo)) == 3
+        assert parts.projects(week.read_bytes()) == [PROJECT]
+        foreign: bytes = parts.head("0" * 16, week.relative_to(
+            repo / parts.DIR_REL).as_posix()) + b"{}\n"
+        week.write_bytes(foreign)
+        undone: list[bool] = []
+        try:
+            store.append(repo, lambda _: [model.make_event("lead", "add", "T-9", {
+                "type": "task", "title": "x", "status": "open",
+            })], lambda: undone.append(True))
+        except model.LedgerError as err:
+            assert "another project" in str(err) and "nothing was written" in str(err)
+        else:
+            raise AssertionError("written into another project's file")
+        assert undone and week.read_bytes() == foreign
+
+
+def test_all_lines_of_a_write_or_none() -> None:
+    """R9: the disk is full at the second of two files; the first is as it was."""
+    with project() as repo:
+        log(repo, "first", "2026-12-22T10:00:00+01:00")
+        before: dict[str, bytes] = {k: v for k, v in weeks(repo).items() if v}
+        real: Callable[[BinaryIO, bytes], None] = store.write_whole
+        calls: list[int] = []
+
+        def full(fh: BinaryIO, data: bytes) -> None:
+            """The second write fails."""
+            calls.append(1)
+            if len(calls) == 2:
+                raise OSError(28, "No space left on device")
+            real(fh, data)
+
+        new: list[model.Event] = [
+            {**model.make_event("lead", "add", f"T-{n}", {
+                "type": "task", "title": "x", "status": "open",
+            }), "ts": f"2026-12-{day}T10:00:00+01:00"}
+            for n, day in ((2, 23), (3, 30))
+        ]
+        with mock.patch.object(store, "write_whole", full):
+            try:
+                store.append(repo, lambda _: new)
+            except model.LedgerError as err:
+                assert "nothing was written" in str(err)
+            else:
+                raise AssertionError("no error")
+        assert len(calls) == 2
+        assert {k: v for k, v in weeks(repo).items() if v} == before
+        assert titles(repo) == ["first"]
+
+
+def test_a_file_replaced_during_the_write() -> None:
+    """R9: a sync service puts another file in the place of the one rk writes into; and
+    git does it when the write is over."""
+    with project() as repo:
+        log(repo, "first")
+        week: Path = now_file(repo)
+        before: bytes = week.read_bytes()
+        real: Callable[[BinaryIO, bytes], None] = store.write_whole
+
+        def replaced(fh: BinaryIO, data: bytes) -> None:
+            """The other file comes right after the first write."""
+            real(fh, data)
+            done.append(1)
+            if len(done) == 1 and os.name != "nt":  # there nobody replaces an open file
+                side: Path = week.with_name(".tmp")
+                side.write_bytes(before)
+                os.replace(side, week)
+
+        done: list[int] = []
+        with mock.patch.object(store, "write_whole", replaced):
+            log(repo, "in a replaced file")
+        assert len(done) == (1 if os.name == "nt" else 2)
+        assert titles(repo) == ["first", "in a replaced file"]
+        whole: bytes = week.read_bytes()
+        week.write_bytes(before)
+        store._make_sure(repo, whole[len(before):], time.monotonic() + 5)
+        assert week.read_bytes() == whole
+
+
+def test_an_error_after_the_write() -> None:
+    """R8: the command does not fail, says that the change is in the ledger, and the
+    next one reads it."""
+    with project() as repo:
+        log(repo, "first")
+        real: Callable[[Path], sqlite3.Connection] = index.awaited
+        calls: list[int] = []
+
+        def fails(at: Path) -> sqlite3.Connection:
+            """The index can be read before the write, not after it."""
+            calls.append(1)
+            if len(calls) == 2:
+                raise sqlite3.OperationalError("disk I/O error")
+            return real(at)
+
+        said: io.StringIO = io.StringIO()
+        with mock.patch.object(index, "awaited", fails):
+            with contextlib.redirect_stderr(said):
+                assert log(repo, "index cannot be written") == "T-2"
+        assert "the change is in the ledger" in said.getvalue(), said.getvalue()
+        assert titles(repo) == ["first", "index cannot be written"]
+
+
+def test_a_command_ends_a_number_used_twice() -> None:
+    """The entry added later gets the next free number, by a reader and by a writer; the
+    receipt names it once. Without rk around it the double number is an error."""
+    for n, use in enumerate((titles, lambda repo: log(repo, "new"))):
+        with project() as repo:
+            for k, uid in enumerate(("a" * 16, "b" * 16)):
+                book.write_lines(repo, [parts.summed({
+                    "ts": f"2026-12-22T10:00:0{k}+01:00", "who": "lead", "ev": "add",
+                    "id": "T-4", "ids": {"T-4": uid},
+                    "f": {"type": "task", "title": f"of {uid[0]}", "status": "open"},
+                })])
+            try:
+                store.load(repo)
+            except model.DuplicateId:
+                pass
+            else:
+                raise AssertionError("two entries have one number")
+            with repairing():
+                use(repo)
+                said: list[str] = store.REPAIRS.take()
+            assert len(said) == 1 and '"of b"' in said[0] and "T-5" in said[0], said
+            state: model.State = store.load(repo)
+            assert [state[x].title for x in ("T-4", "T-5")] == ["of a", "of b"]
+            assert len(state) == 2 + n, list(state)
+
+
+def hook_says(repo: Path, *argv: str) -> str:
+    """What `rk session-start` or `rk pointers` prints, for the prompt "rk list"."""
+    out: io.StringIO = io.StringIO()
+    typed: mock.Mock = mock.Mock(buffer=io.BytesIO(b"what did we decide on gamma"))
+    with mock.patch.object(sys, "stdin", typed), contextlib.redirect_stdout(out):
+        assert start_text.main(
+            [*argv, "--repo", str(repo)], lambda words, _: (0, rk(repo, *words))
+        ) == 0
+    return out.getvalue()
+
+
+def test_hooks_do_not_build_the_index() -> None:
+    """R7: without an index a prompt gets one line, a question to the user and an edit
+    get none, and none of them builds one; a session start does, up to a size. None of
+    them ends a double number, which would write into the ledger."""
+    with project(sample()) as repo, mock.patch.dict(
+        os.environ, {"RK_SESSION_ID": "one-session"}
+    ):
+        for kind, want in (("prompt", start_text.NOT_BUILT + "\n"), ("ask", ""),
+                           ("file", "")):
+            assert hook_says(repo, "pointers", "--kind", kind) == want, kind
+            assert not index.is_built(repo, PROJECT), kind
+        with mock.patch.object(start_text, "BUILD_MAX", 10):
+            assert hook_says(repo, "session-start") == start_text.NOT_BUILT + "\n"
+        assert not index.is_built(repo, PROJECT)
+        assert start_text.NOT_BUILT not in hook_says(repo, "session-start")
+        assert index.is_built(repo, PROJECT)
+        assert start_text.NOT_BUILT not in hook_says(
+            repo, "pointers", "--kind", "prompt"
+        )
+        for uid in ("a" * 16, "b" * 16):
+            book.write_lines(repo, [parts.summed({
+                "ts": f"2027-01-02T10:00:0{'ab'.index(uid[0])}+01:00", "who": "lead",
+                "ev": "add", "id": "T-900", "ids": {"T-900": uid},
+                "f": {"type": "task", "title": uid[0], "status": "open"},
+            })])
+        before: dict[str, bytes] = weeks(repo)
+        with repairing():
+            for kind in ("prompt", "ask", "file"):
+                store.REPAIRS.start()  # as rk does before each command
+                hook_says(repo, "pointers", "--kind", kind)
+                assert weeks(repo) == before, kind
 
 
 # ---- runner -------------------------------------------------------------------------

@@ -11,9 +11,13 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
+import secrets
+import sys
 from collections.abc import ItemsView, Iterable, Iterator, ValuesView
+from dataclasses import replace
 from pathlib import Path
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, BinaryIO, NamedTuple
 
 from research_kit.scripts import ledger
 from research_kit.scripts.ledger import core, search
@@ -438,3 +442,198 @@ class _OldForm:
 def _blank() -> core.model.Entry:
     """An entry without a value."""
     return core.model.Entry("", "", "", "", "", "", "", [], [], "", "", {}, [])
+
+
+# ---- writing into weekly files; all of it under the ledger's lock --------------------
+
+
+def current(repo: Path) -> Book:
+    """The entries as the files are now, out of an index that holds every line. Under rk
+    a number that two entries have is repaired first."""
+    try:
+        return Book(Source(search.index.awaited(repo)))
+    except search.partsindex.Doubles:
+        if not core.store.REPAIRS.on:
+            raise
+    core.store.REPAIRS.keep(repair(repo, "rk"))
+    return Book(Source(search.index.awaited(repo)))
+
+
+def repair(repo: Path, who: str) -> list[str]:
+    """Gives each entry a number of its own where two computers used one twice, by lines
+    of `who`; a receipt for each entry that moved."""
+    said: list[str] = []
+    for _ in range(search.index.TRIES):  # a repair may meet the one of a third computer
+        try:
+            state: Book = Book(Source(search.index.awaited(repo)))
+        except search.partsindex.Doubles as double:
+            write_lines(repo, [
+                core.parts.summed({
+                    **core.model.make_event(who, "renumber", x.old, {"to": x.new}),
+                    "ids": {x.old: x.uid, x.new: x.uid},
+                })
+                for x in double.moves
+            ])
+            said += [
+                core.clashes.moved_line([x.old], x.title, x.new) for x in double.moves
+            ]
+            continue
+        if said:
+            core.status.write_status(repo, state, after_write=True)
+        return said
+    raise core.model.LedgerError(
+        f"{core.parts.DIR_REL}: a number that two entries have could not be repaired; "
+        "run the command again"
+    )
+
+
+def ready(state: Book, new: list[core.model.Event]) -> tuple[list[bytes], Layer]:
+    """(the lines `new` as they are written, the entries after them). Each says which
+    entries it means by their fixed ids, and is not dated before the last change of its
+    entry. Refuses one that does not fit the entries `state`."""
+    made: dict[str, str] = {
+        str(ev["id"]): secrets.token_hex(8) for ev in new if ev["ev"] == "add"
+    }
+    for ev in new:
+        core.model.refuse_half(ev)
+        ev["ids"] = {
+            x: made.get(x) or state.uid(x)
+            for x in core.clashes.named_ids(ev) if x in made or x in state
+        }
+    core.store.dated(new, state, lambda ev: search.partsindex.holds(
+        state.source.con, core.parts.summed(ev)
+    ))
+    after: Layer = Layer(state)
+    changed: list[core.model.Entry] = [
+        state[eid] for eid in {str(ev["id"]) for ev in new} if eid in state
+    ]
+    if any(ev["ev"] == "claim" for ev in new):  # it ends the one on another stage
+        changed += state.part(STAGES).values()
+    for e in changed:  # `state` stays as it is
+        after[e.id] = replace(e, extra=dict(e.extra), lines=list(e.lines))
+    core.model.fold_as_given([(0, ev) for ev in new], after.part(STAGES))
+    return [core.parts.summed(ev) for ev in new], after
+
+
+def reopened(repo: Path, before: Book, after: Layer) -> core.model.State:
+    """The entries after a write, out of the index; `after` when the index cannot take
+    the new lines in now. That is a warning and no error: a command that fails is run
+    again, and its entry would be there twice."""
+    con: sqlite3.Connection = before.source.con
+    if con.in_transaction and _keeps_writers_out(con):
+        con.execute("COMMIT")
+    try:
+        state: Book = Book(Source(search.index.awaited(repo)))
+        core.status.write_status(repo, state, after_write=True)
+    except Exception as err:  # noqa: BLE001 - whatever it is, the lines are written
+        print(
+            "warning: the change is in the ledger, but rk cannot read it again "
+            f"({err}). Do not repeat the command: the next one puts that right, and "
+            f"{ledger.constants.STATUS_REL} too",
+            file=sys.stderr,
+        )
+        return after
+    return state
+
+
+def _keeps_writers_out(con: sqlite3.Connection) -> bool:
+    """Whether a reader of the index file keeps others from writing it: so where SQLite
+    has no write-ahead log, as on a network drive."""
+    return con.execute("PRAGMA journal_mode").fetchone()[0] != "wal"
+
+
+def write_lines(repo: Path, lines: list[bytes]) -> bool:
+    """Puts each line behind the file of its week, by the date written in it; all of
+    them, or none and the error. False when a file is replaced again and again
+    meanwhile, so that rk cannot tell whether they are in it."""
+    project: str = _project(repo)
+    weeks: dict[str, list[bytes]] = {}
+    for line in lines:
+        weeks.setdefault(core.parts.week_name(json.loads(line)["ts"]), []).append(line)
+    with contextlib.ExitStack() as files:
+        sizes: list[tuple[BinaryIO, int]] = []
+        try:
+            for name, own in sorted(weeks.items()):
+                path: Path = repo / core.parts.DIR_REL / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                fh: BinaryIO = files.enter_context(path.open("ab+"))
+                sizes.append((fh, os.fstat(fh.fileno()).st_size))
+                _put(fh, name, project, own)
+        except BaseException:
+            for fh, size in sizes:
+                os.ftruncate(fh.fileno(), size)
+            raise
+    return all(_stays(repo, name, own) for name, own in sorted(weeks.items()))
+
+
+def _project(repo: Path) -> str:
+    """The project of the weekly ledger of `repo`."""
+    project: str | None = core.store.weekly(repo)
+    if project is None:  # git has put a ledger of the old form in its place
+        raise core.model.LedgerError(core.store.REPLACED)
+    return project
+
+
+def _put(fh: BinaryIO, name: str, project: str, lines: list[bytes]) -> None:
+    """The lines `lines` behind the week's file `name`, open as `fh`: behind its first
+    line, which a new or a damaged file gets, and never behind half a line."""
+    data: bytes = b"\n".join(lines) + b"\n"
+    first: bytes = core.parts.head(project, name)
+    fh.seek(0)
+    if fh.readline() != first:
+        fh.seek(0)
+        raw: bytes = fh.read()
+        fault: core.parts.Fault | None = core.parts.fault(raw, project, name)
+        if fault is not None and not fault.counts:
+            raise core.model.LedgerError(
+                f"{core.parts.DIR_REL}/{name}: {fault.why}: nothing was written; move "
+                f"the file out of {core.parts.DIR_REL}/, then run the command again"
+            )
+        if project not in core.parts.projects(raw):
+            data = first + data
+    size: int = fh.seek(0, os.SEEK_END)
+    if size:
+        fh.seek(size - 1)
+        if fh.read(1) != b"\n":  # the power went while a line was written
+            data = b"\n" + data
+    core.store.write_whole(fh, data)
+    core.store.to_disk(fh)
+
+
+def _stays(repo: Path, name: str, lines: list[bytes]) -> bool:
+    """After a write: git or a sync service may have put another file in the place of
+    the week's file `name`; those of `lines` that it lacks are written once more. False
+    when that does not end."""
+    path: Path = repo / core.parts.DIR_REL / name
+    try:
+        for _ in range(core.store.OPEN_TRIES):
+            if not (gone := _missing(path, lines)):
+                return True
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("ab+") as fh:
+                _put(fh, name, _project(repo), gone)
+    except (OSError, core.model.LedgerError):
+        pass  # the caller says it, since the lines were written once
+    return False
+
+
+def _missing(path: Path, lines: list[bytes]) -> list[bytes]:
+    """Those of `lines` that the week's file `path` does not hold."""
+    try:
+        have: set[bytes] = {x.strip() for x in path.read_bytes().split(b"\n")}
+    except FileNotFoundError:
+        have = set()
+    return [x for x in lines if x not in have]
+
+
+def put_back(repo: Path, lines: list[bytes]) -> bool:
+    """Writes those of `lines` once more that git or a sync service has taken out by
+    replacing their week's file; False when all of them are there."""
+    folder: Path = repo / core.parts.DIR_REL
+    gone: list[bytes] = [
+        x for x in lines
+        if _missing(folder / core.parts.week_name(json.loads(x)["ts"]), [x])
+    ]
+    if gone:
+        write_lines(repo, gone)
+    return bool(gone)
