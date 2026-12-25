@@ -767,6 +767,29 @@ def test_install_renews_an_older_text() -> None:
     assert t.hook_state(repo)[0] == "ok"
 
 
+def test_an_older_text_is_no_missing_hook() -> None:
+    """After an update the copy of the older rk is still there and adds the line: a
+    state of its own. One that git does not run counts as missing, and a hook of the
+    user that does not call it stays theirs."""
+    t: ModuleType = trail("commit_hook")
+    repo: Path = new_repo("old-text")
+    copy_file(repo).write_text(t.HOOK + "# as an older rk had it\n")
+    assert t.hook_state(repo) == ("old", hook_file(repo))
+    git(repo, "commit", "-m", "x")
+    assert message(repo) == "x\n\nTask: T-5"  # it works
+    if not stand.WINDOWS:  # no such mode there
+        hook_file(repo).chmod(0o644)
+        assert t.hook_state(repo)[0] == "missing"
+        hook_file(repo).chmod(0o755)
+    hook_file(repo).write_text(f"{OWN_HOOK}{t.CALL}\n")  # it calls the older copy
+    assert t.hook_state(repo)[0] == "old"
+    hook_file(repo).write_text(OWN_HOOK)
+    assert t.hook_state(repo)[0] == "foreign"
+    hook_file(repo).write_text(t.SHIM)
+    assert t.install_hook(repo) != [] and copy_file(repo).read_text() == t.HOOK
+    assert t.hook_state(repo)[0] == "ok" and t.install_hook(repo) == []
+
+
 def test_install_without_git() -> None:
     t: ModuleType = trail("commit_hook")
     repo: Path = ROOT[0] / "no-git"
@@ -880,6 +903,28 @@ def test_sync_installs_with_write() -> None:
     assert ".git/hooks/commit-msg" in out.replace(os.sep, "/"), out
     assert trail("commit_hook").hook_state(repo)[0] == "ok"
     assert "up to date" in run(kit_sync.cmd_sync, repo, True, False)[1]
+
+
+def test_sync_and_doctor_name_an_older_hook() -> None:
+    """Both say that the hook is of an older rk, not that it is missing, and what brings
+    the new one; rk sync --write then does."""
+    repo: Path = new_repo("sync-old", hook=False)
+    assert run(kit_setup.cmd_init, repo, ["software"], "full", "user", "local")[0] == 0
+    text: str = trail("commit_hook").HOOK
+    copy_file(repo).write_text(text + "# as an older rk had it\n")
+    code, out = run(rk.ledger.cli.main, ["doctor", "--repo", str(repo)])
+    assert code == 0 and "SOFT commit hook of an older rk" in out, out
+    assert "rk sync --write" in out and "missing" not in out, out
+    assert "get no Task: line" not in out, out  # they get it
+    code, out = run(kit_sync.cmd_sync, repo, False, False)
+    assert code == 0 and "commit hook: of an older rk (--write" in out, out
+    assert "missing" not in out and "up to date" not in out, out
+    assert "rerun with --write" in out and copy_file(repo).read_text() != text, out
+    assert run(kit_sync.cmd_sync, repo, True, False)[0] == 0
+    assert copy_file(repo).read_text() == text
+    assert "up to date" in run(kit_sync.cmd_sync, repo, False, False)[1]
+    code, out = run(rk.ledger.cli.main, ["doctor", "--repo", str(repo)])
+    assert code == 0 and "commit hook" not in out, out
 
 
 def test_sync_refused_installs_nothing() -> None:

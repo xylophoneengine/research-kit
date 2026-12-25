@@ -3554,6 +3554,11 @@ def test_unreadable_file_stops_before_the_first_write() -> None:
                 code, out = run(*call)
                 assert code == 1 and "nothing was written" in out, (call, out)
                 assert snapshot(repo) == before, call
+            (repo / name).rmdir()
+            (repo / "AGENTS.md").unlink()
+            (repo / "AGENTS.md").mkdir()
+            code, out = run(kit_sync.cmd_sync, repo, True, False)
+            assert code == 1 and "AGENTS.md cannot be read" in out, out
 
 
 def test_rules_that_are_not_utf8_stop_before_the_first_write() -> None:

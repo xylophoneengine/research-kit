@@ -9226,6 +9226,12 @@ def test_stage_record_not_over_a_hand_made_file() -> None:
         code, out = lrun(repo, "stage-close", "S-1")  # still refused, still intact
         assert code == 1 and "not overwritten" in out, out
         assert rec.read_text() == "my own notes\n" and len(jl(repo)) == n
+        if not stand.WINDOWS and os.geteuid() != 0:  # one rk may not read is no gap
+            rec.chmod(0)
+            code, out = lrun(repo, "stage-close", "S-1")
+            rec.chmod(0o644)
+            assert code == 1 and "Permission denied" in out, out
+            assert rec.read_text() == "my own notes\n"
         rec.unlink()  # moved away: now it can be written
         code, out = lrun(repo, "stage-close", "S-1")
         assert code == 0 and out.endswith("wrote pm/stages/01-paper-x/LEDGER.md\n")
@@ -13675,6 +13681,63 @@ def test_repair_needs_a_ledger_it_can_write() -> None:
         (repo / CONST.LEDGER_REL).chmod(0o644)
         assert code == 1 and "duplicate id T-1: lines 1 and 2" in out, out
         assert (repo / CONST.LEDGER_REL).read_bytes() == raw
+
+
+def test_an_add_that_names_its_own_number_in_on() -> None:
+    """An add makes its entry, so an `on` for its own number says nothing. A line edited
+    by hand once named the other entry there: it stayed at the number the repair took it
+    away from, and every command wrote one more renumber line."""
+    one: dict[str, object] = raw_add("T-1", "10:00", "one")
+    two: dict[str, object] = raw_add("T-1", "10:01", "two")
+    k1, k2 = (MODEL.line_key(x)[:8] for x in (one, two))
+    for name, first, second in (
+        ("the later names the earlier", one, {**two, "on": {"T-1": k1}}),
+        ("the earlier names the later", {**one, "on": {"T-1": k2}}, two),
+        ("each names itself", {**one, "on": {"T-1": k1}}, {**two, "on": {"T-1": k2}}),
+        ("an entry that is not there", one, {**two, "on": {"T-1": "00000000"}}),
+    ):
+        with tempfile.TemporaryDirectory() as d:
+            repo: Path = new_repo(Path(d))
+            write_lines(repo, first, second)
+            for argv in (("list",), ("list",), ("find", "two"), ("recent",)):
+                with env(**GIT_ENV):
+                    rk._inproc([*argv, "--repo", str(repo)], True)
+            assert [x["ev"] for x in jl(repo)] == ["add", "add", "renumber"], name
+            titles: dict[str, str] = {e.id: e.title for e in STORE.load(repo).values()}
+            assert titles == {"T-1": "one", "T-2": "two"}, (name, titles)
+
+
+def test_a_ledger_that_may_not_be_read() -> None:
+    """One line with the path and the reason and exit code 1, from whatever reads the
+    ledger first, with an index from before or without one; never a traceback."""
+    if stand.WINDOWS or os.geteuid() == 0:
+        print("left out: a file its owner may not read: not on Windows, not as root")
+        return
+    for indexed in (True, False):
+        with tempfile.TemporaryDirectory() as d:
+            repo: Path = new_repo(Path(d))
+            path: Path = repo / CONST.LEDGER_REL
+            log_task(repo, "work")
+            if indexed:
+                rk_run(repo, "find", "work")
+                log_task(repo, "more")  # so that the index has to read the ledger
+            path.chmod(0)
+            try:
+                for argv in (
+                    ("list",), ("show", "T-1"), ("search", "work"), ("recent",),
+                    ("find", "work"), ("inforce",), ("focus", "--sid", "s1"),
+                    ("brief",), ("index",), ("story",), ("trace", "T-1"), ("trail",),
+                ):
+                    with env(**GIT_ENV):
+                        code, out = rk._inproc([*argv, "--repo", str(repo)], True)
+                    assert code == 1, (indexed, argv, code, out)
+                    assert f"{CONST.LEDGER_REL}: Permission denied" in out, (argv, out)
+                    assert out.count("\n") == 1, (indexed, argv, out)
+                    assert "rk recent" not in out, (argv, out)  # nothing was logged
+                code, out = doctor(repo)  # it lists it, as any ledger it cannot use
+                assert code == 1 and "HARD" in out and "Permission denied" in out, out
+            finally:
+                path.chmod(0o644)
 
 
 def test_line_twice_counts_once() -> None:  # D-654

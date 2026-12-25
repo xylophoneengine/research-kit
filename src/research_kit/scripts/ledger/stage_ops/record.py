@@ -367,11 +367,12 @@ def file_text(path: Path) -> str | None:
 
 
 def _first_line(path: Path) -> str | None:
-    """First line of a file; None if it is not there or not readable."""
+    """First line of a file; None if it is not there. One that cannot be read raises:
+    it may be the user's."""
     try:
         with path.open(encoding="utf-8", errors="replace") as fh:
             return fh.readline().rstrip("\n")
-    except OSError:
+    except FileNotFoundError:
         return None
 
 

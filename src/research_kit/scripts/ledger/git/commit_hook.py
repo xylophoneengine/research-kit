@@ -201,9 +201,9 @@ def _places(repo: Path) -> tuple[Path, Path, bool] | None:
 
 
 def hook_state(repo: Path) -> tuple[str, Path | None]:
-    """(state, the user's hook file as in `_places`): "ok"; "missing": rk can install or
-    renew it; "foreign": only the user can (another hook, or core.hooksPath is set);
-    "no-git"."""
+    """(state, the user's hook file as in `_places`): "ok"; "old": the copy of an older
+    rk works, rk can renew it; "missing": rk can install it; "foreign": only the user
+    can (another hook, or core.hooksPath is set); "no-git"."""
     found: tuple[Path, Path, bool] | None = _places(repo)
     if found is None:
         return "no-git", None
@@ -218,10 +218,19 @@ def hook_state(repo: Path) -> tuple[str, Path | None]:
         COPY in x and not x.lstrip().startswith("#") for x in text.splitlines()
     )
     if text == SHIM or (calls and runs):
-        return ("ok" if runs and _text(copy) == HOOK else "missing"), hook
+        return (_copy_state(copy) if runs else "missing"), hook
     if runs and MARK in text and COPY not in text:  # HOOK itself, tracked in the repo
         return "ok", hook
     return "foreign", hook
+
+
+def _copy_state(copy: Path) -> str:
+    """"ok", "old" or "missing" as in `hook_state`, for rk's copy of HOOK. MARK is in
+    every text rk ever wrote there: a file without it is none of rk's."""
+    text: str = _text(copy) or ""
+    if text == HOOK:
+        return "ok"
+    return "old" if MARK in text else "missing"
 
 
 def foreign_line(hook: Path | None) -> str:
@@ -274,11 +283,3 @@ def _start(repo: Path) -> list[str]:
     text: str = json.dumps({**cfg, "trail_since": now}, indent=2, ensure_ascii=False)
     core.model.write_utf8(at / CONFIG, text + "\n")
     return [f"trail: starts now ({CONFIG}, trail_since {now})"]
-
-
-def doctor_lines(repo: Path) -> list[str]:
-    """What rk doctor says of the hook, [] when all is well or without git."""
-    state, hook = hook_state(repo)
-    if state == "missing":
-        return ["commit hook missing: rk sync --write"]
-    return [foreign_line(hook)] if state == "foreign" else []

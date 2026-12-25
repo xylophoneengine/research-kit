@@ -318,9 +318,11 @@ def cmd_sync(
     hook, hook_path = git.commit_hook.hook_state(repo_dir)
     if not write and hook == "missing":
         print("commit hook: missing (--write installs it)")
+    elif not write and hook == "old":
+        print("commit hook: of an older rk (--write brings the new one)")
     elif not write and hook == "foreign":  # nothing --write can do: no change
         print(git.commit_hook.foreign_line(hook_path))
-    if not changed and hook != "missing":
+    if not changed and hook not in ("missing", "old"):
         if write:
             kit.setup.install_hook(repo_dir)
         print("up to date")

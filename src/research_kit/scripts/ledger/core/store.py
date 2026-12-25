@@ -94,9 +94,23 @@ def parse(raw: bytes) -> list[core.model.Line]:
     )
 
 
+def read_file(repo: Path) -> tuple[bytes, int]:
+    """(the ledger file as it is at this moment, the time of its last change in ns).
+    Refuses one that cannot be read, with the path and the reason."""
+    try:
+        with (repo / ledger.constants.LEDGER_REL).open("rb") as fh:
+            # before the bytes: a line written in between then counts as not read yet
+            mtime: int = os.fstat(fh.fileno()).st_mtime_ns
+            return fh.read(), mtime
+    except OSError as err:
+        raise core.model.LedgerError(
+            f"{file_error(err)}: rk cannot read the ledger"
+        ) from None
+
+
 def _read(repo: Path) -> list[core.model.Line]:
     """The lines of the ledger file as it is at this moment (`parse`)."""
-    return parse((repo / ledger.constants.LEDGER_REL).read_bytes())
+    return parse(read_file(repo)[0])
 
 
 def read_events(repo: Path) -> list[core.model.Line]:

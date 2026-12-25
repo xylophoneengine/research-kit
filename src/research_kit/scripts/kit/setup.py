@@ -123,10 +123,21 @@ def read_config(repo_dir: Path) -> dict[str, object]:
         raise Stop(str(e)) from None
 
 
+def _cannot_read(path: Path, err: OSError) -> Stop:
+    """The refusal of a file of the repo that rk needs and cannot read."""
+    return Stop(
+        f"error: {path} cannot be read ({err.strerror}); nothing was written; "
+        "make it a file you can read, or move it away, and run this again"
+    )
+
+
 def read_rules(path: Path) -> str:
-    """The text of a rule file of the repo; refuses one that is not UTF-8."""
+    """The text of a rule file of the repo; refuses one that cannot be read or is not
+    UTF-8."""
     try:
         return kit.files.read(path)
+    except OSError as e:
+        raise _cannot_read(path, e) from None
     except UnicodeDecodeError:
         raise Stop(
             f"error: {path} is not UTF-8 text; nothing was written; save it as UTF-8 "
@@ -154,10 +165,7 @@ def check_files(repo_dir: Path, local: bool) -> None:
         try:
             kit.files.read_own(path)
         except OSError as e:
-            raise Stop(
-                f"error: {path} cannot be read ({e.strerror}); nothing was written; "
-                "make it a file you can read, or move it away, and run this again"
-            ) from None
+            raise _cannot_read(path, e) from None
 
 
 def check_untracked(repo_dir: Path, pm: str | None) -> None:

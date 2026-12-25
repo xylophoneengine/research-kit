@@ -127,6 +127,7 @@ G_DONE_OPEN: str = (
 )
 G_DECISIONS: str = "decisions of the stage not owned by user (for the sign-off)"
 G_HOOK: str = "commits of this clone get no Task: line by themselves"
+G_OLD_HOOK: str = "commit hook of an older rk (it still adds the Task: line)"
 _G_CONFIG: str = f"{ledger.constants.CONFIG_REL} does not parse"
 # damage: rk doctor exits 1 and stage-close refuses; every other group is a hint
 HARD: frozenset[str] = frozenset({G_PARSE, G_REF, G_FOLDER, G_HEAD, _G_CONFIG})
@@ -618,10 +619,15 @@ def _old_rules(look: Look) -> Iterator[Line]:
         yield _g_stamps(), line
 
 
-def _no_hook(look: Look) -> Iterator[Line]:
-    """What is wrong with the commit hook of this clone."""
-    for line in git.commit_hook.doctor_lines(look.repo):
-        yield G_HOOK, line
+def _commit_hook(look: Look) -> Iterator[Line]:
+    """What is wrong with the commit hook of this clone; nothing without git."""
+    state, hook = git.commit_hook.hook_state(look.repo)
+    if state == "missing":
+        yield G_HOOK, "commit hook missing: rk sync --write"
+    elif state == "old":
+        yield G_OLD_HOOK, "rk sync --write brings the new one"
+    elif state == "foreign":
+        yield G_HOOK, git.commit_hook.foreign_line(hook)
 
 
 def _unknown_keys(look: Look) -> Iterator[Line]:
@@ -693,7 +699,7 @@ CHECKS: tuple[tuple[Callable[[Look], Iterator[Line]], bool], ...] = (
     (_status_titles, False),
     (_idle_claims, False),
     (_old_rules, True),
-    (_no_hook, True),
+    (_commit_hook, True),
     (_unknown_keys, True),
     (_guesses, True),
     (_half_texts, True),

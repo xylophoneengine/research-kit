@@ -174,6 +174,10 @@ class _Moves:
         """Any other line, under the numbers its entries have now. `guessed` as in
         `renumbered`."""
         on: dict[str, str] = on_field(ev)
+        if ev.get("ev") == "add" and str(ev.get("id")) in self.left:
+            # it makes this entry, whatever its `on` says: else a line edited by hand
+            # keeps a number it was moved from, and each command moves it once more
+            on[str(ev["id"])] = core.model.entry_key(ev)
         new: dict[str, str] = {}
         for x in named_ids(ev):
             entry: str = on.get(x, "")

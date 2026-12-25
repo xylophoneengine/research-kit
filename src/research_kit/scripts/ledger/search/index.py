@@ -642,9 +642,7 @@ def _by_time(events: list[tuple[int, dict[str, Any]]]) -> dict[int, int]:
 def _refill(con: sqlite3.Connection, repo: Path) -> None:
     """The full rebuild, inside the caller's write transaction."""
     path: Path = _ledger_path(repo)
-    with path.open("rb") as fh:
-        mtime: int = os.fstat(fh.fileno()).st_mtime_ns
-        raw: bytes = fh.read()
+    raw, mtime = core.store.read_file(repo)
     raw = raw[: _whole(raw)]
     events: list[tuple[int, dict[str, Any]]] = core.store.parse(raw)
     if core.store.mended(repo, events):  # two entries had one number: read it again
@@ -782,7 +780,7 @@ def _tail(con: sqlite3.Connection, path: Path, meta: dict[str, str]) -> str:
             con, new, json.loads(meta.get("moved", "{}"))
         )
         state, rids = _folded(con, events)
-    except (_Rebuild, core.model.LedgerError, TypeError, ValueError):
+    except (_Rebuild, core.model.LedgerError, OSError, TypeError, ValueError):
         return ""  # the rebuild raises the ledger's error with its real line
     with_fts: bool = meta.get("fts") == "1"
     if with_fts and not _clear_fts(con, rids.values()):
