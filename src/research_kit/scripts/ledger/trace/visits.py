@@ -4,6 +4,7 @@ what it holds, what was not there at a visit.
 
 from __future__ import annotations
 
+import contextlib
 import datetime
 import hashlib
 import json
@@ -72,13 +73,13 @@ class Visits:
     all ledger lines in the order in which they came, and `counts`, how many of them
     there were at each visit."""
 
-    def __init__(self, folder: Path, repo: Path) -> None:
-        """Reads and checks the file."""
-        try:
-            d: object = json.loads(
-                read_small(folder / file_name(repo), VISIT_BYTES) or b"{}")
-        except (ValueError, RecursionError):
-            d = {}
+    def __init__(self, folder: Path | None, repo: Path) -> None:
+        """Reads and checks the file; without a folder there is none."""
+        d: object = {}
+        if folder is not None:
+            with contextlib.suppress(ValueError, RecursionError):
+                d = json.loads(
+                    read_small(folder / file_name(repo), VISIT_BYTES) or b"{}")
         if not isinstance(d, dict):
             d = {}
         self.last: str = _time(d.get("last"))

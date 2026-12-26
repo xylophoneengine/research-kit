@@ -516,8 +516,9 @@ def _serve(server: ThreadingHTTPServer, repo: Path, open_page: bool) -> None:
         # what the terminal cannot encode in the repo path becomes "?" (DB-73)
         viewer.running.say(f"rk ui: {repo} at {url}")
         if state is None:  # after the first line, which is the one that is read
+            where: Path | str = viewer.running.STATE_DIR or "~/.cache: no home folder"
             print(
-                f"warning: cannot write a state file in {viewer.running.STATE_DIR}; "
+                f"warning: cannot write a state file in {where}; "
                 "--status and --statusline will not list this viewer",
                 file=sys.stderr,
             )

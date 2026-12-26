@@ -75,5 +75,40 @@ class Config(unittest.TestCase):
             self.assertEqual(rc, 1, out)
             self.assertTrue(self.line(out, "sync-target").startswith("FAIL"), out)
 
+
+# every module of rk is loaded where Path.home() raises, then the viewer's files are used
+HOMELESS: str = """\
+import importlib, pathlib, sys
+
+def no_home(*_):
+    raise RuntimeError("Could not determine home directory.")
+
+pathlib.Path.home = classmethod(no_home)
+src = pathlib.Path(sys.argv[1])
+sys.path.insert(0, str(src))
+for part in ("scripts", "tools"):
+    for f in sorted((src / "research_kit" / part).rglob("*.py")):
+        name = ".".join(f.relative_to(src).with_suffix("").parts)
+        importlib.import_module(name.replace(".__init__", ""))
+from research_kit.scripts.ledger import trace
+from research_kit.scripts.ledger.viewer import running
+assert running.write_in_state_dir("x", "y") is None
+assert running._read_states(prune=True) == []
+assert trace.visits.Visits(running.STATE_DIR, src).since() == ""
+"""
+
+
+class NoHome(unittest.TestCase):
+    """Windows names no home folder when USERPROFILE is not set."""
+
+    def test_rk_loads_without_a_home(self) -> None:
+        """In a child, as this process has loaded the modules already."""
+        p: subprocess.CompletedProcess[str] = subprocess.run(
+            [sys.executable, "-I", "-c", HOMELESS, str(REPO / "src")],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(p.returncode, 0, p.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

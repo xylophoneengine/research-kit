@@ -6,6 +6,7 @@ cheaply.
 
 from __future__ import annotations
 
+import contextlib
 import re
 from pathlib import Path
 
@@ -51,5 +52,8 @@ CORE_MAX: int = 24576  # bytes of each variant: Codex reads 32 KiB, the appendix
 NOTES_REL: str = "pm/viewer-notes.jsonl"
 INBOX_REL: str = "pm/inbox.jsonl"
 USER: str = "user"  # the viewer's author name; rk refuses it as --who
-# where the viewer keeps its files, and so the user's visits
-STATE_DIR: Path = Path.home() / ".cache" / "research-kit" / "ui"
+# where the viewer keeps its files, and so the user's visits; None without a home, as on
+# Windows when USERPROFILE is not set
+STATE_DIR: Path | None = None
+with contextlib.suppress(RuntimeError):
+    STATE_DIR = Path.home() / ".cache" / "research-kit" / "ui"

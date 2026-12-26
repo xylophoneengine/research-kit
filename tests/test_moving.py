@@ -292,8 +292,11 @@ def test_a_line_that_comes_before_the_marker() -> None:
     for where, name, how in (
         (persistence.begin, "put_folder", "behind it"),
         (persistence.begin, "put_folder", "a new file"),
+        (persistence.begin, "marker_beside", "a new file"),
         (v0_3_9_to_v0_3_10.late, "_second_name", "behind it"),
     ):
+        if sys.platform == "win32" and (name, how) == ("put_folder", "a new file"):
+            continue  # rk still has the old file open: the next test
         with folder() as root:
             repo: Path = old_project(root / "repo")
             with then(
@@ -312,6 +315,32 @@ def test_a_line_that_comes_before_the_marker() -> None:
         assert not (repo / jsonl.weekly.COPIES_REL).exists()
         (kept,) = (repo / jsonl.weekly.BACKUP_REL).glob("before-weeks-*.jsonl")
         assert kept.read_bytes() == story()
+
+
+def test_a_new_file_while_windows_has_the_old_one_open() -> None:
+    """Windows replaces no open file: while rk compares, git gets the error, not rk,
+    whose move goes on. When git tries again after the move, its line is taken in."""
+    late: str = task("T-9", "at the last moment")
+    told: list[str] = []
+    with folder() as root, ledger_lines.open_files_stay():
+        repo: Path = old_project(root / "repo")
+
+        def git() -> None:
+            """Tries to put its file there."""
+            try:
+                arrives(repo / LEDGER, late, "a new file")
+            except PermissionError as err:
+                told.append(str(err))
+
+        with then(persistence.begin, "put_folder", git):
+            rc, out = command(repo, "migrate")
+        assert len(told) == 1, told
+        assert rc == 0 and "all as they were" in out, out
+        assert test_weeks.entries(repo) == test_weeks.fold_old(story())
+        project.place.replace_file(repo / "pm" / "arriving.tmp", repo / LEDGER)
+        rc, out = command(repo, "migrate")
+        raw: bytes = story() + late.encode() + b"\n"
+        assert rc == 0 and test_weeks.entries(repo) == test_weeks.fold_old(raw), out
 
 
 def born(repo: Path) -> Path:

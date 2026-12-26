@@ -149,7 +149,9 @@ def main(argv: list[str]) -> int:
         said: str = sqlite.database.index_error(e)
         if not said or persistence.repair.wrote():  # rk.py's `_run` tells the user
             raise
-        if sqlite.database.doubt(e) and a.cmd in READS:
-            return main(argv)
-        print(said)
-        return 1
+        if not sqlite.database.doubt(e) or a.cmd not in READS:
+            print(said)
+            return 1
+    # not above: there the error still holds the entries it came out of, and with them
+    # the index open, which Windows then does not let the second run replace
+    return main(argv)

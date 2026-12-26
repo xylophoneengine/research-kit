@@ -1406,14 +1406,19 @@ def reads(repo: Path, sid: str) -> dict[str, Callable[[], str]]:
 
 def test_damage_met_in_the_middle_still_gives_the_answer() -> None:
     """The file is damaged after the open, or before it so that nobody can see it: each
-    command and hook gives the answer of a sound index, and leaves one behind."""
+    command and hook gives the answer of a sound index, and leaves one behind, also on
+    Windows, which deletes no open file."""
     ways: list[str] = ["before", "after"]
-    if sys.platform != "win32":  # it deletes no open file
+    if sys.platform != "win32":
         ways.append("another session")
     bad: list[str] = []
     for name in reads(Path(), ""):
         for way in ways:
-            with repo_dir() as repo:
+            system: contextlib.AbstractContextManager[None] = (
+                contextlib.nullcontext() if way == "another session"
+                else ledger_lines.open_files_stay()
+            )
+            with repo_dir() as repo, system:
                 seeded(repo)
                 want: list[str] = [reads(repo, "before")[name]()]
                 assert want[0], name

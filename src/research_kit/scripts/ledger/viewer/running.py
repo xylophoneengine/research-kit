@@ -20,7 +20,7 @@ from research_kit.scripts import constants, windows
 from research_kit.scripts.ledger import project, trace
 
 # One <port>.json per running viewer, for --status and --statusline.
-STATE_DIR: Path = constants.STATE_DIR
+STATE_DIR: Path | None = constants.STATE_DIR
 RK_PATH_FILE: str = "rk_path"  # in STATE_DIR: absolute path of rk.py, one line
 STATE_BYTES: int = 1 << 16  # a state file is a few hundred bytes; read at most this
 MAX_REPO_CHARS: int = 4096  # longest repo path --status will print
@@ -123,7 +123,10 @@ def _state_dir_ok() -> bool:
     _own_private_dir; whoever can write the parent can swap STATE_DIR): only then
     are files in STATE_DIR written or trusted. The parent's parent (~/.cache) is
     not judged."""
-    return _own_private_dir(STATE_DIR.parent) and _own_private_dir(STATE_DIR)
+    return (
+        STATE_DIR is not None
+        and _own_private_dir(STATE_DIR.parent) and _own_private_dir(STATE_DIR)
+    )
 
 
 def _mkdir_private(d: Path) -> None:
@@ -138,7 +141,9 @@ def _mkdir_private(d: Path) -> None:
 def write_in_state_dir(name: str, text: str) -> Path | None:
     """STATE_DIR/<name> = text (mode 0600), as os.fsencode has it, so that a path the
     locale cannot encode is written as the file system has it. None if the dirs are
-    not ours or private, or on any error."""
+    not ours or private, without a home, or on any error."""
+    if STATE_DIR is None:
+        return None
     try:
         cache: Path = STATE_DIR.parent.parent  # ~/.cache: private if we create it
         cache.parent.mkdir(parents=True, exist_ok=True)
@@ -197,7 +202,7 @@ def _read_states(prune: bool) -> list[tuple[int, int, str]]:
     private. prune: delete the file of a dead pid (our own stale file). Nothing
     is probed here."""
     out: list[tuple[int, int, str]] = []
-    if not _state_dir_ok():
+    if STATE_DIR is None or not _state_dir_ok():
         return out
     for f in STATE_DIR.glob("*.json"):
         try:

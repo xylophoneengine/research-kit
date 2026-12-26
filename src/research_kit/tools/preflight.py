@@ -31,7 +31,9 @@ if not __package__:
 
 LOCAL_API: str = "http://127.0.0.1:23119/api/users/0"
 WEB_API: str = "https://api.zotero.org/users"
-HOME: Path = Path.home()
+# not Path.home(), which raises when there is none (Windows without USERPROFILE): this
+# stays "~" then, where no config is found, and the verdict is ASK_USER
+HOME: Path = Path(os.path.expanduser("~"))
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):

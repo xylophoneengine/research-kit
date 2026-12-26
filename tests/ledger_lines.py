@@ -15,9 +15,9 @@ import os
 import sqlite3
 import sys
 import tempfile
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
-from types import TracebackType
+from types import ModuleType, TracebackType
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))  # not an installed
@@ -67,6 +67,38 @@ def _left(
 
 # for every suite that imports this file, whichever of its helpers makes the folder
 mock.patch.object(tempfile.TemporaryDirectory, "__exit__", _left).start()
+
+
+def _careful(real: Callable[..., None]) -> Callable[..., None]:
+    """`real`, which moves or deletes the paths it gets, with the error of Windows for
+    one that is open."""
+
+    def run(*paths: Path | str, **kw: bool) -> None:
+        """Looks at each path first."""
+        for path in map(Path, paths):
+            if _open_below(path.parent.resolve() / path.name):
+                raise PermissionError(13, "Access is denied", str(path))
+        real(*paths, **kw)
+
+    return run
+
+
+@contextlib.contextmanager
+def open_files_stay() -> Iterator[None]:
+    """As on Windows: nothing deletes, moves or replaces a file that this process has
+    open, nor a folder with one in it, and rk takes its Windows paths, with a lock that
+    is always free. On Windows itself everything stays as it is."""
+    if sys.platform == "win32":
+        yield
+        return
+    msvcrt: ModuleType = ModuleType("msvcrt")
+    vars(msvcrt).update(LK_NBLCK=2, LK_UNLCK=0, locking=lambda *_: None)
+    with mock.patch.object(os, "replace", _careful(os.replace)), \
+            mock.patch.object(os, "rename", _careful(os.rename)), \
+            mock.patch.object(Path, "unlink", _careful(Path.unlink)), \
+            mock.patch.object(ledger.constants, "WINDOWS", True), \
+            mock.patch.dict(sys.modules, {"msvcrt": msvcrt}):
+        yield
 
 
 # ---- raw lines ----------------------------------------------------------------------
