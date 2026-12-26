@@ -30,8 +30,8 @@ unset CLAUDE_CODE_SESSION_ID RK_SESSION_ID CODEX_THREAD_ID OPENCODE_SESSION_ID V
 RK_BIN="$(mktemp -d)/rk$X"; export RK_BIN
 printf '#!/bin/sh\nexec "%s" -I "%s" "%s" "$@"\n' "$(command -v python3)" "$PATIENT" "$RK" > "$RK_BIN"; runnable "$RK_BIN"
 fail=0
-# Windows: programs start slowly, so a time limit gets LATE more seconds; so on GitHub
-LATE=0; [ -z "${RK_NO_TIME_LIMITS:-}$X" ] || LATE=10
+# Windows: programs start slowly, so a time limit gets LATE more seconds
+LATE=0; [ -z "$X" ] || LATE=10
 decision() { "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecision // empty'; }
 t() {
   local got
@@ -724,19 +724,26 @@ c deny logged 'rk add decision t --owner user --desc d && git commit -am log'
 c deny logged 'rk close T-1 --note n --desc d && git add pm && git commit -m log'
 wk loggedwork; echo >> "$C/loggedwork/a.txt"
 c none loggedwork 'rk close T-1 --note n --desc d && git add a.txt pm && git commit -m x'
-# a git that is slow is asked once, not once per git add (a clean filter that sleeps)
-rp slow pm/ledger.jsonl; echo '* filter=nap' > "$C/slow/.git/info/attributes"
-git -C "$C/slow" config filter.nap.clean 'sleep 6; cat'
-t0=$SECONDS
-REAL_LIMITS=1 c none slow 'git add a.txt; git add b.txt; git add sub; git add pm; git commit -m x'
-[ $((SECONDS - t0)) -le $((4 + LATE)) ] || { echo "FAIL slow git took $((SECONDS - t0)) s"; fail=1; }
-# one time budget for the check of a line: a git just under the limit of one call, five adds
+# rk's limits for a slow git show in how often it asks for the status: that is counted, not
+# timed, since a slow machine asks less often, never more
 SG="$(mktemp -d)"
-printf '#!/bin/sh\ncase "$*" in *" status "*) sleep 1.5;; esac\nexec "%s" "$@"\n' "$(command -v git)" > "$SG/git$X"
+printf '#!/bin/sh\ncase "$*" in *" status "*) echo x >> "%s"; sleep "$NAP";; esac\nexec "%s" "$@"\n' \
+  "$SG/asked" "$(command -v git)" > "$SG/git$X"
 runnable "$SG/git$X"
-t0=$SECONDS
-(export REAL_LIMITS=1; PATH="$(unixy "$SG"):$PATH"; c none both 'git add a.txt; git add b.txt; git add sub; git add a.txt; git add pm; git commit -m x'; exit "$fail") || fail=1
-[ $((SECONDS - t0)) -le $((5 + LATE)) ] || { echo "FAIL the check of one line took $((SECONDS - t0)) s"; fail=1; }
+asked() { # asked <at most> <seconds a status sleeps first> <repo> <command>, which passes
+  local n
+  : > "$SG/asked"
+  (export NAP="$2"; PATH="$(unixy "$SG"):$PATH"; c none "$3" "$4"; exit "$fail") || fail=1
+  n=$(($(wc -l < "$SG/asked")))
+  [ "$n" -le "$1" ] || { echo "FAIL git status ran $n times, want at most $1: $4"; fail=1; }
+}
+asked 9 0 both 'git add a.txt; git commit -m x'
+[ -s "$SG/asked" ] || { echo "FAIL the calls of git status are not counted"; fail=1; }
+# a git that is slow is asked once, not once per git add: 2.5 s are over the 2 s of one call
+# and under the 3 s of a line, so this row sees the first limit alone
+REAL_LIMITS=1 asked 1 2.5 both 'git add a.txt; git add b.txt; git add sub; git add pm; git commit -m x'
+# one time budget for the check of a line: a git just under the limit of one call, five adds
+REAL_LIMITS=1 asked 2 1.5 both 'git add a.txt; git add b.txt; git add sub; git add a.txt; git add pm; git commit -m x'
 # the refusal names the way out for a pull that stops over the open ledger
 case "$(jq -n --arg d "$C/staged" '{tool_name:"Bash",tool_input:{command:"git commit -m x"},cwd:$d}' |
   CLAUDE_PROJECT_DIR="$C/staged" "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecisionReason')" in

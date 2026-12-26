@@ -9,9 +9,9 @@
 SH="$(python3 -I "$(dirname "$0")/../test_stand_in.py" sh)" && eval "$SH" || exit 1
 TOP="$(mktemp -d)" && TOP="$(native "$TOP")" || exit 1
 readonly TOP; green=""; export HUNG="$TOP/hung"  # PATIENT waits long until something hangs
-# Windows, GitHub: programs start slowly: a time limit gets LATE more seconds. A hung rk gets HT
+# Windows: programs start slowly: a time limit gets LATE more seconds. A hung rk gets HT
 # seconds, which PATIENT makes ten times as long
-LATE=0; HT=0.3; [ -z "$X${RK_NO_TIME_LIMITS:-}" ] || { LATE=15; HT=1.2; }
+LATE=0; HT=0.3; [ -z "$X" ] || { LATE=15; HT=1.2; }
 trap 'if [ -n "$green" ]; then rm -rf -- "$TOP"; else echo "test folder kept: $TOP"; fi' EXIT
 mktemp() { command mktemp "$@" "$TOP/tmp.XXXXXXXXXX"; }
 export CLAUDE_PLUGIN_ROOT="$PLUGIN"

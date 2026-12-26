@@ -37,8 +37,7 @@ export CLAUDE_PROJECT_DIR="$(mktemp -d)"; mkdir -p "$CLAUDE_PROJECT_DIR/pm" && :
 export RK_BIN="$(mktemp -d)/rk"; printf '#!/bin/sh\n' > "$RK_BIN"; chmod +x "$RK_BIN"
 fail=0
 WIN_DENY=none  # on Windows (hook.WINDOWS) py is Python
-LATE=0  # more seconds for a time limit: programs start slowly there, and on GitHub's machines
-[ -z "${RK_NO_TIME_LIMITS:-}" ] || LATE=10
+LATE=0  # more seconds for a time limit: programs start slowly there
 [ -z "$X" ] || { WIN_DENY=deny; LATE=10; echo "on Windows: 1 row with py wants another verdict"; }
 # One process answers the rows: starting jq, bash, Python and jq anew for each took 20 to
 # 26 minutes on Windows. The process has the environment of this line, and per row

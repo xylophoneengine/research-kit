@@ -96,9 +96,9 @@ is paused-in "$in" "$(cat "$F/ok.in")"
 big="{\"prompt\": \"$(printf '%0200000d' 0)\"}"
 printf '%s' "$big" | RK_BIN="$F/ok" bash "$L" prompt >/dev/null; is big-in "$big" "$(cat "$F/ok.in")"
 # a stdin that stays open and sends nothing: rk runs with an empty input within ~2 s (DB-197)
-s0=$SECONDS; out="$(RK_BIN="$F/ok" bash "$L" start < <(sleep 9))"
-most=4; [ -z "$X${RK_NO_TIME_LIMITS:-}" ] || most=8  # Windows and GitHub start programs slowly; the sleep is 9
-[ $((SECONDS - s0)) -le $most ] || { echo "FAIL silent stdin took $((SECONDS - s0)) s"; fail=1; }
+# (20: far from the 2 s, for a slow machine, and from the 30 without them)
+s0=$SECONDS; out="$(RK_BIN="$F/ok" bash "$L" start < <(exec sleep 30 2>/dev/null))"
+[ $((SECONDS - s0)) -le 20 ] || { echo "FAIL silent stdin took $((SECONDS - s0)) s"; fail=1; }
 is silent-out "ok hook start" "$out"; is silent-in "" "$(cat "$F/ok.in")"
 # no cat on PATH: the builtin read takes the whole input
 E="$(mktemp -d)"

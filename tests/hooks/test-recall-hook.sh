@@ -11,8 +11,8 @@
 SH="$(python3 -I "$(dirname "$0")/../test_stand_in.py" sh)" && eval "$SH" || exit 1
 TOP="$(mktemp -d)" && TOP="$(native "$TOP")" || exit 1
 readonly TOP; green=""; export HUNG="$TOP/hung"  # PATIENT waits long until something hangs
-# Windows, GitHub: programs start slowly: a time limit gets LATE more seconds, a hung rk SW seconds
-LATE=0; SW=0.5; [ -z "$X${RK_NO_TIME_LIMITS:-}" ] || { LATE=15; SW=3; }
+# Windows: programs start slowly: a time limit gets LATE more seconds
+LATE=0; [ -z "$X" ] || LATE=15
 trap 'if [ -n "$green" ]; then rm -rf -- "$TOP"; else echo "test folder kept: $TOP"; fi' EXIT
 mktemp() { command mktemp "$@" "$TOP/tmp.XXXXXXXXXX"; }
 fail=0
@@ -201,9 +201,14 @@ for m in raise garbage print exit empty long; do
   esac
   [ "$(cat "$C")" = "$want" ] || { echo "FAIL confirm-$m: got '$(cat "$C")', want '$want'"; fail=1; }
 done
-: > "$C"; t0=$SECONDS; out="$(REAL_LIMITS=1 RK_RECALL_WAIT=0.3 RECALL_CONFIRM="$C" RECALL_STUB=slow start "$SID")"
+: > "$C"; out="$(REAL_LIMITS=1 RK_RECALL_WAIT=0.3 RECALL_CONFIRM="$C" RECALL_STUB=slow start "$SID")"
 [ -s "$C" ] && { echo "FAIL confirm-slow: confirmed a call that was abandoned"; fail=1; }
-[ $((SECONDS - t0)) -le $((2 + LATE)) ] || { echo "FAIL confirm-slow waited $((SECONDS - t0)) s"; fail=1; }
+# without the wait the hook gives rk up after 10 s, and today's block is missing
+has confirm-slow "$today" "$out"
+# the wait is RK_RECALL_WAIT, not rk's own 3 s: a recall that takes 1 s is too late for 0.01
+: > "$C"; out="$(REAL_LIMITS=1 RK_RECALL_WAIT=0.01 RECALL_CONFIRM="$C" RECALL_STUB=late start "$SID")"
+rc0 wait-short $?; has wait-short "$today" "$out"; lacks wait-short "[rk focus]" "$out"
+[ -s "$C" ] && { echo "FAIL wait-short: confirmed a call that was abandoned"; fail=1; }
 # DB-149: RK_RECALL_WAIT that is no finite positive number is ignored (3 s): the hook
 # exits 0, prints today's block and the session block
 for v in nan inf -inf -1 0 abc ""; do
@@ -465,16 +470,16 @@ last wt-post "[rk focus] STUB compact s1aaaaaa-recall-test" "$out"; has wt-post 
 printf '{"recall": "off"}\n' > "$M/pm/config.json"   # the switch lives in the main checkout's pm/
 out="$(CLAUDE_PROJECT_DIR="$WT" pin "$Q")"; [ -z "$out" ] || { echo "FAIL wt-config-off printed: $out"; fail=1; }
 # R9: an rk that outlives the wait: the hook prints nothing, ends the child, exits 0
-SL="$(mktemp -d)"; printf '#!/bin/sh\necho $$ > "%s/pid"\nexec sleep 30\n' "$SL" > "$SL/rk$X"; runnable "$SL/rk$X"
+# (it waits 3 + 1 s, so that rk surely starts; without that wait it would read what comes after 8 s)
+SL="$(mktemp -d)"; printf '#!/bin/sh\necho $$ > "%s/pid"\nsleep 8\necho "[rk recall] too late"\n' "$SL" > "$SL/rk$X"; runnable "$SL/rk$X"
 for h in pin edit ask; do
-  : > "$SL/pid"; t0=$SECONDS
+  : > "$SL/pid"
   case $h in
-    pin) out="$(REAL_LIMITS=1 RK_BIN="$SL/rk$X" RK_RECALL_WAIT=$SW pin "$Q")";;
-    edit) out="$(REAL_LIMITS=1 RK_BIN="$SL/rk$X" RK_RECALL_WAIT=$SW edit Edit "$R/src/a.py")";;
-    ask) out="$(REAL_LIMITS=1 RK_BIN="$SL/rk$X" RK_RECALL_WAIT=$SW ask)";;
+    pin) out="$(REAL_LIMITS=1 RK_BIN="$SL/rk$X" RK_RECALL_WAIT=3 pin "$Q")";;
+    edit) out="$(REAL_LIMITS=1 RK_BIN="$SL/rk$X" RK_RECALL_WAIT=3 edit Edit "$R/src/a.py")";;
+    ask) out="$(REAL_LIMITS=1 RK_BIN="$SL/rk$X" RK_RECALL_WAIT=3 ask)";;
   esac
   rc0 "slow-rk-$h" $?; [ -z "$out" ] || { echo "FAIL slow-rk-$h printed: $out"; fail=1; }
-  [ $((SECONDS - t0)) -le $((3 + LATE)) ] || { echo "FAIL slow-rk-$h took $((SECONDS - t0)) s"; fail=1; }
   pid="$(cat "$SL/pid")"; [ -n "$pid" ] || { echo "FAIL slow-rk-$h: rk was not run"; fail=1; }
   [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && { echo "FAIL slow-rk-$h: the child still runs"; fail=1; kill "$pid"; }
 done

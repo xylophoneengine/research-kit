@@ -29,7 +29,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from research_kit.scripts import windows  # noqa: E402
 
 GATE_TEST: str = "tests/test-release-check.sh"
-LIMIT_S: int = 1800  # a suite's time limit; two need over 600 s on GitHub's Windows
+LIMIT_S: int = 3000  # a suite that hangs; the longest takes 1200 s on GitHub's Windows
 # when all suites end: GitHub stops the job at 120 minutes (tests.yml), and then there
 # would be no list
 END: float = time.monotonic() + 110 * 60
