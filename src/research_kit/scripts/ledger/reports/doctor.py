@@ -153,8 +153,8 @@ G_DONE_OPEN: str = (
 )
 G_REPAIRED: str = "debt behind the tasks that repair it (the line has the command)"
 G_DECISIONS: str = "decisions of the stage not owned by user (for the sign-off)"
-G_HOOK: str = "commits of this clone get no Task: line by themselves"
-G_OLD_HOOK: str = "commit hook of an older rk (it still adds the Task: line)"
+G_HOOK: str = "commits of this clone do not name their entries by themselves"
+G_OLD_HOOK: str = "commit hook of an older rk (it still writes Task: lines)"
 _G_CONFIG: str = f"{ledger.constants.CONFIG_REL} does not parse"
 # damage: rk doctor exits 1 and stage-close refuses; every other group is a hint
 HARD: frozenset[str] = frozenset({G_PARSE, G_REF, G_FOLDER, G_HEAD, _G_CONFIG})

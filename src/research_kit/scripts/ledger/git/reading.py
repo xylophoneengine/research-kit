@@ -3,8 +3,8 @@
 A part of the ledger store: __init__.py lists all of them.
 
 Every git command of rk runs through `run_git`, which takes only commands that read, or
-through `git_teardown`, which takes the few of rk teardown. What an entry stores of its
-work comes from `trace_fields` and `branch_fields`.
+through `git_teardown` and `git_commit`, which take the few of rk teardown and rk
+commit. What an entry stores of its work comes from `trace_fields` and `branch_fields`.
 """
 
 from __future__ import annotations
@@ -33,11 +33,13 @@ def _named(repo: Path, args: list[str]) -> list[str] | None:
     ]
 
 
-def untracked_weeks(repo: Path) -> list[str]:
-    """The weekly files that git does not track, ignored ones too, the oldest first."""
+def untracked_weeks(repo: Path, ignored: bool = True) -> list[str]:
+    """The weekly files that git does not track, the oldest first; `ignored`: also those
+    that git ignores."""
     top: str = f"{ledger.constants.DIR_REL}/"
+    rest: list[str] = [] if ignored else ["--exclude-standard"]
     return sorted(
-        x for x in _named(repo, ["ls-files", "--others"]) or []
+        x for x in _named(repo, ["ls-files", "--others", *rest]) or []
         if jsonl.weekly.WEEK_RE.fullmatch(x.removeprefix(top))
     )
 
@@ -165,7 +167,7 @@ def no_commit(repo: Path, h: str) -> str:
     return "no such commit in this repo (a blob or tree hash is no commit)"
 
 
-def _own_checkout(repo: Path) -> Path:
+def own_checkout(repo: Path) -> Path:
     """The linked worktree of `repo` that the caller stands in, since its HEAD is not
     that of the main checkout; else `repo`."""
     top: Path | None = project.place.checkout(Path.cwd().resolve())
@@ -190,7 +192,7 @@ def trace_commits(
             )
         if project.git_call.skip_reason(repo):
             return [], []
-        sh: str = short_hash(_own_checkout(repo) if h == "HEAD" else repo, h)
+        sh: str = short_hash(own_checkout(repo) if h == "HEAD" else repo, h)
         if not sh:
             raise ledger.errors.LedgerError(f"--commit {h}: {no_commit(repo, h)}")
         name: str = next(
@@ -285,7 +287,7 @@ def _is_of(
             print(
                 f"warning: branch {br} may be of {' or '.join(may)} (both were {n}), "
                 f"nothing is recorded from it: git branch -m {br} {new}, or a line "
-                f"Task: {e.id} in its commits, says that it is of {e.id}",
+                f"Ledger: {e.id} in its commits, says that it is of {e.id}",
                 file=sys.stderr,
             )
     return may == [e.id]
@@ -403,8 +405,8 @@ def trace_fields(
     repo: Path, state: core.entry.State, e: core.entry.Entry, commits: list[str]
 ) -> dict[str, object]:
     """Event fields for the files of `e` from `commits` (--commit), which leave their
-    change too (git/commits.py `changes`); without any, from the commits whose Task:
-    line names `e`. Reads git only; {} when there is nothing to record."""
+    change too (git/commits.py `changes`); without any, from the commits that
+    name `e`. Reads git only; {} when there is nothing to record."""
     trace: _Trace = _Trace(repo, state, e)
     if not commits:  # no branch is read: close says so (`warn_unmerged`)
         trace.add(trace.named([], False))
@@ -423,7 +425,7 @@ def branch_fields(
     staging: bool,
 ) -> dict[str, object]:
     """Event fields for the files of `e` from its branch (`_branch_of_work`) and from
-    the commits whose Task: line names it. `base`: what the branch is compared with,
+    the commits that name it. `base`: what the branch is compared with,
     else pm/config.json `base`, else main. `staging`: the work has not landed. Reads
     git only; {} when there is nothing to record."""
     trace: _Trace = _Trace(repo, state, e)
@@ -500,7 +502,7 @@ class _Trace:
         return False  # a merged branch has nothing: what was recorded stays
 
     def named(self, again: list[str], branches: bool) -> list[str]:
-        """The commits whose Task: line names the entry, without those it has and those
+        """The commits that name the entry, without those it has and those
         in `again`; a stderr warning for each that may mean another entry."""
         known: list[str] = [*self.commits, *again]
         left: list[str] = []

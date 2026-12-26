@@ -1,6 +1,6 @@
-"""Commits and the entries they belong to: every commit names its task in a line
-`Task: T-n` (D-635, D-645), and in a line `Rk-Entry: T-n <lasting id>` which entry that
-is, for the number can change.
+"""Commits and the entries they belong to: every commit names its entries in a list at
+its end (D-773, message.py), each with its lasting id, for the number can change;
+older ones have a line `Task: T-n`.
 
 git is read each time (rewritten history is right by itself); an entry also keeps the
 fingerprints of its commits, by which they are known again after a rebase.
@@ -128,24 +128,6 @@ def read_log(
             at, then = map(int, times.split())
             out.append(Raw(full, short, at, at != then, *rest))
     return out
-
-
-def _names(message: str) -> list[str] | None:
-    """What the lines of a message name, each once: "T-5 <lasting id>" for each id that
-    an Rk-Entry: line gives a number of a Task: line, "T-5" for a number without one,
-    "S-1 <lasting id>" for a stage, which needs no Task: line. [] when the Task: lines
-    only say none; None without such a line."""
-    lines: list[str] = [
-        m[1] for m in re.finditer(git.commit_hook.TASK_LINE, message, re.M)
-    ]
-    ids: dict[str, list[str]] = {}
-    for m in re.finditer(git.commit_hook.ENTRY_LINE, message, re.M):
-        _, number, uid = m[0].split()
-        ids.setdefault(number, []).append(f"{number} {uid}")
-    numbers: list[str] = re.findall(r"T-[0-9]+", " ".join(lines))
-    numbers += [i for i in ids if i.startswith("S-")]
-    found: list[str] = [x for i in numbers for x in ids.get(i, [i])]
-    return list(dict.fromkeys(found)) if lines or found else None
 
 
 def count(n: int, word: str) -> str:
@@ -295,7 +277,7 @@ class Reader:
         return there[0] if moved.issuperset(left) else ""
 
     def meant(self, r: Raw, names: list[str]) -> dict[str, list[str]]:
-        """The entries each of `names`, which `r` gives (`_names`), means. The one place
+        """The entries each of `names`, which `r` gives (`named`), means. The one place
         where an id in a commit becomes an entry. A lasting id is one entry or, when the
         ledger does not have it, none: never the one that has the number here. Two for a
         number that two computers had used (T-501) when `r` does not say which
@@ -341,7 +323,8 @@ class Reader:
     def may_be_of(self, r: Raw, eid: str) -> bool:
         """Whether an id in `r` stands for a rival of `eid`: --settle can put it
         right."""
-        return any(eid in self.rivals(x) for x in _names(r.body) or [] if " " in x)
+        names: list[str] = git.message.named(r.body) or []
+        return any(eid in self.rivals(x) for x in names if " " in x)
 
     def _by_id(self, r: Raw, name: str, kept: list[str]) -> list[str]:
         """The entry that `name`, "T-5 <lasting id>" in `r`, means: the one with the id,
@@ -351,8 +334,9 @@ class Reader:
         own: list[str] = self.has(name.split()[1])
         if set(kept) <= {*own, ""}:
             return own
+        names: list[str] = git.message.named(r.body) or []
         named: set[str] = {
-            i for x in _names(r.body) or [] if " " in x for i in self.has(x.split()[1])
+            i for x in names if " " in x for i in self.has(x.split()[1])
         }
         return [
             i for i in self.rivals(name) if i in kept and i not in named
@@ -375,7 +359,7 @@ class Reader:
         its message when it is `old`. The list was written when this ledger may not have
         had every entry yet: it gives the number only, never the entry, and a number of
         the message may be missing in it."""
-        line: list[str] | None = _names(r.body)
+        line: list[str] | None = git.message.named(r.body)
         if line is not None:
             return line, True
         if self.kept(r.hash):
@@ -451,7 +435,7 @@ def branch_of(repo: Path, state: core.entry.State, branch: str) -> list[str]:
     """The entries that a task branch t/T-n... may be of. First the ids that its commits
     give that number say it: none, when this ledger lacks the entry of one of them (a
     fetched branch). Else one, when only one had that number, when the others had moved
-    before it got its name, or when its commits say so: by their Task: lines; one
+    before it got its name, or when its commits say so: by what they name; one
     without, when it was written before the others moved (later its ledger says nothing
     about an older name), by its ledger (`Reader.means`)."""
     number: str = git.commit_hook.task_of(branch)
@@ -462,7 +446,7 @@ def branch_of(repo: Path, state: core.entry.State, branch: str) -> list[str]:
     raws: list[Raw] = read_log(repo, f"{base_branch(repo)}..refs/heads/{branch}") or []
     by_id: list[list[str]] = [
         x for r in raws for x in reader.meant(r, [
-            i for i in _names(r.body) or [] if i.startswith(f"{number} ")
+            i for i in git.message.named(r.body) or [] if i.startswith(f"{number} ")
         ]).values()
     ]
     if by_id:
@@ -472,7 +456,7 @@ def branch_of(repo: Path, state: core.entry.State, branch: str) -> list[str]:
         return both[:1]
     found: set[str | None] = set()
     for r in raws:
-        names: list[str] | None = _names(r.body)
+        names: list[str] | None = git.message.named(r.body)
         if names:
             meant: dict[str, list[str]] = reader.meant(r, names)
             found.update(i for x in meant.values() for i in x if i in both)
@@ -634,7 +618,8 @@ def commits_of(
 
     def meant(r: Raw) -> list[list[str]]:
         """What the ids in `r` that may mean `eid` mean; [eid] when it is sure."""
-        found: dict[str, list[str]] = reader.meant(r, _names(r.body) or [])
+        names: list[str] = git.message.named(r.body) or []
+        found: dict[str, list[str]] = reader.meant(r, names)
         return [x for x in found.values() if eid in x]
 
     # by the lasting id too: on another computer the entry may have a number of its own

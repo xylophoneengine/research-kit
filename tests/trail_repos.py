@@ -139,6 +139,15 @@ def trailers(repo: Path) -> str:
     return git(repo, "log", "-1", "--format=%(trailers)").stdout.decode().strip()
 
 
+def listed(*items: str) -> str:
+    """The end of a message that names `items`: "T-5", or "T-5 <lasting id>"."""
+    lines: list[str] = [
+        f"\n  - {number}{f' ({uid})' if uid else ''}"
+        for number, _, uid in (x.partition(" ") for x in items)
+    ]
+    return f"Ledger:{''.join(lines)}"
+
+
 def made(repo: Path) -> bool:
     """Whether the repo has a commit."""
     return git(repo, "rev-parse", "-q", "--verify", "HEAD", ok=False).returncode == 0

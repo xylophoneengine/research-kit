@@ -126,7 +126,7 @@ COMMANDS: frozenset[str] = frozenset(
         "list", "show", "search", "recent", "render", "stage-close", "brief-check",
         "import", "doctor", "reref", "stage-open", "stage-rename", "staged", "land",
         "stage-claim", "stage-unclaim", "stage-sessions", "token", "teardown",
-        "stage-result", "check-again",
+        "stage-result", "check-again", "commit",
     }
 )
 # What a command of rk does, for the guard of shell lines (hook/guard): each command
@@ -144,10 +144,10 @@ RK_FILES: frozenset[str] = frozenset({  # writes other files of pm/ too
     "inbox", "note", "render", "reopen", "task-brief",
 })
 RK_MORE: frozenset[str] = frozenset({  # starts programs, moves or removes files
-    "add-kind", "brief-check", "browser", "global-rules", "handoff", "hook", "import",
-    "index", "init", "migrate", "pointers", "reref", "run", "semantic", "session-start",
-    "stage-claim", "stage-close", "stage-open", "stage-rename", "stage-unclaim", "sync",
-    "teardown", "ui", "upgrade",
+    "add-kind", "brief-check", "browser", "commit", "global-rules", "handoff", "hook",
+    "import", "index", "init", "migrate", "pointers", "reref", "run", "semantic",
+    "session-start", "stage-claim", "stage-close", "stage-open", "stage-rename",
+    "stage-unclaim", "sync", "teardown", "ui", "upgrade",
 })
 # those of them that start no program, git neither (`rk set --commit` starts git)
 RK_ALONE: frozenset[str] = frozenset({

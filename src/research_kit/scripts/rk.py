@@ -336,6 +336,7 @@ OVERVIEW: dict[str, dict[str, str]] = {
         "add": "log a task, decision, debt, event, stage, ...",
         "start": "take up work",
         "staged": "work done, not landed yet",
+        "commit": "commit what git has staged, for these entries",
         "land": "staged work has landed",
         "close": "work is done",
         "drop": "it will not be done",

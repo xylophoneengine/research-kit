@@ -435,7 +435,7 @@ class Commits:
         texts: tuple[list[str], str | None] | None,
     ) -> None:
         """`git commit <words>` in `cwd`: sets `untold` when it names no task: no id in
-        the first line of its message, no Task: line, no branch t/T-n. No opinion
+        the first line of its message, no list Ledger:, no branch t/T-n. No opinion
         where the line does not show the message, on an amend, in a repo without a
         ledger, and where _place has none."""
         got: _CommitWords | None = _commit_paths(words)
@@ -445,8 +445,7 @@ class Commits:
         first: str = next((ln for ln in text.split("\n") if ln.strip()), "")
         if not first or re.search(rf"(?<![A-Za-z0-9-]){TASK_ID}", first):
             return
-        # for TASK_LINE, which has no copy here
-        if re.search(git.commit_hook.TASK_LINE, text, re.M):
+        if git.commit_hook.named(text) is not None:
             return
         place: tuple[str, str] | None = None if self.switched else self._place(cwd)
         if place is None or hook.base.ledger_root(place[0]) is None:

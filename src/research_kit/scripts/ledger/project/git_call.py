@@ -56,6 +56,25 @@ def git_teardown(
     return _git_run(repo, args)
 
 
+def git_commit(
+    repo: Path, args: list[str], stdin: bytes = b""
+) -> subprocess.CompletedProcess[bytes] | None:
+    """One of the git forms rk commit runs beyond GIT_READ: the commit of what is staged
+    with the message `stdin`, the weekly files into the index and out of it again, and
+    git's own word on which lines of a message are trailers; anything else raises. The
+    commit takes as long as the project's hooks need."""
+    ok: bool = args in (
+        ["commit", "-q", "-F", "-"],
+        ["interpret-trailers", "--no-divider", "--parse"],
+    ) or (
+        args[:-1] in (["add", "--"], ["reset", "-q", "--"])
+        and args[-1].startswith(f"{ledger.constants.DIR_REL}/")
+    )
+    if not ok:
+        raise ValueError(f"git {' '.join(args)}: not a command of rk commit")
+    return _git_run(repo, args, stdin, None if args[0] == "commit" else 60)
+
+
 def _git_exe() -> str | None:
     """The git to run; None without one. On Windows never one of the project
     (windows.exe)."""
@@ -65,10 +84,10 @@ def _git_exe() -> str | None:
 
 
 def _git_run(
-    repo: Path, args: list[str], stdin: bytes = b""
+    repo: Path, args: list[str], stdin: bytes = b"", seconds: int | None = 60
 ) -> subprocess.CompletedProcess[bytes] | None:
-    """git `args` in `repo` (callers check them: run_git, git_teardown); None when
-    git cannot run."""
+    """git `args` in `repo` (callers check them: run_git, git_teardown, git_commit);
+    None when git cannot run, or needs more than `seconds`."""
     exe: str | None = _git_exe()
     if exe is None:
         return None
@@ -84,7 +103,7 @@ def _git_run(
     try:
         return subprocess.run(
             [exe, "-C", str(repo), *args],
-            input=stdin, capture_output=True, env=env, timeout=60,
+            input=stdin, capture_output=True, env=env, timeout=seconds,
         )
     except (OSError, subprocess.SubprocessError):
         return None

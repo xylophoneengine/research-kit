@@ -36,6 +36,7 @@ from trail_repos import (  # noqa: E402
     key,
     git_call_mod,
     left,
+    listed,
     made,
     message,
     session_mod,
@@ -60,11 +61,11 @@ def ledger_bytes(repo: Path) -> dict[str, bytes]:
 
 
 def lines_of(repo: Path, eid: str) -> str:
-    """The two lines of a commit of `eid`, which stands in weekly files."""
+    """The list of a commit of `eid`, which stands in weekly files."""
     for line in ledger_lines.read(repo):
         ev: dict[str, Any] = json.loads(line)
         if ev["ev"] == "add" and ev["id"] == eid:
-            return f"Task: {eid}\nRk-Entry: {eid} {ev['ids'][eid]}"
+            return listed(f"{eid} {ev['ids'][eid]}")
     raise AssertionError(f"no add of {eid}")
 
 
@@ -429,6 +430,11 @@ def test_close_records_commits_by_itself() -> None:
     assert [(x["path"], x["commit"]) for x in e.files] == [
         ("f", one[:7]), ("one.txt", one[:7]), ("one.txt", two[:7])
     ], e.files
+    # a debt that a commit names, too
+    rk_out(repo, "add", "debt", "x", *TASK)
+    repair: str = commit(repo, "repair", "Ledger: DB-1")
+    rk_out(repo, "close", "DB-1", *TASK)
+    assert entry(repo, "DB-1").commits == [repair[:7]]
     # staged: the branch, and what is on the base already
     put(repo, "early.txt", "1\n")
     early: str = commit(repo, "T-2: early")

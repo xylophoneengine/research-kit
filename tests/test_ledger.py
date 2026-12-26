@@ -508,9 +508,10 @@ def test_windows_refs_stored_with_slashes() -> None:
 
 def test_no_git_call() -> None:
     """Only doctor, stage-close, close (the unmerged-branch look, --ref files,
-    --commit), staged and land (file tracing; DB-78, DB-89) run git, only read-only
-    subcommands, all through ledger.git.run_git; every other command never runs git,
-    but for the question of doctor --start whether git has weekly files."""
+    --commit), staged and land (file tracing; DB-78, DB-89) and commit run git, only
+    read-only subcommands, all through ledger.git.run_git (rk commit's few others:
+    git_commit); every other command never runs git, but for the question of doctor
+    --start whether git has weekly files."""
     store: Path = stand.SCRIPTS / "ledger"
     parts: list[Path] = sorted(
         p for d in ("", "core", "core/entry_types", "operations/entries",
@@ -532,7 +533,8 @@ def test_no_git_call() -> None:
     assert "subprocess" not in briefs and "run_git(" not in briefs
     # one text of all parts; those that may ask git come last, below the heading
     asks: list[Path] = [store / f"{m}.py" for m in (
-        "project/git_call", "git/reading", "git/teardown", "reports/doctor"
+        "project/git_call", "git/reading", "git/teardown", "reports/doctor",
+        "operations/entries/commit",
     )]
     assert set(asks) < set(parts), parts
     text = "".join(p.read_text() for p in parts if p not in asks)

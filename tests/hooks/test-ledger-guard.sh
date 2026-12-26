@@ -792,7 +792,7 @@ h() {
     jq -r '.hookSpecificOutput.additionalContext // empty')"
   [ "$got" = "$want" ] || { echo "FAIL want=$1 got=${got:-none} in $2: $3"; fail=1; }
 }
-# a hint: no id in the first line, no Task: line, no task branch
+# a hint: no id in the first line, no list Ledger:, no task branch
 h hint plain 'git commit -am x'
 h hint plain 'git add -A && git commit -m "fix the typo"'
 h hint plain 'git commit -a --message="fix the typo"'
@@ -800,6 +800,7 @@ h hint plain 'git commit -am x -m "more about T-7"'  # an id in the body does no
 h hint plain 'git commit -am "T-7x y"'
 h hint plain 'git commit -am "X-T-7 y"'
 h hint plain $'git commit -am "x\n\nTask: T-7 and more"'
+h hint plain $'git commit -am "x\n\nLedger:\n  - T-7\n  - and more"'
 h hint plain $'git commit -am "$(cat <<\'EOF\'\nfix the typo\n\nmore about T-7\nEOF\n)"'
 h hint plain $'git commit -aF - <<\'EOF\'\nfix the typo\nEOF'
 h hint plain './test.sh && git commit -am x'  # the ledger check has no opinion there
@@ -815,6 +816,9 @@ h none plain 'git commit -am "T-7, T-8: x"'
 h none plain 'git commit -am "fix T-7-fix"'
 h none plain $'git commit -am "x\n\nTask: T-7"'
 h none plain 'git commit -am x -m "Task: none"'
+h none plain $'git commit -am "x\n\nLedger:\n  - DB-7"'
+h none plain 'git commit -am x -m "Ledger: none"'
+h none plain 'git commit -am x --trailer Ledger=T-7'
 h none plain 'git commit -am x --trailer "Task: T-7"'
 h none plain $'git commit -am "$(cat <<\'EOF\'\nx\n\nTask: none\nEOF\n)"'
 h none plain $'git commit -am "$(cat <<\'EOF\'\nT-7: x\nEOF\n)"'

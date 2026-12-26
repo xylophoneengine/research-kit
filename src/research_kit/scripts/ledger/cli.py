@@ -25,7 +25,7 @@ except teardown (T-303, arch2-r1 I1):
 its plan reads git and `worktree list --porcelain -z` (git < 2.36: without -z,
 DB-203), and with --run it alone
 runs `worktree remove <path>` and `branch -D <name>` (git_teardown, after its
-checks R1 to R5). Outside rk's commands, the viewer's
+checks R1 to R5), and commit (git_commit). Outside rk's commands, the viewer's
 GET /api/diff (viewer/diff.py) runs read-only `show`, `diff`, `rev-parse` and
 `ls-files` through `run_git` and `skip_reason`.
 
@@ -54,6 +54,7 @@ def _parser() -> argparse.ArgumentParser:
     sub = p.add_subparsers(dest="cmd", required=True)
     entries.add.options(sub, common)
     entries.commands.options(sub, common)
+    entries.commit.options(sub, common)
     reports.views.options(sub, common)
     for options in (
         search.find.find_options, search.find.inforce_options,
@@ -93,6 +94,7 @@ HANDLERS: dict[str, Callable[[argparse.Namespace], int]] = {
     "pin": _pin, "unpin": entries.pins.cmd_pin, "index": search.upkeep.cmd_index,
     "add": entries.add.run,
     **dict.fromkeys(entries.commands.CHANGES, entries.commands.run),
+    "commit": entries.commit.run,
     "check-again": entries.again.run,  # without an ID it changes nothing
     "list": reports.views.cmd_list,
     "show": lambda a: reports.views.cmd_show(a, entries.notes.show_lines),

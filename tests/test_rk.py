@@ -1211,7 +1211,7 @@ WHO_CALLS: dict[str, list[str]] = {
     "teardown": ["T-9"], "token": [], "note": ["list"], "inbox": [],
     "find": ["t"], "inforce": [], "brief": [], "focus": [], "index": [],
     "pin": ["T-9"], "unpin": ["T-9"], "story": [], "trace": ["T-1"], "trail": [],
-    "caps": [],
+    "caps": [], "commit": ["none", "--title", "t"],  # a refusal: zed is a teammate
     "handoff": ["snapshot"], "task-brief": ["T-9", "--to", "jr1"], "guide": [],
     "ui": ["--statusline"], "run": ["--", "true"], "semantic": ["status"],
     "browser": ["tabs"],  # a refusal: zed has no task (test_browser.py)

@@ -5,6 +5,7 @@
   changes    rk start, close, staged, land ...
   commands   the options of those commands
   setting    rk set
+  commit     rk commit
   decisions  what follows from a decision
   rests_on   --rests-on
   again      rk check-again
@@ -27,6 +28,7 @@ if TYPE_CHECKING:  # for the type checker and the editor; Python itself skips it
         again,
         changes,
         commands,
+        commit,
         decisions,
         importing,
         notes,

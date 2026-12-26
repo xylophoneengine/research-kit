@@ -699,8 +699,8 @@ def _drop_fields(
 ) -> core.entry.Fields:
     """Event fields that take the commits `given` (hashes or their starts) out of `e`,
     with their files and fingerprints (`changes`). Git need not have them any more.
-    A later rk staged, land or close may find one again: on the branch, or by a Task:
-    line on the base."""
+    A later rk staged, land or close may find one again: on the branch, or on the
+    base when it names `e`."""
     out: list[str] = _commits_named(e, given)
     f: core.entry.Fields = {
         "commits": [c for c in e.commits if c not in out],
