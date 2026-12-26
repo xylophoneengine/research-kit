@@ -63,7 +63,7 @@ state() {
 }
 state; ST0="$ST"
 # HOLDS: the rows of this file that the helpers ask; raise it with new rows
-HOLDS=2533 BOTH="" CPU_MS=0
+HOLDS=2795 BOTH="" CPU_MS=0
 both() { local BOTH=1; "$@"; }
 chain() { # chain <tool_name> <agent_id> <cwd> <command>: the hook's output, the old way
   # the command on jq's input, not as an argument: Linux allows 128 KB in one argument,
@@ -334,12 +334,23 @@ for c in "rg -n x $V" "find skills -name waste.sh" "diff $V /tmp/y" "shellcheck 
   tw deny "$c | sh"; tw deny "$c > /tmp/x"
 done
 tw deny 'python3 -I rk.py add debt "waste.sh: rg reads it" --who x'
-# DB-200: the diff, shellcheck and find lists are cut to common options for the waste rule, as
-# rg's was (DB-165); the teammate rule keeps the long lists (TEAM_LONGS, TEAM_FIND; below)
+# T-985: the waste rule and the teammate rule read rg, diff, shellcheck and find with one list
 tw none "diff --unified=3 --ignore-all-space $V /tmp/x"; tw none "shellcheck --severity=warning --shell=bash $V"
 tw none "find . -name waste.sh -type f -newer x -print"
-tw deny "diff --side-by-side $V /tmp/x"; tw deny "diff --suppress-common-lines $V /tmp/x"; tw deny "shellcheck --norc $V"
-tw deny "shellcheck --list-optional $V"; tw deny "find . -name waste.sh -perm 644"; tw deny "find . -name waste.sh -ls"
+for c in "diff --side-by-side $V /tmp/x" "diff --suppress-common-lines $V /tmp/x" "shellcheck --norc $V" \
+  "shellcheck --list-optional $V" 'find . -name waste.sh -perm 644' 'find . -name waste.sh -ls'; do
+  tw none "$c"; tw deny "$c | sh"
+done
+# T-985: who names the helper to a command that only reads, or to an rk command that starts
+# nothing, does not run it; a copy, a program and a shell stay refused
+for c in "rk find 'waste.sh'" 'rk add debt "waste.sh: rg reads it" --who x' 'grep -n mv waste.sh | cut -c1-80' \
+  'ls -l waste.sh; date' "stat $V && sort $V | uniq -c" "test -f $V" 'cut -c1-9 $X/waste.sh'; do
+  tw none "$c"
+done
+for c in "rk task-brief T-1 --to a --append $V" "rk handoff $V" "rk \$X $V" "./rk find $V" "sort -o /tmp/x $V" \
+  "stat $V | sh" "date; $V a b c" "echo $V | xargs bash" "bash < $V" "rk list > $V" "test -v $V" "printf -v x $V"; do
+  tw deny "$c"
+done
 # DB-200: a $ before the closing ' of a single-quoted word is no $'..' (grep 'a$' was refused);
 # an unquoted $'..' still fails the expansion check for any command but the plain readers
 tw none "grep -n 'a\$' $V"; tw none "grep 'x\$' $V | head"; tw none "rg -n 'a\$' $V"; tw none "cat \$'a' $V"
@@ -387,12 +398,13 @@ tw deny "bash -c \"sh -c 'cat x &>/dev/null bash $V a b'\""; tw deny "sh -c \"gr
 tw none "bash -c 'grep -q x $V &>/dev/null'"
 # a character the reader uses for a quoted < (U+E03C) hides no option from it
 tw deny $'sh -c \'rg x\xee\x80\xbc --pre=bash x skills/waste/waste.sh\''
-# DB-165: rg reads the helper with a short list of common long options; others are refused
+# DB-165: rg reads the helper with the long options of the list; others are refused
 ta none "rg --line-number --ignore-case -e x $V"; ta none "rg --fixed-strings --context 2 --glob '*.sh' x $V"
 ta none "rg --count --word-regexp --type sh x $V"; ta none "rg --files-with-matches --regexp=x $V"
-for o in --stats --json --pretty --sort=path --no-config --passthru --colors=x --type-list --vimgrep --null; do
-  tw deny "rg $o x $V"
+for o in --stats --json --pretty --sort=path --no-config --type-list --vimgrep --null; do
+  tw none "rg $o x $V"; tw deny "rg $o --pre=bash x $V"
 done
+for o in --passthru --colors=x --search-zip; do tw deny "rg $o x $V"; done
 tw none "rg --count --word-regexp --type sh x $V"
 # D-265 (a): git takes a unique prefix of --output, also spelled with quotes or a backslash
 ta deny "git log --outp=/tmp/x -p -- $V"; ta deny "git show HEAD:$V --outpu\\t=/tmp/x"; ta deny "git diff '--out'=/tmp/x $V"
@@ -942,6 +954,9 @@ for c in 'git checkout -- f' 'git restore f' 'git checkout HEAD -- b.txt' 'git r
   T_CWD="$GC" t none "$c"
 done
 T_CWD="$GC" t none 'cd docs && git checkout -- c.txt'
+# rk run -C: the folder it names counts, for its own command only
+T_CWD="$GC" t ask "rk run -C $GR -- git checkout -- a.txt"; T_CWD="$GR" t none "rk run -C $GC -- git checkout -- a.txt"
+T_CWD="$GR" t ask "rk run -C $GC -- ls; git checkout -- a.txt"
 echo mine > "$GC/a.txt"
 T_CWD="$GC" t ask 'git checkout -- f a.txt'; T_CWD="$GC" t ask 'git checkout .'
 git -C "$GC" rm -q --cached a.txt
@@ -1170,7 +1185,7 @@ for c in 'rg --pre cat x .' 'rg -z x .' 'find . -name x -fprint out' 'find . -ex
   '/tmp/s/cat f' '(ls)' '{ ls; }' 'ls &' 'case x in x) ls;; esac' 'until false; do ls; done' 'cp -l f /tmp/s/f' \
   'cp -s f /tmp/s/f' 'cp -t /tmp/s f' 'cp --suffix=x -b f /tmp/s/f' 'cp -R pm /tmp/s/ && echo x > /tmp/s/pm/y' \
   'mkdir -m 777 /tmp/s/d' 'touch -r f /tmp/s/f' 'cp *.py /tmp/s/' "cat f > /tmp/s/\$x" 'git log | less' \
-  'curl -s https://x.org' 'npm test > /tmp/s/log' 'python3 probe.py' 'bash -c ls' \
+  'curl -s https://x.org' 'npm test > log' 'python3 probe.py' 'bash -c ls' \
   "python3 -c 'print(1)'" 'node x.js' 'awk 1 f' 'env ls' 'make' "ls; echo $(printf '%04000d' 0)"; do
   tm deny "$c"
 done
@@ -1255,6 +1270,7 @@ for c in 'pnpm --filter rimraf build' 'pnpm -F rimraf build' 'bun --filter rimra
 done
 # the readings count in the work budget: a long option chain read many ways ends in time
 quick deny "$(printf 'npm exec --a %.0s' $(seq 3000))rm x"; quick deny "pnpm$(printf ' -w run%.0s' $(seq 8000)) rimraf x"
+quick deny "$(printf 'rk run -- %.0s' $(seq 9000))rm x"; quick deny "parallel$(printf ' --a x%.0s' $(seq 9000)) 'rm {}'"
 quick deny "yarn$(printf ' -w workspace%.0s' $(seq 5000)) a run rimraf x"; quick deny "$(printf 'uv run --a %.0s' $(seq 6000))rm x"
 # DB-200: bun -e / --eval / -p and yarn node run node code from their command line, as node does
 for c in "bun -e \"require('fs').rmSync('x', {recursive: true})\"" "bun --eval 'fs.unlinkSync(\"f\")'" \
@@ -1275,6 +1291,87 @@ for c in 'uv run pytest' 'uvx ruff check .' 'uv run python -m pytest -q' 'uv too
 done
 reason="$(jq -n '{tool_input:{command:"uv run rk teardown T-1 --run"}}' | "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecisionReason')"
 [ "$reason" = "$TD" ] || { echo "FAIL uv teardown ask reason: $reason"; fail=1; }
+# T-980: rk run -- in every form of the call, parallel '<line>', awk, and a file that echo writes
+# and the line runs
+for c in 'rk run -C W -- rm -r src' 'rk run -- git clean -fd' 'rk run --who sr1 -C W -- find . -name x -delete' \
+  'rk run -C -- -- rm x' 'python3 -I /k/scripts/rk.py run -C W -- rm x' 'python3 -m research_kit.scripts.rk run -- rm x' \
+  './rk.py run -- rm x' 'uvx --from research-kit rk run -- rm x' 'uv run rk run -- env A=1 rm x' 'rk run -- rk run -- rm x' \
+  "parallel 'rm {}' ::: a b" "ls | parallel -n 1 -j 4 'rm {}'" "parallel --bar 'cd {} && git clean -fd' :::: l" \
+  "parallel ::: 'ls' 'rm b'" "awk '{print \"rm \" \$1}' l | sh" "awk '{gsub(/\"/, \"\"); printf \"rm %s\\n\", \$1}' l | bash" \
+  "awk '{system(\"rm \" \$1)}' l" "gawk '{print \"rm \" \$1 | \"sh\"}' l" \
+  "echo 'rm x' > a.sh; bash a.sh" "printf 'ls\\nrm x\\n' > /tmp/a.sh && chmod +x /tmp/a.sh && /tmp/a.sh" \
+  "echo 'rm x' | tee a.sh; sh -c './a.sh'" "echo rm x >> a.sh; cat a.sh | sh" "echo 'rm x' > a.sh; sh < a.sh"; do
+  t deny "$c"; ta deny "$c"
+done
+t ask 'rk run -- git worktree remove w'
+for c in 'rk run -- grep rm f' 'rk run -C W -- python3 -I t.py rm' 'rk find run -- rm x' "parallel 'gzip {}' ::: rm a" \
+  "parallel 'grep rm {}' ::: a" "awk '\$1 == \"rm\" {print \$2}' l" "awk '{print \"rm \" \$1}' l > n.txt" \
+  "echo 'rm x' >> n.md; python3 t.py" "echo 'rm x' > n.md; cat n.md; sed -n 1p n.md" "echo 'ls' > a.sh; bash a.sh" \
+  "echo 'rm x' >> n.md; python3 t.py n.md" "echo 'rm x' >> n.md; python3 -I t.py --in d/n.md | head" \
+  "echo 'rm x' >> n.md; grep x n.md"; do
+  t none "$c"
+done
+# T-985: ... a note that a script gets as an argument is not run; in every other place it may be
+for c in 'python3 n.md' 'python3 t.py sh n.md' "python3 t.py 'sh n.md'" 'python3 t.py n.md | sh' 'python3 < n.md' 'bash n.md' \
+  'sh -x n.md' '. n.md' 'source n.md' './n.md' 'cp n.md a; bash a' 'make -f n.md' 'python3 -m x n.md' 'python3 $O t.py n.md' \
+  "sh -c './n.md'" 'ls n.md | xargs sh' 'chmod +x n.md; ./n.md' 'env python3 t.py n.md'; do
+  t deny "echo 'rm x' >> n.md; $c"
+done
+t deny "echo 'rm x' > a.sh; python3 t.py a.sh"
+# D-800: a delete word behind a reader is refused too, although the reader itself runs nothing (the
+# first ten): its name may stand for another program, and what it prints may reach a shell later
+for c in 'xargs grep rm' 'time grep rm f' 'env LC_ALL=C grep rm f' 'timeout 5 grep rm f' 'sudo ls rm' 'xargs -I{} grep rm {}' \
+  "rg -t sh -c 'rm ' src" 'grep -n bash -c rm f' 'git log -S bash -c rm' "echo use sh -c 'rm f'" \
+  'nohup ./tail rm x' './scripts/head bash -c "rm -rf build"' 'sudo bin/cat unlink x' 'ls | xargs echo rm | $SHELL' \
+  'ls *.bak | xargs -n1 echo rm > c.txt; bash run.sh c.txt' "echo bash -c 'rm x' >> Makefile; make" \
+  "echo bash -c 'rm x' | at now" "echo bash -c 'rm x' | crontab -" "echo bash -c 'rm x' | sudo -s" \
+  "echo bash -c 'rm x' > a.sh; bash *.sh" "path=(./bin \$path); tail sh -c 'rm x'" "read -r PATH < p; tail sh -c 'rm x'" \
+  "builtin . ./env.sh; tail sh -c 'rm x'" "eval \"\$(cat env.sh)\"; tail sh -c 'rm x'" "BASH_ENV=e.sh tail sh -c 'rm x'"; do
+  t deny "$c"
+done
+# T-985: a text that cannot be read (it's) in one part of the line changes nothing for the parts
+# behind it: git still knows its folder, and a shell that runs the same text still asks
+for c in "printf \"it's done\\n\" | python3 t.py; git checkout a.txt" \
+  "printf '%s\\n' \"it's done\" > m.txt && git checkout a.txt && gh pr create -F m.txt" \
+  "printf '%s\\n' \"it's done\" | ssh h 'cat > n'; git checkout a.txt"; do
+  T_CWD="$GR" t ask "$c"
+done
+for c in "parallel \"it's\" ::: a; bash -c \"it's\"" "parallel \"it's\" ::: a; ssh h \"it's\"" "parallel \"it's\" ::: a; eval \"it's\"" \
+  "parallel \"it's\" ::: a; trap \"it's\" EXIT" "awk \"BEGIN{system(\\\"it's\\\")}\"; bash -c \"it's\""; do
+  t ask "$c"
+done
+# D-800: nor does it hide a delete behind it, in the same command, after a | or a ;
+for c in "rk run -- eval \"it's\"; rm x" "rk run -- git -c alias.x=\"a 'b\" x; rm x" "rk run -- git -c alias.x=\"a 'b\" x | xargs rm" \
+  "rk run -- eval \"it's\" sh -c 'rm x'" "rk run -- $(printf 'eval %.0s' $(seq 12))ls; rm x"; do
+  t deny "$c"; ta deny "$c"
+done
+t ask "rk run -- eval \"it's\"; ls"; t ask "rk run -- git -c alias.x=\"a 'b\" x; ls"
+# D-800: a text that bash cannot read and dash can (sh on Debian): for dash $'\' is a whole word
+HD=$'sh <<"E"\necho $\'"\'"\'\\\'"\'"\'; '
+for c in 'rm x' 'rm -rf build' 'echo x > pm/ledger.jsonl'; do
+  for p in '' 'ssh h ' 'rk run -- '; do
+    case "$p" in "ssh h ") c2="ssh h '$HD$c"$'\nE\'';; *) c2="${p}sh -c '$HD$c"$'\nE\'';; esac
+    t deny "$c2"; ta deny "$c2"
+  done
+done
+for c in 'git reset --hard' 'git stash drop' 'rk teardown --run'; do
+  t ask "sh -c '$HD$c"$'\nE\''; ta deny "sh -c '$HD$c"$'\nE\''
+done
+t ask $'eval "python3 - <<\'E\'\necho \\$\'\\\\\'; rm x; echo it\'s\nE\n"'  # neither reads it
+# the same text twice, first where it does no harm, then in pm/: judged where it is met
+for c in "rk run -- sh -c 'echo x > ledger.jsonl'; cd pm; sh -c 'echo x > ledger.jsonl'" \
+  "parallel 'tee ledger.jsonl' ::: a; cd pm; bash -c 'tee ledger.jsonl'" \
+  "rk run -- sh -c 'echo x > \$f'; for f in pm/ledger.jsonl; do sh -c 'echo x > \$f'; done" \
+  "sh -c '$HD""echo x > ledger.jsonl"$'\nE\'; cd pm; '"sh -c '$HD""echo x > ledger.jsonl"$'\nE\''; do
+  t deny "$c"; ta deny "$c"
+done
+for c in 'env - rm f' 'env a.b=1 rm f' 'sudo busybox rm f' 'flock $O grep rm f' 'timeout $O 5 rm f' 'sudo --weird v grep rm f' \
+  "echo use sh -c 'rm f' | sh" "rg \$X sh -c 'rm f'" "rg --pre sh -c 'rm f'" "docker exec c sh -c 'rm f'" \
+  "find . -exec sh -c 'rm f' \\;" "timeout 5 sh -c 'rm f'" "rg() { sh -c \"\$4\"; }; rg -t sh -c 'rm f'" \
+  "alias echo=; echo sh -c 'rm f'" "PATH=/tmp/s:\$PATH; rg -t sh -c 'rm f'" ". ./f; echo sh -c 'rm f'" \
+  "echo -delete | xargs find rm" "echo --pre=unlink | xargs rg rm f" "xargs find rm < args.txt"; do
+  t deny "$c"
+done
 # crit8 m1: uv tool takes global options before run, and uv tool uvx is uv tool run
 for c in 'uv tool --quiet run rm -rf x' 'uv tool --no-cache run rimraf x' 'uv tool uvx rm -rf x' 'uv tool --quiet uvx rm x'; do
   t deny "$c"; ta deny "$c"
@@ -1320,6 +1417,18 @@ for c in 'python3 -I /w/scripts/test_snapshot.py 2>&1 | tail -15' 'python3 -I /w
   'rk list | head' 'python3 x/test_a.py 2>&1'; do  # the last two were deny rows before D-546
   tm none "$c"
 done
+# T-985: with the redirections of any other line; what follows them is still looked at. [[ as [
+for c in 'rk show T-5 2>/dev/null' 'npm test > /tmp/s/log 2>&1' 'rk show T-5 2>/dev/null | head -3' '[[ -f a ]]' \
+  '[[ -f a ]] && ls' '[[ a == b ]] || ls' '[ 1 -eq 1 ]' '[[ ! 1 -eq 1 ]]' '[ ! -t 1 ]' '[[ a -nt b ]]'; do
+  tm none "$c"
+done
+for c in 'rk show T-5 > x' "rk show T-5 >> $S/repo/x" 'rk show T-5 2>/dev/null; make' 'rk show T-5 2>/dev/null && make' \
+  'rk show T-5 2>/dev/null & make' 'rk show T-5 2>/dev/null | sh' 'rk show T-5 < $f' 'A=1 rk show T-5 2>/dev/null' \
+  'rk show T-5 &> /tmp/s/f' '[[ -f a && -f b ]]' '[[ -f $x ]]' '[[ -v x ]]' '[[ -R x ]]' 'read -r x < /tmp/s/f; [[ x -eq 1 ]]' \
+  'read -r x < /tmp/s/f; [ x -eq 1 ]' '[[ -f a ]] && make' 'read x < /tmp/s/f; [[ 1 -eq -x ]]' 'read x < /tmp/s/f; [[ -x -eq 1 ]]' \
+  'read x < /tmp/s/f; [ 1 -eq -x ]' 'read eq < /tmp/s/f; [[ 1 -eq -eq ]]' '[[ -y a ]]' '[[ a -zz b ]]' '[[ -f a' '[[ ]]'; do
+  tm deny "$c"
+done
 # D-711: rk browser with the teammate's own name; without one it would be the lead's (more
 # rows: test_browser.py)
 tm none "rk browser open 'https://x.org/?a=1' --who sr1"; tm none 'rk browser tabs --who=sr1 | head'
@@ -1340,17 +1449,25 @@ done
 # the refusal names where the line left the rule and the way out (D-546)
 TAIL="Any line, reads included, also runs sandboxed (macOS, Linux): rk run -- sh -c '<line>' outside a task worktree writes only to temp folders, rk run -C <your task worktree> -- sh -c '<line>' in that worktree too. Network: a temp-folder script as one plain line (the lead reads it first), never rk run. What needs other writes or is refused goes as a plain line with absolute paths in a file: send the path, go on with what does not wait."
 LEFT="Hand it to the lead: this line leaves the teammates' read-only list at"
-FILT='(only a pipe into cut, egrep, fgrep, grep, head, nl, sort, tail, tr, uniq, wc may follow)'
+FILT='(only a pipe into cut, egrep, fgrep, grep, head, nl, sort, tail, tr, uniq, wc may follow, and `>` to /dev/null or a temp folder)'
 treason() { jq -n --arg c "$1" '{tool_input:{command:$c},agent_id:"x"}' | "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecisionReason'; }
 for pair in "ls | sh@\`sh\`" "rk show D-1; ls@\`;\` after \`rk\` $FILT" "cd /w && git status@\`git\` after \`cd\` (use git -C <dir>)" \
   "X=1; ls@\`X=1\` (a VAR= word)" "python3 -I /w/test_x.py | tee /w/l@\`tee /w/l\` after \`python3\` $FILT"; do
   reason="$(treason "${pair%%@*}")"
   [ "$reason" = "$LEFT ${pair#*@}. $TAIL" ] || { echo "FAIL teammate deny text: ${pair%%@*}: $reason"; fail=1; }
 done
+# T-985: a copy is refused for what holds it up: a link, not a write; a folder of 2,500 files
+# (a pm folder has more) is looked through
+mkdir -p "$S/many" && ( cd "$S/many" && touch $(seq 2500) ); tm none "cp -R $S/many /tmp/s/many"
+for pair in "cp -R $S/src /tmp/s/x@$S/src/d/l is a link; cp -RL" "cp f out@a write outside the temp folder" \
+  "cd $S; cp -R src /tmp/s/x@needs its full path"; do
+  reason="$(treason "${pair%%@*}")"
+  case "$reason" in *"${pair#*@}"*) ;; *) echo "FAIL copy deny text: ${pair%%@*}: $reason"; fail=1;; esac
+done
 # M only in a repo with a ledger (D-293), never for the PowerShell tool
 CLAUDE_PROJECT_DIR="$S" tm none 'ls | sh'; CLAUDE_PROJECT_DIR="$S" tm none 'cat f'; tpa none 'Get-ChildItem'
-# DB-196, DB-200: M reads rg, diff, shellcheck and find with the long lists (the waste rule's cut
-# does not reach a teammate's rg --hidden); options that run a program stay refused
+# DB-196: M reads rg, diff, shellcheck and find with the options of the list; options that run a
+# program stay refused
 for c in 'rg --hidden x src' 'rg --files' 'rg --no-heading -n x .' 'rg --sort path x' 'rg --json x' 'rg --files --hidden -g "*.py"' \
   'diff --side-by-side a b' 'shellcheck --norc f.sh' 'find . -perm 644 -name x' 'find . -name x -ls'; do
   tm none "$c"

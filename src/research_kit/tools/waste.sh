@@ -65,13 +65,23 @@ under() {
   done
 }
 
-# ledger_root <dir>: the nearest folder from <dir> up that holds pm/ledger.jsonl; empty
+# has_ledger <dir>: it holds pm/ledger.jsonl, or weekly files that lost it (as has_ledger
+# in project/place.py).
+has_ledger() {
+  local f
+  for f in "$1"/pm/ledger.jsonl "$1"/pm/ledger/[0-9][0-9][0-9][0-9]/[0-9][0-9]-W[0-9][0-9]-ledger.jsonl; do
+    if [ -f "$f" ]; then return 0; fi
+  done
+  return 1
+}
+
+# ledger_root <dir>: the nearest folder from <dir> up that holds a ledger; empty
 # when a .git lies in <dir> or above: git should have answered for that repo.
 ledger_root() {
   local c="$1" found="" up
   while :; do
     if [ -e "$c/.git" ] || [ -L "$c/.git" ]; then return 0; fi
-    if [ -z "$found" ] && [ -f "$c/pm/ledger.jsonl" ]; then found="$c"; fi
+    if [ -z "$found" ] && has_ledger "$c"; then found="$c"; fi
     up="$(dirname -- "$c")"
     if [ "$up" = "$c" ]; then break; fi  # as in under
     c="$up"
@@ -150,7 +160,7 @@ for p in "$@"; do
     sub="$(git -C "$abs" rev-parse --show-toplevel 2>/dev/null)" || sub=""
     if [ -n "$sub" ] && [ "$sub" -ef "$abs" ]; then fail "refusing a nested repo root"; continue; fi
     if [ -n "$nogit" ]; then  # no .git marks an inner project: its ledger does, at any depth
-      if ! scan "$abs" -ipath '*/pm/ledger.jsonl'; then fail "$unread"; continue; fi
+      if ! scan "$abs" \( -ipath '*/pm/ledger.jsonl' -o -ipath '*/pm/ledger/*-ledger.jsonl' \); then fail "$unread"; continue; fi
       if [ -n "$hit" ]; then
         fail "refusing a folder that holds a project of its own (${hit#"$abs"/})"; continue
       fi

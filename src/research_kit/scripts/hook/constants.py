@@ -20,20 +20,6 @@ WINDOWS: bool = sys.platform.startswith(("win", "cygwin", "msys")) or os.name ==
 STDIN_CWD: frozenset[str] = frozenset({"codex", "opencode", "vibe"})
 
 
-# ---- rk is missing -------------------------------------------------------------------
-INSTALL_CMD: str = (
-    '"uv tool install git+https://github.com/xylophoneengine/research-kit" (or pipx '
-    "install with the same address)"
-)
-# I7 (D-284, D-297): what the user and the session are told while rk is missing.
-# Deletes and ledger-file writes are refused with or without rk (blind9 F3).
-INSTALL: str = (
-    f"[research-kit] rk is not installed: ask the user to run {INSTALL_CMD}, then "
-    "start a new session. Until then team briefs are refused and the start block and "
-    "decision pointers are off."
-)
-
-
 # ---- limits --------------------------------------------------------------------------
 # seconds rk waits for recall, and a hook (one more) for rk pointers; then: nothing
 RECALL_WAIT: float = 3.0
@@ -51,6 +37,7 @@ OPEN_QUOTE: str = "no closing quotation"  # Lexer's and shlex's (lower-cased) te
 DEVICE: re.Pattern[str] = re.compile(r"/dev/(?:null|stdout|stderr|tty|fd/\d+)")
 PY: re.Pattern[str] = re.compile(r"python[0-9.]*")
 SHELLS: frozenset[str] = frozenset({"bash", "sh", "zsh", "dash", "ksh"})
+AWKS: frozenset[str] = frozenset({"awk", "mawk", "nawk"})
 RESERVED: frozenset[str] = frozenset({
     "!", "{", "}", "if", "then", "elif", "else", "fi", "while", "until", "do", "done",
     "esac", "coproc",
@@ -60,10 +47,6 @@ TEXT_ONLY: frozenset[str] = frozenset({
     "cat", "tee", "echo", "printf", "true", ":", "cd", "mkdir", "ls", "wc", "head",
     "tail", "grep",
 })
-# the waste.sh read rule (P9, DB-159): commands that only read, with any options
-READERS: frozenset[str] = frozenset(
-    {"grep", "egrep", "fgrep", "wc", "head", "tail", "cat", "ls", "cd"}
-)
 
 
 # ---- words that run other words ------------------------------------------------------

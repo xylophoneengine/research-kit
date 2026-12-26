@@ -30,34 +30,11 @@ Options = tuple[str, str, frozenset[str]]
 # textconv drivers that diff / log / show run: a file the command text does not show
 # runs the helper, like a script that calls it (not judged here)
 READ_OPTS: dict[str, Options] = {
-    # long options: only common ones (DB-165, DB-200); the short flags cover the rest
+    # not rg --pre, --pre-glob, --search-zip, --hostname-bin
     "rg": ("0abcFHhiIlLnNopPqsSuUvVwx.", "ABCdeEfgjmMrtT", frozenset({
         "--", "--regexp", "--fixed-strings", "--ignore-case", "--word-regexp",
         "--line-number", "--context", "--after-context", "--before-context",
         "--glob", "--type", "--count", "--files-with-matches",
-    })),
-    "diff": ("abBdeEinNpqrsTtuwyZ", "CUWxXILSF", frozenset({  # not -l: it runs pr
-        "--", "--brief", "--unified", "--context", "--recursive", "--new-file",
-        "--ignore-case", "--ignore-all-space", "--ignore-space-change",
-        "--ignore-blank-lines", "--strip-trailing-cr", "--exclude", "--color",
-    })),
-    "shellcheck": ("ahVx", "CeifoPsSW", frozenset({
-        "--", "--external-sources", "--severity", "--shell", "--format", "--exclude",
-        "--include", "--enable", "--source-path", "--color", "--check-sourced",
-    })),
-}
-# find: its tests and options that run nothing and write no file (not -exec*, -ok*,
-# -delete, -fprint*, -fls); a word like -7 (-mtime -7) is a value; common ones (DB-200)
-FIND_READ: frozenset[str] = frozenset({
-    "-name", "-iname", "-path", "-ipath", "-regex", "-iregex", "-type", "-maxdepth",
-    "-mindepth", "-newer", "-mtime", "-mmin", "-size", "-empty", "-print", "-print0",
-    "-prune", "-not", "-o", "-a", "-or", "-and", "-L", "-H", "-P",
-})
-# the teammate rule reads with these too (DB-196): the cut above is the waste
-# rule's; none of them runs a program or writes a file (not rg --pre, --pre-glob,
-# --search-zip, --hostname-bin)
-TEAM_LONGS: dict[str, frozenset[str]] = {
-    "rg": frozenset({
         "--hidden", "--files", "--no-heading", "--heading", "--sort", "--sortr",
         "--json", "--no-ignore", "--no-ignore-vcs", "--follow", "--max-count",
         "--max-depth", "--smart-case", "--case-sensitive", "--with-filename",
@@ -66,8 +43,11 @@ TEAM_LONGS: dict[str, frozenset[str]] = {
         "--no-messages", "--max-columns", "--stats", "--count-matches", "--quiet",
         "--null", "--pretty", "--vimgrep", "--trim", "--no-line-number",
         "--line-regexp", "--text", "--unrestricted", "--no-config", "--type-list",
-    }),
-    "diff": frozenset({
+    })),
+    "diff": ("abBdeEinNpqrsTtuwyZ", "CUWxXILSF", frozenset({  # not -l: it runs pr
+        "--", "--brief", "--unified", "--context", "--recursive", "--new-file",
+        "--ignore-case", "--ignore-all-space", "--ignore-space-change",
+        "--ignore-blank-lines", "--strip-trailing-cr", "--exclude", "--color",
         "--report-identical-files", "--normal", "--side-by-side", "--width", "--text",
         "--unidirectional-new-file", "--ignore-tab-expansion",
         "--ignore-trailing-space", "--ignore-matching-lines", "--label",
@@ -75,13 +55,20 @@ TEAM_LONGS: dict[str, frozenset[str]] = {
         "--suppress-common-lines", "--left-column", "--no-dereference",
         "--expand-tabs", "--initial-tab", "--tabsize", "--from-file", "--to-file",
         "--help", "--version",
-    }),
-    "shellcheck": frozenset({
+    })),
+    "shellcheck": ("ahVx", "CeifoPsSW", frozenset({
+        "--", "--external-sources", "--severity", "--shell", "--format", "--exclude",
+        "--include", "--enable", "--source-path", "--color", "--check-sourced",
         "--extended-analysis", "--list-optional", "--norc", "--version",
         "--wiki-link-count", "--help",
-    }),
+    })),
 }
-TEAM_FIND: frozenset[str] = frozenset({
+# find: its tests and options that run nothing and write no file (not -exec*, -ok*,
+# -delete, -fprint*, -fls); a word like -7 (-mtime -7) is a value
+FIND_READ: frozenset[str] = frozenset({
+    "-name", "-iname", "-path", "-ipath", "-regex", "-iregex", "-type", "-maxdepth",
+    "-mindepth", "-newer", "-mtime", "-mmin", "-size", "-empty", "-print", "-print0",
+    "-prune", "-not", "-o", "-a", "-or", "-and", "-L", "-H", "-P",
     "-wholename", "-iwholename", "-regextype", "-xtype", "-depth", "-d", "-printf",
     "-ls", "-atime", "-amin", "-ctime", "-cmin", "-perm", "-user", "-group", "-uid",
     "-gid", "-nouser", "-nogroup", "-links", "-lname", "-ilname", "-inum", "-samefile",
@@ -90,16 +77,18 @@ TEAM_FIND: frozenset[str] = frozenset({
 })
 
 
-def only_reads(w: list[str], team: bool = False) -> bool:
-    """The words `w` of a simple command (quotes removed) only read: a READERS
-    command, git diff / log / show without --output or a prefix git takes for it
-    (D-265), sed -n with a print-only script, bash -n / sh -n with no other option,
-    find with FIND_READ words, rg / diff / shellcheck with READ_OPTS options only;
-    for the teammate rule (`team`) also TEAM_FIND and TEAM_LONGS (DB-196)."""
+def only_reads(w: list[str]) -> bool:
+    """The words `w` of a simple command (quotes removed, none that the shell still
+    expands) only read: a class A command, git diff / log / show without --output or a
+    prefix git takes for it (D-265), sed -n with a print-only script, bash -n / sh -n
+    with no other option, find with FIND_READ words, rg / diff / shellcheck with
+    READ_OPTS options, sort / uniq / file as TEAM_B says."""
     n: str = w[0]
     a: list[str] = w[1:]
-    if n in hook.constants.READERS:
+    if _team_a(w, []):
         return True
+    if n in TEAM_B:
+        return TEAM_B[n](a)
     if n == "git":
         return _git_shows(a)
     if n == "sed":
@@ -109,16 +98,11 @@ def only_reads(w: list[str], team: bool = False) -> bool:
     if n in ("bash", "sh"):
         return a[:1] == ["-n"] and all(x[:1] not in ("-", "+") for x in a[1:])
     if n == "find":
-        known: frozenset[str] = FIND_READ | TEAM_FIND if team else FIND_READ
         return all(
-            x[:1] != "-" or x in known or bool(re.fullmatch(r"-\d+[A-Za-z]?", x))
+            x[:1] != "-" or x in FIND_READ or bool(re.fullmatch(r"-\d+[A-Za-z]?", x))
             for x in a
         )
-    if n not in READ_OPTS:
-        return False
-    flags, vals, longs = READ_OPTS[n]
-    longs = longs | TEAM_LONGS[n] if team else longs
-    return _known([x for x in a if x[:1] == "-"], (flags, vals, longs))
+    return n in READ_OPTS and _known([x for x in a if x[:1] == "-"], READ_OPTS[n])
 
 
 def _known(words: list[str], options: Options) -> bool:
@@ -241,7 +225,9 @@ def plain_vars(cmd: str) -> bool:
 
 # ---- where a path leads -------------------------------------------------------------
 
-WALK_CAP: int = 2000  # entries a cp -R check walks; more: not proven
+# entries a cp -R check walks; more: not proven. A pm folder with a year of logs has
+# 20,000, looked through in half a second; the hook has 30 s, and a slow disk needs room
+WALK_CAP: int = 60_000
 
 
 def _temp(word: str, repo: str) -> bool:
@@ -272,19 +258,21 @@ def in_repo(path: str, repo: str) -> bool:
     return (os.path.realpath(hook.base.drive(path)) + os.sep).startswith(root)
 
 
-def _links(paths: list[str]) -> bool:
-    """Some path, or an entry below it, is a symlink, or there are over WALK_CAP
-    entries (not proven)."""
+def _links(paths: list[str]) -> str:
+    """The symlink among the paths and the entries below them, or that there are over
+    WALK_CAP entries (not proven), named for refusal; '' without one."""
     seen: int = 0
     for p in paths:
         if os.path.islink(p):
-            return True
+            return f"{p} is a link"
         for top, dirs, files in os.walk(p) if os.path.isdir(p) else []:
             for x in dirs + files:
                 seen += 1
-                if seen > WALK_CAP or os.path.islink(os.path.join(top, x)):
-                    return True
-    return False
+                if seen > WALK_CAP:
+                    return f"{p} has over {WALK_CAP} entries to look through for links"
+                if os.path.islink(os.path.join(top, x)):
+                    return f"{os.path.join(top, x)} is a link"
+    return ""
 
 
 # ---- the teammate command rule (D-286, D-291 to D-294) ------------------------------
@@ -318,12 +306,20 @@ TEAM_MAX: int = 4000
 # ---- class A: only reading, with any option -----------------------------------------
 
 # any options, expansions and globs; none of their options runs a program or writes a
-# file (printf -v, test / [ -v -R and read evaluate a subscript: judged apart)
-TEAM_A: frozenset[str] = frozenset({
-    "cat", "head", "tail", "wc", "ls", "stat", "du", "df", "pwd", "cd", "echo",
-    "printf", "true", "false", "test", "[", "read", "basename", "dirname", "realpath",
-    "readlink",
-    "which", "type", "date", "id", "whoami", "uname", "printenv", "nl", "cut", "tr",
+# file but those of EVALUATES, which may evaluate a word (a subscript, a sum): judged
+# apart
+EVALUATES: frozenset[str] = frozenset({"printf", "test", "[", "[[", "read"})
+# test's options that evaluate their word as arithmetic or as a variable's name
+TEST_EVAL: frozenset[str] = frozenset({
+    "-v", "-R", "-t", "-eq", "-ne", "-lt", "-le", "-gt", "-ge",
+})
+# the operators of [[ that evaluate nothing: before one word, between two
+TEST_ONE: re.Pattern[str] = re.compile(r"-[abcdefghknoprsuwxzGLNOS]")
+TEST_TWO: frozenset[str] = frozenset({"=", "==", "!=", "=~", "-nt", "-ot", "-ef"})
+ANY_WORDS: frozenset[str] = frozenset({
+    "cat", "head", "tail", "wc", "ls", "stat", "du", "df", "pwd", "cd", "echo", "true",
+    "false", "basename", "dirname", "realpath", "readlink", "which", "type",
+    "date", "id", "whoami", "uname", "printenv", "nl", "cut", "tr",
     "comm", "column", "fold", "rev", "tac", "paste", "join", "expand", "od", "hexdump",
     "strings", "md5", "md5sum", "shasum", "sha1sum", "sha256sum", "cksum", "cmp", "jq",
     "grep", "egrep", "fgrep",
@@ -340,23 +336,45 @@ READ_OPTION: re.Pattern[str] = re.compile(r"-[rse]*(?:([adnNptui])(.*))?", re.S)
 
 
 def _team_a(w: list[str], m: list[str]) -> bool:
-    """Class A (`w` the words, `m` masked): it only reads. printf / test / [ / read only
-    with no expansion, without -v (-R), and read with lower-case names."""
+    """Class A (`w` the words, `m` masked): it only reads. EVALUATES only with no
+    expansion: printf without -v, a test that evaluates (TEST_EVAL) with plain numbers,
+    read with lower-case names."""
     n: str = w[0]
     a: list[str] = w[1:]
     if n == "command":
         return a[:1] == ["-v"]
     if n == "sleep":  # DB-276: one plain number (5, 0.5); no unit, option or list
         return len(a) == 1 and re.fullmatch(r"\d+(\.\d+)?", a[0]) is not None
-    if n not in TEAM_A:
-        return False
-    if n in ("printf", "test", "[", "read") and any(_wild(x) for x in m[1:]):
+    if n not in EVALUATES:
+        return n in ANY_WORDS
+    if any(_wild(x) for x in m[1:]):
         return False
     if n == "printf":
         return not any(x.startswith("-v") for x in a)
-    if n in ("test", "["):
-        return not any(x in ("-v", "-R") for x in a)
-    return n != "read" or _read_names(a)
+    if n == "read":
+        return _read_names(a)
+    return _test_reads(n, a)
+
+
+def _test_reads(n: str, a: list[str]) -> bool:
+    """The test `n` (test, [ or [[) with the words `a` evaluates none of them.
+    [[ x -eq 1 ]] and zsh's [ x -eq 1 ] run a $( ) in the value of x, and so do -x and
+    -eq where a number belongs (minus x): a test with a TEST_EVAL word is one
+    comparison of plain numbers, or -t with one. A [[ is one test with an operator of
+    TEST_ONE or TEST_TWO, or one word."""
+    if n == "[[" and a[-1:] != ["]]"]:
+        return False
+    if a[-1:] in (["]"], ["]]"]):
+        a = a[:-1]
+    if a[:1] == ["!"]:
+        a = a[1:]
+    if TEST_EVAL.intersection(a):
+        op: str = "".join(a[-2:-1])
+        plain: bool = all(re.fullmatch(r"\d+", x) for x in [*a[:-2], a[-1]])
+        return plain and op not in ("-v", "-R") and len(a) == 3 - (op == "-t")
+    return n != "[[" or len(a) == 1 or (
+        len(a) == 2 and TEST_ONE.fullmatch(a[0]) is not None
+    ) or (len(a) == 3 and a[1] in TEST_TWO)
 
 
 def _read_names(args: list[str]) -> bool:
@@ -433,13 +451,11 @@ def _team_b(w: list[str], repo: str, cwd: str) -> bool:
     """Class B, on words with no expansion: readers judged by an option allowlist."""
     n: str = w[0]
     a: list[str] = w[1:]
-    if n in ("rg", "find", "diff", "shellcheck", "sed", "bash", "sh"):
-        return only_reads(w, True)
     if n == "git":
         return _team_git(a, repo, cwd)
     if n == "rk":  # 5c: list / show / recent / note list wait for a no-write test
         return a in (["--help"], ["-h"], ["--version"])
-    return n in TEAM_B and TEAM_B[n](a)
+    return only_reads(w)
 
 
 def _sort_reads(a: list[str]) -> bool:
@@ -552,29 +568,25 @@ WRITE_OPTS: dict[str, Options] = {
 }
 
 
-def _team_c(w: list[str], m: list[str], repo: str, cwd: str, cd: bool) -> bool:
+def _team_c(w: list[str], m: list[str], repo: str, cwd: str, cd: bool) -> str:
     """Class C, on words with no expansion: tee, mkdir, touch write only temp
     paths; cp writes only under its temp destination, mv moves only temp paths
-    (D-294). `cd`: the line changes the folder."""
+    (D-294). `cd`: the line changes the folder. '' when it holds, else why not."""
     n: str = w[0]
     opts, ops = _operands(w[1:], m[1:])
     if n in ("mkdir", "touch"):
-        return bool(ops) and set(opts) <= {"-p", "-v"} and all(
-            _temp(x, repo) for x in ops
-        )
-    if not _known(opts, WRITE_OPTS[n]):
-        return False
-    if n == "tee":
-        return all(_temp(x, repo) for x in ops)
-    if len(ops) < 2:
-        return False
-    srcs: list[str] = ops[:-1]
-    targets: list[str] = _targets(n, srcs, ops[-1])
-    if not all(_temp(x, repo) for x in [ops[-1], *targets]):
-        return False
-    if n == "mv":
-        return all(_temp(s, repo) for s in srcs)
-    return _copies_no_link(opts, srcs, targets, cwd, cd)
+        known: bool = bool(ops) and set(opts) <= {"-p", "-v"}
+    else:
+        known = _known(opts, WRITE_OPTS[n]) and (n == "tee" or len(ops) > 1)
+    if not known:
+        return "an option or a form of it that is not on the list"
+    copies: bool = n in ("cp", "mv")
+    targets: list[str] = _targets(n, ops[:-1], ops[-1]) if copies else []
+    # a cp may read from anywhere; an mv takes its sources away
+    written: list[str] = [*(ops[-1:] if n == "cp" else ops), *targets]
+    if not all(_temp(x, repo) for x in written):
+        return "a write outside the temp folder"
+    return _copies_link(opts, ops[:-1], targets, cwd, cd) if n == "cp" else ""
 
 
 def _operands(words: list[str], masked: list[str]) -> tuple[list[str], list[str]]:
@@ -608,25 +620,26 @@ def _targets(n: str, srcs: list[str], dest: str) -> list[str]:
     return out
 
 
-def _copies_no_link(
+def _copies_link(
     opts: list[str], srcs: list[str], targets: list[str], cwd: str, cd: bool
-) -> bool:
-    """cp copies no link (-R: no link in a source, none in an existing destination tree;
-    the last of -H / -L counts, and a line with `cd` has no relative -R source: where
-    it stands is not known)."""
+) -> str:
+    """Why cp may copy or follow a link, '' when it does not (-R: no link in a source,
+    none in an existing destination tree; the last of -H / -L counts, and a line with
+    `cd` has no relative -R source: where it stands is not known)."""
     longs: dict[str, str] = {"--recursive": "R", "--dereference": "L"}
     letters: str = "".join(
         longs.get(x, "") if x[:2] == "--" else x[1:] for x in opts
     )
     if "R" not in letters and "r" not in letters:
-        return True
+        return ""
     paths: list[str] = [s.translate(UNLIT) for s in srcs]
     if cd and not all(guard.shell.is_absolute(p) for p in paths):
-        return False
+        return "after `cd` a source of cp -R needs its full path"
     follow: bool = letters.rfind("L") > letters.rfind("H")
-    if not follow and _links([os.path.join(cwd, p) for p in paths]):
-        return False
-    return not _links([os.path.realpath(t.translate(UNLIT)) for t in targets])
+    if not follow and (part := _links([os.path.join(cwd, p) for p in paths])):
+        return f"{part}; cp -RL copies the files that links lead to"
+    part = _links([os.path.realpath(t.translate(UNLIT)) for t in targets])
+    return f"in the target {part}; copy into a new folder" if part else ""
 
 
 def _team_xargs(w: list[str], m: list[str]) -> bool:
@@ -636,8 +649,7 @@ def _team_xargs(w: list[str], m: list[str]) -> bool:
     if not sure:
         return False
     return i >= len(w) or (
-        w[i] not in ("printf", "test", "[", "read", "command")
-        and _team_a(w[i:], m[i:])
+        w[i] not in EVALUATES | {"command"} and _team_a(w[i:], m[i:])
     )
 
 
@@ -845,7 +857,8 @@ class _TeamLine:
     def after_pass(self) -> str | None:
         """None when the line does not start with a D-292 form (_team_pass); '' when it
         is that command alone (as before, a VAR= prefix included) or, with no VAR=
-        prefix, piped (| or |&, 2>&1 allowed) into TEAM_FILTERS only (D-546)."""
+        prefix, with redirections that keep the rule and piped (| or |&) into
+        TEAM_FILTERS only (D-546)."""
         if not self.pipes or not _team_pass(self.pipes[0][0].words, self.repo):
             return None
         if not self.ops and not self.docs and len(self.pipes[0]) == 1:
@@ -853,14 +866,21 @@ class _TeamLine:
         words: list[str] = self.pipes[0][0].words
         name: str = next(x for x in words if not constants.ASSIGN.match(x))
         after: str = f"after `{guard.shell.command_name(name.translate(UNLIT), False)}`"
-        only: str = f"(only a pipe into {', '.join(sorted(TEAM_FILTERS))} may follow)"
+        only: str = (
+            f"(only a pipe into {', '.join(sorted(TEAM_FILTERS))} may follow, and `>` "
+            "to /dev/null or a temp folder)"
+        )
         if self.docs:
             return f"`<<` (a heredoc) {after} {only}"
         for t, nxt in self.ops:
-            if t not in ("|", "|&") and not (t == ">&" and nxt in ("1", "2")):
+            # _operator_ok takes ; && || too: what follows them is not looked at here
+            if t not in ("|", "|&") and not (
+                t in ("<", ">", ">>", ">&") and self._operator_ok(t, nxt)
+            ):
                 return f"`{t}` {after} {only}"
         if constants.ASSIGN.match(words[0]):
-            return f"`{words[0].translate(UNLIT)}` (a VAR= word before a pipe)"
+            shown: str = words[0].translate(UNLIT)
+            return f"`{shown}` (a VAR= word before a pipe or a redirection)"
         for c in self.pipes[0][1:]:
             if part := self._filter(c, after, only):
                 return part
@@ -944,7 +964,7 @@ class _TeamLine:
     def _form(self, row: _Row) -> str:
         """How the command is written: its name plain, no VAR= word, no body."""
         n: str = row.w[0]
-        if row.m[0] != "[" and _wild(row.m[0]):
+        if row.m[0] not in ("[", "[[") and _wild(row.m[0]):
             return f"`{n}` (a command name the shell expands)"
         if constants.ASSIGN.match(row.m[0]):
             return f"{quoted([n])} (a VAR= word)"
@@ -961,12 +981,11 @@ class _TeamLine:
         w: list[str] = row.w
         if _team_a(w, row.m):
             return ""
-        if part := _expanded(row.m):
+        if part := _expanded(row.m[1:]):  # _form has judged the first
             return part
         if w[0] in ("mkdir", "touch", *WRITE_OPTS):
-            if _team_c(w, row.m, self.repo, self.cwd, "cd" in self.names):
-                return ""
-            return f"{quoted(w)} (a write outside the temp folder)"
+            reason: str = _team_c(w, row.m, self.repo, self.cwd, "cd" in self.names)
+            return f"{quoted(w)} ({reason})" if reason else ""
         if w[0] == "xargs":
             return "" if _team_xargs(w, row.m) else quoted(w)
         if _team_b(w, self.repo, self.cwd):

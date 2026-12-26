@@ -10,9 +10,10 @@ import ntpath
 import os
 import re
 import time
+from pathlib import Path
 from typing import NamedTuple
 
-from research_kit.scripts import hook
+from research_kit.scripts import hook, ledger
 from research_kit.scripts.hook import guard
 
 # ---- constants: git -----------------------------------------------------------------
@@ -158,15 +159,13 @@ def guarded_at(path: str, team: bool = False, root: str = "") -> str | None:
 
 
 def beside_ledger(folder: str) -> bool:
-    """rk's own ledger.jsonl lies beside the folder "ledger" that `folder` is or lies
-    in, by its written or its real path: it is no program's module of that name. Or
-    `folder` is or lies in that file itself."""
+    """`folder` is or lies in pm/ledger or pm/ledger.jsonl of a project, by its written
+    or its real path: it is no program's module of that name."""
     for p in (os.path.normpath(folder), os.path.realpath(folder)):
         while p != os.path.dirname(p):
-            name: str = os.path.basename(p).lower()
-            if (name == "ledger" and os.path.isfile(p + ".jsonl")) or (
-                name == "ledger.jsonl" and os.path.isfile(p)
-            ):
+            if re.search(
+                r"[/\\]pm[/\\]ledger(\.jsonl)?$", p, re.I
+            ) and ledger.project.place.has_ledger(Path(p).parents[1]):
                 return True
             p = os.path.dirname(p)
     return False

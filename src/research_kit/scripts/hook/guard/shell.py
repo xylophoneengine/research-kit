@@ -118,6 +118,7 @@ class Cmd:
         self.reads: bool = False
         self.writes: bool = False  # a redirection writes a file
         self.targets: list[str] = []  # the files its redirections write
+        self.sources: list[str] = []  # the files its < read
         self.argv: list[str] = []  # filled in later
 
 
@@ -281,6 +282,8 @@ class Grouper:
         # isdecimal: int() refuses a superscript two, which isdigit() takes
         elif doc and t[1:].isdecimal() and int(t[1:]) < len(self.docs):
             cur.bodies.append(self.docs[int(t[1:])])
+        elif redir == "<":
+            cur.sources.append(t)
         elif ">" in redir:
             cur.targets.append(t)
             # >& word: a file unless an fd (>&2, >&-)
@@ -333,11 +336,22 @@ NET: frozenset[str] = (
     | hook.constants.PKG_RUN
     | hook.constants.PKG_EXEC
     | frozenset(hook.constants.RUN_VERBS)
+    | hook.constants.AWKS
     | {
         "git", "find", "ssh", "eval", "watch", "rsync", "node", "nodejs", "perl", "env",
-        "flock", "script", "uv", "uvx", "fd", "fdfind", "su", "tar",
+        "flock", "script", "uv", "uvx", "fd", "fdfind", "su", "tar", "rk", "rk.py",
+        "parallel",
     }
 )
+
+
+GLOB_WORD: re.Pattern[str] = re.compile(r"[*?\[(]|^=")  # zsh: =rk is rk's path
+
+
+def expands(word: str) -> bool:
+    """The shell may make another word, or more than one, of `word`; one that was quoted
+    counts too."""
+    return bool(hook.constants.SHELL_WORD.search(word) or GLOB_WORD.search(word))
 
 
 def command_name(word: str, win: bool) -> str:
@@ -576,14 +590,15 @@ def git_split(
                 key, _, val = args[i + 1].partition("=")
                 vals.append((key.lower(), val))
             elif args[i] == "-C":
-                cwd = _git_folder(cwd, args[i + 1])
+                cwd = folder_of(cwd, args[i + 1])
             i += 1
         i += 1
     return vals, args[i:], "" if away else cwd
 
 
-def _git_folder(cwd: str, to: str) -> str:
-    """The folder that git -C `to` leads to from `cwd`; "" when it is not known."""
+def folder_of(cwd: str, to: str) -> str:
+    """The folder that the -C `to` of git and rk run leads to from `cwd`; "" when it is
+    not known."""
     to = hook.base.drive(os.path.expanduser(to))
     if hook.constants.SHELL_WORD.search(to) or not (cwd or is_absolute(to)):
         return ""

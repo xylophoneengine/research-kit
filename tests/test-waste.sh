@@ -272,6 +272,12 @@ grep -q "git repo" "$LOG" && grep -q "pm/ledger.jsonl" "$LOG" || bad "nogit_no_l
 mkdir -p "$r/old/deep/pm"; : > "$r/old/deep/pm/ledger.jsonl"
 run no nogit_holds_a_project c t "$r/old"
 exists nogit_holds_a_project "$r/old/deep/pm/ledger.jsonl"
+# weekly files that lost pm/ledger.jsonl are a ledger too
+mkdir -p "$T/lost/pm/ledger/2026" "$r/in/deep/pm/ledger/2026"; echo x > "$T/lost/f"
+: > "$T/lost/pm/ledger/2026/12-W52-ledger.jsonl"; : > "$r/in/deep/pm/ledger/2026/12-W52-ledger.jsonl"
+run ok lost_marker_root c t "$T/lost/f"
+run no lost_marker_inner_project c t "$r/in"
+exists lost_marker_inner_project "$r/in/deep/pm/ledger/2026/12-W52-ledger.jsonl"
 # the root's own ledger, without git and with it
 run no nogit_own_ledger c t "$r/pm/ledger.jsonl"
 exists nogit_own_ledger "$r/pm/ledger.jsonl"

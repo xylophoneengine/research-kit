@@ -413,6 +413,9 @@ CLAUDE_PROJECT_DIR="$W" t deny Edit file_path "$W/pm/ledger.jsonl"
 # weekly files that lost pm/ledger.jsonl are guarded all the same
 LW="$(mktemp -d)"; mkdir -p "$LW/pm/ledger/2026"; : > "$LW/pm/ledger/2026/12-W52-ledger.jsonl"
 CLAUDE_PROJECT_DIR="$LW" t deny Edit file_path "$LW/pm/ledger/2026/12-W52-ledger.jsonl"
+for c in 'for f in pm/ledger/2026/*.jsonl; do echo x >> $f; done' 'for f in pm/ledger.jsonl; do echo x >> $f; done'; do
+  CWD="$LW" CLAUDE_PROJECT_DIR="$LW" t deny Bash command "$c"
+done
 
 # A5 (DB-80): a real linked worktree whose pm/ is local-only (untracked: the worktree has
 # no pm/ at all); the hook still guards, and the brief check reads the main ledger

@@ -38,8 +38,11 @@ from research_kit.scripts.hook import guard
 # DB-200); the line of npx -c, npm exec -c|--call, pnpm exec|dlx -c|--shell-mode, bun
 # exec, env -S|--split-string, flock -c|--command and script -c|--command is judged as
 # bash -c, and npm / pnpm / yarn exec <cmd> (DB-166), uv run / uv tool run / uvx <cmd>
-# (DB-201) as <cmd>; so are fd -x|-X, trap, su -c, git submodule foreach, git rebase -x
-# and the tools of RUN_VERBS (poetry run, conda run, mise exec); tar --remove-files;
+# (DB-201) and rk run -- <cmd> as <cmd>; so are fd -x|-X, trap, su -c, parallel
+# '<line>', git submodule foreach, git rebase -x, the texts of awk code that starts a
+# program or prints into a shell, what echo or printf writes to a file that the line
+# runs, and the tools of RUN_VERBS (poetry run, conda run, mise exec); tar
+# --remove-files;
 # asks: git worktree remove, branch -d, reset --hard, stash drop / clear, rk teardown
 # --run (T-303: its plan, without --run, gets no opinion), and git checkout of paths or
 # -f, git restore, git switch -f / --discard-changes when git status shows a change they
@@ -61,8 +64,8 @@ from research_kit.scripts.hook import guard
 # its own, os under another name (import os as o; o.remove(f)), a Python file that the
 # line writes with a heredoc and runs without naming Python (./x.py, uv run x.py) or
 # names only in a text (tmux new -d 'python3 x.py') when it starts the delete as a
-# program, what a loop prints into a shell (done | sh), and commands that overwrite (>,
-# cp, mv) pass.
+# program, what a loop prints into a shell (done | sh), ruby -e, php -r, awk -f, and
+# commands that overwrite (>, cp, mv) pass.
 
 SHELL_C: re.Pattern[str] = re.compile(r"-[A-Za-z]*c[A-Za-z]*")  # -c, -lc, -xc
 # modules that read the Python files they are given and run none (python3 -m ...)
@@ -73,6 +76,9 @@ PYDEL: re.Pattern[str] = re.compile(
     r"rmtree|os\.remove|os\.unlink|os\.rmdir|\.unlink\(|\.rmdir\("
 )
 PS_DELETERS: frozenset[str] = frozenset({"remove-item", "ri", "rd", "del", "erase"})
+PRINTS: frozenset[str] = frozenset({"echo", "printf"})
+# the path of a file that holds notes or data by its name
+DATA: re.Pattern[str] = re.compile(r"[\w./-]+\.(?:csv|json|jsonl|log|md|tsv|txt)")
 DEPTH: int = 8  # bash -c / eval / heredoc levels judged again
 # a word before the command word that takes the command to another folder
 AWAY: re.Pattern[str] = re.compile(r"-[A-Za-z]*[CD]|--c|GIT_(DIR|WORK_TREE)=")
@@ -150,6 +156,11 @@ class _Line:
             guard.shell.runs_code(c.argv, win) and not _reads_code(c.argv, win)
             for c in self.cmds
         )
+        # the names in the words of the commands that may run a file or pass its text on
+        self.used: set[str] = {
+            name for _, pipe in self.pipes for w in self._used(pipe)
+            for name in re.split(r"[\s/;|&'\"]+", w)
+        }
         self.harmless: bool = False  # its heredocs are data (only_text)
         # a plain cd is followed only where every command of the line runs in this
         # shell, once: no ( ), &, if, loop or function; none in the PowerShell tool
@@ -178,6 +189,48 @@ class _Line:
                 a[:1] != "-" and not hook.constants.DEVICE.fullmatch(a)
                 for a in c.argv[1:]
             )
+        )
+
+    def _used(self, pipe: list[guard.shell.Cmd]) -> Iterator[str]:
+        """The words of `pipe` that may name a file which it runs or whose text it hands
+        to a command that may. Not the notes and data (DATA) that a script gets as
+        arguments: python3 t.py n.md runs t.py. ponytail: what t.py does with them is
+        in t.py, which the guard does not read."""
+        on: list[bool] = _from_here(
+            [not guard.harmless.is_harmless(c, True) for c in pipe] + [False]
+        )
+        for k, c in enumerate(pipe):
+            if on[k]:
+                last: int = len(c.argv) if on[k + 1] else self._script_end(c)
+                yield from c.argv[:last]
+                yield from (w for w in c.argv[last:] if not DATA.fullmatch(w))
+                yield from c.sources
+
+    def _script_end(self, c: guard.shell.Cmd) -> int:
+        """Where the arguments of the script start that `c`, a shell or Python, runs;
+        behind the last word when that is not sure, or when one of them names a program
+        (python3 t.py sh n.md)."""
+        name: str = guard.shell.command_name("".join(c.argv[:1]), self.win)
+        py: bool = guard.shell.is_py(name, self.win)
+        k: int = 1
+        while py and re.fullmatch(r"-[BEIsSu]+", "".join(c.argv[k:k + 1])):
+            k += 1
+        script: str = "".join(c.argv[k:k + 1])
+        sure: bool = (
+            c.words == c.argv and (py or name in hook.constants.SHELLS)
+            and script[:1] not in ("", "-", "+") and not guard.shell.expands(script)
+            and not any(
+                guard.shell.command_name(w, self.win) in guard.shell.NET
+                or guard.shell.runs_code([w], self.win) for w in c.argv[k + 1:]
+            )
+        )
+        return k + 1 if sure else len(c.argv)
+
+    def runs_written(self, pipe: list[guard.shell.Cmd]) -> bool:
+        """A command of the line may run a file that `pipe` writes."""
+        return any(
+            f.rsplit("/", 1)[-1] in self.used
+            for c in pipe if c.writes for f in guard.effects.written_files(c, self.win)
         )
 
     def handed(self) -> Iterator[tuple[list[guard.shell.Cmd], bool]]:
@@ -284,12 +337,15 @@ class Judge:
         # an ask can lose work: reset --hard, stash (D-485), checkout (DB-260)
         self.loses: bool = False
         self.unread: str = ""  # why a part could not be read (ask), when no deny
+        # the first fault in what a command of the line judged now runs (nested)
+        self.broken: str = ""
         self.ledger: str = ""  # guarded_file of a file the command writes
         self.commits: guard.commit.Commits = guard.commit.Commits(call)
         self.depth: int = 0  # how many commands around this line run it
         self.work: list[int] = [0]
-        # what was judged: not again, or texts in texts multiply the work
-        self.seen: set[tuple[str, bool, bool, bool]] = set()
+        # what was judged, with its fault ("" = it reads): not again, or texts in texts
+        # multiply the work
+        self.seen: dict[tuple[object, ...], str] = {}
 
     # ---- lines -----------------------------------------------------------------------
 
@@ -302,19 +358,15 @@ class Judge:
         writes a file and a command of the line does more than show text (it may run
         that file); else it is data. It is data too when every command of the line is
         harmless, nothing in it is a $( ) or an ODD_WORD, and it writes over no program
-        it calls (DB-291). `dash`: see nested."""
+        it calls (DB-291). `dash`: see _fault."""
         if self.depth > DEPTH:
             raise guard.lexer.TooDeep("nested too deep")
-        if (text, ps, live, dash) in self.seen:
+        key: tuple[object, ...] = self._key(text, ps, live, dash)
+        if self._judged(key):
             return
-        self.seen.add((text, ps, live, dash))
         # "${f}" of a loop reads as "$f": Lexer drops the name in braces
         for name in set(re.findall(r"\bfor\s+(\w+)\s+in\s", text)):
             text = re.sub(rf"\$\{{{name}\}}(?!\w)", f"${name}", text)
-        # a nested line starts after what came before it; its own cd ends with it
-        outer: tuple[str, bool, bool, list[str], list[tuple[str, str]]] = (
-            self.cwd, self.fed, self.chdir, self.folders, self.lists
-        )
         if self.depth:  # bash -c, ssh, eval: the folder is unknown (DB-260's ceiling)
             self.cwd = ""
         lx: guard.lexer.Lexer = guard.lexer.Lexer(
@@ -331,8 +383,8 @@ class Judge:
             for to in guard.effects.run_folders(line.cmds, d)
         ))
         self.lists = _with_loops(self.lists, line.cmds)
-        # the path text first, for every command: a part that does not read stops the
-        # walk below (DB-244 adds the folder there)
+        # the path text first, for every command: a line too long to scan stops the walk
+        # below (DB-244 adds the folder there)
         for f in [
             f for c in line.cmds for f in guard.effects.written_files(c, self.win)
         ]:
@@ -344,31 +396,62 @@ class Judge:
         for insub, pipe in line.pipes:
             self._pipe(line, pipe, insub, live)
         self._groups(line)
-        self.cwd, self.fed, self.chdir, self.folders, self.lists = outer
+        if self.broken:
+            raise guard.lexer.Unreadable(self.broken)
+        self.seen[key] = ""
 
-    def nested(self, text: str, live: bool = False, dash: bool = False) -> None:
-        """Judge `text`, which a command of this line runs as a line of its own, as bash
-        and as dash reads it: sh is dash on Debian and Ubuntu, and which shell reads it
-        is often not known. The two differ at &> and $'. `dash`: as dash alone."""
-        self.depth += 1
-        try:
-            self.line(text, live=live, dash=dash)
-        finally:
-            self.depth -= 1
-        if not dash and ("&>" in text or "$'" in text):
-            # bash reads it: a fault is no reason to ask alone
-            self._ask_unread(text, self._fault(text, live, dash=True))
+    def _key(self, *text: str | bool) -> tuple[object, ...]:
+        """`text` and where it is met: a relative file is judged by that (_guarded)."""
+        return (*text, self.chdir, tuple(self.folders), tuple(self.lists))
+
+    def _judged(self, key: tuple[object, ...]) -> bool:
+        """Whether the text of `key` was judged already. Its fault is raised again: it
+        may be passed over where it is first met (parallel "it's"), but not where a
+        shell runs the same text (bash -c "it's")."""
+        if self.seen.get(key):
+            raise guard.lexer.Unreadable(self.seen[key])
+        return key in self.seen
+
+    def nested(self, text: str, live: bool = False) -> None:
+        """Judge `text`, which a command of this line runs as a line of its own. Where
+        it cannot be read, the walk goes on, as the shell does: a delete behind it is
+        refused (eval "it's"; rm x), and `line` raises the fault at its end."""
+        fault: str = self._fault(text, live)
+        self.broken = self.broken or fault
 
     def _fault(self, text: str, live: bool = False, dash: bool = False) -> str:
-        """Judges `text` as nested does; why it cannot be read, "" when it can. A line
-        nested too deep is raised: it is never skipped."""
+        """Judges `text` as a line that a command runs; why it cannot be read, "" when
+        it can. As bash and as dash reads it: sh is dash on Debian and Ubuntu, and which
+        shell reads it is often not known. The two differ at &> and $'. `dash`: as dash
+        alone. One nested too deep is never passed over: the command asks."""
+        # it starts after what came before it, and its own cd ends with it: also when it
+        # cannot be read, as the next command needs its folder (printf "it's"; git
+        # checkout src)
+        outer: tuple[str, bool, bool, list[str], list[tuple[str, str]], str] = (
+            self.cwd, self.fed, self.chdir, self.folders, self.lists, self.broken
+        )
+        fault: str = ""
+        key: tuple[object, ...] = self._key(text, False, live, dash)
+        self.depth += 1
+        self.broken = ""
         try:
-            self.nested(text, live, dash)
-        except guard.lexer.TooDeep:
-            raise
+            self.line(text, live=live, dash=dash)
+        except guard.lexer.TooDeep as e:
+            if self.work[0] > hook.constants.WORK:  # no time left for the rest
+                raise
+            self.unread = self.unread or str(e)
         except guard.lexer.Unreadable as e:
-            return str(e)
-        return ""
+            fault = self.seen[key] = str(e)
+        finally:
+            self.depth -= 1
+            (
+                self.cwd, self.fed, self.chdir, self.folders, self.lists, self.broken
+            ) = outer
+        if not dash and ("&>" in text or "$'" in text):
+            # also behind a fault of bash: dash may read on (echo $'\'; rm x). A fault
+            # of dash is no reason to ask alone
+            self._ask_unread(text, self._fault(text, live, dash=True))
+        return fault
 
     def _ask_unread(self, text: str, fault: str) -> None:
         """`text` could not be read: the command asks, if a delete word is in it."""
@@ -415,6 +498,18 @@ class Judge:
         # each word (printf 'rm f'), and the arguments as one line (echo rm f)
         words: list[str] = [ln for c in cmds for ln in [*c.argv, " ".join(c.argv[1:])]]
         self._code("\n".join(words), py)
+        self.started([ln for w in words if r"\n" in w for ln in w.split(r"\n")])
+        for c in self._named(cmds, hook.constants.AWKS):
+            guard.programs.awk(self, c.argv[1:], printed=True)
+
+    def _named(
+        self, cmds: list[guard.shell.Cmd], names: frozenset[str]
+    ) -> list[guard.shell.Cmd]:
+        """Those of `cmds` whose command word is one of `names`."""
+        return [
+            c for c in cmds
+            if c.argv and guard.shell.command_name(c.argv[0], self.win) in names
+        ]
 
     # ---- the commands of a line ------------------------------------------------------
 
@@ -462,6 +557,9 @@ class Judge:
             self._printed(pipe[:fed[-1]], any(
                 guard.effects.runs_py(pipe[k], self.win) for k in fed
             ))
+        prints: list[guard.shell.Cmd] = self._named(pipe, PRINTS)
+        if prints and not line.harmless and line.runs_written(pipe):
+            self._printed(prints, False)
 
     def _cd(self, line: _Line, c: guard.shell.Cmd, op: str, alone: bool) -> None:
         """The folder after the cd `c`, which follows the operator `op`; unknown when it
@@ -553,6 +651,10 @@ class Judge:
         self.deny = self.deny or opaque
         for ln in lines:
             self.nested(ln)
+        before: int = len(words) - len(guard.shell.argv_of(words, self.win))
+        for k, w in enumerate(words[:before], 1):
+            if guard.shell.command_name(w, self.win) == "parallel":
+                guard.programs.parallel(self, words[k:])
 
     def command(self, words: list[str]) -> None:
         """Judge a simple command from its words, wrappers included."""
@@ -574,8 +676,11 @@ class Judge:
             self.deny = True
         elif names[0] in guard.programs.PROGRAMS:
             guard.programs.PROGRAMS[names[0]](self, argv[1:])
-        if _tears_down(names, argv[1:], self.win):
-            self.asks.append(TEARDOWN_ASK)
+        rk: int | None = _rk_word(names, self.win)
+        if rk is not None:
+            if _tears_down(argv[1:]):
+                self.asks.append(TEARDOWN_ASK)
+            guard.programs.rk_run(self, argv[rk + 1:])
         for k, n in enumerate(names):
             if guard.shell.is_py(n, self.win):
                 self._python_words(argv, guard.pycode.code_of(argv[k + 1:]))
@@ -617,19 +722,25 @@ class Judge:
 # ---- what stands anywhere in the words ----------------------------------------------
 
 
-def _tears_down(names: list[str], args: list[str], win: bool) -> bool:
-    """T-303: rk or its script file (rk with .py), or a Python / uv / uvx running that
-    file, rk or a module ending .rk (-m research_kit.scripts.rk), with teardown and
-    --run (or --ru, a prefix argparse takes) removes worktrees and branches."""
-    if "teardown" not in args:
-        return False
-    if not any(len(a) > 3 and "--run".startswith(a) for a in args):
-        return False
+def _rk_word(names: list[str], win: bool) -> int | None:
+    """Where rk stands in a call of it, None in any other command: rk or its script file
+    (rk with .py) itself, or a Python / uv / uvx running that file, rk or a module
+    ending .rk (-m research_kit.scripts.rk)."""
     if os.path.splitext(names[0]) in (("rk", ""), ("rk", ".py")):
-        return True
-    return (guard.shell.is_py(names[0], win) or names[0] in ("uv", "uvx")) and any(
-        os.path.splitext(n) == ("rk", ".py") or n.rsplit(".", 1)[-1] == "rk"
-        for n in names
+        return 0
+    if not (guard.shell.is_py(names[0], win) or names[0] in ("uv", "uvx")):
+        return None
+    return next((
+        k for k, n in enumerate(names)
+        if os.path.splitext(n) == ("rk", ".py") or n.rsplit(".", 1)[-1] == "rk"
+    ), None)
+
+
+def _tears_down(args: list[str]) -> bool:
+    """T-303: the words of a call of rk hold teardown and --run (or --ru, a prefix
+    argparse takes): it removes worktrees and branches."""
+    return "teardown" in args and any(
+        len(a) > 3 and "--run".startswith(a) for a in args
     )
 
 

@@ -49,6 +49,8 @@ PERL: Language = Language(
     ),
     raw="'",
 )
+# awk code that starts a program: system(...), print | "sh", "ls" | getline
+AWK_RUNS: re.Pattern[str] = re.compile(r'\bsystem\s*\(|\|&?\s*(?:"|getline\b)')
 # options that take the next word as their value (after_options)
 SSH_ARG: frozenset[str] = frozenset(f"-{c}" for c in "BbcDEeFIiJLlmOoPpQRSWw")
 WATCH_ARG: frozenset[str] = frozenset({"-n", "--interval"})
@@ -165,6 +167,15 @@ def script(judge: guard.delete.Judge, args: list[str], lang: Language) -> None:
             judge.started(_started(code, lang))
 
 
+def awk(judge: guard.delete.Judge, args: list[str], printed: bool = False) -> None:
+    """awk code that starts a program, or (`printed`) prints into a shell: each of its
+    texts may start a command line. Cut at every quote: the one in gsub(/"/, "") must
+    not hide the texts behind it."""
+    for code in args:
+        if printed or AWK_RUNS.search(code):
+            judge.started(re.split(r'(?<!\\)"', code))
+
+
 def _started(code: str, lang: Language) -> list[str]:
     """The command lines that `code` starts: its one text, or its texts as words."""
     lines: list[str] = []
@@ -219,6 +230,34 @@ def uv(judge: guard.delete.Judge, args: list[str]) -> None:
             ]
         for words in runs:
             uvx(judge, words)
+
+
+def rk_run(judge: guard.delete.Judge, args: list[str]) -> None:
+    """The command of `rk run [-C folder] -- command`, in that folder; `args`: the words
+    after rk."""
+    if args[:1] != ["run"] or "--" not in args:
+        return
+    judge.spend(len(args))
+    cut: int = args.index("--")
+    here: str = judge.cwd
+    if "-C" in args[:cut]:
+        judge.cwd = guard.shell.folder_of(here, args[args.index("-C") + 1])
+    try:  # after_options: the folder may be called -- too
+        judge.command(guard.effects.after_options(args[cut + 1:], frozenset()))
+    finally:
+        judge.cwd = here
+
+
+def parallel(judge: guard.delete.Judge, args: list[str]) -> None:
+    """parallel [options] words ::: values: the words are one line."""
+    cut: int = next((k for k, a in enumerate(args) if a[:3] == ":::"), len(args))
+    for words in _starts(judge, args[:cut]):
+        judge.started([" ".join(words)])
+
+
+def parallel_values(judge: guard.delete.Judge, args: list[str]) -> None:
+    """parallel ::: 'line' 'line': with no words before :::, its values are lines."""
+    judge.started(args)
 
 
 def run_verb(judge: guard.delete.Judge, args: list[str], name: str) -> None:
@@ -337,7 +376,7 @@ def _git_alias(judge: guard.delete.Judge, text: str, cwd: str) -> None:
     try:
         _git_words(judge, shlex.split(text), cwd, whole=False)
     except ValueError as e:
-        raise guard.lexer.Unreadable(str(e).lower()) from None
+        judge.broken = judge.broken or str(e).lower()  # as nested: the walk goes on
     finally:
         judge.depth -= 1
 
@@ -463,6 +502,8 @@ PROGRAMS: dict[str, Callable[[guard.delete.Judge, list[str]], None]] = {
     "node": partial(script, lang=NODE),
     "nodejs": partial(script, lang=NODE),
     "perl": partial(script, lang=PERL),
+    **dict.fromkeys(hook.constants.AWKS, awk),
+    ":::": parallel_values,  # where the command of the wrapper parallel would stand
     "uv": uv,
     "uvx": uvx,
     **{name: partial(run_verb, name=name) for name in hook.constants.RUN_VERBS},

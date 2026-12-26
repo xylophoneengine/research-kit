@@ -11,7 +11,7 @@ import os
 import re
 from collections.abc import Callable
 
-from research_kit.scripts import hook
+from research_kit.scripts import hook, ledger
 from research_kit.scripts.hook import guard
 
 CAP: int = 2000  # above it the waste.sh read-only exception is not tried (deny)
@@ -25,7 +25,6 @@ CAP: int = 2000  # above it the waste.sh read-only exception is not tried (deny)
 SHOWS: frozenset[str] = hook.constants.TEXT_ONLY | {
     "egrep", "fgrep", "cut", "date", "uptime", "pwd", "sleep", "stat", "which",
 }
-GLOB_WORD: re.Pattern[str] = re.compile(r"[*?\[(]|^=")  # ... or matches; zsh: =rk
 # What sets a variable, or gives a word that its text does not show: ${x:=a}, ${x@P},
 # zsh's ${(e)x} (any ${ } but ${x}, ${x:-a}, ${x%a} and ${x#a}), $(( )), $[ ], $_ (the
 # last word of the command before) and a $'\x2d' escape. No line with one is harmless
@@ -33,24 +32,6 @@ ODD_WORD: re.Pattern[str] = re.compile(
     r"\$(?:\(\(|\[|[~=^]*_(?!\w)|'(?:[^'\\]|\\[nt\\'\"])*\\(?![nt\\'\"])"
     r"|\{(?!(?!_\W)[A-Za-z_]\w*(?:\}|:?-|[%#])))"
 )
-# test's options that evaluate their word as arithmetic or as a variable's name
-TEST_EVAL: frozenset[str] = frozenset({
-    "-v", "-R", "-t", "-eq", "-ne", "-lt", "-le", "-gt", "-ge",
-})
-# the rk commands that write the ledger at most
-RK_LEDGER: frozenset[str] = frozenset({
-    "add", "close", "doctor", "drop", "find", "inforce", "land", "list", "recent",
-    "search", "set", "shelve", "show", "stage-result", "staged", "start", "supersede",
-    "trail",
-})
-# those of them that start git, and git starts what its config names (core.fsmonitor on
-# ls-files, a filter's clean on status); `rk set --commit` does too (is_harmless)
-RK_GIT: frozenset[str] = frozenset({"close", "doctor", "land", "staged", "trail"})
-# more rk commands that start no program; not handoff (it starts rk and git), run,
-# teardown and ui
-RK_NOTES: frozenset[str] = frozenset({
-    "brief", "guide", "note", "pin", "render", "reopen", "story", "task-brief", "trace",
-})
 
 # ---- a heredoc that is only text ----------------------------------------------------
 
@@ -112,7 +93,7 @@ def _printf_runs(cmds: list[guard.shell.Cmd]) -> bool:
 def _ends(f: str, at: list[str]) -> list[str]:
     """Where the written word `f` may end up from the folders `at`; [] when that is not
     known."""
-    if hook.constants.SHELL_WORD.search(f) or GLOB_WORD.search(f):
+    if guard.shell.expands(f):
         return []
     if "" in at and not guard.shell.is_absolute(f):
         return []
@@ -122,7 +103,7 @@ def _ends(f: str, at: list[str]) -> list[str]:
 def _may_call(f: str, calls: set[str]) -> bool:
     """The last name of the written word `f` may be one of `calls`: as it stands, or,
     where the shell still changes it, by the literal end that is left ($F.txt: no)."""
-    if not (hook.constants.SHELL_WORD.search(f) or GLOB_WORD.search(f)):
+    if not guard.shell.expands(f):
         return os.path.basename(f).lower() in calls
     # zsh: =rk is rk's path, $F:s,a,b, changes the value; {rk,x.y} is two words
     if f[:1] == "=" or "{" in f or (":" in f and ("$" in f or hook.constants.SUB in f)):
@@ -190,7 +171,7 @@ def _harmless_test(w: list[str], notes: bool) -> bool:
     """A test that evaluates no subscript: -v and -eq do, a[$(cmd)]."""
     return not any("$(" in a or "`" in a or "{" in a for a in w) and not (
         any("$" in a or hook.constants.SUB in a for a in w)
-        and any(a in TEST_EVAL for a in w)
+        and any(a in guard.team.TEST_EVAL for a in w)
     )
 
 
@@ -202,13 +183,21 @@ def _harmless_git(w: list[str], notes: bool) -> bool:
     )
 
 
+def _rk_starts_nothing(w: list[str]) -> bool:
+    """`w` calls an rk command that starts no program but git."""
+    return w[0] == "rk" and "".join(w[1:2]) in (
+        ledger.constants.RK_READS | ledger.constants.RK_LOGS | ledger.constants.RK_FILES
+    )
+
+
 def _harmless_rk(w: list[str], notes: bool) -> bool:
-    """An rk ledger command; one that starts git (RK_GIT, set --commit) and RK_NOTES
-    only on a line that writes notes alone."""
-    if not w[1:2] or w[1] not in RK_LEDGER | RK_NOTES:
+    """An rk command that starts no program but git. One that may start git (not in
+    RK_ALONE, and set --commit) only on a line that writes notes alone: git starts what
+    its config names (core.fsmonitor on ls-files, a filter's clean on status)."""
+    if not _rk_starts_nothing(w):
         return False
     return notes or not (  # set --commit, also from a word not yet read
-        w[1] in RK_GIT | RK_NOTES
+        w[1] not in ledger.constants.RK_ALONE
         or any(a.startswith("--c") for a in w[2:])
         or (
             w[1] == "set"
@@ -255,17 +244,17 @@ def _expands(cmd: str) -> bool:
 def waste_read_only(cmd: str) -> bool:
     """DB-159: `cmd` is one plain line of at most CAP characters (no newline,
     heredoc, $( ), backtick, $'', ${ } but ${name}, process substitution) whose every
-    simple command only_reads, with no redirection that writes but >/dev/null (also 2>,
-    &>) and >&1, >&2 (also 2>&1). No expansion may be left, unless every command
-    word is a READERS name as typed (DB-167: none of their options runs or writes,
-    so $name, a glob or a brace in their words is harmless; for rg or diff a
-    variable could become --pre=...), and every $ is a plain one (plain_vars: no
-    $[ ] or other form that evaluates a value, whose subscript runs $( )); {
-    and } of a group are no command."""
+    simple command only reads (_waste_reads), with no redirection that writes but
+    >/dev/null (also 2>, &>) and >&1, >&2 (also 2>&1). No expansion may be left, unless
+    every command word is a guard.team.ANY_WORDS name as typed (DB-167: none of their
+    options runs or writes, so $name, a glob or a brace in their words is harmless; for
+    rg or diff a variable could become --pre=...), and every $ is a plain one
+    (plain_vars: no $[ ] or other form that evaluates a value, whose subscript runs
+    $( )); { and } of a group are no command."""
     line: str = re.sub(r"\$\{[A-Za-z_][A-Za-z0-9_]*\}", "$V", cmd)  # ${name}: $name
     # $'..' needs no test of its own (DB-200: grep 'a$' was refused): outside '..' a
-    # line with any other command than READERS fails _expands below, and the words of
-    # READERS commands may hold anything
+    # line with any other command than ANY_WORDS fails _expands below, and the words of
+    # those may hold anything
     if (
         len(cmd) > CAP or "--output" in cmd
         or any(t in line for t in ("\n", "<<", "$(", "`", "${", "$["))
@@ -284,7 +273,7 @@ def waste_read_only(cmd: str) -> bool:
     ]
     cmds = [w for w in cmds if w not in ([], ["}"])]
     plain: bool = all(
-        w[0] in hook.constants.READERS for w in cmds
+        w[0] in guard.team.ANY_WORDS for w in cmds
     ) and guard.team.plain_vars(cmd)
     if not plain and _expands(line):
         return False
@@ -306,9 +295,10 @@ def _redirects(toks: list[tuple[bool, str]]) -> bool:
 
 def _waste_reads(w: list[str], cmd: str) -> bool:
     """DB-316: the words `w` of a simple command of `cmd` only read
-    (guard.team.only_reads); so does rk run [-C <dir>] -- <words> when those do, and a
-    plain sh -c '<line>' (also bash; no other option or word) when waste_read_only says
-    so of the line. Not when the inner shell may read the line otherwise than it stands
+    (guard.team.only_reads), or call an rk command that starts no program and copies no
+    file; so does rk run [-C <dir>] -- <words> when those do, and a plain sh -c '<line>'
+    (also bash; no other option or word) when waste_read_only says so of the line. Not
+    when the inner shell may read the line otherwise than it stands
     here: with \\$ (in "..." the outer shell drops the \\, shlex keeps it), an
     unprintable character in `cmd` (tokens shows guard.lexer.HIDE's as separators), or
     &> and $' for sh, which may be dash: there a command follows the &, and \\' ends the
@@ -325,4 +315,6 @@ def _waste_reads(w: list[str], cmd: str) -> bool:
             and not any(x in w[2] for x in odd)
             and waste_read_only(w[2])
         )
-    return guard.team.only_reads(w)
+    return guard.team.only_reads(w) or (  # task-brief --append copies a file
+        _rk_starts_nothing(w) and w[1] != "task-brief"
+    )
