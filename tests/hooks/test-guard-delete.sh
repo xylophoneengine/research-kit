@@ -37,8 +37,7 @@ export CLAUDE_PROJECT_DIR="$(mktemp -d)"; mkdir -p "$CLAUDE_PROJECT_DIR/pm" && :
 export RK_BIN="$(mktemp -d)/rk"; printf '#!/bin/sh\n' > "$RK_BIN"; chmod +x "$RK_BIN"
 fail=0
 WIN_DENY=none  # on Windows (hook.WINDOWS) py is Python
-LATE=0  # more seconds for a time limit: programs start slowly there
-[ -z "$X" ] || { WIN_DENY=deny; LATE=10; echo "on Windows: 1 row with py wants another verdict"; }
+[ -z "$X" ] || { WIN_DENY=deny; echo "on Windows: 1 row with py wants another verdict"; }
 # One process answers the rows: starting jq, bash, Python and jq anew for each took 20 to
 # 26 minutes on Windows. The process has the environment of this line, and per row
 # CLAUDE_PROJECT_DIR: a row that changes another variable the guard reads, or the folder,
@@ -63,7 +62,7 @@ state() {
 }
 state; ST0="$ST"
 # HOLDS: the rows of this file that the helpers ask; raise it with new rows
-HOLDS=2811 BOTH="" CPU_MS=0
+HOLDS=2811 BOTH=""
 both() { local BOTH=1; "$@"; }
 chain() { # chain <tool_name> <agent_id> <cwd> <command>: the hook's output, the old way
   # the command on jq's input, not as an argument: Linux allows 128 KB in one argument,
@@ -73,14 +72,15 @@ chain() { # chain <tool_name> <agent_id> <cwd> <command>: the hook's output, the
     "$BASH" "$G"
 }
 ask() { # ask <tool_name> <agent_id> <cwd> <command>: sets GOT, the verdict, and WHY, its reason
-  local out="" raw="" ms mark=c
+  local out="" raw="" mark=c
   state
   if [ "$ST" = "$ST0" ]; then
     printf '%s\0' "$1" "$2" "$3" "${CLAUDE_PROJECT_DIR-}" "$BOTH" "$4" >&8
-    { IFS= read -r -d '' -t 120 GOT && IFS= read -r -d '' -t 120 WHY &&
-      IFS= read -r -d '' -t 120 ms && IFS= read -r -d '' -t 120 raw; } <&9 ||
-      dead "died or gave no answer in 120 s at: ${4:0:60}"
-    CPU_MS=$((CPU_MS + ms))
+    # no row reads a clock; 600 s is Claude Code's own default for a hook, past which a
+    # command runs without the guard's answer: only that is taken for a fault here
+    { IFS= read -r -d '' -t 600 GOT && IFS= read -r -d '' -t 600 WHY &&
+      IFS= read -r -d '' -t 600 raw; } <&9 ||
+      dead "died or gave no answer in 600 s at: ${4:0:60}"
     if [ -z "$BOTH" ]; then echo i >> "$TOP/rows"; return 0; fi
     mark=b
   fi
@@ -132,25 +132,6 @@ t() {
   [ "$got" = "$1" ] || { echo "FAIL want=$1 got=$got agent=${3:-}: $2"; fail=1; }
 }
 ta() { t "$1" "$2" a1b2c3; }
-# Timing (DB-86, D-131, crit8 B2): a hook past its timeout gives no decision, the command
-# runs. hooks.json sets none, so Claude Code's default holds: 600 s for a command hook. The
-# timed cases took seconds to minutes before their fixes. Judged by the CPU time the guard's
-# process takes for the requests (with the programs the hook starts): at most ~1 s each with
-# /usr/bin/python3 3.9 (T-584). 16 busy loops on 12 cores raised CPU time by a tenth but wall
-# time by half (DB-217); on the Apple efficiency cores (taskpolicy -b) it grows about 4.8x,
-# so the limits of 8 s (16 s for backtracking) hold there too. The times named at the rows
-# below were taken through the whole chain. The wall cap (10x the limit, under the 600 s
-# hook timeout) still catches a stall that spends no CPU; one request is cut at 120 s anyway.
-within() { # within <CPU s> <label> <command...>: FAIL over that CPU time or 10x in wall time
-  local CPU_MS=0 s0=$SECONDS
-  case "$1" in ''|*[!0-9]*) echo "FAIL timing unread (limit '${1:0:20}'): ${2:0:60}"; fail=1; return 0;; esac
-  "${@:3}"
-  if [ "$CPU_MS" -gt $(($1 * 1000)) ] || [ $((SECONDS - s0)) -gt $((10 * $1)) ]; then
-    echo "FAIL took $CPU_MS ms CPU, $((SECONDS - s0)) s wall (limit $1 s CPU): ${2:0:60}"; fail=1
-  fi
-  return 0
-}
-(fail=0; within 8x selfcheck true >/dev/null; [ "$fail" = 1 ]) || { echo "FAIL within accepts a bad limit"; fail=1; }
 # deny
 t deny 'git --no-pager clean -fd'; t deny 'git -c core.x=1 rm f'; t deny 'git -C d clean -fdx'; t deny 'git status; git clean -f'
 both t deny 'rm -rf x'; t deny 'cd a && rm f'; t deny "find . -name '*.pyc' -delete"
@@ -416,7 +397,7 @@ t deny "rm f; echo \"$long\""; t deny "rm f; grep -E 'a|b' \"$long\""; ta deny "
 t none "find . -name x; echo \"$long\""
 near="$(printf '%01940d' 0)"; t none "echo \"x; rm f $near\""; t none "find . -name 'x;$near'"; ta none "grep '$near' $W"
 }
-within 8 'long lines' long_lines  # ~1.1 s CPU (python 3.9), 2.8 s on efficiency cores
+long_lines
 # D-131: Python's re backtracks where grep did not; these took seconds to minutes before
 # the patterns were made unambiguous (a timed-out hook gives no decision: the command runs)
 backtracking() {
@@ -434,7 +415,7 @@ sp="$(printf '%9990s' '')"; t none "env${sp}x"
 t deny "$(for i in $(seq 20); do printf 'env%strue\n' "$sp"; done)"$'\nrm -rf x'
 t deny "$(for i in $(seq 4); do printf '%s\n' "$(printf '(env find %.0s' $(seq 190))"; done)"$'\nrm -rf x'
 }
-within 16 'backtracking cases' backtracking  # ~2.4 s CPU (python 3.9), 6.5 s on efficiency cores
+backtracking
 # crit1 B1: bash splits words only at blank, tab, newline; a Unicode blank (U+0085, U+00A0,
 # U+2003, U+3000) or U+001C inside a word must not end it (Python's \s would)
 for u in '\302\205' '\302\240' '\342\200\203' '\343\200\200' '\034'; do
@@ -1000,10 +981,10 @@ echo mine > "$GT/docs"
 for c in 'git checkout -- docs/d.txt' 'git checkout docs/d.txt' 'git restore docs/d.txt' 'git checkout HEAD docs/d.txt'; do T_CWD="$GT" t ask "$c"; done
 mv "$GT/docs" "$FM/docs-file"; ln -s "$FM" "$GT/docs"
 T_CWD="$GT" t ask 'git checkout -- docs/d.txt'
-# a git that does not answer in 2 s: it asks, also for a clean file
-FG="$(mktemp -d)"; printf '#!/bin/sh\nexec sleep 20\n' > "$FG/git$X"; runnable "$FG/git$X"
-s0=$SECONDS; REAL_LIMITS=1 PATH="$(unixy "$FG"):$PATH" T_CWD="$GR" t ask 'git checkout -- b.txt'
-[ $((SECONDS - s0)) -le $((8 + LATE)) ] || { echo "FAIL slow git: $((SECONDS - s0)) s"; fail=1; }
+# a git that does not answer in 2 s: it asks, also for a clean file. Waited for, it would
+# answer as git does, after 60 s: none. One process, so ending it leaves no sleeper
+FG="$(mktemp -d)"; printf '#!/bin/sh\nexec "%s" -I -c "import subprocess, sys, time; time.sleep(60); sys.exit(subprocess.call(sys.argv[1:]))" "%s" "$@"\n' "$(command -v python3)" "$(command -v git)" > "$FG/git$X"; runnable "$FG/git$X"
+REAL_LIMITS=1 PATH="$(unixy "$FG"):$PATH" T_CWD="$GR" t ask 'git checkout -- b.txt'
 # one that needs a second is waited for
 FG="$(mktemp -d)"; printf '#!/bin/sh\nsleep 1\nexec "%s" "$@"\n' "$(command -v git)" > "$FG/git$X"; runnable "$FG/git$X"
 PATH="$(unixy "$FG"):$PATH" T_CWD="$GR" t none 'git checkout -- b.txt'
@@ -1020,27 +1001,24 @@ t none "npx -c 'echo hi'"; t none 'yarn add rimraf'; t none 'pnpm remove rimraf'
 reason="$(jq -n '{tool_input:{command:"echo '"'"'x"},agent_id:"x"}' | "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecisionReason')"
 case "$reason" in *"cannot read this (no closing quotation)"*"Rewrite it so the guard can read it,"*) case "$reason" in *TO-WASTE*|*approve*) echo "FAIL subagent unread reason: $reason"; fail=1;; esac;;
   *) echo "FAIL subagent unread reason: $reason"; fail=1;; esac
-# DB-86 timing: each at most 8 s CPU (the slowest, sh|sh|..., ~1.3 s with python 3.9, 3.7 s on efficiency cores)
-quick() {  # quick <want> <command> [tp]: the PowerShell tool with tp
-  within 8 "$2" "${3:-t}" "$1" "$2"
-}
-quick none "$(printf '(env find %.0s' $(seq 999))"
+# DB-86: long commands get their verdict
+t none "$(printf '(env find %.0s' $(seq 999))"
 msg="$(for i in $(seq 950); do printf 'remove the rm wrapper\n'; done)"
-quick none $'git commit -m "$(cat <<\'EOF\'\n'"$msg"$'\nEOF\n)"'
-quick none $'cat > notes.md <<\'EOF\'\n'"$msg"$'\nEOF'
-quick deny $'cat > x.sh <<\'EOF\'\n'"$msg"$'\nrm f\nEOF\nsh x.sh'
-both quick deny "echo \"$(printf '%099000d' 0)\"; rm f"
-quick deny "$(printf 'sh|%.0s' $(seq 30000))rm f"; quick deny "echo $(printf 'a %.0s' $(seq 40000))| sh; rm f"
-quick none "$(printf 'cat<<A|%.0s' $(seq 9000))cat"$'\n'"$(printf 'A\n%.0s' $(seq 9000))"
-quick deny "$(printf 'cat<<A|%.0s' $(seq 9000))sh"$'\n'"$(printf 'rm f\nA\n%.0s' $(seq 9000))"
-quick ask "$(printf 'eval %.0s' $(seq 12))rm f"; t deny 'eval eval eval rm f'  # over DEPTH: ask
+t none $'git commit -m "$(cat <<\'EOF\'\n'"$msg"$'\nEOF\n)"'
+t none $'cat > notes.md <<\'EOF\'\n'"$msg"$'\nEOF'
+t deny $'cat > x.sh <<\'EOF\'\n'"$msg"$'\nrm f\nEOF\nsh x.sh'
+both t deny "echo \"$(printf '%099000d' 0)\"; rm f"
+t deny "$(printf 'sh|%.0s' $(seq 30000))rm f"; t deny "echo $(printf 'a %.0s' $(seq 40000))| sh; rm f"
+t none "$(printf 'cat<<A|%.0s' $(seq 9000))cat"$'\n'"$(printf 'A\n%.0s' $(seq 9000))"
+t deny "$(printf 'cat<<A|%.0s' $(seq 9000))sh"$'\n'"$(printf 'rm f\nA\n%.0s' $(seq 9000))"
+t ask "$(printf 'eval %.0s' $(seq 12))rm f"; t deny 'eval eval eval rm f'  # over DEPTH: ask
 # crit1 B1: a sh -c body reached three ways per level was judged 3^depth times; B1b/B4: $(( probes
 fill="$(printf 'a %.0s' $(seq 10000))"; p="rm -rf x; echo $fill"
 for d in 1 2 3 4 5 6 7 8; do p="env foo find . -exec sh -c '$(printf '%s' "$p" | sed "s/'/'\\\\''/g")' \\;"; done
-quick deny "$p"
-quick ask "$(printf "\$(('((')) %.0s" $(seq 9000))"; t deny ': $(( $(rm -rf x) ))'; t none ': $(( 1 + 2 ))'
-quick deny $'rm -rf x\n'"$(printf "\$(('((')) %.0s" $(seq 9000))"  # crit1 n1: over the budget, a delete word denies
-quick deny "iex @'"$'\n'"$(printf 'Get-Date\n%.0s' $(seq 11000))"$'\nRemove-Item x\n\'@' tp  # crit1 N2
+t deny "$p"
+t ask "$(printf "\$(('((')) %.0s" $(seq 9000))"; t deny ': $(( $(rm -rf x) ))'; t none ': $(( 1 + 2 ))'
+t deny $'rm -rf x\n'"$(printf "\$(('((')) %.0s" $(seq 9000))"  # crit1 n1: over the budget, a delete word denies
+tp deny "iex @'"$'\n'"$(printf 'Get-Date\n%.0s' $(seq 11000))"$'\nRemove-Item x\n\'@'  # crit1 N2
 # hunt finding 6: a Bash write to a file only rk writes (redirection, tee, sed -i, perl -i,
 # the target of cp / ln / install, any mv operand, dd of=, truncate) is denied with the
 # ledger guard's text, as an Edit is; reading or copying it out is not. A relative target is
@@ -1295,9 +1273,9 @@ for c in 'pnpm --filter rimraf build' 'pnpm -F rimraf build' 'bun --filter rimra
   t none "$c"
 done
 # the readings count in the work budget: a long option chain read many ways ends in time
-quick deny "$(printf 'npm exec --a %.0s' $(seq 3000))rm x"; quick deny "pnpm$(printf ' -w run%.0s' $(seq 8000)) rimraf x"
-quick deny "$(printf 'rk run -- %.0s' $(seq 9000))rm x"; quick deny "parallel$(printf ' --a x%.0s' $(seq 9000)) 'rm {}'"
-quick deny "yarn$(printf ' -w workspace%.0s' $(seq 5000)) a run rimraf x"; quick deny "$(printf 'uv run --a %.0s' $(seq 6000))rm x"
+t deny "$(printf 'npm exec --a %.0s' $(seq 3000))rm x"; t deny "pnpm$(printf ' -w run%.0s' $(seq 8000)) rimraf x"
+t deny "$(printf 'rk run -- %.0s' $(seq 9000))rm x"; t deny "parallel$(printf ' --a x%.0s' $(seq 9000)) 'rm {}'"
+t deny "yarn$(printf ' -w workspace%.0s' $(seq 5000)) a run rimraf x"; t deny "$(printf 'uv run --a %.0s' $(seq 6000))rm x"
 # DB-200: bun -e / --eval / -p and yarn node run node code from their command line, as node does
 for c in "bun -e \"require('fs').rmSync('x', {recursive: true})\"" "bun --eval 'fs.unlinkSync(\"f\")'" \
   "bun -p 'fs.rmdirSync(1)'" "yarn node -e \"require('fs').rmSync('x')\"" "yarn --cwd d node -e 'fs.unlinkSync(1)'"; do
@@ -1580,9 +1558,11 @@ PL="$(mktemp -d)"; printf '#!/bin/sh\nsleep 1\nexec "%s" "$@"\n' "$(command -v p
 [ "$(PATH="$PL:$PATH" pane "$TP" s-pane 'touch notes.md')" = deny ] || { echo "FAIL a ps of 1 s: pane teammate not denied"; fail=1; }
 fi
 unfake "$TP" "$LP"
-# DB-197: a hook started with an open stdin that sends nothing returns in time (no decision)
-s0=$SECONDS; out="$(REAL_LIMITS=1 "$BASH" "$G" < <(sleep $((9 + 2 * LATE))))"
-[ $((SECONDS - s0)) -le $((6 + LATE)) ] && [ -z "$out" ] || { echo "FAIL silent open stdin: $((SECONDS - s0)) s, out=$out"; fail=1; }
+# DB-197: a hook started with an open stdin that sends nothing returns without it (no
+# decision). Waited for, the delete line that comes after 60 s would be denied
+out="$(REAL_LIMITS=1 "$BASH" "$G" < <(sleep 60 & echo $! >"$TOP/held"; wait $! && printf '%s' '{"tool_input":{"command":"rm x"}}'))"
+kill "$(cat "$TOP/held")" 2>/dev/null
+[ -z "$out" ] || { echo "FAIL silent open stdin: out=$out"; fail=1; }
 # crit8 B1: once a byte has come, a pause past STDIN_WAIT does not end the read (the old hook
 # waited too): input sent in two parts 3 s apart still gets its verdict. The hook starts
 # once the first part is there

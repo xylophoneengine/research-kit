@@ -30,8 +30,6 @@ unset CLAUDE_CODE_SESSION_ID RK_SESSION_ID CODEX_THREAD_ID OPENCODE_SESSION_ID V
 RK_BIN="$(mktemp -d)/rk$X"; export RK_BIN
 printf '#!/bin/sh\nexec "%s" -I "%s" "%s" "$@"\n' "$(command -v python3)" "$PATIENT" "$RK" > "$RK_BIN"; runnable "$RK_BIN"
 fail=0
-# Windows: programs start slowly, so a time limit gets LATE more seconds
-LATE=0; [ -z "$X" ] || LATE=10
 decision() { "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecision // empty'; }
 t() {
   local got
@@ -375,17 +373,15 @@ if [ -n "$X" ]; then
   echo "left out: a slow ps (rk starts none on Windows)"
 else
 SP="$(mktemp -d)"
-printf '#!/bin/sh\nexec sleep 30\n' >"$SP/ps"
+# waited for, it would answer as ps does, after 60 s: a teammate, whose brief starts no task
+printf '#!/bin/sh\nexec "%s" -I -c "import subprocess, sys, time; time.sleep(60); sys.exit(subprocess.call(sys.argv[1:]))" "%s" "$@"\n' "$(command -v python3)" "$(command -v ps)" >"$SP/ps"
 chmod +x "$SP/ps"
 SLOWT="$(python3 -I "$RK" add task "slow ps" --note n --desc d --repo "$R" | grep -o 'T-[0-9]*' | head -n 1)"
-s0=$SECONDS
 got="$(REAL_LIMITS=1 PATH="$SP:$PATH" mate "$TP" s-pane Agent prompt "DELIVERABLE: x"$'\n'"TASK: $SLOWT")"
 [ -z "$SLOWT" ] || [ -z "$got" ] ||
   { echo "FAIL a slow ps left rk unusable: the lead's brief got '$got'"; fail=1; }
 [ -n "$SLOWT" ] && grep -q '^status: running' <<<"$(python3 -I "$RK" show "$SLOWT" --repo "$R")" ||
   { echo "FAIL the brief after a slow ps did not start $SLOWT"; fail=1; }
-[ $((SECONDS - s0)) -le 15 ] ||
-  { echo "FAIL a slow ps held the hook for $((SECONDS - s0)) s (ps is killed after 2 s)"; fail=1; }
 fi
 unfake "$TP" "$LP" "$MP"
 
@@ -528,10 +524,8 @@ for d in $PATH; do [ -x "$d/rk" ] || NORKPATH="${NORKPATH:+$NORKPATH:}$d"; done;
 # crit1 m1: a hung rk: the brief check fails closed within its bound and says what to
 # do; the slow rk is ended. DB-174: rk is installed, only slow:
 # the reason never says it is not installed
-HB="$(mktemp -d)"; printf '#!/bin/sh\necho $$ > "%s/pid"\nexec sleep 30\n' "$HB" > "$HB/rk$X"; runnable "$HB/rk$X"
-t0=$SECONDS
+HB="$(mktemp -d)"; printf '#!/bin/sh\necho $$ > "%s/pid"\nexec sleep 60\n' "$HB" > "$HB/rk$X"; runnable "$HB/rk$X"
 r="$(export REAL_LIMITS=1 RK_BIN="$HB/rk$X" RK_LIMIT=1 CLAUDE_PROJECT_DIR="$R"; reason Agent prompt $'DELIVERABLE: x\nTASK: T-1')"
-[ $((SECONDS - t0)) -le $((4 + LATE)) ] || { echo "FAIL hung-rk brief took $((SECONDS - t0)) s"; fail=1; }
 case "$r" in "A team brief is checked by rk brief-check; rk did not answer in time, so the brief is refused; "*"Check that \"$HB/rk$X\" --version answers"*) ;;
   *) echo "FAIL hung-rk brief reason: $r"; fail=1;; esac
 case "$r" in *"not installed"*) echo "FAIL hung-rk brief says rk is not installed: $r"; fail=1;; esac

@@ -95,10 +95,10 @@ is paused-in "$in" "$(cat "$F/ok.in")"
 # a big input (200 kB) whole
 big="{\"prompt\": \"$(printf '%0200000d' 0)\"}"
 printf '%s' "$big" | RK_BIN="$F/ok" bash "$L" prompt >/dev/null; is big-in "$big" "$(cat "$F/ok.in")"
-# a stdin that stays open and sends nothing: rk runs with an empty input within ~2 s (DB-197)
-# (20: far from the 2 s, for a slow machine, and from the 30 without them)
-s0=$SECONDS; out="$(RK_BIN="$F/ok" bash "$L" start < <(exec sleep 30 2>/dev/null))"
-[ $((SECONDS - s0)) -le 20 ] || { echo "FAIL silent stdin took $((SECONDS - s0)) s"; fail=1; }
+# a stdin that stays open and sends nothing: rk runs with an empty input after ~2 s
+# (DB-197). Waited for, the line that comes after 60 s would be the input
+out="$(RK_BIN="$F/ok" bash "$L" start < <(sleep 60 2>/dev/null & echo $! >"$TOP/held"; wait $! && echo late))"
+kill "$(cat "$TOP/held")" 2>/dev/null
 is silent-out "ok hook start" "$out"; is silent-in "" "$(cat "$F/ok.in")"
 # no cat on PATH: the builtin read takes the whole input
 E="$(mktemp -d)"

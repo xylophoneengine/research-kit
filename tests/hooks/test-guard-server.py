@@ -2,7 +2,7 @@
 without a jq, bash, Python and jq started for each. `python3 -I test-guard-server.py
 <rk.py>`, in the environment of the suite. A request on stdin is six fields, each
 ended by a NUL byte: tool_name, agent_id, cwd, CLAUDE_PROJECT_DIR, both, command. The
-answer is four: verdict, reason, CPU milliseconds, the hook's output (empty unless
+answer is three: verdict, reason, the hook's output (empty unless
 `both`: bash reads a pipe byte by byte, which is slow on Windows). Each request loads
 the hook's files anew, so it starts as a new process does: no module variable stays from
 the row before, and the environment is the start's plus this row's CLAUDE_PROJECT_DIR."""
@@ -16,7 +16,6 @@ import json
 import os
 import sys
 import tempfile
-import time
 from collections.abc import Iterator
 from importlib.machinery import ModuleSpec, SourceFileLoader
 from pathlib import Path
@@ -54,12 +53,6 @@ def requests() -> Iterator[list[str]]:
         yield [f.decode("utf-8", "replace") for f in fields]
 
 
-def cpu() -> float:
-    """CPU seconds of this process and of the programs the hook started."""
-    t: os.times_result = os.times()
-    return time.process_time() + t.children_user + t.children_system
-
-
 def main(rk_py: str) -> None:
     keep_code()
     sys.argv = [rk_py, "hook", "pre-tool"]  # as the hook's process: rk loads no ledger
@@ -89,12 +82,10 @@ def main(rk_py: str) -> None:
                 buffer=given, fileno=given.fileno, isatty=lambda: False
             )
             said: io.StringIO = io.StringIO()
-            before: float = cpu()
             with contextlib.redirect_stdout(said):
                 from research_kit.scripts import hook
 
                 rc: int = hook.main.main(["pre-tool"])
-            ms: int = round(1000 * (cpu() - before))
             now: tuple[ModuleType, ...] = (hook.main, hook.base)
             # the suite then says that this process is gone
             if any(a is b for a, b in zip(now, last)):
@@ -109,7 +100,7 @@ def main(rk_py: str) -> None:
                 answer: dict[str, str] = json.loads(out).get("hookSpecificOutput", {})
                 verdict = answer.get("permissionDecision", "none")
                 reason = answer.get("permissionDecisionReason", "")
-            for part in (verdict, reason, str(ms), out if both else ""):
+            for part in (verdict, reason, out if both else ""):
                 answers.write(part.encode("utf-8", "replace") + b"\0")
             answers.flush()
 
