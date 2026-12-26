@@ -199,7 +199,7 @@ CRASHED_REFUSED: int = 71
 # the guard refuses or asks about, and the files only rk writes. Rather too many
 CRASH_WORDS: re.Pattern[str] = re.compile(
     r"\b(rm|rd|ri|del|erase)(Sync)?\b|rmdir|rmtree|unlink|rimraf|srm|remove|delete|clean|prune"
-    r"|teardown|reset|stash|checkout|restore|switch|branch|waste\.sh"
+    r"|teardown|migrate|reset|stash|checkout|restore|switch|branch|waste\.sh"
     r"|ledger|status\.md|viewer|inbox", re.I,
 )
 

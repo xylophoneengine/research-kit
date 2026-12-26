@@ -815,6 +815,32 @@ reason="$(jq -n '{tool_input:{command:"rk teardown T-1 --run"}}' | "$BASH" "$G" 
 reason="$(jq -n '{tool_input:{command:"rk teardown T-1 --run"},agent_id:"x"}' | "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecisionReason')"
 [ "$reason" = "$TD A teammate/subagent gets no prompt: denied. Hand the command to the lead as a plain line." ] \
   || { echo "FAIL subagent teardown reason: $reason"; fail=1; }
+# DB-406: the move of a ledger has no way back: rk migrate asks the lead and is denied for a
+# teammate; its help and --from, which only takes in lines, move nothing. These rows only judge
+for c in 'rk migrate' 'rk migrate --repo /r' 'rk migrate --who jr1' '/opt/kit/bin/rk migrate' './rk.py migrate' \
+  'python3 -I /k/scripts/rk.py migrate' '"/usr/bin/python3" "/k/scripts/rk.py" migrate' 'rk "migrate"' "rk mig'rate'" \
+  "bash -c 'rk migrate'" 'cd /r && rk migrate' 'RK_X=1 rk migrate' 'rk list; rk migrate' 'rk migrate | tail -3' \
+  'uv run rk migrate' 'uv run --with rk rk migrate' 'uvx --from research-kit rk migrate' 'env -C /r rk migrate' \
+  'python3 -m research_kit.scripts.rk migrate' 'python -I -mresearch_kit.scripts.rk migrate' \
+  'uv run python -m research_kit.scripts.rk migrate' 'rk run -- rk migrate' "rk run -C /r -- sh -c 'rk migrate'" \
+  'echo x | xargs rk migrate' 'x=$(rk migrate)' 'for d in a b; do rk migrate --repo $d; done' '(cd /r; rk migrate) &' \
+  'rk migrate # --help' 'rk migrate > --help' 'rk migrate; rk list --help' 'rk migrate; rk migrate --from b.jsonl' \
+  "python3 -c \"import subprocess; subprocess.run(['rk', 'migrate'])\"" $'sh <<E\nrk migrate\nE'; do
+  t ask "$c"; ta deny "$c"
+done
+for c in 'rk migrate --help' 'rk migrate -h' 'rk migrate --from pm/backups/b.jsonl' 'rk migrate --repo /r --from=b.jsonl' \
+  'rk guide migrate-weeks' 'rk guide migrate' 'rk search migrate' 'rk search rk migrate' 'rk list' 'echo rk migrate' \
+  'rk add task "rk migrate" --desc migrate --note n' 'grep -rn "rk migrate" guide' 'python3 manage.py migrate' \
+  'git commit -m "T-1: rk migrate asks"' 'python3 -m alembic migrate'; do
+  t none "$c"; ta none "$c"
+done
+t deny 'rk migrate; rm f'; t deny 'rk migrate; echo x > pm/ledger.jsonl'
+MV="moves the project's ledger, unless it has moved already, to one file per week, and there is no way back; first every computer that uses the project must have rk 0.3.10 and the same state of the project."
+ask "" "" "$CLAUDE_PROJECT_DIR" 'rk migrate'
+[ "$GOT:$WHY" = "ask:$MV" ] || { echo "FAIL migrate ask reason: $WHY"; fail=1; }
+ask "" x "$CLAUDE_PROJECT_DIR" 'rk migrate'
+[ "$GOT:$WHY" = "deny:$MV A teammate/subagent gets no prompt: denied. Hand the command to the lead as a plain line." ] \
+  || { echo "FAIL subagent migrate reason: $WHY"; fail=1; }
 # DB-135 (D-264): deleters outside the first word list; git reset --hard and stash drop / clear
 # lose work git keeps no copy of: the lead gets a prompt, a subagent hands the line over
 for c in 'rimraf dist' 'npx rimraf dist' 'npx --yes rimraf@5 dist' 'pnpm dlx rimraf x' 'node_modules/.bin/rimraf x' \

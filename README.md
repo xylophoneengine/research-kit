@@ -21,7 +21,9 @@ License: MIT (see `LICENSE`).
   smaller models for simple work and stronger ones for hard work; critics
   review the result before you see it.
 - **One project record.** Tasks, decisions and open questions go into one
-  ledger file, written only through the `rk` command. Decisions say what triggered
+  ledger, kept as one text file per week and written only through the `rk` command (a
+  project from rk 0.3.9 or older [has to be moved
+  once](guide/install.md#moving-an-older-project)). Decisions say what triggered
   them and what follows, commits name their task, and `rk trail` lists the commits
   without a task and the decisions not carried out yet, so you can go from any of
   them to its reason and its result.
@@ -271,7 +273,7 @@ Words after the name go with it, such as `stop` after `rk-viewer`.
 | `rk-add-kind <kind>` | Adds another project kind. |
 | `rk-upgrade` | Turns light mode into full mode. |
 | `rk-sync` | Updates `AGENTS.md` and the kind files after a kit update. |
-| `rk-migrate` | Brings a ledger from rk 0.2.x up to date: shows what is missing, then fills in the parts you pick. |
+| `rk-migrate` | Brings the ledger of an older rk up to date. From 0.3.9 or older: first the [move](guide/install.md#moving-an-older-project) to one file per week, which has no way back. Then it shows what is missing and fills in the parts you pick. |
 | `rk-close` | Closes a stage (full mode) with the checklist and your sign-off. |
 | `rk-doctor` | Checks the ledger and its file references (read-only). |
 | `rk-viewer`, `rk-viewer stop` | Starts or stops the viewer. |

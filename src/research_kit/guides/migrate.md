@@ -1,6 +1,6 @@
 # Migrate: bring a ledger that an older rk (0.2.x) wrote up to date
 
-`rk list` says `Run: rk migrate`? First do `rk guide migrate-weeks`: until then no command reads the
+`rk list` names `rk guide migrate-weeks`? Do that first: until then no command reads the
 ledger. After it an old ledger works, it only lacks what search and the status page use now. Show the user what is
 missing, then fill in what the records hold, part by part, each only with the user's yes.
 Nothing is guessed: what nobody wrote down stays `not recorded then`. `rk` = the installed command

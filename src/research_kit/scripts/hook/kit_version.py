@@ -20,8 +20,9 @@ from research_kit.scripts import hook, ledger
 OLD_RK: str = (
     "[research-kit] rk was updated while this session ran; it began under rk 0.3.9 or "
     "older. New since 0.3.10: rk migrate moves the ledger into weekly files below "
-    "pm/ledger/, so read and write it only through rk. At your next stop, tell the "
-    "user to start the session anew."
+    "pm/ledger/, without a way back and only when the user says so. Read and write the "
+    "ledger only through rk. At your next stop, tell the user to start the session "
+    "anew."
 )
 
 

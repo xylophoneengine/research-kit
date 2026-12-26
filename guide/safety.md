@@ -9,12 +9,13 @@ delete: `rm`, `rmdir`, `unlink`, `rimraf`, `git rm`, `git clean`,
 `git branch -D`, `find -delete`, `rsync --delete`, delete calls in inline
 Python, Node or Perl code, and the same commands wrapped in `npx`, `uv run`,
 `env -S` and similar. It asks you first before `git worktree remove`,
-`git branch -d`, `git reset --hard`, `git stash drop` and `rk teardown --run`.
+`git branch -d`, `git reset --hard`, `git stash drop` and `rk teardown --run`, and
+before `rk migrate`, which moves an older ledger and has no way back.
 It also asks before `git checkout <path>`, `git checkout -f`, `git restore` and
 `git switch -f` when `git status` shows uncommitted changes they would
 overwrite; switching or creating a branch passes. Where a hook cannot ask (on
 Codex and Mistral Vibe, and for every teammate) the line is refused instead;
-opencode refuses those that lose work. It never approves anything on its own.
+opencode refuses those that lose work, and `rk migrate`. It never approves anything on its own.
 
 It never asks you about a call of more than one line or 500 characters: nobody can
 judge that at a glance. It refuses the call, and the lead has to send the parts one

@@ -1738,7 +1738,7 @@ def test_hook_crash_says_whether_the_call_may_run() -> None:
             "rm -rf build", "cd a\nrm b", "r''m f", "r\\m f", "find . -delete",
             "git clean -fd", "git reset --hard", "git checkout -- .", "git stash drop",
             "git branch -D old", "git worktree remove ../w", "rk teardown --run",
-            "Remove-Item x", "cmd /c del x", "pwsh -enc abcd",
+            "rk migrate", "Remove-Item x", "cmd /c del x", "pwsh -enc abcd",
             "echo x >> pm/ledger.jsonl", "cp a pm/STATUS.md",
             "echo x > PM/LEDGER~1.JSO", "python3 -c 'os.unlink(1)'",
             "node -e \"fs.rmSync('x')\"", "bun -e \"fs.rmSync('x')\"",

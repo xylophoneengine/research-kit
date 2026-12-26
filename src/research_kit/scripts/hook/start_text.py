@@ -32,8 +32,7 @@ BUILD_MAX: int = 50_000_000  # bytes of weekly files that a session start may in
 NOT_BUILT: str = "[rk] the ledger's index is not built yet: run rk list"
 BROKEN: str = "[rk] the ledger cannot be read: rk list says what to do"
 MOVE: str = (  # behind the refusal of a ledger of an older form
-    " (the user decides on the move: ask before you run it; until then every rk "
-    "command that needs the ledger stops)"
+    ". Until then every rk command that needs the ledger stops"
 )
 BEHIND: str = "[rk] no time to take in the ledger's new lines: run rk list"
 RUN_ROW_RE: re.Pattern[str] = re.compile(r"(?!S-)([A-Z]+-\d+)\s+running\s")  # rk list

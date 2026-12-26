@@ -662,8 +662,9 @@ class OldCommits(NamedTuple):
 def old_commits(repo: Path, state: core.entry.State) -> OldCommits:
     """The list of the commits that name an entry by its number alone, on the base
     branch and on open task branches: written down once, while the numbers still mean
-    what they meant. Left out is what an entry holds or an older list has. No line when
-    nothing is left, without git, and in a project with its own type `event`.
+    what they meant. Left out is what an entry holds or an older list has, and an entry
+    made after the commit (DB-406). No line when nothing is left, without git, and in a
+    project with its own type `event`.
 
     An item of it is "<12 digits of the commit>:<the number>:<lasting id>", two ids
     with a | between them when nothing says which of two entries it is."""
@@ -679,11 +680,14 @@ def old_commits(repo: Path, state: core.entry.State) -> OldCommits:
     by: dict[str, list[tuple[str, list[str]]]] = {
         r.hash[:OLD_HEX]: _by_number(reader, r, r.at < start) for r in raws
     }
+    without: int = sum(c.source == "gap" and not c.tasks for c in found)
+    for h, pairs in by.items():  # those with younger entries alone name none
+        by[h] = [x for x in pairs if x[1]]
+        without += bool(pairs) and not by[h]
     items: list[str] = [
         f"{h}:{number}:{'|'.join(map(reader.uid, both))}"
         for h, pairs in by.items() for number, both in pairs
     ]
-    without: int = sum(c.source == "gap" and not c.tasks for c in found)
     if not items:
         return OldCommits(None, without=without)
     n: int = sum(map(bool, by.values()))
@@ -704,15 +708,24 @@ def _by_number(
     reader: Reader, r: Raw, old: bool
 ) -> list[tuple[str, list[str]]]:
     """(number, the entries it may mean) for each that `r` names, without those that
-    hold `r`; none for a commit with a lasting id or in an older list."""
+    hold `r`, nor any made after `r` was written, which `r` cannot mean (then maybe
+    []); none for a commit with a lasting id or in an older list."""
     names: list[str] = reader.named(r, old)[0]
     if r.hash[:OLD_HEX] in reader.listed or any(" " in x for x in names):
         return []
     kept: list[str] = reader.kept(r.hash)
     return [
-        (i, both) for i, both in reader.meant(r, names).items()
+        (i, [x for x in both if not _younger(reader.state[x], r)])
+        for i, both in reader.meant(r, names).items()
         if both and set(both).isdisjoint(kept)
     ]
+
+
+def _younger(e: core.entry.Entry, r: Raw) -> bool:
+    """Whether the entry `e` was made after the commit `r` was written; not when its
+    time cannot be read."""
+    made: datetime | None = when(e.created)
+    return made is not None and made.timestamp() > r.at
 
 
 # ---- a commit known again after a rebase --------------------------------------------

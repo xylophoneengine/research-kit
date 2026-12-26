@@ -526,6 +526,7 @@ def test_ask_split_under_opencode() -> None:  # RF 2, R3, D-485, C5, C16, C17
         ("git reset --hard", "deny", "ask", "deny"),
         ("git stash drop", "deny", "ask", "deny"),
         ("git stash clear", "deny", "ask", "deny"),
+        ("rk migrate", "deny", "ask", "deny"),  # DB-408: no way back
         ("git worktree remove x && git reset --hard", "deny", "ask", "deny"),
         (UNREAD, "deny", "ask", "deny"),
     ]

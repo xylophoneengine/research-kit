@@ -108,7 +108,11 @@ class Unmoved(ledger.errors.LedgerError):
     def __init__(self, form: int) -> None:
         """Says whose form it is."""
         by: str = ledger.constants.WRITTEN_BY.get(form, "an older rk")
-        super().__init__(f"this ledger was written by {by}. Run: rk migrate")
+        super().__init__(
+            f"this ledger was written by {by}. The user decides when it moves to the "
+            "new form, as there is no way back: ask first, then follow rk guide "
+            "migrate-weeks (rk migrate makes the move)"
+        )
 
 
 def refuse_unmoved(repo: Path) -> None:

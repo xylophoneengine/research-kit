@@ -232,6 +232,8 @@ refuse as [above](#in-every-tool). If the two parts differ, the session start na
 both versions. Update every machine: an older `rk` may refuse lines a newer kit wrote
 ("written by kit X, newer than this rk"); update it, never edit the ledger.
 
+A project from rk 0.3.9 or older has to be [moved](#moving-an-older-project) first.
+
 Then, in each repo, from a clean `git status`:
 
 1. Say "sync the rule files" (command `rk-sync`): it shows a dry run. Lines your
@@ -242,9 +244,26 @@ Then, in each repo, from a clean `git status`:
    or `rk reref OLD NEW` after you moved a file by hand).
 3. Log one decision that says what the update changed, and commit.
 
-A project begun with rk 0.2.x: say "bring the old ledger up to date" (command
-`rk-migrate`) instead. It includes these steps, shows what the ledger lacks for the
-status page and the search, and fills in the parts you pick from what the records hold.
+A project begun with rk 0.2.x: after the move say "bring the old ledger up to date"
+(command `rk-migrate`) instead. It includes these steps, shows what the ledger lacks for
+the status page and the search, and fills in the parts you pick from what the records
+hold.
+
+### Moving an older project
+
+Since 0.3.10 the ledger is one text file per week in `pm/ledger/`. A project from rk 0.3.9
+or older has to be moved once; until then every command that needs the ledger stops and
+says so. **There is no way back**, so you decide when each project moves.
+
+1. Upgrade `rk` and the plugin on every computer that uses the project. Let each one
+   commit and push, or let its cloud folder finish, then close its sessions and its
+   viewer. What a computer still writes in the old form after the move can take away
+   links, files and notes.
+2. On one computer, pull. Then tell the agent "follow `rk guide migrate-weeks`". It has all
+   steps; the move itself is `rk migrate`. In Claude Code rk asks you before the
+   agent runs it; in the other tools you run it yourself, in your own terminal. The old
+   file is kept in `pm/backups/`.
+3. Commit and push. The other computers only pull.
 
 ## Meaning-based search (optional)
 

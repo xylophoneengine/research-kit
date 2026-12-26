@@ -258,8 +258,8 @@ CODEX_ASK: str = "Codex cannot ask: the user runs this line in their own termina
 # D-485, C16 (I8): on opencode an ask that can lose work, and any ask of a Code Mode
 # call (no prompt there, S48), is denied with one of these lines; the rest stay prompts
 OPENCODE_LOSES: str = (
-    "On opencode rk refuses a line that can lose work: a run with --auto would "
-    "approve it unasked. The user runs it in their own terminal."
+    "On opencode rk refuses a line that can lose work or has no way back: a run with "
+    "--auto would approve it unasked. The user runs it in their own terminal."
 )
 OPENCODE_CODEMODE: str = (
     "opencode shows no prompt inside Code Mode: make the call outside execute (for a "

@@ -11,13 +11,19 @@ from research_kit.scripts.ledger.persistence import jsonl
 from research_kit.scripts.migrations import v0_3_9_to_v0_3_10
 
 HELP: str = """\
-One computer moves the ledger, the others only pull. In a cloud folder: first every
-computer has synced, and its sessions are closed.
+There is no way back. First every computer that uses the project has rk 0.3.10, has
+synced, and has closed its sessions. Then one computer moves the ledger, the others only
+pull. All steps: rk guide migrate-weeks
 
 The ledger becomes one text file per week, as pm/ledger/2026/12-W52-ledger.jsonl. rk
 writes the files beside the old one, compares every line and every entry, and only
 then switches; the old file is kept in pm/backups/. Broken off anywhere, the same
 command finishes it. An rk before 0.3.10 stops at the new form and changes nothing."""
+IN_STEP: str = (  # DB-397: said before the move
+    "moving the ledger, without a way back. Every computer that uses this project must "
+    "have rk 0.3.10 and the same state of the project by now: what one of them still "
+    "writes in the old form can take away links, files and notes"
+)
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -73,7 +79,10 @@ def _say_next(repo: Path) -> None:
     print("now: follow rk guide sync")
     local: bool = project.config.read_config(repo)["pm"] == "local"
     if not local and project.place.git_folder(repo) is not None:
-        files: tuple[str, ...] = ("pm/ledger*", ".gitattributes", ".gitignore")
+        files: list[str] = ["pm/ledger*", ".gitattributes", ".gitignore"]
+        # git add refuses the whole line for a path that .gitignore leaves out
+        if project.git_call.git_ok(repo, ["check-ignore", jsonl.weekly.FILE]):
+            files = files[1:]
         print(f"then commit: {project.git_call.add_line(repo, *files)}")
 
 
@@ -81,6 +90,8 @@ def _migrate(repo: Path) -> None:
     """The ledger first, since only its move may be refused. Then each step does what is
     missing, also for a move that broke off after the ledger's part."""
     old: bool = bool(migrations.needed(repo))
+    if old:
+        print(IN_STEP, flush=True)
     print("\n".join(migrations.migrate(repo)), flush=True)
     listed: list[str] = v0_3_9_to_v0_3_10.move.list_old_commits(repo)
     if listed:

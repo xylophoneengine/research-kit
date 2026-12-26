@@ -5,18 +5,23 @@
 with one line that says where the ledger is. **Why:** daily commands stay fast as the ledger grows, and git
 or a cloud folder handles small files that rarely change.
 
-**Who.** One computer moves the ledger, the others only pull. Ask the user before you start. `rk` = the
-installed command. Parts of `rk guide migrate` that the user wants come afterwards.
+**Who.** The user decides when a project moves: **there is no way back**. Ask before you start, for each
+project anew. One computer moves the ledger, the others only pull. `rk` = the installed command. Parts of
+`rk guide migrate` that the user wants come afterwards.
 
-1. Every computer that uses this project gets the new rk first, and its plugin update:
+1. **All computers in step.** Ask the user which computers use this project. Each of them:
+   - gets the new rk (0.3.10 or later) and its plugin update:
 
-   ```
-   uv tool upgrade research-kit
-   ```
+     ```
+     uv tool upgrade research-kit
+     ```
 
-2. Every computer syncs: it commits and pushes, or its cloud folder has finished. Then it closes its
-   sessions and its viewer. On the computer that moves, only this session stays open; that computer then
-   pulls.
+   - syncs: it commits and pushes, or its cloud folder has finished;
+   - closes its sessions and its viewer, and writes nothing until step 6.
+
+   Why: what a computer still writes in the old form after the move can take away links, files and notes
+   that the moved one wrote since then.
+2. On the computer that moves, only this session stays open. It pulls: now it has the state of all.
 3. `pm/` not in git: copy the ledger to **another disk**. Else the only copy of the old ledger lies on the same disk.
 
    ```
@@ -29,20 +34,20 @@ installed command. Parts of `rk guide migrate` that the user wants come afterwar
    rk migrate
    ```
 
-   It compares every line and every entry before it switches, and keeps the old file in `pm/backups/`.
-   Broken off: run it again. It says what it did; show the user.
+   rk's guard asks the user first. Where it refuses instead, the user runs the line in their own
+   terminal. A helper never runs it. The move compares every line and every entry before it switches,
+   and keeps the old file in `pm/backups/`. Broken off: run it again. It says what it did; show the user.
 5. Bring the rule files up to date: follow `rk guide sync` (sort the DROPPED lines, then
-   `rk sync --write --accept-drop`).
-
-6. `pm/` in git: commit, together with each file that step 5 named. Under `user commits` the user does it.
-   The guard refuses a commit that would hold only the ledger: then the user runs it.
+   `rk sync --write --accept-drop`). Then, with `pm/` in git, commit, together with each file that the sync
+   named. Under `user commits` the user does it. The guard refuses a commit that would hold only the ledger:
+   then the user runs it.
 
    ```
    git add -A ":/pm/ledger*" ":/.gitattributes" ":/.gitignore"
    rk commit none --title "The ledger has one file per week"
    ```
 
-7. Push, or let the cloud folder finish. Now the other computers pull. Entries that one of them had
+6. Push, or let the cloud folder finish. Now the other computers pull. Entries that one of them had
    committed and not pushed are taken over by its next rk command, which says so. Where search by meaning is
    on, each of them runs:
 
@@ -58,6 +63,9 @@ installed command. Parts of `rk guide migrate` that the user wants come afterwar
      in the same way.
 
 **When rk stops** and names `pm/ledger.jsonl` or `pm/ledger/`, nothing is lost: do what its message says.
+
+**After the move rk says again that the ledger is of an older rk?** Most likely an old commit or branch is
+checked out. Do not move it: go back to your branch.
 
 **An older rk** stops at the new form and changes nothing. It says that line 1 `was written by kit ...,
 newer than this rk`: do step 1 on that computer.

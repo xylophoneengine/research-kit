@@ -11,6 +11,7 @@ import contextlib
 import json
 import os
 import random
+import shlex
 import shutil
 import sqlite3
 import subprocess
@@ -562,7 +563,11 @@ def test_an_unmoved_project_at_every_door() -> None:
                 "ui"
             }:
                 rc, out = command(repo, name)
-                assert rc == 1 and "Run: rk migrate" in out, (name, rc, out)
+                (said,) = out.splitlines()  # DB-406: the user decides, a guide says how
+                assert rc == 1 and said.startswith(
+                    "error: this ledger was written by rk 0.3.9 or older. The user"
+                ), (name, rc, out)
+                assert "rk guide migrate-weeks" in said and "no way back" in said, said
             for argv in (
                 ("--version",), ("--help",), ("caps",), ("guide", "helper"),
                 ("migrate", "--help"), ("list", "--help"), ("run", "--help"),
@@ -575,6 +580,7 @@ def test_an_unmoved_project_at_every_door() -> None:
             assert not (repo / "pm/.index").exists()
             rc, out = command(repo, "session-start")
             assert rc == 0 and out.count("rk migrate") == 1 and "user" in out, out
+            assert "rk guide migrate-weeks" in out and "no way back" in out, out
             pointers: tuple[str, ...] = ("pointers", "--kind", "file", "--path", "x.py")
             assert command(repo, *pointers) == (0, "")
             assert before.items() <= all_files(repo).items()
@@ -1217,6 +1223,9 @@ def test_the_command_in_a_project_in_git() -> None:
             assert rc == 0, out
             assert "now: follow rk guide sync" in out and str(left) in out and left.exists(), out
             lines: list[str] = out.splitlines()
+            # DB-397: before anything moves
+            assert "Every computer" in lines[0] and "same state" in lines[0], out
+            assert "Every computer" not in command(repo, "migrate")[1]
             add: list[str] = [x for x in lines if x.startswith("then commit: ")]
             changed: list[str] = [x for x in lines if x.startswith("changed: ")]
             if local:
@@ -1254,6 +1263,51 @@ def test_the_command_in_a_project_in_git() -> None:
             was: Files = weeks(repo)
             rc, out = command(repo, "migrate")
             assert rc == 0 and "old commits" not in out and weeks(repo) == was, out
+
+
+def test_the_printed_git_add_where_pm_is_ignored() -> None:
+    """crit120, 4: with pm/ in .gitignore the line leaves the ledger out, so git takes
+    the rest."""
+    with folder() as root:
+        repo: Path = old_project(root / "repo")
+        git(repo, "init", "-q", "-b", "main")
+        (repo / ".gitignore").write_text("pm/\n")
+        out: str = command(repo, "migrate")[1]
+        (line,) = (x for x in out.splitlines() if x.startswith("then commit: git "))
+        git(repo, *shlex.split(line.removeprefix("then commit: git ")))
+        assert ".gitattributes" in git(repo, "diff", "--cached", "--name-only"), out
+
+
+def test_an_old_commit_never_gets_a_younger_entry() -> None:
+    """DB-406: a commit names T-3 before there is one. A task made after the move takes
+    that number, and the next rk migrate does not list the commit with it; one that
+    names an entry of its time is listed."""
+    raw: str = "".join(task(f"T-{n}", f"task {n}") + "\n" for n in (1, 2))
+    for cut in (False, True):  # broken off before the list: an old entry is listed late
+        with folder() as root:
+            repo: Path = old_project(root / "repo", raw.encode())
+            git(repo, "init", "-q", "-b", "main")
+            git(repo, "add", "-f", LEDGER)
+            for subject in ("T-3 of the paper plan", *(["T-2: done"] if cut else [])):
+                git(
+                    repo, "commit", "-q", "--allow-empty", "-m", subject,
+                    "--date", "2026-03-10T09:00:00+01:00",
+                )
+            if cut:
+                with power_cut(v0_3_9_to_v0_3_10.move, "list_old_commits", False):
+                    assert command(repo, "migrate")[0] == 1
+            else:
+                assert "old commits: 0 listed" in command(repo, "migrate")[1]
+            rc, out = command(repo, "add", "task", "after", "--desc", "d", "--note", "n")
+            assert rc == 0 and titles(repo)["after"] == "T-3", out
+            out = command(repo, "migrate")[1]
+            assert f"old commits: {int(cut)} listed" in out, out
+            assert "; 1 name no entry" in out, out
+            items: list[str] = [
+                x for e in persistence.reading.load(repo).values()
+                for x in str(e.extra.get("old_commits", "")).split(", ") if x
+            ]
+            assert len(items) == cut and all(":T-2:" in x for x in items), items
 
 
 # ---- rk doctor: HEAD has the other form, or the move before this one -----------------

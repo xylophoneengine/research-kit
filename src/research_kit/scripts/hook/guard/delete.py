@@ -44,7 +44,8 @@ from research_kit.scripts.hook import guard
 # runs, and the tools of RUN_VERBS (poetry run, conda run, mise exec); tar
 # --remove-files;
 # asks: git worktree remove, branch -d, reset --hard, stash drop / clear, rk teardown
-# --run (T-303: its plan, without --run, gets no opinion), and git checkout of paths or
+# --run (T-303: its plan, without --run, gets no opinion), rk migrate, which has no way
+# back (DB-406; not --help and --from), and git checkout of paths or
 # -f, git restore, git switch -f / --discard-changes when git status shows a change they
 # would overwrite (DB-260: overwritten, would_lose; with --ours / --theirs only a change
 # outside the index of a file with no conflict, DB-262). Ceiling (D-264, DB-100): git
@@ -87,6 +88,12 @@ TEARDOWN_ASK: str = (
     "removes the worktrees and branches that rk teardown lists as REMOVE (task "
     "finished, branch on the base, worktree clean) and the ignored files in them; "
     "run it without --run to see the list"
+)
+# DB-406: that of rk migrate. The guard reads no ledger: it does not know if it moved
+MOVE_ASK: str = (
+    "moves the project's ledger, unless it has moved already, to one file per week, "
+    "and there is no way back; first every computer that uses the project must have rk "
+    "0.3.10 and the same state of the project"
 )
 
 # ---- constants: a text that is not read as words ------------------------------------
@@ -681,6 +688,8 @@ class Judge:
             if _tears_down(argv[1:]):
                 self.asks.append(TEARDOWN_ASK)
             self.commits.by_rk = self.commits.by_rk or argv[rk + 1:rk + 2] == ["commit"]
+            if _moves_ledger(argv[rk + 1:]):
+                self.lose(MOVE_ASK)
             guard.programs.rk_run(self, argv[rk + 1:])
         for k, n in enumerate(names):
             if guard.shell.is_py(n, self.win):
@@ -715,7 +724,7 @@ class Judge:
             self._ask_unread(ln, self._fault(ln))
 
     def lose(self, ask: str) -> None:
-        """Ask before a command that can lose work."""
+        """Ask before a command that can lose work or has no way back (DB-408)."""
         self.loses = True
         self.asks.append(ask)
 
@@ -742,6 +751,14 @@ def _tears_down(args: list[str]) -> bool:
     argparse takes): it removes worktrees and branches."""
     return "teardown" in args and any(
         len(a) > 3 and "--run".startswith(a) for a in args
+    )
+
+
+def _moves_ledger(args: list[str]) -> bool:
+    """DB-406: the words after rk are rk migrate, which may move the ledger: not its
+    help, nor --from, which only takes in lines."""
+    return args[:1] == ["migrate"] and not any(
+        a in ("-h", "--help") or a.split("=")[0] == "--from" for a in args
     )
 
 

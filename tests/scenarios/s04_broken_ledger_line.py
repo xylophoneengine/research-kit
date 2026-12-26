@@ -1,7 +1,7 @@
 # S-04: a project whose ledger is still in one file (rk 0.3.9 and before): the hooks
 # go on, the start block says how it moves, and rk leaves the bytes alone.
 # Weekly files: s04_broken_ledger_line_weeks.py.
-MOVE: str = "Run: rk migrate"
+MOVE: str = "follow rk guide migrate-weeks"
 
 SCENARIO = {
     "id": "S-04",

@@ -421,7 +421,7 @@ A hook refusal on opencode is the tool's error with rk's reason.
 - What rk itself asks reaches the user as opencode's approval prompt, which shows the
   command. If they reject it, or no prompt is possible (`opencode run`), the user runs the
   line in their own terminal.
-- Denied outright: `git reset --hard`; `git stash drop` or `clear`; `git checkout <path>`,
+- Denied outright: `rk migrate`; `git reset --hard`; `git stash drop` or `clear`; `git checkout <path>`,
   `git checkout -f`, `git restore` and `git switch -f` when they would
   overwrite uncommitted changes; a delete line rk cannot read;
   a line mixing a denied and a prompt ask; `automation_create` in a ledger repo; any ask from
@@ -433,7 +433,7 @@ ask of rk is a refusal there. It ends with `Vibe hooks cannot ask: the user runs
 their own terminal.`
 
 - What rk would ask about elsewhere it refuses here: `git worktree remove`, `git branch -d`,
-  `git reset --hard`, `git stash drop` or `clear`, `rk teardown --run`, and
+  `git reset --hard`, `git stash drop` or `clear`, `rk teardown --run`, `rk migrate`, and
   `git checkout <path>`, `git checkout -f`, `git restore` and `git switch -f` when they would
   overwrite uncommitted changes. Take such a line to the user, who runs it.
 - A delete line rk cannot read is refused too, and so is every ask of a worker.
