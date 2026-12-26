@@ -1256,7 +1256,7 @@ def test_every_command_takes_who() -> None:  # DB-287
                 [sys.executable, "-I", str(RK_PY), *argv], cwd=repo, env=env,
                 input="", capture_output=True, text=True, timeout=60, check=False,
             )
-            return r.returncode, r.stdout, r.stderr
+            return r.returncode, stand.unaged(r.stdout), r.stderr
 
         def last_who() -> str:
             return str(json.loads(ledger_lines.read(repo)[-1])["who"])

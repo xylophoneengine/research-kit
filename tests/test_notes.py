@@ -391,7 +391,8 @@ def test_r7_notice_on_stderr_only() -> None:
         item(repo)
         for c, r0 in zip(calls, plain):
             r = rk(repo, *c)
-            assert (r.stdout, r.returncode) == (r0.stdout, r0.returncode), c
+            assert stand.unaged(r.stdout) == stand.unaged(r0.stdout), c
+            assert r.returncode == r0.returncode, c
             assert r.stderr.count(NOTICE) == 1 and r.stderr.endswith(NOTICE + "\n"), (
                 c, r.stderr
             )

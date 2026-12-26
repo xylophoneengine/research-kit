@@ -20,8 +20,10 @@ unset CLAUDE_CODE_SESSION_ID RK_SESSION_ID CODEX_THREAD_ID OPENCODE_SESSION_ID V
 tmpd() { local d; d="$(mktemp -d)" && [ -n "$d" ] && native "$(cd "$d" && pwd -P)"; }
 bash() { "$BASH" "$@"; }
 has() { case "$3" in *"$2"*) ;; *) echo "FAIL $1 lacks: $2"; fail=1;; esac; }
+# has for a whole start text: the ages in it may have grown since
+whole() { has "$1" "$(unaged <<<"$2")" "$(unaged <<<"$3")"; }
 lacks() { case "$3" in *"$2"*) echo "FAIL $1 has: $2"; fail=1;; esac; }
-same() { [ "$2" = "$3" ] || { echo "FAIL $1 output differs from today's:"; printf '%s\n--- today:\n%s\n' "$2" "$3" | head -n 20; fail=1; }; }
+same() { [ "$(printf '%s\n' "$2" | unaged)" = "$(printf '%s\n' "$3" | unaged)" ] || { echo "FAIL $1 output differs from today's:"; printf '%s\n--- today:\n%s\n' "$2" "$3" | head -n 20; fail=1; }; }
 rc0() { [ "$2" = 0 ] || { echo "FAIL $1 exit $2"; fail=1; }; }
 last() { [ "$(printf '%s\n' "$3" | tail -n 1)" = "$2" ] || { echo "FAIL $1 last line is not: $2"; fail=1; }; }
 export RK_INDEX_DIR="$(mktemp -d)"   # a real recall.py must never write the user's cache
@@ -156,7 +158,7 @@ start() { printf '%s' "$1" | bash "$H" start; }
 off; today="$(start "$SID")"; on
 has today "rk() " "$today"; has today "T-1" "$today"
 : > "$L"; out="$(start "$SID")"; rc0 start-text $?
-has start-text "$today" "$out"; last start-text "[rk focus] STUB start s1aaaaaa-recall-test" "$out"
+whole start-text "$today" "$out"; last start-text "[rk focus] STUB start s1aaaaaa-recall-test" "$out"
 # recall gets what is left of 9,500 after today's block (its characters + the newline)
 # and the newline that ends its own text (DB-150): the printed output never exceeds it
 want="session_block $R s1aaaaaa-recall-test start $((9500 - ${#today} - 2))"
@@ -203,21 +205,21 @@ done
 : > "$C"; out="$(REAL_LIMITS=1 RK_RECALL_WAIT=0.3 RECALL_CONFIRM="$C" RECALL_STUB=slow start "$SID")"
 [ -s "$C" ] && { echo "FAIL confirm-slow: confirmed a call that was abandoned"; fail=1; }
 # without the wait the hook gives rk up after 10 s, and today's block is missing
-has confirm-slow "$today" "$out"
+whole confirm-slow "$today" "$out"
 # the wait is RK_RECALL_WAIT, not rk's own 3 s: a recall that takes 1 s is too late for 0.01
 : > "$C"; out="$(REAL_LIMITS=1 RK_RECALL_WAIT=0.01 RECALL_CONFIRM="$C" RECALL_STUB=late start "$SID")"
-rc0 wait-short $?; has wait-short "$today" "$out"; lacks wait-short "[rk focus]" "$out"
+rc0 wait-short $?; whole wait-short "$today" "$out"; lacks wait-short "[rk focus]" "$out"
 [ -s "$C" ] && { echo "FAIL wait-short: confirmed a call that was abandoned"; fail=1; }
 # DB-149: RK_RECALL_WAIT that is no finite positive number is ignored (3 s): the hook
 # exits 0, prints today's block and the session block
 for v in nan inf -inf -1 0 abc ""; do
   out="$(RK_RECALL_WAIT="$v" start "$SID")"; rc0 "wait-$v" $?
-  has "wait-$v" "$today" "$out"; last "wait-$v" "[rk focus] STUB start s1aaaaaa-recall-test" "$out"
+  whole "wait-$v" "$today" "$out"; last "wait-$v" "[rk focus] STUB start s1aaaaaa-recall-test" "$out"
 done
 # DB-150: a text that fills the budget recall was given is printed whole (the printed
 # newline counted, the output within 9,500) and confirmed
 : > "$C"; out="$(RECALL_CONFIRM="$C" RECALL_STUB=exact start "$SID")"; rc0 exact $?
-has exact "$today" "$out"; has exact "[rk focus] STUB exact" "$out"
+whole exact "$today" "$out"; has exact "[rk focus] STUB exact" "$out"
 n="$(printf '%s\n' "$out" | wc -m | tr -d ' ')"
 [ "$n" -le 9500 ] || { echo "FAIL exact: $n characters"; fail=1; }
 [ "$(printf '%s\n' "$out" | tail -n 1 | cut -c1-3)" = yyy ] || { echo "FAIL exact: the last line was cut"; fail=1; }
@@ -225,7 +227,7 @@ n="$(printf '%s\n' "$out" | wc -m | tr -d ' ')"
 # R10: one hook output stays under the ceiling even when recall overshoots its budget
 out="$(RECALL_STUB=long start "$SID")"; n="$(printf '%s\n' "$out" | wc -m | tr -d ' ')"
 [ "$n" -le 9500 ] || { echo "FAIL start-long: $n characters"; fail=1; }
-has start-long "$today" "$out"; has start-long "- D-1 xxx" "$out"
+whole start-long "$today" "$out"; has start-long "- D-1 xxx" "$out"
 # a ledger of garbage bytes: exit 0, no traceback
 G="$(mktemp -d)"; mkdir -p "$G/pm"; printf '\377\376garbage\n{not json\n' > "$G/pm/ledger.jsonl"
 out="$(CLAUDE_PROJECT_DIR="$G" RECALL_STUB=raise bash "$H" start 2>&1)"; rc0 start-garbage-ledger $?
@@ -235,7 +237,7 @@ lacks start-garbage-ledger "Traceback" "$out"
 off; today="$(printf '%s' "$SID" | bash "$H" post)"; on
 has post-today "[surviving-compaction]" "$today"
 : > "$L"; out="$(printf '%s' "$SID" | bash "$H" post)"; rc0 post-text $?
-has post-text "$today" "$out"; last post-text "[rk focus] STUB compact s1aaaaaa-recall-test" "$out"
+whole post-text "$today" "$out"; last post-text "[rk focus] STUB compact s1aaaaaa-recall-test" "$out"
 want="session_block $R s1aaaaaa-recall-test compact $((9500 - ${#today} - 2))"
 [ "$(cat "$L")" = "$want" ] || { echo "FAIL post-budget: got '$(cat "$L")', want '$want'"; fail=1; }
 for m in raise garbage print exit; do

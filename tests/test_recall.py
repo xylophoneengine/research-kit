@@ -875,7 +875,7 @@ def test_focus_lines() -> None:
         after: list[str] = ok(repo, "focus", "--sid", S1, "--compact").splitlines()
         assert after[0].startswith("[rk focus] session aaaaaaaa (") and (
             "after a compact" in after[0] and "is unknown" in after[0]), after[0]
-        assert after[1:] == out[1:]
+        assert [*map(stand.unaged, after[1:])] == [*map(stand.unaged, out[1:])]
         two: list[str] = ok(repo, "focus", "--sid", S2).splitlines()
         assert two[1] == "stage: S-2 02-software-viewer (claimed by bbbbbbbb)"
         assert len(two) == 3 and two[2].startswith("last: "), two  # empty parts: out
@@ -897,6 +897,7 @@ def test_session_block_modes() -> None:
     with repo_dir() as repo:
         seeded(repo)
         start: str = search_hook_texts.session_block(repo, S1, "start", 9500)
+        same: str = stand.unaged(start)
         out: list[str] = start.splitlines()
         assert out[0] == "[rk focus] session aaaaaaaa (ledger records)", out[0]
         assert out.index(search_focus.BRIEF_HEAD) > 2 and "[rk anchor]" not in start
@@ -907,7 +908,8 @@ def test_session_block_modes() -> None:
         assert shown(repo, S1, ["e:D-1", "e:D-2", "e:D-5", "focus"]) == {
             "e:D-1", "e:D-2", "focus"}
         mark(repo, S1, ["e:T-1", "f:src/a.py"])
-        assert search_hook_texts.session_block(repo, S1, "start", 9500) == start
+        again: str = search_hook_texts.session_block(repo, S1, "start", 9500)
+        assert stand.unaged(again) == same
         assert shown(repo, S1, ["e:T-1"]) == {"e:T-1"}  # start keeps what was shown
         compact: str = search_hook_texts.session_block(repo, S1, "compact", 9500)
         lines: list[str] = compact.splitlines()
@@ -928,7 +930,8 @@ def test_session_block_modes() -> None:
         # compact forgot the earlier marks, then marked what it printed
         assert shown(repo, S1, ["e:T-1", "f:src/a.py", "e:D-1"]) == {"e:D-1"}
         mark(repo, S1, ["e:T-1"])
-        assert search_hook_texts.session_block(repo, S1, "clear", 9500) == start
+        again = search_hook_texts.session_block(repo, S1, "clear", 9500)
+        assert stand.unaged(again) == same
         assert shown(repo, S1, ["e:T-1"]) == set()
         assert shown(repo, S2, ["e:D-1"]) == set()  # another session: untouched
         heads: list[str] = [x for x in lines if x.startswith("[")]

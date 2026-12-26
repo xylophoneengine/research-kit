@@ -337,13 +337,14 @@ out="$(RK_BIN="$PS/rk$X" bash "$H" start)"; rc=$?
 lacks doctor-fails "invalid choice" "$out"; has doctor-fails "open 0 (stub list)" "$out"; has doctor-fails "rk() " "$out"
 [ "$rc" = 0 ] || { echo "FAIL doctor-fails exit $rc"; fail=1; }
 # R8: the hook prints its own lines (up to the Ledger tool line), then what rk
-# session-start prints for the budget the hook has left (I4); within 9,500 characters
+# session-start prints for the budget the hook has left (I4); within 9,500 characters.
+# The minute may turn between the two calls, so the age column does not count
 for m in start post; do
   out="$(bash "$H" $m)"
   n="$(printf '%s\n' "$out" | grep -n '^# \[research-kit\] Ledger tool' | cut -d: -f1)"
   own="$(printf '%s\n' "$out" | head -n "${n:-0}")"
   want="$(cd "$R" && RK_HARNESS=claude-code "$RK_BIN" session-start --mode $m --budget $((9500 - ${#own} - 1)))"
-  [ -n "$n" ] && [ "$(printf '%s\n' "$out" | tail -n +$((n + 1)))" = "$want" ] ||
+  [ -n "$n" ] && [ "$(printf '%s\n' "$out" | tail -n +$((n + 1)) | unaged)" = "$(printf '%s\n' "$want" | unaged)" ] ||
     { echo "FAIL r8-$m: the hook's output past its own lines is not rk session-start's"; fail=1; }
   has "r8-$m" "T-1" "$want"; [ "${#out}" -lt 9500 ] || { echo "FAIL r8-$m: ${#out} characters"; fail=1; }
 done
@@ -359,8 +360,7 @@ new_ledger "$GR" \
   '{"ts": "2026-01-05T09:20:00+00:00", "who": "lead", "ev": "add", "id": "D-1", "f": {"type": "decision", "title": "keep the ledger plain", "status": "open", "owner": "user", "stage": "", "note": "", "desc": "d", "links": [], "refs": []}}' \
   '{"ts": "2026-01-05T09:30:00+00:00", "who": "lead", "ev": "add", "id": "T-2", "f": {"type": "task", "title": "second job", "status": "open", "owner": "lead", "stage": "", "note": "n", "desc": "d", "links": ["D-1"], "refs": []}}' \
   '{"ts": "2026-01-05T09:40:00+00:00", "who": "lead", "ev": "set", "id": "T-2", "f": {"status": "done", "note": "n\ndone", "reason": "done"}}'
-gold() { if [ -n "$X" ]; then tr '\\' /; else cat; fi | sed -E -e "s#$GR#<repo>#g" -e 's/^rk\(\) .*/rk() <the found rk>/' -e 's/^kit [^ ]+$/kit <version>/' \
-  -e 's/^([A-Z]+-[0-9]+ +[a-z]+ +[^ ]+) +[0-9]+[a-z]+  /\1 <age>  /'; }
+gold() { if [ -n "$X" ]; then tr '\\' /; else cat; fi | sed -E -e "s#$GR#<repo>#g" -e 's/^rk\(\) .*/rk() <the found rk>/' -e 's/^kit [^ ]+$/kit <version>/' | unaged; }
 got="$(for m in start post; do echo "== $m"; CLAUDE_PROJECT_DIR="$GR" TZ=UTC bash "$H" $m | gold; done)"
 [ "$got" = "$(cat "$TESTS/hooks/test-handoff-golden.txt")" ] ||
   { echo "FAIL golden: start/post text differs from test-handoff-golden.txt:"; diff <(printf '%s\n' "$got") "$TESTS/hooks/test-handoff-golden.txt"; fail=1; }

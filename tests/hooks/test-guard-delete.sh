@@ -1491,7 +1491,7 @@ done
 mkdir -p "$S/many" && ( cd "$S/many" && touch $(seq 2500) ); tm none "cp -R $S/many /tmp/s/many"
 for pair in "cp -R $S/src /tmp/s/x@$S/src/d/l is a link; cp -RL" "cp f out@a write outside the temp folder" \
   "cd $S; cp -R src /tmp/s/x@needs its full path"; do
-  reason="$(treason "${pair%%@*}")"
+  reason="$(treason "${pair%%@*}")"; reason="${reason//\\//}"  # Python joins with \ on Windows
   case "$reason" in *"${pair#*@}"*) ;; *) echo "FAIL copy deny text: ${pair%%@*}: $reason"; fail=1;; esac
 done
 # M only in a repo with a ledger (D-293), never for the PowerShell tool

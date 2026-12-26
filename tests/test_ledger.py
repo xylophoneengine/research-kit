@@ -2938,7 +2938,15 @@ def test_claim_commands_and_display() -> None:  # R1, R3, R4
             reading_mod.load(repo), reading_mod.load(repo)["S-2"]
         ) == "running"
         status: str = (repo / CONST.STATUS_REL).read_text()
-        assert "- S-1 01-paper-x (running aaaaaaaa 0m; tasks: 1 open)" in status, status
+        assert re.search(
+            r"- S-1 01-paper-x \(running aaaaaaaa \d+m; tasks: 1 open\)", status
+        ), status
+        at: datetime = datetime.fromisoformat("2026-01-05T09:00:00+00:00")
+        ages: list[str] = [
+            STATUS.age(at.isoformat(), at + timedelta(seconds=n))
+            for n in (0, 59, 60, 3599, 3600, 86399, 86400, 30 * 86400)
+        ]
+        assert ages == ["0m", "0m", "1m", "59m", "1h", "23h", "1d", "30d"], ages
         out = lrun(repo, "show", "S-1")[1]
         assert "\nstatus: open\nshown: running aaaaaaaa (claimed by session " \
             f"{SA})\n" in out, out
@@ -6125,14 +6133,13 @@ def test_a_line_holds_what_its_command_named() -> None:
         rk_run(b, "set", "T-1", "--note-replace", now)
         for one, two in ((a, b), (b, a)):
             assert _joined(one, two, "whole").note == now
-        a, b = (Path(shutil.copytree(b, Path(d) / x)) for x in ("C", "D"))
+        a = Path(shutil.copytree(b, Path(d) / "C"))
         ticking: Callable[..., dict[str, object]] = session_mod.make_event
         with mock.patch.object(session_mod, "make_event", lambda *x: {
             **ticking(*x), "ts": "2026-12-23T10:00:00+01:00",
         }):  # a clock that is ahead: the lines after it get its time
             rk_run(a, "set", "T-1", "--desc", "ahead")
-            shutil.rmtree(b)
-            shutil.copytree(a, b)
+            b = Path(shutil.copytree(a, Path(d) / "D"))
         for x, link in ((a, "DB-1"), (b, "DB-2")):
             rk_run(x, "set", "T-1", "--link", link, "--note", f"in {x.name}")
         for one, two in ((a, b), (b, a)):

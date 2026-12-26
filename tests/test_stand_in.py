@@ -187,6 +187,12 @@ if WINDOWS:
     setattr(Path, "write_text", _lf_write_text)
 
 
+def unaged(text: str) -> str:
+    """What rk shows, without the ages of its entries: the minute may turn between two
+    calls. Tests that compare such texts use it; `unaged` is the same for .sh suites."""
+    return re.sub(r" +\d+[mhd]\b", " <age>", text)
+
+
 # ---- rk's modules -----------------------------------------------------------------
 
 # Python keeps a loaded module in two places, sys.modules and a name in its package, and
@@ -237,6 +243,7 @@ def swapped(**modules: ModuleType | None) -> Iterator[None]:
 #   unixy PATH      the path as an entry of PATH (no colon in it)
 #   new_ledger DIR LINE...  a ledger in weekly files with these lines (ledger_lines.py)
 #   TESTS, PKG, SCRIPTS, PLUGIN, HOOKS  the folders above, and the plugin's hooks
+#   unaged          a filter that takes the ages of the entries out of rk's text
 #   PATIENT         python3 -I "$PATIENT" rk.py ...: rk with longer time limits
 #   fake ARGS...    starts a process with ARGS in its command line and prints its pid,
 #                   the system's: $! in Git's bash is a number of its own, which rk
@@ -248,6 +255,7 @@ def swapped(**modules: ModuleType | None) -> Iterator[None]:
 # without the installer's core.autocrlf
 SHELL_ALL: str = """\
 new_ledger() { python3 -I "$TESTS/ledger_lines.py" "$@"; }
+unaged() { sed -E 's/ +[0-9]+[mhd]([^[:alnum:]]|$)/ <age>\\1/g'; }
 fake() {
   local f i=0
   f="$(mktemp)"  # it sleeps longer than a suite may take (ci_suites.py)

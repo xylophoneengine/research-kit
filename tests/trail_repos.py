@@ -96,8 +96,9 @@ def git(
         script("bin/git", f"#!/bin/sh\nexec '{GIT}' \"$@\"\n")
     path: str = stand.bare_path(bare)
     assert shutil.which("rk", path=path) is None, "rk is on the bare PATH"
-    if stand.WINDOWS and "GIT_EDITOR" in env:  # a shell reads it
-        env["GIT_EDITOR"] = env["GIT_EDITOR"].replace("\\", "/")
+    if stand.WINDOWS:  # a shell reads the two editors
+        for x in {"GIT_EDITOR", "GIT_SEQUENCE_EDITOR"} & env.keys():
+            env[x] = env[x].replace("\\", "/")
     r: subprocess.CompletedProcess[bytes] = subprocess.run(
         ["git", "-c", "user.name=tester", "-c", "user.email=t@example.invalid",
          "-c", "commit.gpgsign=false", *args],

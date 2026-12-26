@@ -28,6 +28,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # -I drops it
 import ledger_lines  # noqa: E402
+import test_stand_in as stand  # noqa: E402
 import test_story  # noqa: E402
 import test_weeks  # noqa: E402
 
@@ -459,7 +460,9 @@ def test_an_entry_by_its_lasting_id() -> None:
         assert rc == 0 and (rc, out) == command(repo, "trace", "T-1"), out
         stage: str = uid_of(repo, "S-1")
         rc, out = command(repo, "list", "--stage", stage)
-        assert rc == 0 and (rc, out) == command(repo, "list", "--stage", "S-1"), out
+        same: tuple[int, str] = command(repo, "list", "--stage", "S-1")
+        assert (rc, same[0]) == (0, 0), out
+        assert stand.unaged(out) == stand.unaged(same[1]), out
         git(repo, "init", "-q")
         git(repo, "commit", "-qm", "x", "--allow-empty")
         head: str = git(repo, "rev-parse", "HEAD")[:16]
