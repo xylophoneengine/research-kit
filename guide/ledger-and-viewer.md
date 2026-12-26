@@ -96,14 +96,19 @@ Four things keep the record complete:
     - T-5 (7dc60da36263b0b7)
   ```
 
-  You or the agent type only the numbers, `Ledger: T-5, DB-3` is enough, or
-  `Ledger: none` for a typo. `rk init` and `rk sync --write` set up a small git script
-  that makes the list of it and adds the lasting ids in brackets, which stay the same
-  when a number changes. Where nothing is typed, it takes the task from the branch or
-  the first line of the message, also for commits you make yourself. It never stops a
-  commit. Older commits with a line `Task: T-5` still count. `rk trail` lists the commits that name no
-  task; tell the agent where they belong. If your project already has a script for
-  commit messages, rk leaves it alone and prints the one line to add to it.
+  The brackets hold the lasting ids, which stay the same when a number changes. Where the
+  agent commits, it does so with `rk commit T-5 DB-3 --title "Gaps are drawn"`: rk writes
+  the list, commits, and notes the commit at each entry. An agent's plain `git commit` is
+  refused with that line in its place. Where you commit, `rk commit` prints the message
+  for you.
+
+  For commits you make by hand, in GitHub Desktop for example, `rk init` and
+  `rk sync --write` set up a small git script. Type `Ledger: T-5, DB-3`, or `Ledger: none`
+  for a typo, and it makes the list of it. Where nothing is typed, it takes the task from
+  the branch or the first line of the message. It never stops a commit. If your project
+  already has a script for commit messages, rk leaves it alone and prints the one line to
+  add to it. Older commits with a line `Task: T-5` still count. `rk trail` lists the
+  commits that name no task; tell the agent where they belong.
 - **A stage says why it was opened and what it brought**: your reason at the start, at
   most five checked sentences at the end. Neither is rewritten later; an error gets a
   line beside it.

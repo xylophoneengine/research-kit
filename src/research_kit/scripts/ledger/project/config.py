@@ -131,6 +131,12 @@ def core_values(repo: Path) -> dict[str, str]:
     return {**appendix_values(text), "pm": pm}
 
 
+def rk_commits(repo: Path) -> bool:
+    """Whether the agent commits in `repo`, by rk commit; without a line rk knows,
+    `user commits` holds (AGENTS.md)."""
+    return core_values(repo)["git"] in ("orchestrator", "integrator")
+
+
 # ---- pm/config.json -----------------------------------------------------------------
 def read_config(repo: Path) -> dict[str, object]:
     """The object of pm/config.json with `pm` always set ("tracked" without the

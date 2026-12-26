@@ -96,14 +96,13 @@ few rules on how agents work here that the user had to say themselves. `rk brief
   - giving a task up (`drop`, `shelve`, `--fixes-drop`) never stages or closes its debt, nor does
     landing close one that was taken back: the receipt names the command;
   - a done debt stays done: `reopen` it.
-- **Commits**: a message ends with the list `Ledger:` of its entries, a line `  - T-<n>` each; for
-  short: `Ledger: T-<n>, DB-<n>`. `Ledger: none` = none needed (a typo). Old `Task:` lines
-  count too.
-  - `rk init` and `rk sync --write` install a git hook, once per clone. It writes the list, with
-    lasting ids, from what was typed, else from the branch `t/T-<n>` or an id in the first line.
-    It never stops a commit.
-  - Another commit-msg hook stays: the user adds the line that rk prints.
-  - `rk doctor` names a clone without the hook.
+- **Commits**: the lead runs `git add`, then `rk commit <ids | none> --title T [--body FILE]`
+  (core 7). It writes the list `Ledger:` and notes the commit at each entry.
+  - `-C <folder>`: in that worktree. Under `user commits` it only prints the message.
+  - By hand (GitHub Desktop) a git hook writes it: from what was typed (`Ledger: T-<n>, DB-<n>`),
+    the branch `t/T-<n>` or an id in line 1. It never stops a commit.
+  - `rk init` and `rk sync --write` install it, once per clone. An own commit-msg hook stays: the
+    user adds the line rk prints.
 - `rk trail [--stage S-<n>] [--older]` lists the gaps: commits without a task, decisions still to
   carry out, tasks without a decision or debt, repaired debts without a task. It starts on the day
   the hook was installed; `--older` goes further back.

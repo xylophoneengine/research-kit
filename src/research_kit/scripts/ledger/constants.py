@@ -51,6 +51,11 @@ PLAN_FORM: str = "<kind>-<topic>, e.g. paper-scan"
 GITNAME_RE: re.Pattern[str] = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_./-]*\Z")
 HASH_RE: re.Pattern[str] = re.compile(r"^[0-9a-fA-F]{4,40}\Z")  # $ takes a \n
 ON_HEX: int = 8  # of the 16 digits of a line key, what `on` holds of it
+# what git keeps while a merge, cherry-pick, revert, rebase or am is unfinished
+# (REBASE_HEAD is not there after a rebase --exec that failed, nor in an am)
+GIT_BUSY: tuple[str, ...] = (
+    "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply",
+)
 
 
 # ---- limits --------------------------------------------------------------------------

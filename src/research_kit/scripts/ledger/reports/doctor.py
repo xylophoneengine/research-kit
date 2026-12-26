@@ -607,7 +607,7 @@ def _new_lines(look: Look) -> Iterator[Line]:
         command: str = project.git_call.add_line(
             look.repo, ledger.constants.LEDGER_REL, ledger.constants.DIR_REL
         )
-        yield G_LINES, f"{n} line{'s' * (n > 1)}: {command}, then git commit"
+        yield G_LINES, f"{n} line{'s' * (n > 1)}: {command}, then commit"
 
 
 def _add_weeks(repo: Path) -> str:

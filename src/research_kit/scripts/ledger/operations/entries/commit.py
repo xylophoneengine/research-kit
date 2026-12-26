@@ -19,11 +19,6 @@ from research_kit.scripts.ledger import arguments, core, git, persistence, proje
 from research_kit.scripts.ledger.core import entry_types
 from research_kit.scripts.ledger.operations import stages
 
-# what git keeps while a merge, cherry-pick, revert, rebase or am is unfinished
-BUSY: tuple[str, ...] = (
-    "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply",
-)
-
 
 def options(
     commands: argparse._SubParsersAction[argparse.ArgumentParser],
@@ -45,6 +40,10 @@ def options(
     )
     p.add_argument(
         "--body", type=Path, metavar="FILE", help="a file with the text below the title"
+    )
+    p.add_argument(
+        "-C", dest="folder", type=Path, metavar="FOLDER",
+        help="commit in this worktree of the project, not in the one you stand in",
     )
 
 
@@ -108,6 +107,20 @@ def _message(top: Path, title: str, body: str, names: list[str]) -> str:
 # ---- the commit ---------------------------------------------------------------------
 
 
+def _worktree(repo: Path, folder: Path) -> Path:
+    """The worktree of `repo` that `folder` (-C) is in; refuses any other folder."""
+    at: Path = folder.resolve()
+    top: Path | None = project.place.checkout(at) if at.is_dir() else None
+    if top is not None and top == project.place.checkout(repo):
+        return repo
+    if top is None or project.place.main_checkout(top) != repo:
+        raise ledger.errors.LedgerError(
+            f"-C {folder}: no worktree of this project ({repo}); git worktree list "
+            "names them"
+        )
+    return top
+
+
 def _said(r: subprocess.CompletedProcess[bytes] | None) -> str:
     """What git, and the hooks it ran, said."""
     if r is None:
@@ -121,7 +134,9 @@ def _check_staged(top: Path) -> None:
     if why := project.git_call.skip_reason(top):
         raise ledger.errors.LedgerError(f"{why}: nothing to commit to")
     paths: subprocess.CompletedProcess[bytes] | None = project.git_call.git_ok(
-        top, ["rev-parse", *(w for x in BUSY for w in ("--git-path", x))]
+        top, ["rev-parse", *(
+            w for x in ledger.constants.GIT_BUSY for w in ("--git-path", x)
+        )]
     )
     if paths and any(
         (top / x).exists() for x in os.fsdecode(paths.stdout).splitlines()
@@ -215,11 +230,12 @@ def run(a: argparse.Namespace) -> int:
     ids: list[str] = _entries(state, a.ids)
     reader: git.commits.Reader = git.commits.Reader(repo, state)
     uids: dict[str, str] = {i: reader.uid(i) for i in ids}
-    top: Path = git.reading.own_checkout(repo)
+    top: Path = (
+        _worktree(repo, a.folder) if a.folder else git.reading.own_checkout(repo)
+    )
     text: str = _message(top, title, body, [f"{i} {x}" for i, x in uids.items()])
     named: str = "\n".join(f"  {i} {state[i].title}" for i in ids) or "  no entry"
-    # without a line rk knows, `user commits` holds (AGENTS.md)
-    if project.config.core_values(repo)["git"] not in ("orchestrator", "integrator"):
+    if not project.config.rk_commits(repo):
         print(text, end="")
         print(
             f"nothing is committed: in this project the user commits. Hand them the "

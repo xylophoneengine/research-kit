@@ -931,6 +931,43 @@ def test_rk_commit_in_a_worktree() -> None:
     assert [x["path"] for x in entry(repo, "T-1").files] == ["w"], out
 
 
+def test_rk_commit_in_a_named_worktree() -> None:
+    """-C: any folder of the project's worktrees, the main checkout too; no other."""
+    repo: Path = work_repo("rk-commit-c")
+    tree: Path = ROOT[0] / "rk-commit-c-2"
+    git(repo, "worktree", "add", "-q", "-b", "t/T-1", str(tree))
+    (tree / "sub").mkdir()
+    touch(tree, "sub/w")
+    staged: bytes = git(repo, "status", "--porcelain").stdout
+    out: str = rk_out(
+        repo, "commit", "T-1", "--title", "there", "-C", str(tree / "sub")
+    )
+    assert message(tree).startswith("there\n"), (message(tree), out)
+    assert git(repo, "status", "--porcelain").stdout.startswith(staged[:4])
+    assert message(repo).startswith("first"), message(repo)
+    assert [x["path"] for x in entry(repo, "T-1").files] == ["sub/w"], out
+    other: Path = work_repo("rk-commit-c-other")
+    inner: Path = tree / "inner"  # a repo of its own inside the worktree
+    git(ROOT[0], "init", "-q", str(inner))
+    for folder in (other, inner, ROOT[0], ROOT[0] / "missing"):
+        out = rk_out(
+            repo, "commit", "T-1", "--title", "x", "-C", str(folder), rc=1
+        )
+        assert "no worktree of this project" in out, (folder, out)
+    assert message(other).startswith("first"), message(other)
+    rk_out(repo, "commit", "T-2", "--title", "here", "-C", str(repo))
+    assert message(repo).startswith("here\n"), message(repo)
+
+
+def test_rk_commit_can_be_the_first() -> None:
+    """A repo without a commit: the guard refuses a plain git commit there too."""
+    repo: Path = work_repo("rk-commit-unborn")
+    git(repo, "checkout", "-q", "--orphan", "new")
+    rk_out(repo, "commit", "none", "--title", "the project begins")
+    assert message(repo) == "the project begins\n\nLedger: none", message(repo)
+    assert git(repo, "rev-list", "--count", "HEAD").stdout.strip() == b"1"
+
+
 def main() -> int:
     tests: list[tuple[str, Callable[[], None]]] = [
         (n, f) for n, f in globals().items() if n.startswith("test_") and callable(f)

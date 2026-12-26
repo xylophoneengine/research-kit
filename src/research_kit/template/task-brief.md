@@ -80,7 +80,7 @@ What rk run refuses or cannot do goes to the lead as plain lines in a file: do f
 <!-- /rk:sandbox -->
 <!-- rk:sandbox off -->
 The user switched rk's sandbox off in this repo (`pm/config.json`): `rk run` starts nothing. Run each command by itself, the repo's own test and lint commands (AGENTS.md appendix) too: your agent tool's own permission check decides.
-The guard's other rules hold: deletes and ledger files are refused as before. But nothing stops a command that writes elsewhere: let a command write only where this brief lets you work and in the temp folders. Never push, commit or install: such a line goes to the lead, who takes an install to the user. rk itself no longer stops a `git push`, `git commit`, `git rebase` or package install: your agent tool's permission check does, or nothing does where it runs such commands without asking.
+The guard's other rules hold: deletes and ledger files are refused as before. But nothing stops a command that writes elsewhere: let a command write only where this brief lets you work and in the temp folders. Never push, commit or install: such a line goes to the lead, who takes an install to the user. rk itself no longer stops a `git push`, `git rebase` or package install: your agent tool's permission check does, or nothing does where it runs such commands without asking.
 <!-- rk:for claude-code codex none -->
 What is refused goes to the lead as plain lines in a file: send its path, then work on what does not wait for it.
 <!-- /rk:for -->

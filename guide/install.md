@@ -268,7 +268,7 @@ or newer. Where it cannot run, the extra installs nothing and
 a Windows machine). The hooks need Git for Windows' Git Bash; without it they do not
 start, so the delete and ledger guards are off. For Claude Code an unusual path to it
 goes in `CLAUDE_CODE_GIT_BASH_PATH`. A commit message with a line starting with
-`rm`, `del` or `Remove-Item` is refused: use `git commit -F <file>`. In a
+`rm`, `del` or `Remove-Item` is refused: use `rk commit ... --body <file>`. In a
 cloud-synced folder `pm/STATUS.md` can be locked; `rk render` rebuilds it later.
 
 ## Removing it

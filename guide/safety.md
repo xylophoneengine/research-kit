@@ -47,6 +47,7 @@ Instead of deleting, files move to `pm/waste/<stamp>/` with a ledger row:
 
 A hook refuses hand edits of `pm/ledger.jsonl`, `pm/ledger/` and `pm/STATUS.md`, a git
 commit by an agent that would hold only the ledger (it goes with the next work commit),
+an agent's plain `git commit` where the agents commit (`rk commit` takes its place),
 and a team brief whose `TASK:` is not an open task. In a ledger repo a teammate may run
 only reading commands, tests, single `rk` commands and scripts in a temp folder;
 anything else is refused and goes to the lead as plain lines. The lead runs it,
@@ -115,10 +116,10 @@ helps on Windows, where `rk run` only refuses, and in Codex, whose own sandbox a
 second one inside it. What you give up:
 
 - A teammate can write outside its own worktree wherever your agent tool allows it.
-- rk itself no longer stops a teammate's `git push`, `git commit`, `git rebase` or
-  package install. Your agent tool's permission check does, or nothing does where the
-  tool runs such commands without asking: opencode by default, the others where you
-  have allowed it. The teammate's brief still forbids them.
+- rk itself no longer stops a teammate's `git push`, `git rebase` or package install, nor
+  its `git commit` where you commit yourself. Your agent tool's permission check does,
+  or nothing does where the tool runs such commands without asking: opencode by
+  default, the others where you have allowed it. The teammate's brief still forbids them.
 - A teammate's permission prompts may appear in its own window, where you can miss them.
 
 The other rules stay: deletes, git commands that lose work, hand edits of the ledger

@@ -104,7 +104,7 @@ settings, and the commit hook of part 1.
 1. Write its counts into `<dir>/part-<k>.txt` (at the end `<dir>/end.txt`; `<dir>`: see "Both"): the
    guard refuses a commit of the ledger alone.
 2. `git -C <wt> add -A` (git ignores that file: `add -f` it), then
-   `git -C <wt> commit -m "ledger migration, part <k>: <counts>" -m "Ledger: T-<n>"`.
+   `rk commit none --repo <wt> --title "Ledger migration, part <k>: <counts>"`.
 3. `git diff pm/ledger*` in the project shows no line of yours. One there = a call without
    `--repo <wt>`: stop and show it to the user. Committed before the merge, it is kept. A change (`set`,
    `close`) is made again with `--repo <wt>`. An added entry is not, or it is there twice.

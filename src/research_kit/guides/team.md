@@ -349,7 +349,8 @@ Then, in this order:
    plus the stage notes when critics listed some. Never read whole reports for this.
 2. Log each `DECIDED:` line as a decision, with its teammate (the report's file name) as
    `--owner`.
-3. Close or stage each task on its report. After a critic's NO it stays running.
+3. Commit the files of each report with `rk commit` (`rk guide brief`, "Commits"), then close or stage
+   its task. After a critic's NO it stays running.
    - Its work is on the base branch, or it has no branch: close it,
      `rk close T-<n> --note "<outcome>" --desc "<for a human: what was done, why, which files in words>" --checked "<the check that ran, the critic's yes>" --ref <report path>`.
    - Its branch is not on the base branch yet: stage it, never close it,

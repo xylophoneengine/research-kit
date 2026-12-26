@@ -63,7 +63,7 @@ state() {
 }
 state; ST0="$ST"
 # HOLDS: the rows of this file that the helpers ask; raise it with new rows
-HOLDS=2795 BOTH="" CPU_MS=0
+HOLDS=2811 BOTH="" CPU_MS=0
 both() { local BOTH=1; "$@"; }
 chain() { # chain <tool_name> <agent_id> <cwd> <command>: the hook's output, the old way
   # the command on jq's input, not as an argument: Linux allows 128 KB in one argument,
@@ -1433,6 +1433,12 @@ done
 # rows: test_browser.py)
 tm none "rk browser open 'https://x.org/?a=1' --who sr1"; tm none 'rk browser tabs --who=sr1 | head'
 tm deny 'rk browser tabs'; tm deny 'rk browser tabs --who lead'; t none 'rk browser tabs'
+# D-301: a teammate never commits, by rk neither
+for c in 'rk commit T-1 --title x' "rk 'commit' T-1 --title x --who sr1" 'rk commit none --title x | head' \
+  'RK_X=1 rk commit T-1 --title x' '/usr/local/bin/rk commit T-1 --title x' 'cd /w && rk commit T-1 --title x' \
+  'python3 -I /k/scripts/rk.py commit T-1 --title x' 'uv run rk commit T-1 --title x'; do
+  ta deny "$c"; t none "$c"
+done
 # still refused: another operator, a VAR= word before the pipe, a test run after cd, a command
 # that is no filter, a filter option that writes, an expansion in a filter
 for c in 'rk show D-489; ls /w/pm/worktrees/' 'python3 -I /w/scripts/test_opencode_hook.py | tail -3; sed -n 185,206p /w/x.py' \
@@ -1455,6 +1461,9 @@ for pair in "ls | sh@\`sh\`" "rk show D-1; ls@\`;\` after \`rk\` $FILT" "cd /w &
   "X=1; ls@\`X=1\` (a VAR= word)" "python3 -I /w/test_x.py | tee /w/l@\`tee /w/l\` after \`python3\` $FILT"; do
   reason="$(treason "${pair%%@*}")"
   [ "$reason" = "$LEFT ${pair#*@}. $TAIL" ] || { echo "FAIL teammate deny text: ${pair%%@*}: $reason"; fail=1; }
+done
+for c in 'rk commit T-1 --title x' 'cd /w && rk commit T-1 --title x'; do
+  case "$(treason "$c")" in *"the lead commits"*) ;; *) echo "FAIL teammate commit text: $c: $(treason "$c")"; fail=1;; esac
 done
 # T-985: a copy is refused for what holds it up: a link, not a write; a folder of 2,500 files
 # (a pm folder has more) is looked through

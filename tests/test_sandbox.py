@@ -615,8 +615,9 @@ def test_switched_off_every_other_rule_holds() -> None:
         "echo x > pm/ledger.jsonl", "sed -i s/a/b/ pm/STATUS.md",
         "bash waste.sh sr1 why f.txt", "echo 'open",
         "python3 -c 'import shutil; shutil.rmtree(\"x\")'",
+        "rk commit T-1 --title x", "make && env rk commit none --title x",  # D-301
     )
-    lead: tuple[str, ...] = (
+    lead:tuple[str, ...] = (
         *kept, "python3 plot.py", "git push", "git commit -m x", "ls",
         "echo x > pm/config.json",
     )

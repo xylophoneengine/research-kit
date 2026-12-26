@@ -336,10 +336,6 @@ CALL: str = f'sh "$(git rev-parse --git-common-dir)/{COPY}" "$1" 2>/dev/null || 
 SHIM: str = f"#!/bin/sh\n{MARK}\n{CALL}\n"  # the hook file, where the user has none
 CONFIG: str = "pm/config.json"
 
-# hook/guard/commit.py reads it here. Of the ledger only message.py is loaded with this
-# file: most hook calls need no more
-named: Callable[[str], list[str] | None] = git.message.named
-
 # ---- the commit hook ----------------------------------------------------------------
 
 State = Literal["ok", "old", "missing", "foreign", "no-git"]

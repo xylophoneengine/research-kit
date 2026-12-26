@@ -1,4 +1,4 @@
-<!-- research-kit: 2026-12-26c -->
+<!-- research-kit: 2026-12-26d -->
 # AGENTS.md - how we work on a research project (research-kit core)
 
 - `rk sync` replaces everything above "Project appendix": never edit that part in a repo. Repo lines go into the appendix.
@@ -194,16 +194,17 @@ Every claim in a report, note, README or brief carries a tag and a cite. Why: un
 - Nobody pushes, force-pushes or rewrites history unless the user asks.
 - Never commit secrets, credentials or site settings. Why: a leak cannot be taken back.
 - Commits and PR bodies carry no AI attribution: no `Co-Authored-By` line, no "Generated with", no model or tool names. It belongs near the top of the README; suggest it, never add it unasked. The appendix may override this.
-- A commit title says in plain words what changed, in at most 72 characters and without entry numbers. Why: the history stays readable, also when one commit holds several tasks.
-- A commit message ends with the list of its entries: `Ledger:`, below it one line `  - T-<n>` or `  - DB-<n>` for each; or `Ledger: none` (a release, a typo). On a branch `t/T-<n>` a git hook adds the list; otherwise you write it. The hook puts the lasting ids behind the numbers. Why: it leads from a commit to its reason.
+- A commit title says in plain words what improved, in at most 72 characters and without entry numbers. For a big change it says how big it is and why; details go into the text below. Why: the history stays readable, also when one commit holds several tasks.
+- A commit message ends with the list `Ledger:` of its entries, or `Ledger: none` (a release, a typo). `rk commit` writes it; for a commit by hand (GitHub Desktop) a git hook does. Why: it leads from a commit to its reason.
 <!-- rk:when local -->
 - `pm/` is local only: never committed or force-added. Why: the repo is shared, its record is not.
 <!-- /rk:when -->
 <!-- rk:when user -->
-- `user commits`: agents run no git command that changes state (commit, branch, checkout, reset, stash, rebase); `status`, `diff` and `log` are fine. Give the user the commit message with its list `Ledger:`. Parallel builders work on separate files. Why: the user owns history.
+- `user commits`: agents run no git command that changes state (commit, branch, checkout, reset, stash, rebase); `status`, `diff` and `log` are fine. Give the user the commit message: `rk commit <ids> --title "<title>"` prints it with its list and commits nothing. Parallel builders work on separate files. Why: the user owns history.
 <!-- /rk:when -->
 <!-- rk:when orchestrator integrator -->
 - `orchestrator commits` and `integrator commits`: one worker = one task branch `t/<T-id>` = one worktree. A teammate never commits: its report lists the files, the lead commits them there. The lead commits its own finished work unasked (the policy is the user's yes).
+- The lead commits with rk: `git add <files>`, then `rk commit <ids or none> --title "<title>" [--body FILE] [-C <worktree>]`. rk refuses a plain `git commit`, except `--amend` and the end of a merge, rebase, cherry-pick or revert. Why: rk writes the list and notes the commit at each entry.
 - Only the lead merges a branch: no BLOCKING finding open, minor ones logged as debt, Done when passes, the full suite ran and the lead read its tail. Why: one merger keeps parallel work reviewable.
 - After landing, run `rk teardown` once for all finished tasks, in a call of its own; its last line says who runs it with `--run`.
 <!-- /rk:when -->

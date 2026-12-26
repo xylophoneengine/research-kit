@@ -886,6 +886,77 @@ asked 0 './test.sh && git commit -am "T-7: x"' none
 (PATH="$(unixy "$CG"):$PATH"; c deny led 'rk close T-1 --note n --desc d && git add pm && git commit -am log'; exit "$fail") || fail=1
 [ "$(grep -c ls-files "$CG/calls")" = 0 ] || { echo "FAIL ls-files with a changed ledger: $(cat "$CG/calls")"; fail=1; }
 
-[ -s "$HUNG" ] && echo "note: $(($(wc -c <"$HUNG"))) waits ran out, though ten times as long (test-patient.py)"
+# ---- a plain git commit where rk makes the commit (D-774) -------------------------
+policy() { printf '## Project appendix\n\nGit policy: %s commits\n' "$2" > "$C/$1/AGENTS.md"; }
+K="$C/kit"; mkdir -p "$K/sub"; cp -R "$R/pm" "$K/pm"; echo 1 > "$K/a.txt"; echo 1 > "$K/sub/c.txt"
+policy kit orchestrator; git -C "$K" init -q; git -C "$K" add -A; git -C "$K" commit -qm base
+git -C "$K" worktree add -q "$C/kitwt" -b t/T-1
+cp -R "$K" "$C/kitinteg"; policy kitinteg integrator
+cp -R "$K" "$C/kituser"; policy kituser user
+cp -R "$K" "$C/kitnone"; echo x > "$C/kitnone/AGENTS.md"
+mkdir -p "$C/kitold/pm"; echo '{}' > "$C/kitold/pm/ledger.jsonl"; policy kitold orchestrator
+git -C "$C/kitold" init -q; echo 1 > "$C/kitold/a.txt"
+# k <repo> <none|text the refusal holds> <command> [<jq filter for the input>]
+k() {
+  local got
+  got="$(jq -n --arg d "$C/$1" --arg v "$3" \
+    '{tool_name:"Bash",tool_input:{command:$v},cwd:$d}'"${4:+ | $4}" |
+    CLAUDE_PROJECT_DIR="$C/$1" "$BASH" "$G" |
+    jq -r '.hookSpecificOutput | select(.permissionDecision) | "\(.permissionDecision) \(.permissionDecisionReason)"')"
+  case "$2:$got" in
+    none:) ;;
+    none:*) echo "FAIL want=none got=$got in $1: $3"; fail=1;;
+    *:"deny "*"$2"*) ;;
+    *) echo "FAIL want=$2 got=${got:-none} in $1: $3"; fail=1;;
+  esac
+}
+# refused, with the right line as far as the line shows it
+k kit "git add -u. Then: rk commit <entries> --title 'The plot has a legend'." 'git commit -am "The plot has a legend"'
+k kit "git add <files>. Then: rk commit T-1 D-2 --title 'fix it'." 'git commit -m "T-1, D-2: fix it"'
+k kit "rk commit <entries> --title 'UTF-8 names stay'" 'git commit -m "UTF-8 names stay"'
+k kit "git add -- a.txt sub/c.txt. Then: rk commit none --title typo." 'git commit -m typo -m "Ledger: none" a.txt sub/c.txt'
+k kit "rk commit T-1 --title x --body <file with the text below the title>." $'git commit -am "$(cat <<\'EOF\'\nx\n\nwhy\n\nLedger:\n  - T-1\nEOF\n)"'
+NOTITLE='rk commit <entries> --title "<what improved, at most 72 characters>" --body <file'
+for c in 'git commit' 'git commit -F msg.txt' 'git commit -m "$MSG"' 'git commit --fixup HEAD' 'git commit -p' \
+  'git commit --frobnicate' 'git commit -am "$(cat msg.txt)"' 'git commit -t --amend' 'echo x | xargs git commit -m'; do
+  k kit "$NOTITLE" "$c"
+done
+k kit '--title "<what improved' "git commit -m '$(printf 'x%.0s' $(seq 73))'"
+for c in 'git commit -m --amend' 'git commit -m x -- --amend' './t.sh && git commit -m x' 'cd sub && git commit -m x' \
+  'git -c user.name=p commit -m x' 'git merge --abort; git commit -m x' 'git status; git commit -m x && git push' \
+  'git reset --hard && git commit -m x' 'git -C sub merge --no-commit side; git commit -m x' "git -c alias.ci=commit ci -m x"; do
+  k kit "rk commit <entries> --title " "$c"; k kitinteg "rk commit <entries> --title " "$c"
+done
+k kitwt 'rk commit T-1 --title x.' 'git commit -m x'  # its branch names the task
+MAIN="$(git -C "$K" rev-parse --show-toplevel)"; TREE="$(git -C "$C/kitwt" rev-parse --show-toplevel)"
+k kit "git -C $C/kitwt add <files>. Then: rk commit T-1 --title x -C $TREE." "git -C $C/kitwt commit -m x"
+k kit "git -C $C/kitwt add -u. Then: rk commit T-1 --title x -C $TREE." "cd $C/kitwt && git commit -am x"
+k kit "git -C $K/sub add -- c.txt. Then: rk commit <entries> --title x." 'cd sub && git commit -m x c.txt'
+k noledger "rk commit <entries> --title x --repo $K." "git -C $K commit -m x"
+k noledger "rk commit T-1 --title x --repo $MAIN -C $TREE." "git -C $C/kitwt commit -m x"
+for h in codex opencode; do export RK_HARNESS="$h"; k kit 'rk commit <entries>' 'git commit -m x'; unset RK_HARNESS; done
+# a helper hears that the lead commits, and no line of its own
+k kit 'a teammate does not commit' 'git commit -m x' '.agent_id = "a1"'
+# a broken kind file changes nothing
+cp -R "$K" "$C/kitbroken"; mkdir -p "$C/kitbroken/pm/kinds"; echo '<!-- rk:type x -->' > "$C/kitbroken/pm/kinds/x.md"
+k kitbroken 'rk commit T-1 --title x' 'git commit -m "T-1: x"'
+# allowed: git makes the commit, or none is made
+for c in 'git commit --amend --no-edit' 'git commit --am -m x' 'git commit -m x --amend' 'git commit --dry-run' \
+  'git commit --short' 'git commit --porcelain' 'git commit -h' 'echo git commit -m x' 'git log -1' \
+  'git merge --no-ff --no-commit side && git add "pm/ledger*" && git commit -m x' 'git revert -n HEAD && git commit -m x' \
+  'git pull --no-commit; git commit' "git -C $C/noledger commit -m x" 'cd "$D" && git commit -m x' \
+  "rk commit T-1 --title x" "rk commit T-1 --title x -C $C/kitwt"; do
+  k kit none "$c"
+done
+# allowed: the user commits here, the ledger has not moved, git has begun it
+k kituser none 'git commit -am x'; k kitnone none 'git commit -am x'; k kitold none 'git commit -am x'
+for d in merge pick revert rebase rebaseapply rebaseexec am; do
+  policy "$d" orchestrator; cp -R "$R/pm/ledger" "$C/$d/pm/"
+  k "$d" none 'git commit --no-edit'
+done
+cp -R "$O" "$C/noneofthem"; policy noneofthem orchestrator; cp -R "$R/pm/ledger" "$C/noneofthem/pm/"
+k noneofthem "$NOTITLE" 'git commit --no-edit'  # the control
+
+[ -s "$HUNG" ] && echo "note:$(($(wc -c <"$HUNG"))) waits ran out, though ten times as long (test-patient.py)"
 [ "$fail" = 0 ] && green=1 && echo "ledger guard tests ok"
 exit "$fail"

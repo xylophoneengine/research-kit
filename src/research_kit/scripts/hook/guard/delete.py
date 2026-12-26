@@ -340,7 +340,7 @@ class Judge:
         # the first fault in what a command of the line judged now runs (nested)
         self.broken: str = ""
         self.ledger: str = ""  # guarded_file of a file the command writes
-        self.commits: guard.commit.Commits = guard.commit.Commits(call)
+        self.commits: guard.commit.Commits = guard.commit.Commits(call, cwd)
         self.depth: int = 0  # how many commands around this line run it
         self.work: list[int] = [0]
         # what was judged, with its fault ("" = it reads): not again, or texts in texts
@@ -680,6 +680,7 @@ class Judge:
         if rk is not None:
             if _tears_down(argv[1:]):
                 self.asks.append(TEARDOWN_ASK)
+            self.commits.by_rk = self.commits.by_rk or argv[rk + 1:rk + 2] == ["commit"]
             guard.programs.rk_run(self, argv[rk + 1:])
         for k, n in enumerate(names):
             if guard.shell.is_py(n, self.win):
@@ -816,8 +817,10 @@ def deny(call: hook.base.Call) -> int:
 Kind = Literal[  # the strictest last
     "",  # no opinion: the line passes
     "hint",  # it passes, but its git commit names no task
+    "rk commit",  # it runs rk commit: the lead alone may
     "ask",  # it can lose work, or removes a worktree or branch that git guards
     "unread",  # the guard cannot read it
+    "plain",  # its git commit is one that rk commit makes
     "commit",  # its git commit would hold only the ledger
     "ledger",  # it writes a file that only rk writes
     "deny",  # it deletes
@@ -863,12 +866,16 @@ def _verdict(
         return Verdict("ledger", judge.ledger)
     if judge.commits.alone:
         return Verdict("commit", guard.commit.COMMIT_DENY)
+    if judge.commits.plain:
+        return Verdict("plain", judge.commits.plain)
     if why:
         why = f"The research-kit delete guard cannot read this ({why})"
         return Verdict("unread", why)
     if judge.asks:
         why = "; ".join(dict.fromkeys(judge.asks)) + "."
         return Verdict("ask", why, judge.waste, judge.loses)
+    if judge.commits.by_rk:
+        return Verdict("rk commit")
     if judge.commits.untold:
         return Verdict("hint", guard.commit.COMMIT_HINT)
     return Verdict("")

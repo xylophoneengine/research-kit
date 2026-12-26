@@ -153,9 +153,9 @@ Under `orchestrator commits` and `integrator commits` commits are yours alone, u
 `user commits` the user's.
 
 - Commit the files of a report's `Ready to commit:` line in the teammate's worktree:
-  `git -C <worktree> add <files>`, `git -C <worktree> commit`.
-- The message names the teammate, and its list `Ledger:` the task. On `t/T-<n>` the git hook adds
-  the list, else you write it (core 7).
+  `git -C <worktree> add <files>`, then `rk commit T-<n> --title "<title>" --body FILE -C <worktree>`.
+- The text in FILE names the teammate; rk adds the list `Ledger:` with the task. A teammate's own
+  `rk commit` is refused.
 - The work stays on the teammate's branch until you (or the integrator) merge it.
 
 ### `rk run`: a sandbox for scripts
@@ -243,7 +243,8 @@ teammate's file tools are refused that file.
   allows no second one inside.
 - Given up: a teammate can write outside its worktree wherever the tool allows it, and its
   permission prompts may appear in its own window.
-- Given up too: rk no longer stops its `git push`, `git commit`, `git rebase` or package install.
+- Given up too: rk no longer stops its `git push`, `git rebase` or package install, nor its
+  `git commit` under `user commits`.
   The brief still forbids them, but only the tool's permission check stops them, and nothing does
   where the tool runs such commands without asking (by default, or because the user allowed it).
 - The other rules hold: deletes, git commands that lose work, ledger files, briefs.

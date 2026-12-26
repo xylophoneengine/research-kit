@@ -39,7 +39,7 @@ installed command. Parts of `rk guide migrate` that the user wants come afterwar
 
    ```
    git add -A ":/pm/ledger*" ":/.gitattributes" ":/.gitignore"
-   git commit -m "Ledger in one file per week"
+   rk commit none --title "The ledger has one file per week"
    ```
 
 7. Push, or let the cloud folder finish. Now the other computers pull. Entries that one of them had

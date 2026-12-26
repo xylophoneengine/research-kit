@@ -63,8 +63,8 @@ REFUSED_REPORT_NAME: re.Pattern[str] = re.compile(
 
 def guard_delete(call: hook.base.Call, data: dict[str, object] | None) -> int:
     """The guard of a shell call: refuses a delete, a write to a file only rk writes, a
-    commit of the ledger alone and a teammate's line that is not proven; asks about lost
-    work and a line it cannot read."""
+    commit of the ledger alone or one that rk commit makes, and a teammate's line that
+    is not proven; asks about lost work and a line it cannot read."""
     cmd: str = "" if data is None else hook.base.command(data)
     if data is None or not cmd:
         return 0
@@ -83,7 +83,9 @@ def guard_delete(call: hook.base.Call, data: dict[str, object] | None) -> int:
     # as the ledger guard, in its repos only
     if got.kind == "ledger" and hook.base.ledger_root(hook.base.project(data)) is None:
         got = guard.delete.verdict(call, cmd, powershell, False, cwd)
-    if got.kind not in ("", "hint"):
+    if got.kind not in ("", "hint", "rk commit") or (
+        agent and got.kind == "rk commit"
+    ):
         return _refuse(call, got, agent, cmd)
     # Subagents never run the waste helper: the lead does, so its prompt reaches the
     # user. (Naming it in a plain line whose every command only reads, judged on the
@@ -119,7 +121,9 @@ def _refuse(
         return guard.delete.deny(call)
     if got.kind == "ledger":
         return call.deny(hook.base.guarded_reason(got.why))
-    if got.kind == "commit":
+    if got.kind in ("plain", "rk commit") and agent:
+        return call.deny(f"Nothing of this line ran: {guard.team.LEAD_COMMITS}.")
+    if got.kind in ("plain", "commit"):
         return call.deny(got.why)
     if got.kind == "unread" and agent:
         return call.deny(
@@ -159,7 +163,7 @@ def _too_long(why: str, cmd: str) -> str:
         f"{why.rstrip('.')}. Nothing ran: rk does not ask the user about a call this "
         f"long ({lines} lines, {len(line)} characters). Send its parts as calls of "
         "their own. Write or change a file with your file tools, not in the shell; so "
-        "too a commit message (then git commit -F <file>) and a script that only "
+        "too the text of a commit (rk commit --body <file>) and a script that only "
         "measures. Run each command, and each rk change, as one line. A command that "
         f"needs the user's yes must fit in {ASK_MAX} characters: name fewer paths at a "
         "time. Never put these steps together in a script."

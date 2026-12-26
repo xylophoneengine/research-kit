@@ -478,8 +478,17 @@ def git_add(judge: guard.delete.Judge, more: list[str], cwd: str) -> None:
     judge.commits.add(more, cwd, judge.fed)
 
 
+def git_merge(
+    judge: guard.delete.Judge, more: list[str], cwd: str, short: str = ""
+) -> None:
+    """git merge, pull and revert with --no-commit (`short`: its letter) leave their
+    commit to a git commit after them."""
+    if any(guard.effects.has_flag(w, short, "--no-commit") for w in more):
+        judge.commits.begun.add(cwd)
+
+
 def git_commit(judge: guard.delete.Judge, more: list[str], cwd: str) -> None:
-    """git commit is judged by what it would hold and say."""
+    """git commit is judged by what it would hold and say, and by who makes it."""
     judge.commits.commit(more, cwd, judge.fed, judge.texts)
 
 
@@ -524,5 +533,8 @@ GIT: dict[str, Callable[[guard.delete.Judge, list[str], str], None]] = {
     "submodule": git_submodule,
     "rebase": git_rebase,
     "add": git_add,
+    "merge": git_merge,
+    "pull": git_merge,
+    "revert": partial(git_merge, short="n"),
     "commit": git_commit,
 }

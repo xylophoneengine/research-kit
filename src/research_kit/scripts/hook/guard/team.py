@@ -300,6 +300,9 @@ TEAM_DENY: str = (  # D-573: rk run for any line, with or without a task worktre
     "rk run. What needs other writes or is refused goes as a plain line with "
     "absolute paths in a file: send the path, go on with what does not wait."
 )
+LEAD_COMMITS: str = (  # D-301
+    "a teammate does not commit: list the files in your report, the lead commits them"
+)
 TEAM_MAX: int = 4000
 
 
@@ -705,11 +708,11 @@ def _team_pass(m: list[str], repo: str) -> bool:
 
 
 def _rk_pass(a: list[str], assigned: bool) -> bool:
-    """Any rk command. rk run only without VAR= words (`assigned`: the
-    unsandboxed rk would read them, PYTHONPATH, LD_PRELOAD), and every word before its
-    -- (-C: DB-277, --who: DB-287) one the shell does not expand. rk browser only with
-    one --who that is not the lead's, no word expanded: without it the command takes
-    the caller for the lead (D-711)."""
+    """Any rk command but rk commit (D-301). rk run only without VAR= words
+    (`assigned`: the unsandboxed rk would read them, PYTHONPATH, LD_PRELOAD), and every
+    word before its -- (-C: DB-277, --who: DB-287) one the shell does not expand. rk
+    browser only with one --who that is not the lead's, no word expanded: without it
+    the command takes the caller for the lead (D-711)."""
     if a[:1] == ["run"]:
         end: int = a.index("--") if "--" in a else len(a)
         return not assigned and not any(_wild(x) for x in a[1:end])
@@ -718,7 +721,7 @@ def _rk_pass(a: list[str], assigned: bool) -> bool:
         return not any(_wild(x) for x in a) and len(who) == 1 and (
             who[0] not in ("", "lead")
         )
-    return True
+    return a[:1] != ["commit"]
 
 
 def _script(a: list[str], tests: str, repo: str) -> bool:
@@ -995,6 +998,8 @@ class _TeamLine:
             hint = " (a test run or rk command passes only as the line's first command)"
         elif w[:2] == ["rk", "browser"]:
             hint = " (rk browser needs --who <your own name>)"
+        elif w[:2] in (["rk", "commit"], ["git", "commit"]):
+            hint = f" ({LEAD_COMMITS})"
         return quoted(w) + hint
 
     def _race(self, row: _Row) -> str:
