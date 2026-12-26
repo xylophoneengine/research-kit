@@ -16,7 +16,7 @@ import operator
 import os
 import re
 import shlex
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from itertools import accumulate
 from typing import Literal, NamedTuple, get_args
 
@@ -287,6 +287,26 @@ def _loop(c: guard.shell.Cmd) -> list[tuple[str, str]]:
     return [(c.argv[1], w) for w in c.argv[3:]] if loop else []
 
 
+def _said(c: guard.shell.Cmd, win: bool) -> list[str]:
+    """The words that an echo or printf `c` prints, as far as the line shows them: none
+    of another command, or of a printf whose form has more than a %s alone or glues
+    its words (printf %s a b). A word that the shell or xargs still changes is left
+    out."""
+    name: str = guard.shell.command_name("".join(c.argv[:1]), win)
+    args: list[str] = c.argv[1:]
+    if name == "printf":
+        form: str = re.sub(r"\\[nt]|\\0(?!\d)", " ", "".join(args[:1]))
+        if re.search(r"%(?!s(?!\S))|\S%", form) or (args[2:] and form.strip() == form):
+            return []
+        args = [form.replace("%s", ""), *args[1:]]
+    elif name != "echo":
+        return []
+    return [
+        w for w in re.sub(r"^(?:-[neE]+ )+", "", " ".join(args)).split()
+        if not re.search(r"[\\'\"]", w) and not hook.constants.SHELL_WORD.search(w)
+    ]
+
+
 def _with_loops(
     lists: list[tuple[str, str]], cmds: list[guard.shell.Cmd]
 ) -> list[tuple[str, str]]:
@@ -335,6 +355,7 @@ class Judge:
         self.folders: list[str] = []  # where the cds of the line lead (run_folders)
         self.lists: list[tuple[str, str]] = []  # (f, word) of each `for f in word...`
         self.fed: bool = False  # xargs or parallel adds words to it
+        self.given: list[str] = []  # the words that the line shows on its input
         # the heredoc bodies of the command judged now and what a $( ) of its line gives
         # (doc_sub); None: a word of the line reads otherwise than Lexer shows it
         self.texts: tuple[list[str], str | None] | None = None
@@ -409,7 +430,9 @@ class Judge:
 
     def _key(self, *text: str | bool) -> tuple[object, ...]:
         """`text` and where it is met: a relative file is judged by that (_guarded)."""
-        return (*text, self.chdir, tuple(self.folders), tuple(self.lists))
+        return (
+            *text, self.chdir, tuple(self.folders), tuple(self.lists), tuple(self.given)
+        )
 
     def _judged(self, key: tuple[object, ...]) -> bool:
         """Whether the text of `key` was judged already. Its fault is raised again: it
@@ -437,6 +460,7 @@ class Judge:
         outer: tuple[str, bool, bool, list[str], list[tuple[str, str]], str] = (
             self.cwd, self.fed, self.chdir, self.folders, self.lists, self.broken
         )
+        given: list[str] = self.given
         fault: str = ""
         key: tuple[object, ...] = self._key(text, False, live, dash)
         self.depth += 1
@@ -451,6 +475,7 @@ class Judge:
             fault = self.seen[key] = str(e)
         finally:
             self.depth -= 1
+            self.given = given
             (
                 self.cwd, self.fed, self.chdir, self.folders, self.lists, self.broken
             ) = outer
@@ -541,7 +566,11 @@ class Judge:
         runs: list[bool] = [guard.shell.runs_code(c.argv, self.win) for c in pipe]
         runs_on: list[bool] = _from_here(runs)
         writes_on: list[bool] = _from_here([c.writes for c in pipe])
+        given: list[str] = self.given  # a shell hands its input to its commands
         for k, c in enumerate(pipe):
+            self.given = _said(pipe[k - 1], self.win) if k else given
+            if c.sources or c.bodies:
+                self.given = []
             here: str = self.cwd
             self._in_line(line, c)
             if not line.harmless and (
@@ -559,6 +588,7 @@ class Judge:
                 c.argv[0], self.win
             ) in guard.effects.CD_WORDS:
                 self._cd(line, c, op, not insub and len(pipe) == 1)
+        self.given = given
         fed: list[int] = [k for k in range(1, len(pipe)) if runs[k]]
         if fed:  # piped into a shell or Python: what comes before is code
             self._printed(pipe[:fed[-1]], any(
@@ -659,14 +689,29 @@ class Judge:
         for ln in lines:
             self.nested(ln)
         before: int = len(words) - len(guard.shell.argv_of(words, self.win))
+        last: int = 0  # behind the last xargs: that one starts the command
         for k, w in enumerate(words[:before], 1):
-            if guard.shell.command_name(w, self.win) == "parallel":
+            name: str = guard.shell.command_name(w, self.win)
+            if name == "parallel":
                 guard.programs.parallel(self, words[k:])
+            last = k if name == "xargs" else last
+        if last and self.given:
+            guard.programs.xargs(self, words[last:])
 
     def command(self, words: list[str]) -> None:
         """Judge a simple command from its words, wrappers included."""
         self._wrapped(words)
         self.simple(guard.shell.argv_of(words, self.win))
+
+    def filled(self, how: Callable[[list[str]], None], words: list[str]) -> None:
+        """Judge with `how` what xargs or parallel makes of its own words and those it
+        is given. What the line says of its commits stays as it is."""
+        kept: tuple[guard.commit.Commits, list[str]] = self.commits, self.given
+        self.commits, self.given = guard.commit.Commits(self.call, kept[0].home), []
+        try:
+            how(words)
+        finally:
+            self.commits, self.given = kept
 
     def simple(self, argv: list[str]) -> None:
         """Judge a command without its wrappers: by its command word (PROGRAMS), then

@@ -62,7 +62,7 @@ state() {
 }
 state; ST0="$ST"
 # HOLDS: the rows of this file that the helpers ask; raise it with new rows
-HOLDS=2811 BOTH=""
+HOLDS=2838 BOTH=""
 both() { local BOTH=1; "$@"; }
 chain() { # chain <tool_name> <agent_id> <cwd> <command>: the hook's output, the old way
   # the command on jq's input, not as an argument: Linux allows 128 KB in one argument,
@@ -1375,6 +1375,23 @@ for c in 'env - rm f' 'env a.b=1 rm f' 'sudo busybox rm f' 'flock $O grep rm f' 
   "alias echo=; echo sh -c 'rm f'" "PATH=/tmp/s:\$PATH; rg -t sh -c 'rm f'" ". ./f; echo sh -c 'rm f'" \
   "echo -delete | xargs find rm" "echo --pre=unlink | xargs rg rm f" "xargs find rm < args.txt"; do
   t deny "$c"
+done
+# T-1000: the words that an echo or printf hands to xargs or parallel are judged where
+# they would stand in the command
+for c in 'echo -delete | xargs find .' 'echo delete | xargs -I{} find . -{}' 'echo -delete | xargs -I % find . %' \
+  "printf '%s\\n' -delete | xargs -0 find ." 'echo -delete | sudo xargs env find .' 'echo -delete | xargs xargs find .' \
+  'echo -delete | rk run -- xargs find .' "echo -delete | sh -c 'xargs find .'" 'echo -delete | parallel find . {}' \
+  'echo -delete | parallel find .' 'x=$(echo -delete | xargs find .)' 'echo $X -delete | xargs find .' \
+  'echo --remove-files | xargs tar -cf a.tar b' 'echo --delete | xargs rsync a b' 'echo -x rm | xargs fd x' \
+  'echo rm f | xargs git' 'echo rm f | xargs env'; do
+  t deny "$c"
+done
+t ask 'echo reset --hard | xargs git'
+# not known, glued together, only printed, or not on the input of xargs: as before
+for c in 'echo $X | xargs find .' "printf %s a -delete | xargs find ." 'echo -delete | xargs' 'echo -delete | xargs find . < l' \
+  'echo -delete; ls | xargs find .' 'parallel git :::: rm' 'echo xargs env | xargs env' 'echo parallel env | parallel env' \
+  'echo a.py b.py | xargs sed -n 1,5p'; do
+  t none "$c"
 done
 # crit8 m1: uv tool takes global options before run, and uv tool uvx is uv tool run
 for c in 'uv tool --quiet run rm -rf x' 'uv tool --no-cache run rimraf x' 'uv tool uvx rm -rf x' 'uv tool --quiet uvx rm x'; do

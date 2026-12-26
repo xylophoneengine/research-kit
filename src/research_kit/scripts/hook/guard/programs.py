@@ -249,10 +249,41 @@ def rk_run(judge: guard.delete.Judge, args: list[str]) -> None:
 
 
 def parallel(judge: guard.delete.Judge, args: list[str]) -> None:
-    """parallel [options] words ::: values: the words are one line."""
+    """parallel [options] words ::: values: the words are one line, judged also with
+    the values (or those that a pipe gives) at its {} or behind it."""
     cut: int = next((k for k, a in enumerate(args) if a[:3] == ":::"), len(args))
+    values: list[str] = [a for a in args[cut:] if a[:3] != ":::"] or judge.given
+    if any(a[:4] == "::::" for a in args):
+        values = []  # names of files that hold them
     for words in _starts(judge, args[:cut]):
-        judge.started([" ".join(words)])
+        line: str = " ".join(words)
+        judge.started([line])
+        if words and values:
+            full: list[str] = _filled(judge, [line], "{}", [shlex.join(values)])
+            judge.filled(judge.started, [" ".join(full)])
+
+
+def _filled(
+    judge: guard.delete.Judge, words: list[str], mark: str, given: list[str]
+) -> list[str]:
+    """`words` with `given` at each `mark`, or behind them when no word has it."""
+    if not mark or not any(mark in w for w in words):
+        return words + given
+    said: str = " ".join(given)
+    judge.spend(len(said) * sum(w.count(mark) for w in words))
+    return [
+        x for w in words for x in (given if w == mark else [w.replace(mark, said)])
+    ]
+
+
+def xargs(judge: guard.delete.Judge, args: list[str]) -> None:
+    """xargs [options] words: the command with the words that the line shows xargs to
+    get, at the mark of its -I or behind it (echo -delete | xargs find .)."""
+    i: int = guard.shell.past_options("xargs", args, 0)[0]
+    marks: list[str] = guard.effects.option_values(args[:i], "I", "--replace")
+    if args[i:]:  # xargs alone only prints them
+        mark: str = (marks or ["{}"])[0]
+        judge.filled(judge.command, _filled(judge, args[i:], mark, judge.given))
 
 
 def parallel_values(judge: guard.delete.Judge, args: list[str]) -> None:
