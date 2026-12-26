@@ -3,8 +3,11 @@
 // POST /api/visit from this object, counts the calls, and can be taken down or made to fail.
 // The data of the overview (T-522) has every key the kit sends. What the server works out of
 // the lines (`status_at`, `day`, `held`) a test writes itself: tests/test_ui.py has its rules.
+import { createElement, type ReactElement, type ReactNode } from "react";
 import { vi } from "vitest";
-import type { Entry, Ev, FullEntry, Head, Ledger, LogLine, NotesData } from "@/lib/ledger";
+import { EntryIndex } from "@/components/shared/IdLink";
+import type { Head, LogLine } from "@/lib/api";
+import type { Entry, Ev, FullEntry, Ledger, NotesData } from "@/lib/types";
 import type { Block, Chapter, Item, Row, Story, Thread, Work } from "@/lib/overview";
 import type { EntryTrace, TraceData, TraceNode } from "@/lib/trace";
 
@@ -17,12 +20,13 @@ export type FakeServer = {
   notes: NotesData;
   story: Story;
   threads: Record<string, Thread>; // by stage id, "" = outside a stage
-  traces: Record<string, TraceData>; // by root: an entry id, a path or a commit
+  traces: Record<string, TraceData>; // by root (an entry id, a path or a commit), "+" the ids of `with`
   down: boolean; // every request fails like a stopped server (fetch rejects)
   failLedger: number; // the next n GET /api/entries answer HTTP 500
   failEntry: number; // the same for GET /api/entry
   failLog: number; // the same for GET /api/log
   failMatch: number; // the same for GET /api/match
+  origins: Record<string, Record<string, string>>; // GET /api/origin, by path; none: {}
   hold: Record<string, Promise<void>>; // by path as asked: that answer waits for this
   failNotes: number; // the next n GET /api/notes answer HTTP 500
   failStory: number; // the same for GET /api/story
@@ -38,7 +42,7 @@ export type FakeServer = {
 
 export const chapter = (o: Partial<Chapter> = {}): Chapter => ({
   why: "", why_by: "", why_from: [], result: [], checked: "", unchecked: "", again: [],
-  turns: [], turns_picked: false, dropped: [], open: 0, to_do: 0, proof: [0, 0], unrecorded: 0,
+  turns: [], dropped: [], open: 0, to_do: 0, proof: [0, 0], unrecorded: 0,
   finished: {}, corrections: [], ...o,
 });
 export const block = (id: string, o: Partial<Block> = {}): Block => ({
@@ -102,6 +106,13 @@ export function opened(world: World, id: string): { ledger: Ledger; e: FullEntry
   };
 }
 
+// `node` among these entries, as the page has them: without them every id is unknown
+export function inIndex(entries: Entry[], node: ReactNode): ReactElement {
+  const byId = new Map(entries.map((e) => [e.id, e]));
+  const value = { entries: byId, codes: new Map(), labels: new Map() };
+  return createElement(EntryIndex.Provider, { value }, node);
+}
+
 // the ids that GET /api/match finds: enough of the rules for the page's tests
 function matching(entries: FullEntry[], p: URLSearchParams): string[] {
   const want = (k: string): string => (p.get(k) ?? "").toLowerCase();
@@ -140,6 +151,7 @@ export function newServer(entries: FullEntry[] = [entry("T-1")]): FakeServer {
     failEntry: 0,
     failLog: 0,
     failMatch: 0,
+    origins: {},
     hold: {},
     failNotes: 0,
     failStory: 0,
@@ -233,6 +245,9 @@ export function stubFetch(s: FakeServer): void {
       }
       return answer(200, { ids: matching(world.entries, asked) });
     }
+    if (route === "/api/origin") {
+      return answer(200, s.origins[new URLSearchParams(query).get("file") ?? ""] ?? {});
+    }
     if (route === "/api/visit") return answer(200, { stored: true });
     if (route === "/api/story") {
       if (s.failStory > 0) {
@@ -264,8 +279,11 @@ export function stubFetch(s: FakeServer): void {
       return answer(200, { hits, total: hits.length, backend });
     }
     if (route === "/api/trace") {
-      const root = new URLSearchParams(query).get("root") ?? "";
-      return s.traces[root] ? answer(200, s.traces[root]) : answer(404, { error: `no such entry ${root}` });
+      const q = new URLSearchParams(query);
+      const root = q.get("root") ?? "";
+      // "DB-293+D-1": the answer with the way to D-1; else as without it
+      const t = s.traces[`${root}+${q.get("with")}`] ?? s.traces[root];
+      return t ? answer(200, t) : answer(404, { error: `no such entry ${root}` });
     }
     return answer(404, { error: `no route ${path}` });
   });

@@ -1,15 +1,13 @@
+import { readStored, writeStored } from "@/lib/stored";
+
 export type Theme = "light" | "dark";
 
 const KEY = "rk-ui-theme";
 
 // the stored choice, else the system preference
 export function initialTheme(): Theme {
-  try {
-    const v = localStorage.getItem(KEY);
-    if (v === "light" || v === "dark") return v;
-  } catch {
-    // storage blocked: fall through to the system preference
-  }
+  const v = readStored(KEY);
+  if (v === "light" || v === "dark") return v;
   return window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light";
 }
 
@@ -19,9 +17,5 @@ export function applyTheme(t: Theme): void {
 }
 
 export function storeTheme(t: Theme): void {
-  try {
-    localStorage.setItem(KEY, t);
-  } catch {
-    // storage blocked: the choice just does not persist
-  }
+  writeStored(KEY, t);
 }

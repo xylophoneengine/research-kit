@@ -1,6 +1,6 @@
 // The trail behind the two arrows of a detail pane (D-713).
 import { expect, test } from "vitest";
-import { parseRoute } from "@/lib/ledger";
+import { parseRoute } from "@/lib/route";
 import { nearest, NO_TRAIL, pass, visit, type Place, type Trail } from "@/useTrail";
 
 const p = (e: string, root = ""): Place => ({ e, root });

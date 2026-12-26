@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // The search field's proposals (T-554) in the whole app on the fake server: ids, titles and
-// matches by meaning, by keys and mouse, in the header field and in Ctrl/Cmd-K.
+// matches by meaning, by keys and mouse, in the header field.
 import { act, cleanup, fireEvent, render, type RenderResult } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import App from "@/App";
@@ -188,7 +188,7 @@ describe("a text shaped like an id that names no entry", () => {
     expect(finds()).toEqual([]);
   });
 
-  test("is looked up by title and meaning, in the header and in Ctrl/Cmd-K", async () => {
+  test("is looked up by title and meaning", async () => {
     server.ledger.entries.push(entry("T-900", { title: "sandbox on Windows x64" }), entry("T-901", { title: "titles in utf-8" }));
     const v = await open();
     for (const [q, id] of [["x64", "T-900"], ["utf-8", "T-901"]]) {
@@ -198,17 +198,29 @@ describe("a text shaped like an id that names no entry", () => {
       expect(panel()).not.toContain("no match");
     }
     expect(finds()).toHaveLength(2);
-    await act(async () => {
-      fireEvent.keyDown(window, { key: "k", ctrlKey: true });
-    });
-    await advance();
-    await type(document.querySelector('[role="dialog"] input') as HTMLInputElement, "x64");
-    expect(document.querySelectorAll('[role="dialog"] [data-id="T-900"]')).toHaveLength(1);
   });
 });
 
 describe("the header field", () => {
-  test("an answer that is no JSON (a server without the route) says HTTP 404", async () => {
+  test("a change of the ledger asks again; the hits stay until the new answer is there", async () => {
+    server.found["zebra"] = ["T-31"];
+    const v = await open();
+    await type(field(v), "zebra");
+    await advance(250);
+    expect(listed()).toEqual(["T-31"]);
+    server.found["zebra"] = ["D-9"];
+    let release = (): void => {};
+    server.holdFind["zebra"] = new Promise<void>((r) => (release = r));
+    server.head = { ledger: "2", notes: "1" };
+    await advance(2000); // the next probe sees it
+    expect(finds()).toHaveLength(2);
+    expect(listed()).toEqual(["T-31"]);
+    release();
+    await advance(0);
+    expect(listed()).toEqual(["D-9"]);
+  });
+
+  test("an answer that is no JSON (a server without the route) says the server is older", async () => {
     const real = globalThis.fetch;
     vi.stubGlobal("fetch", (url: string, init?: RequestInit) =>
       String(url).startsWith("/api/find")
@@ -217,7 +229,7 @@ describe("the header field", () => {
     const v = await open();
     await type(field(v), "guard the");
     await advance(250);
-    expect(panel()).toContain("search failed: HTTP 404");
+    expect(panel()).toContain("search failed: this viewer runs an older rk");
     expect(listed()).toEqual(["D-9", "T-550"]);
   });
 
@@ -318,6 +330,8 @@ describe("the header field", () => {
     expect(panel()).toContain("no match");
     await type(field(v), "t-31");
     expect(listed()).toEqual(["T-31", "T-310"]);
+    await type(field(v), "t31, D-31");
+    expect(listed()).toEqual(["D-31", "T-31", "T-310"]);
     cleanup();
     const w = await open("#/list?idonly=1&exact=1");
     await type(field(w), "t-31");
@@ -375,9 +389,7 @@ describe("the field shrunk to its icon", () => {
   test("under a dialog or a menu the find shortcut is left to the browser, and so is a key already taken", async () => {
     on("Win32");
     const find = { key: "f", ctrlKey: true };
-    await open();
-    press({ key: "k", ctrlKey: true });
-    await advance();
+    await open("#/list?trace=T-31");
     expect(document.querySelector('[role="dialog"]')).not.toBeNull();
     expect(press(find)).toBe(true);
     cleanup();
@@ -424,11 +436,31 @@ describe("the field shrunk to its icon", () => {
     expect(document.querySelector('[role="menu"]')).not.toBeNull();
     expect(fireEvent.keyDown(document.body, { key: "/" })).toBe(true);
     cleanup();
-    await open();
-    press({ key: "k", ctrlKey: true });
-    await advance();
+    await open("#/list?trace=T-31");
     expect(document.querySelector('[role="dialog"]')).not.toBeNull();
     expect(fireEvent.keyDown(document.body, { key: "/" })).toBe(true);
+  });
+
+  test("Ctrl/Cmd-K goes to the field from every tab and out of a note's box; the layer stays", async () => {
+    on("Win32");
+    for (const tab of ["overview", "list", "board", "stages", "timeline", "notes", "inbox"]) {
+      const v = await open(`#/${tab}`);
+      expect(press({ key: "k", ctrlKey: true })).toBe(false);
+      expect(document.activeElement).toBe(field(v));
+      expect(press({ key: "k", ctrlKey: true })).toBe(false); // again: not the browser's
+      cleanup();
+    }
+    const v = await open("#/list?e=T-31");
+    const note = v.getByLabelText("new note on T-31") as HTMLTextAreaElement;
+    fireEvent.change(note, { target: { value: "half a thought" } });
+    await act(async () => note.focus());
+    press({ key: "k", ctrlKey: true });
+    expect(document.activeElement).toBe(field(v));
+    expect(note.value).toBe("half a thought");
+    cleanup();
+    await open("#/list?trace=T-31");
+    expect(press({ key: "k", ctrlKey: true })).toBe(true);
+    expect(location.hash).toBe("#/list?trace=T-31");
   });
 
   test("the key is named: by the icon, by the field, and by a sign in the empty field", async () => {
@@ -490,30 +522,6 @@ describe("the field shrunk to its icon", () => {
     expect(location.hash).toBe("#/list");
     expect(field(v).value).toBe("");
     expect(document.activeElement).toBe(icon()); // the field stays closed
-  });
-});
-
-describe("Ctrl/Cmd-K", () => {
-  test("the same list; the first row is marked, Enter opens it", async () => {
-    server.found["lantern"] = ["T-31"];
-    await open();
-    await key(document.body, "k"); // without Ctrl: nothing
-    await act(async () => {
-      fireEvent.keyDown(window, { key: "k", ctrlKey: true });
-    });
-    await advance();
-    const box = document.querySelector<HTMLInputElement>('[role="dialog"] input');
-    expect(box).not.toBeNull();
-    expect(list()).toBeNull();
-    await type(box as HTMLInputElement, "lantern");
-    await advance(250);
-    expect(groups()).toEqual(["titles", "by meaning"]);
-    expect((box as HTMLInputElement).getAttribute("aria-activedescendant")).toBe(options()[0].id);
-    await key(box as Element, "ArrowDown");
-    await key(box as Element, "Enter");
-    await advance(20);
-    expect(location.hash).toBe("#/list?q=lantern&e=T-550");
-    expect(document.querySelector('[role="dialog"]')).toBeNull();
   });
 });
 
@@ -669,33 +677,6 @@ describe("a new search", () => {
     expect(field(v).value).toBe("lan");
     await type(field(v), "lant");
     expect(location.hash).toBe("#/list?q=lant&commit=abc");
-  });
-
-  test("a text from Ctrl/Cmd-K replaces the whole search: the exact fields go, also beside a text", async () => {
-    const palette = async (): Promise<HTMLInputElement> => {
-      await act(async () => {
-        fireEvent.keyDown(window, { key: "k", ctrlKey: true });
-      });
-      await advance();
-      return document.querySelector('[role="dialog"] input') as HTMLInputElement;
-    };
-    await open(`#/list?status=open&q=guard&${set}`);
-    let box = await palette();
-    await type(box, "lantern");
-    await key(box, "Enter");
-    await advance(20);
-    expect(location.hash).toBe("#/list?status=open&q=lantern&e=D-9");
-    cleanup();
-    for (const [text, hash] of [["zzzz", "#/list?q=zzzz"], ["b1fa970", "#/list?commit=b1fa970"]]) {
-      await open(`#/list?q=guard&${set}`); // its row "Advanced search"
-      box = await palette();
-      await type(box, text);
-      await act(async () => {
-        fireEvent.click(document.querySelector('[role="dialog"] [data-advanced]') as Element);
-      });
-      expect(location.hash).toBe(hash);
-      cleanup();
-    }
   });
 
   test("on the notes tab the exact fields are left alone", async () => {

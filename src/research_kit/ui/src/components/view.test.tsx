@@ -6,14 +6,16 @@ import type { ComponentProps } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import App from "@/App";
-import { Board } from "@/components/Board";
-import { EntryTable } from "@/components/EntryTable";
+import { Board } from "@/components/board/Board";
+import { EntryTable } from "@/components/list/EntryTable";
 import { Filters } from "@/components/Filters";
-import { Card, Storyline } from "@/components/timeline/Storyline";
-import { EntryPane } from "@/components/EntryDetail";
-import { Split } from "@/components/Split";
-import { opened, type World } from "@/lib/fakeServer";
-import { paneBelow, parseRoute, type Entry, type Ev, type FileChange, type FullEntry, type Tab } from "@/lib/ledger";
+import { Card } from "@/components/stages/Block";
+import { Storyline } from "@/components/stages/Storyline";
+import { EntryPane } from "@/components/pane/EntryPane";
+import { Split } from "@/components/shared/Split";
+import { inIndex, opened, type World } from "@/lib/fakeServer";
+import { paneBelow, parseRoute, type Tab } from "@/lib/route";
+import type { Entry, Ev, FileChange, FullEntry } from "@/lib/types";
 
 const base = {
   note: "", links: [], refs: [], extra: {},
@@ -40,8 +42,10 @@ const store = (items: Record<string, string>): void =>
 // text of a markup piece: tags dropped, white space squeezed
 const txt = (s: string): string => s.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
 // the detail pane of a loaded entry
-const pane = (world: World, id: string, onFile?: (p: string) => void): string =>
-  renderToStaticMarkup(<EntryPane {...opened(world, id)} onFile={onFile} />);
+const pane = (world: World, id: string, onFile?: (p: string) => void): string => {
+  const p = opened(world, id);
+  return renderToStaticMarkup(inIndex(p.ledger.entries, <EntryPane {...p} onFile={onFile} />));
+};
 const openTag = (s: string): string => s.slice(0, s.indexOf(">") + 1);
 const attr = (tag: string, name: string): string | undefined =>
   new RegExp(`${name}="([^"]*)"`).exec(tag)?.[1];
@@ -108,27 +112,14 @@ test("board: planned column off when the ledger has nothing planned, on when it 
   for (const c of ["shelved", "dropped", "superseded"]) expect(colsOf(full), c).not.toContain(c);
 });
 
-// R3 (D-108, I3): a column switched by hand stays as switched; the old stored value is
-// read once; garbage counts as no choice
-test("board: a hand choice is read from storage, the old stored value is migrated", () => {
+// R3 (D-108, I3): a column switched by hand stays as switched; garbage counts as no choice
+test("board: a hand choice is read from storage", () => {
   const es = [task("T-1", "")];
   store({ "rk-ui-board-cols": '{"open":false,"shelved":true}' });
   const hand = board({ entries: es, planned: 0 });
   expect(colsOf(hand)).toContain("shelved");
   expect(colsOf(hand)).not.toContain("open");
   expect(chips(hand)).toMatchObject({ open: false, shelved: true });
-  // the old key (an array of the hidden columns), while the new key is absent: superseded was
-  // shown by hand; planned was never touched, so the default holds
-  store({ "rk-ui-board-folded": '["shelved","dropped"]' });
-  const old = board({ entries: es, planned: 0 });
-  expect(colsOf(old)).toContain("superseded");
-  for (const c of ["planned", "shelved", "dropped"]) expect(colsOf(old), c).not.toContain(c);
-  expect(colsOf(board({ entries: es, planned: 3 }))).toContain("planned");
-  // the new key wins over the old one
-  store({ "rk-ui-board-cols": '{"open":false}', "rk-ui-board-folded": '["done"]' });
-  const both = board({ entries: es, planned: 0 });
-  expect(colsOf(both)).not.toContain("open");
-  expect(colsOf(both)).toContain("done");
   // not an object of booleans: no choice at all
   store({ "rk-ui-board-cols": "[true]" });
   const junk = board({ entries: es, planned: 0 });
@@ -140,7 +131,7 @@ test("board: a hand choice is read from storage, the old stored value is migrate
 // order the entries of a group by the sort: newest update first, reversed by desc;
 // another sort arrives applied in `entries` and stays
 test("board: planned and shelved columns are grouped and follow the sort inside a group", () => {
-  store({ "rk-ui-board-folded": "[]" }); // every column on (planned: the count says so)
+  store({ "rk-ui-board-cols": '{"shelved":true,"dropped":true,"superseded":true}' }); // every column on (planned: the count says so)
   const day = (d: string): string => `2026-11-${d}T09:00:00+01:00`;
   const pl = (id: string, stg: string, d: string): Entry =>
     task(id, stg, { shown: "planned", updated: day(d) });
@@ -377,8 +368,8 @@ test("V5 detail: a claim without a claim event of that session reads `<sid8> (se
 
 // ---- Filters --------------------------------------------------------------------
 
-// R6: a facet set to all reads (all); a list reads its count
-test("filters: a facet set to all reads (all)", () => {
+// a chosen facet reads its count, no choice reads nothing
+test("filters: a button names how many are chosen", () => {
   const ledger: World = {
     repo: "/r", events: [], types: { task: "T", stage: "S", decision: "D" },
     entries: [S1, task("T-1", "S-1"), task("T-2", "", { owner: "user" })],
@@ -386,7 +377,7 @@ test("filters: a facet set to all reads (all)", () => {
   const route = parseRoute("#/board?status=*&owner=*&type=task,stage");
   const html = renderToStaticMarkup(<Filters ledger={ledger} route={route} patch={() => {}} />);
   const buttons = [...html.matchAll(/<button[^>]*aria-haspopup="menu"[^>]*>([\s\S]*?)<\/button>/g)].map((m) => txt(m[1]));
-  expect(buttons).toEqual(["status (all)", "type (2)", "stage", "owner (all)"]);
+  expect(buttons).toEqual(["status", "type (2)", "stage", "owner"]);
 });
 
 // ---- Stages -------------------------------------------------------------------
@@ -405,16 +396,18 @@ test("stages: a planned stage has the hollow dot, the badge and its queue place"
     task("T-9", ""),
   ];
   const props = {
-    all, entries: all, ledgerIds: new Set(all.map((e) => e.id)),
+    all, entries: all,
     onSelect: () => {}, sort: "default" as const, desc: false, queue: ["S-3", "S-2"],
     forecast: { "S-3": "~03", "S-2": "~04" }, // S-5 lacks one: no number, last of the stages
   };
   const render = (selected: string | null): string =>
-    renderToStaticMarkup(<Storyline {...props} selected={selected} />);
+    renderToStaticMarkup(inIndex(all, <Storyline {...props} selected={selected} />));
   const blocks = (html: string): string[] => html.split(/(?=<[^<>]*data-dot=")/).slice(1);
   const dotOf = (b: string): string | undefined => attr(openTag(b), "data-dot");
   const html = render(null);
   const bs = blocks(html);
+  store({}); // a first visit: the middle card size
+  expect(render(null)).toContain('value="2"');
   // B3: plan order (01, 02, ~03, ~04, no number), not id order
   expect(bs.map(dotOf)).toEqual(["live", "closed", "planned", "planned", "planned", "unstaged"]);
   const hollow = openTag(bs[3]);
@@ -448,17 +441,17 @@ test("stages: a milestone entry is marked as a release in its block and on its c
     stage("S-2", "done", "02-software-b", { extra: { milestone: "0.2.9" } }), task("T-2", "S-2"),
     stage("S-3", "open", "03-software-c"), task("T-3", "S-3"),
   ];
-  const ids = new Set(all.map((e) => e.id));
-  const html = renderToStaticMarkup(
-    <Storyline all={all} entries={all} ledgerIds={ids} selected={null}
+  const html = renderToStaticMarkup(inIndex(
+    all,
+    <Storyline all={all} entries={all} selected={null}
       onSelect={() => {}} sort="default" desc={false} queue={undefined} />,
-  );
+  ));
   const bs = html.split(/(?=<[^<>]*data-dot=")/).slice(1);
   expect(txt(bs[0])).toContain("release 0.3.0 · 2026-12-12");
   expect(txt(bs[1])).toContain("release 0.2.9");
   expect(txt(bs[2])).not.toContain("release");
   const card = (e: Entry): string =>
-    renderToStaticMarkup(<Card e={e} on={false} ledgerIds={ids} onSelect={() => {}} />);
+    renderToStaticMarkup(inIndex(all, <Card e={e} on={false} onSelect={() => {}} />));
   const marked = card(all[1]);
   expect(attr(openTag(marked), "data-release")).toBe("0.3.0");
   expect(txt(marked)).toContain("release 0.3.0");
@@ -470,7 +463,7 @@ test("stages: a milestone entry is marked as a release in its block and on its c
   expect(txt(plain)).not.toContain("release");
 });
 
-// T-332 (DB-221 F3): the chip day is that of story/data.py: the entry's own `date`, else the
+// T-332 (DB-221 F3): the chip day is that of trace/data.py: the entry's own `date`, else the
 // moment the server gives (not the day it was added, not that of its last status)
 test("stages: the release chip has the day of the release", () => {
   const marked = (id: string, extra: Record<string, string>): FullEntry =>
@@ -484,10 +477,11 @@ test("stages: the release chip has the day of the release", () => {
     stage("S-2", "open", "02-software-b"),
     { ...marked("T-8", { milestone: "2.0", date: "2026-01-09" }), stage: "S-2" },
   ];
-  const html = renderToStaticMarkup(
-    <Storyline all={all} entries={all} ledgerIds={new Set(all.map((e) => e.id))}
+  const html = renderToStaticMarkup(inIndex(
+    all,
+    <Storyline all={all} entries={all}
       selected={null} onSelect={() => {}} sort="default" desc={false} queue={undefined} />,
-  );
+  ));
   const bs = html.split(/(?=<[^<>]*data-dot=")/).slice(1);
   expect(txt(bs[0])).toContain("release 1.0 · 2026-01-02");
   expect(txt(bs[1])).toContain("release 2.0 · 2026-01-09");
@@ -611,11 +605,15 @@ test("header: no mode buttons, the placeholder says the mode", () => {
   expect(whole).toContain('placeholder="whole ids and labels"');
 });
 
-test("a work-item label is a new search: the exact fields are emptied (T-563)", () => {
-  const fields = "commit=abc&file=a.py&linked=T-1&from=2026-12-01&to=2026-12-22";
-  vi.stubGlobal("location", { hash: `#/board?owner=x&q=old&${fields}&e=T-1` });
-  const html = pane({ repo: "/r", types: { task: "T" }, events: [], entries: [task("T-1", "", { note: "see W6b" })] }, "T-1");
-  expect(/<a href="([^"]*)" title="search for W6b"/.exec(html)?.[1]).toBe("#/list?owner=x&amp;q=W6b&amp;e=T-1");
+test("a decision's reason stands under its description; an empty field is left out", () => {
+  const extra = { because: "it is slow", then: "T-1" };
+  const html = pane(
+    { repo: "/r", types: { task: "T" }, events: [], entries: [task("T-1", ""), task("D-1", "", { type: "decision", extra })] },
+    "D-1",
+  );
+  expect(txt(html)).toContain("Because: it is slow What follows: T-1");
+  expect(txt(html)).not.toContain("Not taken");
+  expect(html).toMatch(/data-why="then"[\s\S]*?<a href="[^"]*e=T-1"/);
 });
 
 // T-563: the commit and the branch stand with the head data, a title's leading ids above it

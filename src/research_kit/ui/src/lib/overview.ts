@@ -1,6 +1,8 @@
-// The overview's data (GET /api/story, GET /api/thread; ledger/story/ computes every state) and
+// The overview's data (GET /api/story, GET /api/thread; ledger/trace/ computes every state) and
 // the pure parts of its page: which items of the strip show, and in which words (T-522).
-import { cutTitles, fetchJson } from "@/lib/ledger";
+import { count } from "@/lib/utils";
+import { fetchJson } from "@/lib/api";
+import { cutTitles } from "@/lib/links";
 
 // `about`: the ids that led the title as written (cutTitles)
 export type Ref = { id: string; title: string; about?: string[] };
@@ -28,7 +30,7 @@ export type Chapter = {
   checked: string; // "yes", "not checked", "not recorded then" or ""
   unchecked: string; // the reason a stage was closed without a checked result
   again: string[]; // sentences whose record changed since the check: `1. <sentence> (<what changed>)`
-  turns: (Ref & { how: string })[]; turns_picked: boolean;
+  turns: (Ref & { how: string })[];
   dropped: Ref[]; open: number; to_do: number;
   proof: [number, number]; unrecorded: number; // [checked, finished] tasks; finished before rk asked
   finished: Record<string, number>; // finished entries beside the tasks, by type
@@ -77,7 +79,7 @@ export const postVisit = (): Promise<unknown> =>
 
 // ---- the strip ----------------------------------------------------------------------
 
-// in the order they are read, what matters first: the one of `rk story` (story/overview.py `KINDS`)
+// in the order they are read, what matters first: the one of `rk story` (trace/overview.py `KINDS`)
 export const KINDS = ["release", "stage", "decision", "event", "dropped", "done", "other"] as const;
 export type Kind = (typeof KINDS)[number];
 export const KIND_WORD: Record<Kind, string> = {
@@ -125,8 +127,6 @@ export function window_(b: Block): string {
 // the kit lists a stage's releases newest first
 export const releaseSpan = (r: string[]): string =>
   r.length === 0 ? "" : `released ${r.length > 1 ? `${r[r.length - 1]} to ` : ""}${r[0]}`;
-
-export const count = (n: number, word: string): string => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 // "4 tasks, 25 debts and 1 deferred entry", of {type: number}, in this order
 const WORK = ["task", "debt", "deferred"];

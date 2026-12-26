@@ -1,7 +1,7 @@
 // The entries selected in a detail pane, in order, for its back and forward arrows (D-713).
 // In memory only.
 import { useEffect, useState } from "react";
-import type { Route } from "@/lib/ledger";
+import type { Route } from "@/lib/route";
 
 // `root`: the origin of the chart around the entry, "" = no chart
 export type Place = { e: string; root: string };

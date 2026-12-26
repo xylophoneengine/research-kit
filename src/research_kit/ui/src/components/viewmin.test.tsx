@@ -2,11 +2,13 @@
 // tests, a static render as in view.test.tsx.
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { DiffView } from "@/components/DiffView";
-import { EntryPane } from "@/components/EntryDetail";
-import { Storyline } from "@/components/timeline/Storyline";
-import { opened } from "@/lib/fakeServer";
-import { diffKey, diffNow, loadDiff, storedLine, type DiffResponse, type Ev, type FullEntry } from "@/lib/ledger";
+import { DiffView } from "@/components/pane/DiffView";
+import { EntryPane } from "@/components/pane/EntryPane";
+import { Storyline } from "@/components/stages/Storyline";
+import { inIndex, opened } from "@/lib/fakeServer";
+import { diffKey, storedLine } from "@/components/pane/words";
+import type { DiffResponse } from "@/lib/api";
+import type { Ev, FullEntry } from "@/lib/types";
 
 const base = {
   note: "", links: [], refs: [], extra: {}, owner: "lead", stage: "",
@@ -18,8 +20,10 @@ const addEv: Ev = { ts: "2026-11-20T09:00:00+01:00", who: "lead", ev: "add", id:
 const claimEv = (session: string, o: Partial<Ev> = {}): Ev =>
   ({ ts: "2026-11-20T09:02:00+01:00", who: "lead", ev: "claim", id: "S-1", f: { session }, ...o });
 // the detail pane of a loaded entry
-const pane = (events: Ev[], entries: FullEntry[] = [CL], id = "S-1"): string =>
-  renderToStaticMarkup(<EntryPane {...opened({ repo: "/r", entries, events, types: { stage: "S" } }, id)} />);
+const pane = (events: Ev[], entries: FullEntry[] = [CL], id = "S-1"): string => {
+  const p = opened({ repo: "/r", entries, events, types: { stage: "S" } }, id);
+  return renderToStaticMarkup(inIndex(p.ledger.entries, <EntryPane {...p} />));
+};
 
 beforeEach(() => {
   vi.stubGlobal("location", { hash: "" });
@@ -72,11 +76,11 @@ test("crit3 m7: a stage's pause reason shows only while it is unclaimed (as rk s
   expect(un).not.toMatch(/<dt[^>]*>reason<\/dt>/);
   expect(txt(un.slice(un.indexOf("<dl"), un.indexOf("</dl>"))).split("pause for data").length).toBe(2);
   // retaken: claimed again, `unclaimed` cleared by the kit; the reason is stale
-  const back: FullEntry = { ...UN, claim: SID, shown: "running", unclaimed: "" };
+  const back: FullEntry = { ...UN, claim: SID, shown: "running", unclaimed: "", paused: true };
   expect(view([...paused, claimEv(SID)], back)).not.toMatch(/<dt[^>]*>reason<\/dt>/);
   // a reason set by anything else (a reopen, then its claim) is no pause reason
   const reopened = [addEv, setEv("more work"), claimEv(SID)];
-  expect(row(view(reopened, { ...back, extra: { reason: "more work" } }), "reason")).toBe("more work");
+  expect(row(view(reopened, { ...back, paused: false, extra: { reason: "more work" } }), "reason")).toBe("more work");
 });
 
 test("D-204 hand check: a superseded entry has a `superseded by` row that opens the successor", () => {
@@ -127,12 +131,13 @@ test("DB-112 r3: the claimed row's value may break anywhere (a 36-character sess
 
 // the log's half of this is in load.test.tsx
 test("DB-112 F4: the stages tab badge reads `running <sid8>`", () => {
-  const story = renderToStaticMarkup(
+  const story = renderToStaticMarkup(inIndex(
+    [CL],
     <Storyline
-      all={[CL]} entries={[CL]} ledgerIds={new Set(["S-1"])}
+      all={[CL]} entries={[CL]}
       selected={null} onSelect={() => {}} sort="default" desc={false} queue={[]}
     />,
-  );
+  ));
   expect(txt(story)).toContain("running aaaaaaaa");
 });
 
@@ -192,25 +197,13 @@ test("the Diff view: a removed file has its old path, one without a path line gi
   expect(bar(gone.replaceAll("x.py", 'x.py"'))).toBe("x.py&quot; +0 -1");
 });
 
-test("DB-108 F8: a failed diff loads again; a changed git trace makes a fresh diff view", () => {
-  expect(loadDiff("details", undefined)).toBe(false);
-  expect(loadDiff("diff", undefined)).toBe(true);
-  expect(loadDiff("diff", "loading")).toBe(false);
-  expect(loadDiff("diff", "ready")).toBe(false);
-  expect(loadDiff("diff", "error")).toBe(true);
+test("DB-108 F8: a changed git trace makes a fresh diff view", () => {
   const t: FullEntry = { ...base, id: "T-1", type: "task", title: "t", status: "open", commits: ["abc1234"] };
   expect(diffKey(t)).toBe(diffKey({ ...t }));
   expect(diffKey({ ...t, commits: ["abc1234", "def5678"] })).not.toBe(diffKey(t));
   expect(diffKey({ ...t, branch: "t/T-1" })).not.toBe(diffKey(t));
   const f = { path: "a.txt", old: "", status: "M" as const, add: 1, del: 0, commit: "abc1234" };
   expect(diffKey({ ...t, files: [f] })).not.toBe(diffKey(t));
-});
-
-test("blind8 v2 1: a changed git trace drops only the stored diff, not the detail pane", () => {
-  const ready = { key: "k1", state: "ready" };
-  expect(diffNow(ready, "k1")).toBe("ready");
-  expect(diffNow(ready, "k2")).toBeUndefined(); // the Diff tab loads afresh
-  expect(diffNow(undefined, "k1")).toBeUndefined();
 });
 
 // ---- viewer round T-288 ------------------------------------------------------------

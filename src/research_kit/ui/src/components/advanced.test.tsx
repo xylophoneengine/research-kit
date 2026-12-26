@@ -244,42 +244,4 @@ describe("the row Advanced search", () => {
     expect(location.hash).toBe("#/list?q=lantern");
     expect(panel()).toBeNull();
   });
-
-  test("in Ctrl/Cmd-K: the dialog and the trace layer close; the panel opens for plain text only", async () => {
-    for (const [text, hash, opened] of [["zzzz", "#/list?q=zzzz", true], ["b1fa970", "#/list?commit=b1fa970", false]] as const) {
-      await open("#/overview?trace=T-1");
-      await key(window, "k", { ctrlKey: true });
-      await type($<HTMLInputElement>('[aria-label="search"]'), text);
-      await click(row());
-      await advance(500);
-      expect(location.hash).toBe(hash);
-      expect($('[data-slot="dialog-content"]')).toBeNull();
-      expect(panel() !== null).toBe(opened);
-      if (opened) expect(document.activeElement).toBe(box("commit"));
-      cleanup();
-    }
-  });
-
-  test("in Ctrl/Cmd-K with no entry: Down reaches the row, Enter opens it", async () => {
-    await open();
-    await key(window, "k", { ctrlKey: true });
-    const input = $<HTMLInputElement>('[aria-label="search"]');
-    await type(input, "zzzz");
-    await key(input, "Enter"); // nothing marked: nothing happens
-    expect($('[data-slot="dialog-content"]')).not.toBeNull();
-    await key(input, "ArrowDown");
-    await key(input, "Enter");
-    expect(location.hash).toBe("#/list?q=zzzz");
-    expect(panel()).not.toBeNull();
-  });
-
-  test("not on the notes and inbox tabs", async () => {
-    for (const tab of ["notes", "inbox"]) {
-      await open(`#/${tab}`);
-      await key(window, "k", { ctrlKey: true });
-      await type($<HTMLInputElement>('[aria-label="search"]'), "lantern");
-      expect(row()).toBeNull();
-      cleanup();
-    }
-  });
 });

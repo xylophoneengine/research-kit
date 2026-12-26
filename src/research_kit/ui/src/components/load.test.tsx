@@ -5,7 +5,7 @@ import { act, cleanup, fireEvent, render, within, type RenderResult } from "@tes
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import App from "@/App";
 import { entry, newServer, stubFetch, type FakeServer } from "@/lib/fakeServer";
-import type { Ev, FullEntry, Note } from "@/lib/ledger";
+import type { Ev, FullEntry, Note } from "@/lib/types";
 import { POLL_MS } from "@/useLedger";
 
 const TS = "2026-11-27T10:00:00+01:00";
@@ -165,6 +165,53 @@ describe("an entry", () => {
   });
 });
 
+test("a stored theme and card size hold, in the form they always had", async () => {
+  serve([entry("T-1")]);
+  localStorage.setItem("rk-ui-theme", "dark");
+  localStorage.setItem("rk-ui-timeline-zoom", "4");
+  const v = await open("#/stages");
+  expect((v.getByRole("slider", { name: "card size" }) as HTMLInputElement).value).toBe("4");
+  await click(v.getByRole("button", { name: "smaller cards" }));
+  await click(v.getByRole("button", { name: "switch to light mode" }));
+  expect(localStorage.getItem("rk-ui-timeline-zoom")).toBe("3");
+  expect(localStorage.getItem("rk-ui-theme")).toBe("light");
+});
+
+test("a card that a filter hid is scrolled to again when it comes back, not on a reload", async () => {
+  const all = [
+    entry("S-1", { type: "stage" }),
+    entry("T-1", { stage: "S-1", owner: "a" }),
+    entry("T-2", { stage: "S-1", owner: "b" }),
+  ];
+  serve(all);
+  // every card lies inside its branch: none is clipped
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue({ top: 0, bottom: 100 } as DOMRect);
+  const seen: (string | null)[] = [];
+  Element.prototype.scrollIntoView = function (this: Element): void {
+    seen.push(this.getAttribute("data-eid"));
+  };
+  const go = async (hash: string): Promise<void> => {
+    seen.length = 0;
+    await act(async () => {
+      location.hash = hash;
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+    });
+    await advance(100);
+  };
+  await open("#/stages?e=T-1");
+  await advance(100);
+  expect(seen).toContain("T-1");
+  seen.length = 0;
+  await change([...all]);
+  await advance(100);
+  expect(seen).not.toContain("T-1");
+  await go("#/stages?e=T-1&owner=b");
+  expect(seen).not.toContain("T-1");
+  await go("#/stages?e=T-1");
+  expect(seen).toContain("T-1");
+  vi.restoreAllMocks();
+});
+
 describe("Esc in a note's box leaves the box, the entry stays open (DB-374)", () => {
   const esc = (el: Element): void => void fireEvent.keyDown(el, { key: "Escape" });
   const opened = async (): Promise<RenderResult> => {
@@ -321,6 +368,20 @@ describe("Esc in a note's box leaves the box, the entry stays open (DB-374)", ()
     expect(box.value).toBe("half a thought");
     expect(location.hash).toBe("#/list?e=T-1");
     type(box, ""); // the drafts outlive the page of a test
+    // a half-typed suggestion too: it is there again after a look at another tab
+    const go = async (hash: string): Promise<void> => {
+      await act(async () => {
+        location.hash = hash;
+        window.dispatchEvent(new Event("hashchange"));
+      });
+      await advance();
+    };
+    await go("#/inbox");
+    type(v.getByLabelText("title"), "half a title");
+    await go("#/list");
+    await go("#/inbox");
+    expect((v.getByLabelText("title") as HTMLInputElement).value).toBe("half a title");
+    type(v.getByLabelText("title"), "");
   });
 });
 
@@ -332,6 +393,19 @@ test("a server of an older rk, which knows no list: the page says what to do, no
   const v = await open("#/list");
   expect(v.getByRole("alert").textContent).toContain("start rk ui again");
   expect(text()).not.toContain("DOCTYPE");
+});
+
+test("a line that cannot be read is named in the bar, each one sent, and goes once repaired (DB-383)", async () => {
+  serve([entry("T-1")]);
+  server.ledger.trouble = Array.from({ length: 10 }, (_, i) => `pm/ledger/w.jsonl:${i + 2}: not a line`);
+  const v = await open("#/list");
+  const bar = v.getByRole("alert");
+  expect([...bar.children].map((c) => c.textContent)).toEqual([
+    ...server.ledger.trouble, "rk doctor lists them all",
+  ]);
+  server.ledger = { ...server.ledger, trouble: [] };
+  await change([entry("T-1")]);
+  expect(v.queryByRole("alert")).toBeNull();
 });
 
 test("the header: the sort button, which not every tab has, stands behind the tabs (T-803)", async () => {

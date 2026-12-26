@@ -1,9 +1,12 @@
 // The search field's proposals while typing (T-554): ids and labels, then titles, then
 // what GET /api/find (rk's own lookup, by meaning where it can) finds.
 import { useCallback, useEffect, useMemo, useState } from "react";
-import {
-  exactQuery, fetchMatch, labelOf, textQuery, type Entry, type Found as Matched, type Ledger, type Route,
-} from "@/lib/ledger";
+import { fetchJson, fetchMatch } from "@/lib/api";
+import { byTime, labelOf, namesEntry } from "@/lib/entry";
+import { parseLinks } from "@/lib/links";
+import { exactQuery, type Found as Matched, textQuery } from "@/lib/list";
+import type { Route } from "@/lib/route";
+import type { Entry, Ledger } from "@/lib/types";
 import { useOfLedger } from "@/useLedger";
 
 export type Group = { heading: string; rows: Entry[] };
@@ -15,22 +18,22 @@ const MOST_TITLES = 5;
 
 // ids and labels that start with the text, also typed without the dash ("t55"); a bare
 // number: that number of every type. The exact one first, then the highest number. In
-// id mode with `exact` on, whole ids and labels only.
+// id mode several ids may stand there; with `exact` on, whole ids and labels only.
 export function idRows(entries: Entry[], q: string, idOnly: boolean, exact: boolean): Entry[] {
   const n = q.trim().toLowerCase();
   if (!n) return [];
-  const names = (e: Entry): string[] => [e.id.toLowerCase(), labelOf(e).toLowerCase()];
-  const starts = (s: string): boolean =>
-    s.startsWith(n) || (!n.includes("-") && s.replace("-", "").startsWith(n));
-  const hit = (e: Entry): boolean => {
-    if (idOnly && exact) return names(e).includes(n);
-    const [id, label] = names(e);
-    if (/^\d+$/.test(n)) return id.replace(/^\D+/, "") === n || label.startsWith(n);
-    return starts(id) || starts(label);
-  };
-  const bare = (s: string): string => (n.includes("-") ? s : s.replace("-", ""));
-  const own = (e: Entry): number => Number(names(e).map(bare).includes(n));
-  return entries.filter(hit).sort((a, b) => own(b) - own(a) || num(b) - num(a) || a.id.localeCompare(b.id));
+  const terms = idOnly ? parseLinks(n) : [n];
+  const whole = idOnly && exact;
+  const hit = (e: Entry): boolean =>
+    terms.some((t) =>
+      !whole && /^\d+$/.test(t)
+        ? e.id.replace(/^\D+/, "") === t || labelOf(e).toLowerCase().startsWith(t)
+        : namesEntry(e, t, whole),
+    );
+  const own = (e: Entry): number => Number(terms.some((t) => namesEntry(e, t, true)));
+  return entries
+    .filter(hit)
+    .sort((a, b) => own(b) - own(a) || num(b) - num(a) || a.id.localeCompare(b.id));
 }
 
 // A text meant as an id is not looked up by title or meaning: one that `ids` has rows
@@ -40,10 +43,8 @@ function isId(entries: Entry[], q: string, ids: Entry[]): boolean {
   const n = q.trim().toLowerCase();
   const kind = /^([a-z]+)-?\d+$/.exec(n)?.[1];
   if (kind && entries.some((e) => e.id.toLowerCase().startsWith(`${kind}-`))) return true;
-  return ids.some(
-    (e) =>
-      /^([a-z]{1,4}-\d*|[a-z]{0,2}\d+)$/.test(n) || e.id.toLowerCase() === n || labelOf(e).toLowerCase() === n,
-  );
+  const shaped = /^([a-z]{1,4}-\d*|[a-z]{0,2}\d+)$/.test(n);
+  return ids.some((e) => shaped || namesEntry(e, n, true));
 }
 
 // every typed word in the title or label, newest first
@@ -55,52 +56,16 @@ function titleRows(entries: Entry[], q: string, above: Entry[]): Entry[] {
       const hay = `${e.title} ${e.written ?? ""} ${labelOf(e)} ${(e.about ?? []).join(" ")}`.toLowerCase();
       return !above.includes(e) && words.every((w) => hay.includes(w));
     })
-    .sort((a, b) => b.created.localeCompare(a.created) || num(b) - num(a));
+    .sort((a, b) => byTime(b.created, a.created) || num(b) - num(a));
 }
 
-type Found = { q: string; ids: string[]; backend: string; error: string };
+type Found = { of: string; ids: string[]; backend: string; error: string };
 
 const PAUSE_MS = 250;
 
-type Answer = { hits?: { id: string }[]; backend?: string; error?: string };
-
-// a server without the route answers with a page, not with JSON
-function answerOf(body: string): Answer {
-  try {
-    return JSON.parse(body) as Answer;
-  } catch {
-    return {};
-  }
-}
-
-// GET /api/find, PAUSE_MS after the last key; "" asks nothing. `null` while it runs.
-function useFind(q: string): Found | null {
-  const [found, setFound] = useState<Found | null>(null);
-  useEffect(() => {
-    if (!q) return;
-    let stale = false; // an answer to an older text is thrown away
-    const ask = async (): Promise<void> => {
-      let got: Found = { q, ids: [], backend: "", error: "" };
-      try {
-        const res = await fetch(`/api/find?q=${encodeURIComponent(q)}&limit=20`);
-        const data = answerOf(await res.text());
-        if (!res.ok || !data.hits) throw new Error(data.error ?? `HTTP ${res.status}`);
-        got = { ...got, ids: data.hits.map((h) => h.id), backend: data.backend ?? "" };
-      } catch (err) {
-        got.error = err instanceof Error ? err.message : String(err);
-      }
-      if (!stale) setFound(got);
-    };
-    const timer = setTimeout(() => void ask(), PAUSE_MS);
-    return () => {
-      stale = true;
-      clearTimeout(timer);
-    };
-  }, [q]);
-  return q && found?.q === q ? found : null;
-}
-
 const NONE_FOUND: string[] = []; // one array, so that the views do not compute anew
+// one object: `entries` may be a new empty array each time, and the same answer ends there
+const NOTHING: Found = { of: "", ids: NONE_FOUND, backend: "", error: "" };
 
 // `v` as it stood PAUSE_MS after its last change: what is typed is asked for in the pauses
 export function useSettled(v: string): string {
@@ -110,6 +75,24 @@ export function useSettled(v: string): string {
     return () => clearTimeout(timer);
   }, [v]);
   return settled;
+}
+
+// GET /api/find with `q`, "" asks nothing; `null` until the answer for this text is there. A
+// change of the ledger asks again, and the last answer stays until the new one is there.
+function useFind(q: string, ledger: object): Found | null {
+  const of = useSettled(q);
+  const load = useCallback(async (): Promise<Found> => {
+    if (!of) return NOTHING;
+    try {
+      const got = await fetchJson<{ hits: { id: string }[]; backend: string }>(
+        `/api/find?q=${encodeURIComponent(of)}&limit=20`);
+      return { of, ids: got.hits.map((h) => h.id), backend: got.backend, error: "" };
+    } catch (err) {
+      return { of, ids: NONE_FOUND, backend: "", error: err instanceof Error ? err.message : String(err) };
+    }
+  }, [of]);
+  const { data } = useOfLedger(load, ledger);
+  return q && data?.of === q ? data : null;
 }
 
 type Match = { data: { of: string; ids: string[] } | null; error: string | null };
@@ -157,7 +140,7 @@ export function useProposals(
     return [all, words ? titleRows(entries, q, all.slice(0, MOST_IDS)) : [], words];
   }, [entries, q, idOnly, exact]);
   const asked = words && q.length >= 3 ? q.slice(0, 200) : "";
-  const found = useFind(asked);
+  const found = useFind(asked, entries);
   const meantIds = found?.ids ?? NONE_FOUND;
   // "Match ids only" keeps the list's own order
   const order = useMemo(

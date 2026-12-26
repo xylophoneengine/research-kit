@@ -1,11 +1,19 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useContext, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { Val } from "@/components/EntryDetail";
-import { IdLink, Linked } from "@/components/IdLink";
-import { LoadError } from "@/components/LoadError";
-import { byId, claimText, fetchLog, logTime, type Entry, type Ledger, type LogLine } from "@/lib/ledger";
+import { Val } from "@/components/shared/Value";
+import { EntryIndex, IdLink, Linked } from "@/components/shared/IdLink";
+import { LoadError } from "@/components/shared/LoadError";
+import { fetchLog, type LogLine } from "@/lib/api";
+import { claimText, fmtTs } from "@/lib/entry";
+import type { Entry, Ev, Ledger } from "@/lib/types";
 import { useSettled } from "@/lib/search";
 import { useOfLedger } from "@/useLedger";
+
+// The time of a line of the log: the local HH:MM as in the detail pane (B6), "" for an add
+// that stands on the entry's own date (no meaningful time of day)
+export function logTime(v: Ev, e: Entry): string {
+  return v.ev === "add" && typeof e.extra.date === "string" ? "" : fmtTs(v.ts).slice(11);
+}
 
 const PAGE = 200;
 
@@ -26,15 +34,13 @@ function keyed(lines: LogLine[]): [string, LogLine][] {
 export function Log({
   ledger,
   entries,
-  ledgerIds,
 }: {
   ledger: Ledger;
   entries: Entry[];
-  ledgerIds: Set<string>;
 }) {
   const [n, setN] = useState(PAGE);
   const [oldest, setOldest] = useState(false); // B11: newest first unless switched
-  const idx = useMemo(() => byId(ledger), [ledger]);
+  const idx = useContext(EntryIndex).entries;
   const which = useSettled(
     entries.length === ledger.entries.length ? "all" : entries.map((e) => e.id).join(" "),
   );
@@ -78,7 +84,7 @@ export function Log({
               <span className="w-10 shrink-0 font-mono text-muted-foreground">{logTime(v, e)}</span>
               <span className="w-12 shrink-0">{v.who}</span>
               <span className="min-w-0">
-                <IdLink id={e.id} ledgerIds={ledgerIds} /> <Linked text={e.title} ledgerIds={ledgerIds} />{" "}
+                <IdLink id={e.id} /> <Linked text={e.title} />{" "}
                 <span className="text-muted-foreground">
                   {/* a claim line as the detail pane's history says it (DB-112 F4, D-217) */}
                   {v.ev === "add" ? "added" : v.ev === "claim" ? claimText(v) : null}
@@ -88,7 +94,7 @@ export function Log({
                   Object.entries(v.f).map(([k, x]) => (
                     <span key={k} className="ml-2">
                       <span className="text-muted-foreground">{k}=</span>
-                      <Val v={x} ids={ledgerIds} />
+                      <Val v={x} />
                     </span>
                   ))}
               </span>
