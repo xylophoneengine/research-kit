@@ -1197,6 +1197,19 @@ def test_the_release_that_a_late_change_marked() -> None:
             assert story["since_release"]["done"] == 1, story["since_release"]
 
 
+def test_the_day_a_stage_ended_by_a_late_change() -> None:
+    """rk trace names the day of the change that gave the stage its status, also when it
+    is older than the add, which had ended the stage already."""
+    with project(old_lines(
+        test_story.add("2026-12-21T10:00", "S-1", "stage", "s", "done", ""),
+        test_story.ev("2026-12-15T09:00", "set", "S-1", status="dropped"),
+        test_story.add("2026-12-21T10:01", "T-1", "task", "t", "open", "S-1"),
+    )) as repo:
+        head: Line = json.loads(rk_said(repo, "trace", "T-1", "--json"))["head"]
+        assert head["stage"] == {
+            "id": "S-1", "status": "dropped", "closed": "2026-12-15"}, head
+
+
 def test_damage_that_comes_back_is_told_again() -> None:
     """Damage is told once, and once more when it was gone in between; rk doctor lists it
     as long as it lasts."""

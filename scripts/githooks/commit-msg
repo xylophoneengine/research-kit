@@ -172,9 +172,12 @@ entry() {
     grep -qF "\"ev\": \"add\", \"id\": \"$n\"" "$pm/ledger.jsonl" && return
   done
   # A commit just below, or one that is merged, gives the number an id that no project here
-  # knows: work of another computer, whose ledger is not here yet.
-  for x in $(git log -50 --format=%B HEAD $(git rev-parse -q --verify MERGE_HEAD) \
-    2>/dev/null | entries | grep -F ":=$n=" | grep -vF "=$one"); do
+  # knows: work of another computer, whose ledger is not here yet. Each side by itself, and
+  # its own line of commits too: many newer ones of the other side would hide it.
+  for x in $(for h in HEAD $(git rev-parse -q --verify MERGE_HEAD); do
+      git log -50 --format=%B "$h" --
+      git log -50 --format=%B --first-parent "$h" --
+    done 2>/dev/null | entries | grep -F ":=$n=" | grep -vF "=$one"); do
     [ -n "$(for pm in "$main"/pm "$main"/*/pm "$main"/*/*/pm; do
       lines "\"$n\": \"${x##*=}\""
     done)" ] || return

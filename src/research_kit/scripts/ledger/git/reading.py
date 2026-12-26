@@ -398,6 +398,14 @@ def _task_branch(repo: Path, state: core.model.State, e: core.model.Entry) -> st
         may: list[str] = git.commits.branch_of(repo, state, br)
         if may == [e.id]:
             return br
+        # a branch of an entry that is no task has no commits with an id to look at
+        if not may and n.startswith("T-"):
+            print(
+                f"warning: branch {br} has commits of another {n}, which is not in "
+                f"this ledger, so its name makes no commit one of {e.id}: "
+                f"rk set {e.id} --commit <commit> records one",
+                file=sys.stderr,
+            )
         if e.id in may:
             new: str = f"t/{e.id}-a" if n == e.id else f"t/{e.id}"
             print(

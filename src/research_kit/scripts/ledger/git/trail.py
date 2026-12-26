@@ -252,8 +252,9 @@ def render(d: Trail) -> str:
 # ---- rk trail -----------------------------------------------------------------------
 
 
-def _gap(reader: git.commits.Reader, h: str) -> str:
-    """The short hash of commit `h`; refused unless it is a gap."""
+def _gap(reader: git.commits.Reader, h: str, eid: str) -> str:
+    """The short hash of commit `h`; refused unless it is a gap, or has the id of
+    another entry whose number `eid` had too."""
     if not ledger.constants.HASH_RE.match(h):
         raise core.model.LedgerError("want a commit hash (4 to 40 hex digits)")
     raws: list[git.commits.Raw] = git.commits.read_log(
@@ -262,7 +263,9 @@ def _gap(reader: git.commits.Reader, h: str) -> str:
     if not raws:
         raise core.model.LedgerError(git.reading.no_commit(reader.repo, h))
     c: git.commits.Commit = reader.judge(raws[0], False)
-    if c.source != "gap":
+    if c.source != "gap" and (
+        eid in c.tasks or not reader.may_be_of(raws[0], eid)
+    ):
         raise core.model.LedgerError(
             f"settled already ({', '.join(c.tasks) or 'none'}); one more task: "
             f"rk set T-<n> --commit {c.short}"
@@ -280,8 +283,8 @@ def _tasks_of(
     errs: list[str] = []
     for h, to in pairs:
         try:
-            short: str = _gap(reader, h)
             eid: str = to if to == "none" else core.model.resolve(state, to)
+            short: str = _gap(reader, h, eid)
             if eid == "none" and own:
                 raise core.model.LedgerError(
                     f"{own}, so rk has no event here to hold it; name a task"

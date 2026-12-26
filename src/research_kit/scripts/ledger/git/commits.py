@@ -166,14 +166,33 @@ def rk_events(repo: Path, state: core.model.State) -> dict[str, bool]:
 def _numbers_at(
     repo: Path, full: str, numbers: tuple[str, ...]
 ) -> tuple[dict[str, str], set[tuple[str, str]]]:
-    """core.clashes.numbers_in of the ledger that commit `full` holds; nothing without
-    one or when it does not parse."""
+    """core.clashes.numbers_in of the ledger that commit `full` holds, an entry by the
+    start of its lasting id; nothing without one or when it does not parse."""
     try:
-        return core.clashes.numbers_in(
-            git.reading.moves_at(repo, full, numbers), numbers
-        )
+        raw: bytes = git.reading.moves_at(repo, full, numbers)
+        at, moved = core.clashes.numbers_in(raw, numbers)
+        own: dict[str, str] = _own_ids(raw, numbers)
     except core.model.LedgerError:
         return {}, set()
+    return (
+        {own.get(x, x): n for x, n in at.items()},
+        {(own.get(x, x), n) for x, n in moved},
+    )
+
+
+def _own_ids(raw: bytes, numbers: tuple[str, ...]) -> dict[str, str]:
+    """Line key -> lasting id, the start of each, of those adds of `numbers` in the
+    ledger `raw` that say their id: the two differ where an entry was born in weekly
+    files, and once rk migrate --back wrote its line, numbers_in goes by the key."""
+    adds: bytes = b"\n".join(re.findall(
+        rb'^.*"ev": "add", "id": "(?:%b)".*"ids": \{.*$'
+        % "|".join(numbers).encode("ascii"), raw, re.M))
+    size: int = ledger.constants.ON_HEX
+    return {
+        core.model.line_key(ev)[:size]: uid[:size]
+        for _, ev in core.model.numbered_lines(adds)
+        if (uid := core.parts.line_ids(ev).get(str(ev["id"])))
+    }
 
 
 def _gone(
@@ -306,10 +325,11 @@ class Reader:
         One id can be wrong: a commit made elsewhere by the hook of an older rk names
         T-5 without an id, this ledger lacks its entry and has another T-5. Made again
         here (--amend), or followed here by one on its branch, the hook writes the id of
-        that other entry."""
+        that other entry. So an entry that got `r` by its hash (rk trail --settle, rk
+        set --commit) overrules the id, when both entries had the number (`rivals`)."""
         kept: list[str] = self.kept(r.hash)
         by_id: dict[str, list[str]] = {
-            x: self.has(x.split()[1]) for x in names if " " in x
+            x: self._by_id(r, x, kept) for x in names if " " in x
         }
         named: set[str] = {*names, *(i for found in by_id.values() for i in found)}
         settled: bool = not named.issuperset(kept)
@@ -329,6 +349,36 @@ class Reader:
                 out[i] = [one] if one else both
         return out
 
+    def rivals(self, name: str) -> list[str]:
+        """The other entries that have or had the number of `name`, "T-5 <lasting id>",
+        when the entry with that id had it too: `name` may have been meant for one of
+        them."""
+        number, uid = name.split()
+        own: list[str] = self.has(uid)
+        both: list[str] = core.clashes.holders_of(self.state, number) if own else []
+        return [i for i in both if i not in own] if set(own) <= set(both) else []
+
+    def may_be_of(self, r: Raw, eid: str) -> bool:
+        """Whether an id in `r` stands for a rival of `eid`: --settle can put it
+        right."""
+        return any(eid in self.rivals(x) for x in _names(r.body) or [] if " " in x)
+
+    def _by_id(self, r: Raw, name: str, kept: list[str]) -> list[str]:
+        """The entry that `name`, "T-5 <lasting id>" in `r`, means: the one with the id,
+        unless a rival is among those that hold `r` (`kept`) and got it by its hash.
+        What came along with a branch does not count: nobody looked at that commit. Nor
+        does a rival that `r` names by its own id: `r` is of both."""
+        own: list[str] = self.has(name.split()[1])
+        if set(kept) <= {*own, ""}:
+            return own
+        named: set[str] = {
+            i for x in _names(r.body) or [] if " " in x for i in self.has(x.split()[1])
+        }
+        return [
+            i for i in self.rivals(name) if i in kept and i not in named
+            and any(r.hash.startswith(h) for h, _ in _settled(self.state[i]))
+        ] or own
+
     def _one_of(self, r: Raw, number: str, both: list[str]) -> str | None:
         """`means`; where pm/ is not in git, no commit has a ledger, and after the
         repair the number means who has it now."""
@@ -341,16 +391,17 @@ class Reader:
 
     def named(self, r: Raw, old: bool) -> tuple[list[str], bool]:
         """(what `r` names, whether a line of it says so). Without a line, while no
-        entry holds `r`: the numbers that the list of old commits has for it, else any
-        in its message when it is `old`. The list gives the number only, never the
-        entry: it was written when this ledger may not have had the right one yet."""
+        entry holds `r`: the numbers that the list of old commits has for it, and any in
+        its message when it is `old`. The list was written when this ledger may not have
+        had every entry yet: it gives the number only, never the entry, and a number of
+        the message may be missing in it."""
         line: list[str] | None = _names(r.body)
         if line is not None:
             return line, True
         if self.kept(r.hash):
             return [], False
         listed: list[str] = self.listed.get(r.hash[:OLD_HEX], [])
-        found: list[str] = listed or (ANY_TASK.findall(r.body) if old else [])
+        found: list[str] = [*(ANY_TASK.findall(r.body) if old else []), *listed]
         return list(dict.fromkeys(found)), False
 
     def judge(self, r: Raw, old: bool) -> Commit:
@@ -400,21 +451,31 @@ class Reader:
 
 
 def branch_of(repo: Path, state: core.model.State, branch: str) -> list[str]:
-    """The entries that a task branch t/T-n... may be of. One, when only one had that
-    number, when the others had moved before it got its name, or when its commits say
-    so: by their Task: lines; one without, when it was written before the others moved
-    (later its ledger says nothing about an older name), by its ledger
-    (`Reader.means`)."""
+    """The entries that a task branch t/T-n... may be of. First the ids that its commits
+    give that number say it: none, when this ledger lacks the entry of one of them (a
+    fetched branch). Else one, when only one had that number, when the others had moved
+    before it got its name, or when its commits say so: by their Task: lines; one
+    without, when it was written before the others moved (later its ledger says nothing
+    about an older name), by its ledger (`Reader.means`)."""
     m: re.Match[str] | None = re.match(r"t/(T-[1-9][0-9]*)(?![A-Za-z0-9])", branch)
     both: list[str] = core.clashes.holders_of(state, m[1]) if m else []
-    if m is None or len(both) < 2:
+    if m is None or not both:
         return both
     number: str = m[1]
     reader: Reader = Reader(repo, state)
-    if reader.moved_first(number, both, branch):
+    raws: list[Raw] = read_log(repo, f"{base_branch(repo)}..refs/heads/{branch}") or []
+    by_id: list[list[str]] = [
+        x for r in raws for x in reader.meant(r, [
+            i for i in _names(r.body) or [] if i.startswith(f"{number} ")
+        ]).values()
+    ]
+    if by_id:
+        ids: set[str] = {i for x in by_id for i in x}
+        return sorted(ids, key=core.model.num) if all(by_id) else []
+    if len(both) < 2 or reader.moved_first(number, both, branch):
         return both[:1]
     found: set[str | None] = set()
-    for r in read_log(repo, f"{base_branch(repo)}..refs/heads/{branch}") or []:
+    for r in raws:
         names: list[str] | None = _names(r.body)
         if names:
             meant: dict[str, list[str]] = reader.meant(r, names)

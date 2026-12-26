@@ -173,8 +173,11 @@ class _Graph:
         if st is None:
             return {"id": "", "status": "", "closed": ""}
         end: sqlite3.Row | None = self.con.execute(
-            "SELECT ts FROM events WHERE id = ? AND status IN "
-            "('done', 'dropped', 'shelved') ORDER BY line DESC LIMIT 1", (st.id,)
+            # the last one as they count: a change older than the add comes after it
+            "SELECT ts FROM events JOIN entries ON entries.id = events.id "
+            "WHERE events.id = ? AND events.status IN ('done', 'dropped', 'shelved') "
+            "ORDER BY max(line, first_line) DESC, line != first_line DESC, line DESC "
+            "LIMIT 1", (st.id,)
         ).fetchone()
         return {
             "id": st.id, "status": st.status,

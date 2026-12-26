@@ -2087,6 +2087,34 @@ def test_no_id_above_a_commit_of_another_computer() -> None:
     assert trailers(repo) == of(("T-5", 5)), message(repo)
 
 
+def test_no_id_above_another_computer_after_many_commits() -> None:
+    """The same when main has 60 newer commits, more than the hook looks back."""
+    repo: Path = id_repo("id-far", added("T-5", 5), branch="t/T-5")
+    theirs: str = with_ids(repo, "theirs", "Task: T-5", f"Rk-Entry: T-5 {key(77)}",
+                           **jan(3))
+    # their branch merged into a new one of ours, and work on top of that
+    git(repo, "checkout", "-q", "-b", "t/T-5-ours", "main", **jan(4))
+    for step in (("merge", "--no-ff", "--no-edit", "t/T-5"),
+                 ("commit", "--allow-empty", "-m", "x")):
+        git(repo, *step, **jan(4))
+        assert trailers(repo) == "Task: T-5", message(repo)
+    git(repo, "checkout", "-q", "main")
+    for n in range(60):
+        with_ids(repo, f"main {n}", "Task: none", **jan(5))
+    git(repo, "branch", "newest")
+    git(repo, "merge", "-q", "--no-ff", "--no-edit", "t/T-5", **jan(6))
+    assert trailers(repo) == "Task: T-5", message(repo)
+    # main merged into their branch, and work on top of that
+    git(repo, "checkout", "-q", "t/T-5")
+    git(repo, "merge", "-q", "--no-ff", "--no-edit", "newest", **jan(6))
+    assert git(repo, "rev-parse", "HEAD^").stdout.decode().strip() == theirs
+    msg: Path = ROOT[0] / "far-msg"
+    for exe in filter(None, map(shutil.which, ("sh", "dash", "bash"))):
+        msg.write_text("x\n")
+        subprocess.run([exe, str(hook_file(repo)), str(msg)], cwd=repo, check=True)
+        assert msg.read_text() == "x\n\nTask: T-5\n", (exe, msg.read_text())
+
+
 def test_a_joined_message_keeps_its_ids() -> None:
     """A rebase joins messages without an indent: their lines are typed ones."""
     repo: Path = id_repo("joined", added("T-1", 1), added("T-2", 2))
@@ -2244,6 +2272,80 @@ def test_a_branch_of_two_entries_is_clear_by_the_ids() -> None:
     assert got == ["T-2"], got
 
 
+def test_a_fetched_branch_is_not_of_the_entry_with_its_number() -> None:
+    """The commits of t/T-1 have the id of a T-1 that this ledger lacks: rk staged gives
+    the local T-1 nothing of them, also when one commit there is its own, and says so.
+    Nothing is said of the branch of a debt, which names no task."""
+    for own in (False, True):
+        repo: Path = trail_repo(f"fetched-{own}", 0)
+        config(repo, trail_since="2026-01-01T00:00:00+00:00")
+        a: dict[str, Any] = two_tasks()[0]
+        fill(repo, a, weekly=False)
+        with_ids(repo, "start", "Task: none", **jan(1))
+        git(repo, "checkout", "-q", "-b", "t/T-1")
+        put(repo, "theirs.txt", "x\n")
+        with_ids(repo, "theirs", "Task: T-1", f"Rk-Entry: T-1 {key(5)}", **jan(3))
+        if own:
+            put(repo, "ours.txt", "x\n")
+            ids: str = f"Rk-Entry: T-1 {model.line_key(a)}"
+            with_ids(repo, "ours", "Task: T-1", ids, **jan(4))
+        git(repo, "checkout", "-q", "main")
+        out: str = rk_out(repo, "staged", "T-1", *TASK)
+        assert out.count("warning: branch t/T-1 has commits of another T-1") == 1, out
+        rk_out(repo, "add", "debt", "a debt", *TASK)
+        git(repo, "branch", "t/DB-1")
+        assert "warning: branch" not in rk_out(repo, "staged", "DB-1", *TASK)
+        assert judged(repo)["theirs"][:2] == ([], "gap"), judged(repo)
+        e: Read = entry(repo, "T-1")
+        assert "theirs.txt" not in {x["path"] for x in e.files} and not e.branch, e
+        assert len(e.commits) == own, e.commits
+
+
+def test_an_entry_that_holds_a_commit_overrules_its_id() -> None:
+    """A commit has the id of T-1 but is of T-2, which was T-1 too: rk trail --settle and
+    rk set --commit put it right. Not for an entry that never had the number, nor when
+    the commit came along with a branch."""
+    repo, a, _, _ = id_ledger("overruled")
+    rk_out(repo, "add", "task", "another", *TASK)
+    with_ids(repo, "start", "Task: none", **jan(1))
+    made: dict[str, str] = {}
+    for name in ("settled", "set", "other", "branch"):
+        if name == "branch":
+            git(repo, "checkout", "-q", "-b", "work")
+        put(repo, name, "x\n")
+        made[name] = with_ids(repo, name, "Task: T-1", f"Rk-Entry: T-1 {a}", **jan(3))
+    git(repo, "checkout", "-q", "main")
+    rk_out(repo, "staged", "T-2", "--branch", "work", *TASK)
+    git(repo, "merge", "-q", "--ff-only", "work")
+    assert made["branch"][:7] in entry(repo, "T-2").commits
+    rk_out(repo, "trail", "--settle", f"{made['settled']}=T-2")
+    rk_out(repo, "set", "T-2", "--commit", made["set"])
+    out: str = rk_out(repo, "trail", "--settle", f"{made['other']}=T-3", rc=1)
+    assert "settled already (T-1)" in out, out
+    rk_out(repo, "set", "T-3", "--commit", made["other"])
+    got: dict[str, list[str]] = {k: x[0] for k, x in judged(repo).items()}
+    assert got == {
+        "start": [], "settled": ["T-2"], "set": ["T-2"], "other": ["T-1", "T-3"],
+        "branch": ["T-1", "T-2"],
+    }, got
+    again: str = rk_out(repo, "trail", "--settle", f"{made['set']}=T-2", rc=1)
+    assert "settled already (T-2)" in again, again
+
+
+def test_a_commit_that_names_both_entries_keeps_both() -> None:
+    """T-2 was T-1 too: when it gets by its hash a commit that has the ids of both, the
+    commit stays with the other one as well."""
+    repo, a, b, _ = id_ledger("names-both")
+    for subject, lines in (
+        ("squash", ("Task: T-1", f"Rk-Entry: T-1 {a}", "", "Task: T-1",
+                    f"Rk-Entry: T-1 {b}")),
+        ("two numbers", ("Task: T-1, T-2", f"Rk-Entry: T-1 {a}", f"Rk-Entry: T-2 {b}")),
+    ):
+        made: str = with_ids(repo, subject, *lines, **jan(6))
+        rk_out(repo, "set", "T-2", "--commit", made)
+        assert judged(repo)[subject] == (["T-1", "T-2"], "line", ""), judged(repo)
+
+
 def test_commit_of_a_stage_is_traced() -> None:
     repo, *_, stage = id_ledger("stage-traced")
     h: str = with_ids(repo, "close S-1", f"Rk-Entry: S-1 {stage}", **jan(3))
@@ -2337,6 +2439,22 @@ def test_the_list_of_old_commits_decides_nothing() -> None:
     assert f"{theirs[:12]}:T-1:{model.line_key(a)}" == listed["f"]["old_commits"]
     fill(repo, a, b, moved, listed, weekly=False)
     assert judged(repo, True)["T-1: theirs"][:2] == (["T-1", "T-2"], "gap")
+
+
+def test_the_list_of_old_commits_hides_no_entry() -> None:
+    """An old commit names T-1 and T-9 while this ledger lacks T-9: the list has T-1
+    alone. Once the lines of T-9 are here, the commit is of both."""
+    repo: Path = trail_repo("old-list-later", 0)
+    config(repo, trail_since="2026-01-04T00:00:00+00:00")
+    a: dict[str, Any] = two_tasks()[0]
+    fill(repo, a, weekly=False)
+    with_ids(repo, "T-1 and T-9: both", **jan(3))
+    log_old_commits(repo)
+    listed: dict[str, Any] = json.loads(ledger_lines.read(repo)[-1])
+    nine: dict[str, Any] = {**a, "id": "T-9", "f": {**a["f"], "title": "theirs"}}
+    fill(repo, a, nine, listed, weekly=False)
+    got: tuple[list[str], str, str] = judged(repo, True)["T-1 and T-9: both"]
+    assert got == (["T-1", "T-9"], "text", ""), got
 
 
 def test_no_list_of_old_commits() -> None:
