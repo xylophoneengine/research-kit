@@ -1,6 +1,6 @@
 # Ledger viewer: start, report, status, stop (rk ui)
 
-The ledger viewer is a local web page for `pm/ledger.jsonl`. It opens on the
+The ledger viewer is a local web page for the ledger (`pm/ledger/`). It opens on the
 status page: what waits for the user, what happened since they last looked, the next
 step, and per stage why it was opened and how it ended; a stage's last line opens its
 decisions, their work and how that was checked. It listens on

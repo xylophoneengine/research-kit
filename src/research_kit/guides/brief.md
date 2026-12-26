@@ -44,7 +44,7 @@ In a repo with `pm/ledger.jsonl` every work item has one task before its brief.
 - `--append <file>` adds that file's text at the end and checks the result as
   `rk brief-check` does. If the check fails: exit 2, the brief is written, a line says how to
   fix it, and the path still comes last.
-- It refuses (exit 2) a closed or dropped task, a task in a planned or shelved stage, a note
+- It refuses (exit 2) a closed or dropped task, a task in a stage that is not open, a note
   without the keys, and a missing or empty `--append` file.
 
 ### What it holds
@@ -154,8 +154,8 @@ Under `orchestrator commits` and `integrator commits` commits are yours alone, u
 
 - Commit the files of a report's `Ready to commit:` line in the teammate's worktree:
   `git -C <worktree> add <files>`, `git -C <worktree> commit`.
-- The message names teammate and task. On `t/T-<n>` the git hook adds the `Task:` line, else you
-  write it (core 7).
+- The message names the teammate, and its list `Ledger:` the task. On `t/T-<n>` the git hook adds
+  the list, else you write it (core 7).
 - The work stays on the teammate's branch until you (or the integrator) merge it.
 
 ### `rk run`: a sandbox for scripts

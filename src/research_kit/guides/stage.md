@@ -39,6 +39,8 @@ nothing cannot be resolved later.
 
 ## The design step in the ledger
 
+- The spec says which goal it serves, what can go instead, where the new code belongs and
+  which step cannot be undone.
 - The user's yes to the spec:
   `rk add decision "<spec approved>" --owner user --desc "<for a human>" --label <stage code>/SPEC --ref <spec file> --then "<what follows>" --because "<their words>"`.
   A decision "no spec needed", which only the user takes, gets the same label.

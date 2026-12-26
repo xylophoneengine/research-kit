@@ -92,6 +92,10 @@ def test_every_topic_prints_for_every_harness() -> None:
             assert "{{" not in out, where
             assert not re.search(r"<!-- /?rk:for\b", out), where
             assert "CLAUDE_PLUGIN_ROOT" not in out, where
+            if t == "ledger":  # a session with a clash searches for these words
+                (part,) = [x for x in out.split("\n## ") if x.startswith("Two comp")]
+                for word in ("merge", "pull", "same number", "renumbered"):
+                    assert word in part, (where, word)
             if t == "harness":
                 assert all(f"| {v} |" in out for v in guide.constants.VERBS), where
             if h != "claude-code":  # G1 and G4: none and codex name no Claude tool

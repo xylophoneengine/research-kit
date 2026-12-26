@@ -86,7 +86,9 @@ DECISIONS
 
 DECISIONS is text the lead can log as decision entries. A rule change that
 needs the user is written as a question with a recommended default; the
-user and the lead decide, not you.
+user and the lead decide, not you. DECISIONS also says which goal the design
+serves, what can go instead, where the new code belongs and which step
+cannot be undone.
 
 ## After the file
 

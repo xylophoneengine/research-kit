@@ -45,8 +45,8 @@ Instead of deleting, files move to `pm/waste/<stamp>/` with a ledger row:
 
 ## The ledger and team commands
 
-A hook refuses hand edits of `pm/ledger.jsonl` and `pm/STATUS.md`, a git commit by
-an agent that would hold only `pm/ledger.jsonl` (it goes with the next work commit),
+A hook refuses hand edits of `pm/ledger.jsonl`, `pm/ledger/` and `pm/STATUS.md`, a git
+commit by an agent that would hold only the ledger (it goes with the next work commit),
 and a team brief whose `TASK:` is not an open task. In a ledger repo a teammate may run
 only reading commands, tests, single `rk` commands and scripts in a temp folder;
 anything else is refused and goes to the lead as plain lines. The lead runs it,

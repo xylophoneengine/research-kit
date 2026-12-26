@@ -7,7 +7,9 @@
 ```
 pm/
   README.md            the project's index: stages, key numbers, what not to quote  committed
-  ledger.jsonl         tasks, decisions, open questions, stages (append-only)       committed
+  ledger/              tasks, decisions, open questions, stages: one file per week,
+                       lines are only added                                        committed
+  ledger.jsonl         one line that says the ledger is in ledger/                  committed
   STATUS.md            the open list, rebuilt after every write                    ignored
   config.json          settings rk reads, there once one is set                    committed
   viewer-notes.jsonl   your notes from the viewer (append-only)                    ignored
@@ -42,7 +44,8 @@ together:
 
 - **One number, two entries.** If both computers used T-12, the entry added later gets a
   new number, and what points to it moves along. `rk` says so once on each computer:
-  `two entries were T-12: "Draw the logo" (added later) is now T-15`.
+  `two entries were T-12: "Draw the logo" (added later) is now T-15`. It changes no
+  title, description or note, but names the entries whose texts still say T-12.
 - **A commit or branch that may belong to either of the two:** `rk` names both and the
   command that settles it.
 - **A second ledger file** (cloud folder). The service keeps both versions, one of them
@@ -85,10 +88,20 @@ Four things keep the record complete:
   page call the decision "to do", and `rk trail` lists it.
 - **A finished task says how we know it worked**: a test, a run, or that you looked
   at it. Without that `rk show` and the status page say "done, not checked".
-- **A commit names its task**, in a line `Task: T-5` at the end of its message.
-  `rk init` and `rk sync --write` set up a small git script that adds the line, also
-  to commits you make yourself, when the branch or the first line of the message
-  names the task. It never stops a commit. `rk trail` lists the commits that name no
+- **A commit names its tasks and debts**, in a list at the end of its message:
+
+  ```
+  Ledger:
+    - DB-3 (1f0c9a55be01d2e4)
+    - T-5 (7dc60da36263b0b7)
+  ```
+
+  You or the agent type only the numbers, `Ledger: T-5, DB-3` is enough, or
+  `Ledger: none` for a typo. `rk init` and `rk sync --write` set up a small git script
+  that makes the list of it and adds the lasting ids in brackets, which stay the same
+  when a number changes. Where nothing is typed, it takes the task from the branch or
+  the first line of the message, also for commits you make yourself. It never stops a
+  commit. Older commits with a line `Task: T-5` still count. `rk trail` lists the commits that name no
   task; tell the agent where they belong. If your project already has a script for
   commit messages, rk leaves it alone and prints the one line to add to it.
 - **A stage says why it was opened and what it brought**: your reason at the start, at
@@ -182,8 +195,8 @@ viewer reads the ledger fresh on every request.
   can be dragged into your order. The stages tab shows one block per stage
   with its cards, plus a backlog block. The list starts with what is open; picking the
   type event or decision shows all of them, whatever their status.
-- **Search.** The field on top, and Ctrl/Cmd-K, propose entries while you type: ids
-  (`t55` finds T-55 and T-550), then titles, then what `rk find` finds, by meaning
+- **Search.** The field on top proposes entries while you type (`/` and Ctrl/Cmd-K
+  lead to it): ids (`t55` finds T-55 and T-550), titles, then what `rk find` finds, by meaning
   where that is on ([decisions-and-search.md](decisions-and-search.md)). Down and Enter
   or a click open one and the text stays; Esc closes the list, the x in the field empties
   it. The tab behind it shows the entries that hold the text or that the search found,

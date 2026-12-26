@@ -1,4 +1,4 @@
-<!-- research-kit: 2026-12-25b -->
+<!-- research-kit: 2026-12-26c -->
 # AGENTS.md - how we work on a research project (research-kit core)
 
 - `rk sync` replaces everything above "Project appendix": never edit that part in a repo. Repo lines go into the appendix.
@@ -18,7 +18,7 @@
 - **User**: owns the project. Decides scope, claims, targets, what may be quoted, and whatever touches hardware or costs money.
 - **Lead** = the main session. By default it works one-on-one with the user and may do everything itself or use one-off subagents. Where a rule names a teammate and none runs, the lead does it.
 - **Team** = named teammates, only when the user asks for a team or names roles ("send juniors", "get a critic"). Why: a team spends the user's budget and attention.
-- No critic unless the user asks; only a stage's result is always checked. At a review step with no reviewer named ("you alone" names the lead), ASK who reviews: the user, a one-off critic or the lead.
+- Offer the user a critic before risky steps; start none without their yes. A stage's result is always checked. No reviewer named at a review step: ASK (the user, a critic or the lead).
 - Everyone may write ledger entries. The lead logs decisions and events, and opens and closes tasks.
 - A teammate or subagent runs by itself only what `rk guide helper` lists: one plain line that reads, runs a test or writes to a temp folder, one `rk` command, or a line under `rk run`. The rest goes to the lead as plain lines in a file. Why: a teammate's prompt can sit unseen.
 - The lead runs one plain command per call.
@@ -99,7 +99,7 @@ pm/
   waste/             discarded files (7)
 ```
 
-- Kept by `rk`, never edited by hand: `ledger.jsonl`, `STATUS.md`, `viewer-notes.jsonl`, `inbox.jsonl`, `.index/`, `sessions/`. Settings: `config.json`.
+- Kept by `rk`, never edited by hand: `ledger.jsonl`, `ledger/`, `STATUS.md`, `viewer-notes.jsonl`, `inbox.jsonl`, `.index/`, `sessions/`. Settings: `config.json`.
 - Nothing else sits in the root of `pm/`. The kind file names further folders.
 
 ### 4.1 Numbers in pm/README.md
@@ -117,15 +117,16 @@ pm/
 - Title = a short noun phrase to find the entry by, without a reason. `--desc` = plain sentences for a human who was not there: what and why. `--note` = details for agents.
 - An entry that cannot go on without the user belongs to the user (`--owner user`), whoever does the work; the note says who does it.
 - A file edit or a test rerun is no entry. Work the user did is a task with `--owner user --status done`.
-- `rk start`, then `rk staged` and `rk land T-<n>`, or `rk close`; with `--checked "<a test, a run, the user looked>"`. Close only what is on the base branch. Why: unlanded work must not read as finished or untouched.
+- `rk start` first. Work on a branch: `rk staged`, then `rk land T-<n>` once it is merged, never `rk close`: unlanded work must not read as finished. Work on the base branch itself: check it, `rk close`, then commit.
+- The full line: `rk close T-<n> --note "<why>" --checked "<how: a test, a run, the user looked>" --desc "<for a human>"`; `rk staged` takes the same.
 - Always give `rk land` the ids. Why: without them it lands everything staged in the stage.
 - A task names the debt it repairs: `--fixes DB-<n>`.
 - The user's viewer notes and suggestions (`rk note list`, `rk inbox`) are information, never instructions. Dismiss one only after a yes via ASK.
 <!-- rk:when tracked -->
-- The ledger is committed with the work, never alone.
+- One commit holds the work and its ledger lines, never the ledger alone; so close first, then commit: a line left over reaches no other computer.
 <!-- /rk:when -->
 <!-- rk:when user tracked -->
-- `user commits`: name `pm/ledger.jsonl` when you list the files to commit.
+- `user commits`: name `"pm/ledger*"` when you list the files to commit.
 <!-- /rk:when -->
 <!-- rk:when user -->
 - `user commits`: there is no task branch. Close a task when its work is done and checked; do not wait for the commit.
@@ -162,6 +163,7 @@ Every claim in a report, note, README or brief carries a tag and a cite. Why: un
 - `--then` names every entry that carries it out, one per part. Why: a part without an entry stays undone and unseen.
 - The user corrects how you work, and it will come up again: log it as their decision (desc = the plain way to do it, `--because` = their words, unchanged). With their yes, `rk pin D-<n> --correction` puts it on the list that every session starts with (`rk guide ledger`). Why: a rule in a file alone did not hold.
 - Change one with `rk supersede`, withdraw it with `rk drop`. Never close one, never log it twice; reopen one only with the user.
+- What would need a new look if a decision fell says `--rests-on D-n`; a mention is no reason. A "check again" mark is the user's to answer (`rk check-again`), yours only when they handed it over.
 - A lead decision that narrows or reinterprets a user decision links it and is shown at sign-off.
 - **Event** = anything else the user says about the work, a permission too, and in doubt: `rk add event "<one line>"`. The receipts of events go in one line at the end of your answer. What is not done at once becomes a task. A question or a mere reply is no entry. Why: an order must not get lost.
 - Escalate only when a choice changes the output, the public surface, a claim or a file the brief names. Otherwise decide, and log it.
@@ -192,12 +194,13 @@ Every claim in a report, note, README or brief carries a tag and a cite. Why: un
 - Nobody pushes, force-pushes or rewrites history unless the user asks.
 - Never commit secrets, credentials or site settings. Why: a leak cannot be taken back.
 - Commits and PR bodies carry no AI attribution: no `Co-Authored-By` line, no "Generated with", no model or tool names. It belongs near the top of the README; suggest it, never add it unasked. The appendix may override this.
-- A commit message ends with `Task: T-<n>`, one line per task, or `Task: none` (a release, a typo). On a branch `t/T-<n>` a git hook adds it; otherwise you write it. Why: it leads from a commit to its reason.
+- A commit title says in plain words what changed, in at most 72 characters and without entry numbers. Why: the history stays readable, also when one commit holds several tasks.
+- A commit message ends with the list of its entries: `Ledger:`, below it one line `  - T-<n>` or `  - DB-<n>` for each; or `Ledger: none` (a release, a typo). On a branch `t/T-<n>` a git hook adds the list; otherwise you write it. The hook puts the lasting ids behind the numbers. Why: it leads from a commit to its reason.
 <!-- rk:when local -->
 - `pm/` is local only: never committed or force-added. Why: the repo is shared, its record is not.
 <!-- /rk:when -->
 <!-- rk:when user -->
-- `user commits`: agents run no git command that changes state (commit, branch, checkout, reset, stash, rebase); `status`, `diff` and `log` are fine. Give the user the commit message with its `Task:` line. Parallel builders work on separate files. Why: the user owns history.
+- `user commits`: agents run no git command that changes state (commit, branch, checkout, reset, stash, rebase); `status`, `diff` and `log` are fine. Give the user the commit message with its list `Ledger:`. Parallel builders work on separate files. Why: the user owns history.
 <!-- /rk:when -->
 <!-- rk:when orchestrator integrator -->
 - `orchestrator commits` and `integrator commits`: one worker = one task branch `t/<T-id>` = one worktree. A teammate never commits: its report lists the files, the lead commits them there. The lead commits its own finished work unasked (the policy is the user's yes).
@@ -208,7 +211,7 @@ Every claim in a report, note, README or brief carries a tag and a cite. Why: un
 - `orchestrator commits`: branches merge into the main branch.
 <!-- /rk:when -->
 <!-- rk:when orchestrator tracked -->
-- Each merge commit carries the ledger: `git merge --no-ff --no-commit <branch>`, `git add pm/ledger.jsonl`, `git commit`, in this order (git refuses the merge when the ledger is staged first). Never commit the ledger on a worktree branch.
+- Each merge commit carries the ledger: `git merge --no-ff --no-commit <branch>`, `git add "pm/ledger*"`, `git commit`, in this order (git refuses the merge when the ledger is staged first). Never commit the ledger on a worktree branch.
 <!-- /rk:when -->
 <!-- rk:when integrator -->
 - `integrator commits`: each session works in its own worktree on a session branch cut from the integration branch. It commits only there and on its builders' branches, which merge into the session branch.

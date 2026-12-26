@@ -51,7 +51,7 @@ options or a table may be longer. `rk add`, shortened:
 ```python
 clean, kind = check(new, types)         # refuses what is no entry
 event = build(clean, kind, state)       # the line for the ledger
-state = core.store.append(repo, event)  # writes it
+state = persistence.writing.append(repo, event)  # writes it
 say_receipt(state, event)               # what was logged, and what may follow
 ```
 
@@ -76,7 +76,7 @@ a `NamedTuple`. No name of a module changes while rk runs: what one call knows i
 handed on. A function stays a function where no state is kept.
 
 **A file holds one subject, a folder one kind of work.** Files that change the ledger stand
-in `entry_ops` and `stage_ops`; `show`, `search` and `story` only read it; `core` uses
+in `operations/entries` and `operations/stages`; `reports`, `search` and `trace` only read it; `core` uses
 none of them, but for one question to git. A file past about 900 lines most often holds two subjects: cut it where
 its own headings already part it. A name with an underscore is used in its own file only.
 
@@ -87,7 +87,7 @@ no list of functions:
 ```python
 from research_kit.scripts.ledger import core
 
-state = core.model.fold(events)
+state = core.entry_types.fold.fold(events)
 ```
 
 **Every parameter and result has a real type.** `Any` is none: use the type, or `object` for
@@ -166,6 +166,10 @@ passed, the gate leaves a suite marker in `.git/rk-gate/` named by the tip's
 tree, the tools that ran the suites and the gate script; a later run on the
 same tree with the same tools (a release merge has `dev`'s tree) skips the
 suites in one line. `RK_GATE_FULL=1` runs them anyway.
+
+`tests/frozen/` holds a small ledger of rk 0.3.9 and the exact files that `rk migrate`
+makes of it, which never change: when `test_parts.py` goes red over them after a new form
+of the ledger, copy the code that the old step needs into the folder of that step.
 
 Between releases, before you push `dev`: run the suites of the parts you changed
 and `bash scripts/release_check.sh --rules`. It runs every check except the

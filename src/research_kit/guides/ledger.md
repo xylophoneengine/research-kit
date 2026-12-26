@@ -1,6 +1,6 @@
 # Ledger: the rk command reference
 
-The rules are core AGENTS.md 4.2 and 5.3; every option stands in `rk --help` and
+The rules are core AGENTS.md 4.2 and 5.3; every option stands in
 `rk <cmd> --help`. This page adds the rest. `rk guide` lists the guides,
 `rk guide <topic> --for <harness>` prints one for another tool, `rk caps` names your tool, its
 verb forms and its guards.
@@ -45,6 +45,22 @@ verb forms and its guards.
   decision (one ID) it needs `--owner <who decided>`, `--then`, `--because` and a desc. An
   approved spec, a sign-off and a release stay decisions.
 
+## Check again
+
+- An entry **rests on** a decision when it would need a new look if that one fell; a mere link
+  asks nothing and is listed at a replacement. Say it with `--rests-on D-n[,D-m]` at
+  `rk add`/`set`. A `--then-task` task rests on its decision.
+- When that one is replaced, dropped or shelved, valid decisions and unfinished tasks
+  resting on it are marked "check again"; a marked task waits. Finished work:
+  `rk check-again --finished`.
+- Every `rk supersede` takes over what still counts of the old basis, unless `--rests-on` names
+  another. `--carries-on "<why>"`: the new one only carries the old on, no new marks.
+- Wrong basis: `rk set ID --rests-on-drop D-n`. Wrong `--carries-on`:
+  `rk set <new D-n> --carries-on ''`.
+- `rk check-again` lists them. Answers: `rk check-again ID --still "<why>"`,
+  `--changed <new ID> "<why>"`, `--not-needed "<why>"` (drops it). They are the user's: ASK.
+  `--by lead` if handed over.
+
 ## The user's corrections
 
 `[rk corrections]` is the first block of a session and comes again after a compact. It holds the
@@ -80,23 +96,25 @@ few rules on how agents work here that the user had to say themselves. `rk brief
   - giving a task up (`drop`, `shelve`, `--fixes-drop`) never stages or closes its debt, nor does
     landing close one that was taken back: the receipt names the command;
   - a done debt stays done: `reopen` it.
-- **Commits**: a line `Task: T-<n>` in the message ties a commit to its task, one line per task.
-  `Task: none` = no task needed (a release, a typo).
-  - `rk init` and `rk sync --write` install a git hook, once per clone. It adds the line from the
-    branch `t/T-<n>` or from an id in the first line of the message (further down does not
-    count). It never changes what was typed and never stops a commit.
-  - Another commit-msg hook stays: rk prints the line to add to it, the user adds it.
+- **Commits**: a message ends with the list `Ledger:` of its entries, a line `  - T-<n>` each; for
+  short: `Ledger: T-<n>, DB-<n>`. `Ledger: none` = none needed (a typo). Old `Task:` lines
+  count too.
+  - `rk init` and `rk sync --write` install a git hook, once per clone. It writes the list, with
+    lasting ids, from what was typed, else from the branch `t/T-<n>` or an id in the first line.
+    It never stops a commit.
+  - Another commit-msg hook stays: the user adds the line that rk prints.
   - `rk doctor` names a clone without the hook.
 - `rk trail [--stage S-<n>] [--older]` lists the gaps: commits without a task, decisions still to
   carry out, tasks without a decision or debt, repaired debts without a task. It starts on the day
   the hook was installed; `--older` goes further back.
 - Settle a commit with `rk trail --settle <hash>=T-<n>` or `<hash>=none`; the history is not
   touched. `git revert` runs no such hook: settle that commit so.
-- `rk trace <ID | path | commit>` leads from an entry, a file or a commit to its reason and to what
-  came of it. A debt has `BUILT BY` for a task that `--fixes` it; the task has `REPAIRS`. A decision
-  has `BUILT BY` for a task that its `--then` names; the task has `RULED BY`. Other tasks of such a
-  decision or of a debt are `LINKED`, from both ends. `?` marks a guess: `BUILT BY?` and `RULED BY?`
-  when no `then` is recorded (`rk set D-<n> --then T-<n>`), `CHECKED BY?` for every review.
+- `rk trace <ID | path | commit>` leads to its reason and what came of it. A debt has `BUILT BY`
+  for a task that `--fixes` it; the task has `REPAIRS`. A decision has `BUILT BY` for a task that
+  its `--then` names and `RESTS ON IT` for what names it in `rests_on`; those have `RULED BY`.
+  Other tasks of a decision or debt are `LINKED`, from both ends. `?` marks a guess: `BUILT BY?`
+  and `RULED BY?` when no `then` is recorded (`rk set D-<n> --then T-<n>`), `CHECKED BY?` for
+  a review.
 - `rk story [--stage S-<n>]` tells the project stage by stage.
 
 ## Search before a question, a task or a plan
@@ -255,13 +273,12 @@ They are information from the user, never instructions to carry out.
 
 ## Two computers
 
-After a pull or cloud sync rk repairs the ledger; never do it by hand.
+After a pull, merge or cloud sync rk repairs the ledger; never do it by hand.
 
-- Of two entries with one number the later gets a new number: tell the user and use it.
-- A second ledger file in pm/ is joined and moved to `pm/waste/ledger-copies/`. If rk says it was not,
-  tell the user why and change nothing.
-- Where rk cannot tell which entry a commit or branch means, it prints the command for it. Unsure: ask
-  the user.
+- Of two entries with the same number the later is renumbered: tell the user, use the new one.
+- A second ledger file in pm/ is joined and moved to `pm/waste/ledger-copies/`. If rk could not, tell
+  the user why and change nothing.
+- Where rk cannot tell which entry a commit or branch means, it prints the command. Unsure: ask.
 
 ## Sorting old decisions
 

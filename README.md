@@ -196,7 +196,7 @@ of truth; the rest is read from it.
 flowchart LR
   U["You"] -->|"decide, ask"| L["Lead + teammates"]
   L -->|"logs work"| R["rk"]
-  R -->|"appends"| LG[("pm/ledger.jsonl")]
+  R -->|"appends"| LG[("pm/ledger/<br/>one file per week")]
   LG -->|"rebuilt on change"| IX[("search index")]
   IX -->|"search; hooks bring back<br/>your key decisions"| L
   LG -->|"read only"| V["Viewer"]

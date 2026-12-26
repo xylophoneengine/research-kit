@@ -1,4 +1,4 @@
-<!-- research-kit-kind software: 2026-12-25b -->
+<!-- research-kit-kind software: 2026-12-26b -->
 # Kind: software
 
 Applies to an app, library, tool or driver built by the lead one-on-one or
@@ -43,7 +43,7 @@ each stage by hand from the rules below.
 11. Three failed gate runs on one task means stop and report, not a fourth try: the output, what was tried, what is needed, what state the files are in (a teammate: the `ESCALATE BLOCKED` block of its brief). Loops hide a bad brief.
 12. Frozen contracts file (public signatures, formats): only a task whose brief names it edits it, with a migration note, so parallel work stays mergeable.
 13. Critics re-read the code and raw evidence, not the earlier review notes: shared assumptions between code and its fake are invisible to tests.
-14. Code that runs only once on something expensive (a lab run, a release, a migration) gets a critic pass as hard as the product code beforehand: a failure there may not be repeatable.
+14. Risky steps (core 1) cannot be undone or repeated, or break what exists: a release, a migration, a new file format, a lab run. Code that runs only once for one is reviewed as hard as product code.
 15. State changed by a call (modes, formats, files) is restored in `finally` paths: silent corruption of later calls surfaces only in final review.
 16. A second implementer model gets its own instruction file that states precedence over `AGENTS.md`: tool limits differ between models.
 
@@ -61,6 +61,6 @@ each stage by hand from the rules below.
 24. Decide per artifact whether it is publishable (analysis notes may embed third-party strings): an accidental publish cannot be taken back.
 25. Vendored and generated files are never deleted either; they go to waste (core 7).
 26. README near the top states what has been verified on the real target, beside the AI assistance (core 7): readers judge provenance from it.
-27. Commit messages and PR bodies start with a task id or area prefix and name their task; `Task:` line and AI attribution: core 7.
+27. Commit messages and PR bodies name their entries; title, list `Ledger:` and AI attribution: core 7.
 28. CI runs the smallest hardware-free test command on an OS and Python matrix: portability is the claim.
 29. CHANGELOG is drawn from git history between tags; the hand-check list names exactly what the user must try and drops sections once passed: release notes written from memory drift.
