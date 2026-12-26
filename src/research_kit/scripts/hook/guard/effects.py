@@ -159,10 +159,14 @@ def guarded_at(path: str, team: bool = False, root: str = "") -> str | None:
 
 def beside_ledger(folder: str) -> bool:
     """rk's own ledger.jsonl lies beside the folder "ledger" that `folder` is or lies
-    in, by its written or its real path: it is no program's module of that name."""
+    in, by its written or its real path: it is no program's module of that name. Or
+    `folder` is or lies in that file itself."""
     for p in (os.path.normpath(folder), os.path.realpath(folder)):
         while p != os.path.dirname(p):
-            if os.path.basename(p).lower() == "ledger" and os.path.isfile(p + ".jsonl"):
+            name: str = os.path.basename(p).lower()
+            if (name == "ledger" and os.path.isfile(p + ".jsonl")) or (
+                name == "ledger.jsonl" and os.path.isfile(p)
+            ):
                 return True
             p = os.path.dirname(p)
     return False

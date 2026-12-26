@@ -221,6 +221,23 @@ def _reads_code(argv: list[str], win: bool) -> bool:
     )
 
 
+def _loop(c: guard.shell.Cmd) -> list[tuple[str, str]]:
+    """(f, word) for each word of the list when `c` is a `for f in word...`."""
+    loop: bool = c.argv[:1] == ["for"] and c.argv[2:3] == ["in"]
+    return [(c.argv[1], w) for w in c.argv[3:]] if loop else []
+
+
+def _with_loops(
+    lists: list[tuple[str, str]], cmds: list[guard.shell.Cmd]
+) -> list[tuple[str, str]]:
+    """`lists` and, for each name not in it, the list of the first loop of `cmds` with
+    that name: a function that uses the variable may stand before its loop."""
+    for new in map(_loop, cmds):
+        if new and new[0][0] not in dict(lists):
+            lists = lists + new
+    return lists
+
+
 def _from_here(flags: list[bool]) -> list[bool]:
     """For each place, whether it or a later one is true (one pass, not one per
     place)."""
@@ -313,10 +330,7 @@ class Judge:
             to for d in (self.folders or [self.base])
             for to in guard.effects.run_folders(line.cmds, d)
         ))
-        self.lists = self.lists + [
-            (c.words[1], w) for c in line.cmds
-            if c.words[:1] == ["for"] and c.words[2:3] == ["in"] for w in c.words[3:]
-        ]
+        self.lists = _with_loops(self.lists, line.cmds)
         # the path text first, for every command: a part that does not read stops the
         # walk below (DB-244 adds the folder there)
         for f in [
@@ -463,6 +477,9 @@ class Judge:
         """Judge the command `c` of `line`: the files it writes, the lines its wrappers
         run, its own words, and where else its command word may stand
         (other_readings)."""
+        new: list[tuple[str, str]] = _loop(c)
+        if new:  # the last list counts
+            self.lists = [x for x in self.lists if x[0] != new[0][0]] + new
         before: list[str] = c.words[:len(c.words) - len(c.argv)]
         self.fed = any(
             guard.shell.command_name(w, self.win) in ("xargs", "parallel")

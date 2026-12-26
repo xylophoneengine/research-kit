@@ -190,6 +190,21 @@ for c in 'for f in pm/ledger/*/*.jsonl; do wc -l $f; done > $OUT' \
   "cd src/pm/ledger && sed -i '\$d' models.py" 'cd src/pm/ledger && mv {a,b}.py'; do
   t none Bash command "$c"
 done
+# each loop has its own list, also inside another one; the list may name the ledger itself
+for c in "for d in a b; do for f in pm/ledger/*/*.jsonl; do sed -i '' s/a/b/ \$f; done; done" \
+  "for f in pm/ledger.jsonl; do sed -i '' s/a/b/ \"\$f\"; done"; do
+  t deny Bash command "$c"
+done
+for c in "for f in pm/ledger/*/*.jsonl; do wc -l \$f; done; for f in src/*; do sed -i '' s/a/b/ \$f; done" \
+  "for f in src/*; do sed -i '' s/a/b/ \$f; done; for f in pm/ledger/*/*.jsonl; do wc -l \$f; done"; do
+  t none Bash command "$c"
+done
+# a function before the loop that fills its variable: the line's first loop of that name counts
+for c in "fix() { sed -i '' s/a/b/ \"\$f\"; }; for f in pm/ledger/*/*.jsonl; do fix; done" \
+  "for i in 1 2; do sed -i '' s/a/b/ \$f; for f in pm/ledger/*/*.jsonl; do :; done; done"; do
+  t deny Bash command "$c"
+done
+t none Bash command "fix() { sed -i '' s/a/b/ \"\$f\"; }; for f in src/*; do fix; done; for f in pm/ledger/*/*.jsonl; do wc -l \$f; done"
 unset CWD
 # a project whose own folder is .../pm/ledger/: judged below its root (crit87 1b)
 P="$(mktemp -d)/pm/ledger"; mkdir -p "$P/pm"; : > "$P/pm/ledger.jsonl"
