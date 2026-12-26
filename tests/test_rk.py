@@ -1200,7 +1200,7 @@ WHO_CALLS: dict[str, list[str]] = {
     "drop": ["T-9", "--note", "n", "--desc", "d"],
     "shelve": ["T-9", "--note", "n", "--desc", "d"],
     "reopen": ["T-9", "--note", "n"], "set": ["T-1", "--note", "m"],
-    "supersede": ["D-9", "t", "--desc", "d"],
+    "supersede": ["D-9", "t", "--desc", "d"], "check-again": ["T-1", "--still", "w"],
     "list": [], "show": ["T-1"],
     "search": ["t"], "recent": [], "render": [], "brief-check": ["none.md"],
     "import": ["none.jsonl"], "doctor": [], "reref": ["a", "b"],

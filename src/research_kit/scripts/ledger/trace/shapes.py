@@ -385,7 +385,15 @@ class Proof(TypedDict, total=False):
     by: str  # of a review only: the critic
 
 
-class Traced(Brief, Proof):
+class Marked(TypedDict, total=False):
+    """What rests on a decision that no longer counts, in words, {} for any other
+    entry: "check again: D-1 was replaced by D-2", of a finished task "its basis D-1
+    was replaced"."""
+
+    check_again: str
+
+
+class Traced(Brief, Proof, Marked):
     """An entry in a trace, with its proof when it is a task."""
 
     pin: bool

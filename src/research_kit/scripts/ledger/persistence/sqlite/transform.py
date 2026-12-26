@@ -99,6 +99,7 @@ def _link_rows(eid: str, e: core.entry.Entry) -> list[tuple[str, str, str]]:
         if other := _text(e.extra.get(kind)):
             links.append((eid, other, kind))
     links += [(eid, x, "fixes") for x in entry_types.status.fixes(e)]
+    links += [(eid, x, "rests_on") for x in entry_types.basis.rests_on(e)]
     if e.type == "decision":  # whether both are in force: suspects()
         links += [  # one field at a time, as the add-time note (DB-145)
             (eid, x, "says-replaces")

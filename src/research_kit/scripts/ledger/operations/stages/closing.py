@@ -532,6 +532,14 @@ def _say_candidates(repo: Path, state: core.entry.State, sid: str) -> None:
         print(f"- {e.id} {e.title}{f' (named by {by})' if by else ''}")
 
 
+def _say_marks(state: core.entry.State, sid: str) -> None:
+    """Names the entries of stage `sid` that rest on a decision which no longer counts:
+    the close did not wait for the user's answer."""
+    for i in entry_types.basis.check_again(state):
+        if state[i].stage == sid:
+            print(f"{entry_types.basis.mark(state, state[i])}: {i} {state[i].title}")
+
+
 # ---- rk stage-close -----------------------------------------------------------------
 
 
@@ -624,6 +632,7 @@ class StageClose:
         print(f"closed {self.sid}: sign-off {self.sign}")
         print(stages.record.write_stage_record(self.repo, state[self.sid]))
         _say_candidates(self.repo, state, self.sid)
+        _say_marks(state, self.sid)
 
 
 def cmd_stage_close(a: argparse.Namespace) -> int:

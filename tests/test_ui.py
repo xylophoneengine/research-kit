@@ -1787,6 +1787,28 @@ def test_api_entries_is_a_short_list() -> None:
     assert [es[x].get("text") for x in ("T-1", "T-3", "T-2")] == ["desc", "note", None]
 
 
+def test_api_entries_says_what_to_check_again() -> None:
+    """What rests on a replaced decision has the words of its mark and, unless it is
+    finished, the decisions that no longer count (T-906)."""
+    task: dict[str, str] = {"typ": "task", "title": "work"}
+    lines: list[str] = [
+        _new(_at(8), "D-1", "decision", "old rule", "done"),
+        _new(_at(9), "T-1", **task, status="running", rests_on="D-1"),
+        _new(_at(9), "T-2", **task, status="done", rests_on="D-1"),
+        _new(_at(9), "T-3", **task, status="open", links=["D-1"]),
+        _new(_at(10), "D-2", "decision", "new rule", "done", supersedes="D-1"),
+        _raw(_at(10), "set", "D-1", status="superseded", superseded_by="D-2"),
+    ]
+    with story_running(lines) as (_repo, base):
+        got: dict[str, Any] = get_json(base, "/api/entries")[1]
+        needs: list[dict[str, Any]] = get_json(base, "/api/story")[1]["strip"]["needs"]
+    es: dict[str, dict[str, Any]] = {e["id"]: e for e in got["entries"]}
+    assert {i: e["gone"] for i, e in es.items() if "gone" in e} == {"T-1": ["D-1"]}, es
+    assert [i for i, e in es.items() if "check_again" in e] == ["T-1", "T-2"], es
+    assert es["T-1"]["check_again"] == needs[0]["why"], (es["T-1"], needs)
+    assert es["T-1"]["extra"]["rests_on"] == "D-1", es["T-1"]
+
+
 def test_api_entry_is_the_whole_entry_with_its_lines() -> None:
     """For each entry what /api/ledger holds of it, also where two entries had one
     number; no line number."""

@@ -55,8 +55,8 @@ GUESS_NOTE: str = (
 # they tell the order in time, which is recorded: never a guess
 ORDER_LABELS: tuple[str, ...] = ("FOLLOWS", "EARLIER", "THEN", "LATER")
 DOWN_ORDER: tuple[str, ...] = (
-    "BUILT BY", "WORK", "BUILT BY?", "WORK?", "CHECKED BY?", "REVIEW?", "LINKED",
-    "THEN", "RAISED", "DECIDED AFTER")
+    "BUILT BY", "WORK", "RESTS ON IT", "BUILT BY?", "WORK?", "CHECKED BY?", "REVIEW?",
+    "LINKED", "THEN", "RAISED", "DECIDED AFTER")
 
 # how an entry names a path, by the kind of its row in the index
 PATH_LABELS: dict[str, str] = {
@@ -126,10 +126,14 @@ class _Graph:
             self._link(e)
 
     def _link(self, e: core.entry.Entry) -> None:
-        """Notes the links of `e`, the debts it repairs among them, and as `named_in`
-        the tasks that a review names in its title. A link that only records a supersede
-        is none: the chain is shown inline."""
-        for dst in (*e.links, *entry_types.status.fixes(e)):
+        """Notes the links of `e`, what it repairs and rests on among them, and as
+        `named_in` the tasks that a review names in its title. A link that only records
+        a supersede is none: the chain is shown inline."""
+        for dst in (
+            *e.links,
+            *entry_types.status.fixes(e),
+            *entry_types.basis.rests_on(e),
+        ):
             if dst in self.ents and dst not in (e.id, e.extra.get("supersedes")):
                 self.nbr[e.id].add(dst)
                 self.nbr[dst].add(e.id)
@@ -223,6 +227,11 @@ class _Graph:
             **({"by": _critic(e.owner)} if review else {}),
         }
 
+    def marked(self, eid: str) -> trace_pkg.shapes.Marked:
+        """Whether entry `eid` rests on a decision that no longer counts."""
+        words: str = entry_types.basis.mark(self.ents, self.ents[eid])
+        return {"check_again": words} if words else {}
+
     def stage_note(self, e: core.entry.Entry) -> trace_pkg.shapes.StageNote:
         """The stage of `e` with its status and, once it has ended, the day of that."""
         st: core.entry.Entry | None = self.ents.get(e.stage) if e.stage else None
@@ -247,12 +256,16 @@ def _carries_out(task: core.entry.Entry, e: core.entry.Entry) -> bool:
 
 def _label(parent: core.entry.Entry, n: core.entry.Entry, older: bool) -> str:
     """What `n` is to `parent`; `older`: it was logged before it. Where the ledger
-    records who did the work, that counts, whichever of the two is older; how sure any
+    records who did the work or what rests on a decision, that counts; how sure any
     other label is says `_certainty`, the same from both ends."""
     if _carries_out(parent, n):
         return "REPAIRS" if n.type == "debt" else UP_LABELS.get(n.type, "EARLIER")
     if _carries_out(n, parent):
         return "BUILT BY"
+    if parent.id in entry_types.basis.rests_on(n):
+        return "RESTS ON IT"
+    if n.id in entry_types.basis.rests_on(parent):  # recorded: never a guess
+        return UP_LABELS.get(n.type, "EARLIER")
     certainty: str = _certainty(n, parent) if older else _certainty(parent, n)
     if certainty == "LINKED":
         return certainty
@@ -390,11 +403,14 @@ class _Walk:
     def _side(self, root: str, n: str) -> str:
         """The side of `root` on which its neighbour `n` stands: older ones up, newer
         ones down, but a debt always above the task that repairs it, which often found
-        it, and a decision above the task it names, which often was planned before."""
+        it, and a decision above the task it names, which often was planned before, and
+        above what says that it rests on it."""
         r, e = self.graph.ents[root], self.graph.ents[n]
-        if _carries_out(e, r):
+        if _carries_out(e, r) or root in entry_types.basis.rests_on(e):
             return "down"
-        return "up" if _carries_out(r, e) or self._older(n, root) else "down"
+        if _carries_out(r, e) or n in entry_types.basis.rests_on(r):
+            return "up"
+        return "up" if self._older(n, root) else "down"
 
     def _beyond(self, p: str, older: bool) -> list[str]:
         """The neighbours of `p` not reached yet, the `older` or the newer ones."""
@@ -436,7 +452,7 @@ class _Walk:
         unfinished: tuple[str, ...] = (*ledger.constants.OPEN_STATUSES, "planned")
         return {
             "nodes": [{
-                **x, **self.graph.built(x["id"]),
+                **x, **self.graph.built(x["id"]), **self.graph.marked(x["id"]),
                 "more": sum(n not in drawn for n in self.left.get(x["id"], [])),
             } for x in self.nodes],
             "cut": self.cut,
@@ -459,9 +475,9 @@ def trace(
     Entry: `up` = what it links to and came from, `down` = what links to it, each
     side walked `depth` steps in time order (a neighbour created before the root is
     upstream of it, after is downstream; a debt is upstream of the tasks that repair
-    it and a decision of those its `then` names, whatever their age); under a debt that
-    a task repairs the other tasks that do; the supersede chain inline; stages are never
-    walked.
+    it and a decision of those its `then` names or that rest on it, whatever their age);
+    under a debt that a task repairs the other tasks that do; the supersede chain
+    inline; stages are never walked.
     Path: the entries that name the file (changed it, renamed it or cite it), newest
     first, each with the decisions and events behind it. Commit: the entries that hold
     it or that its message names (`git.commits.of_commit`), each with its own lineage of
@@ -525,6 +541,7 @@ def _trace_entry(
         "head": {
             **trace_pkg.data.brief(r),
             **graph.built(root),
+            **graph.marked(root),
             "pin": trace_pkg.data.pinned(r),
             "created": trace_pkg.data.minute(r.created),
             "desc": _sentences(r.desc, 2),
@@ -630,7 +647,12 @@ def _tline(n: trace_pkg.shapes.Node) -> str:
     if "replaced" in n:
         who = f" | {n['replaced']}"
     return (f"{n['id']} {n['type']} {n['status']} ({n['owner'] or '-'}) "
-            f"{trace_pkg.data.clip(n['title'], 70)}{pin}{tail}{who}")
+            f"{trace_pkg.data.clip(n['title'], 70)}{pin}{tail}{who}{_mark(n)}")
+
+
+def _mark(n: trace_pkg.shapes.Traced) -> str:
+    """` | check again: D-1 was replaced by D-2`, "" for an entry without a mark."""
+    return f" | {n['check_again']}" if "check_again" in n else ""
 
 
 def _who(n: trace_pkg.shapes.Traced) -> str:
@@ -769,6 +791,7 @@ def _head_lines(tr: trace_pkg.shapes.EntryTrace) -> list[str]:
     out: list[str] = [
         f"{tr['root']} {h['type']} {h['status']} ({h['owner'] or '-'}){stage}, "
         f"created {h['created']}{' [pin]' if h['pin'] else ''}{_who(h)}"
+        f"{_mark(h)}"
     ]
     if h["superseded_by"]:
         out.append(

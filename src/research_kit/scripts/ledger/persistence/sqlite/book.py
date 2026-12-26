@@ -23,6 +23,17 @@ LAST_DECISIONS: str = (  # those that STATUS.md names
     "ORDER BY first_line DESC LIMIT 5)"
 )
 
+# what a "check again" mark can stand on (`core.entry_types.basis.is_live`)
+LIVE: str = (
+    "(inforce = 1 OR (type = 'task' AND status IN ('open', 'running', 'staged')))"
+)
+
+# the ids of what no longer counts, for a condition on `links`: with it a query of the
+# marks passes over all that rests on decisions in force
+GIVEN_UP: str = (
+    "SELECT id FROM entries WHERE status IN ('dropped', 'shelved', 'superseded')"
+)
+
 
 # ---- the entries as a mapping -------------------------------------------------------
 class Source:
@@ -84,6 +95,15 @@ class _Parts(entry_types.questions.Answers):
         return self.part(
             f"label = {name} OR (type = 'stage' AND "
             f"(title = {name} OR substr(title, 1, {len(ref) + 1}) = {code}))"
+        )
+
+    def resting_on_given_up(self, finished: bool) -> core.entry.State:
+        """What rests on something that was given up: the finished tasks, or else the
+        decisions in force and the open tasks."""
+        which: str = "type = 'task' AND status = 'done'" if finished else LIVE
+        return self.part(
+            f"{which} AND id IN (SELECT src FROM links WHERE kind = 'rests_on' "
+            f"AND (dst IN ({GIVEN_UP}){self._or_changed('dst')}))"
         )
 
     def repairing(self, debts: Iterable[str] | None) -> core.entry.State:

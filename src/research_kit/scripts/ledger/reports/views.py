@@ -28,7 +28,8 @@ FIELD_ALIAS: dict[str, str] = {"label": "legacy_id"}  # show prints it as label
 # fields of `show --field` that an entry has only when they were set
 MAY_BE_UNSET: tuple[str, ...] = (
     "label", "reason", "milestone", "pin", "then", "because", "rejected", "state",
-    "next", "fixes", "fixed_by", "corrections_list", *ledger.constants.STAGE_FIELDS,
+    "next", "fixes", "fixed_by", "corrections_list", "rests_on", "carries_on",
+    ledger.constants.DROPPED, ledger.constants.ANSWERS, *ledger.constants.STAGE_FIELDS,
 )
 
 Events = list[tuple[int, dict[str, object]]]  # (line in the file, event)
@@ -280,8 +281,15 @@ def _show_lines(
 ) -> list[str]:
     """All that rk show prints of one entry. `notes`: the lines of the live viewer notes
     that link it; `own`: `own_event` of the repo."""
+    mark: str = entry_types.basis.mark(state, e)
+    last: list[str] = list(entry_types.basis.answered(e).values())
     return [
         *(f"{k}: {v}" for k, v in _fields(e, state, events)),
+        *([mark] if mark else []),
+        *(
+            f"{'checked again' if x in last else 'earlier answer, replaced'}: {x}"
+            for x in entry_types.basis.answers(e)
+        ),
         *_same_number(e, state),
         *_work(e),
         *_linked(e, state, own),
@@ -298,7 +306,8 @@ def _fields(
     paused: bool = not e.unclaimed and paused_reason(
         [ev for _, ev in events if ev.get("id") == e.id]
     )
-    hidden: set[str] = {"legacy_id"}  # shows as label
+    # shows as label; each answer has a line of its own (`_show_lines`)
+    hidden: set[str] = {"legacy_id", ledger.constants.ANSWERS}
     if paused:
         hidden.add("reason")
     if e.status != "planned":
@@ -364,8 +373,11 @@ def _extra_fields(
         k: ", ".join(v) if isinstance(v, list) else v  # what repairs what
         for k, v in _worked_out(state, e).items()
     }
-    # empty after a --commit-drop, a --fixes-drop, or for a debt no task names
-    for k in ("checked", "changes", "fixes", "fixed by"):
+    # empty after an option that takes away, or for a debt no task names
+    for k in (
+        "checked", "changes", "fixes", "fixed by", "rests_on", "carries_on",
+        ledger.constants.DROPPED,
+    ):
         if not more.get(k, True):
             del more[k]
     if "old_commits" in more:  # one item for each commit, too long to print

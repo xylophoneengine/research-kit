@@ -149,7 +149,10 @@ def _needs_lines(st: trace.shapes.Strip, full: bool) -> list[str]:
     """What waits for the user, and how many questions they put off."""
     needs: list[str] = _first(
         [f"{x['id']} {trace.data.cut(x['title'])}: {x['why']}" for x in st["needs"]],
-        99 if full else trace.data.LIST_MAX, "rk list --owner user")
+        99 if full else trace.data.LIST_MAX,
+        "rk check-again, rk list --owner user"
+        if any(x["why"].startswith("check again") for x in st["needs"])
+        else "rk list --owner user")
     if st["put_off"]:
         needs.append(
             f"{'and ' if needs else ''}{trace.data.count(st['put_off'], 'question')} "

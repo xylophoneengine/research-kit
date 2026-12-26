@@ -42,7 +42,7 @@ LIST_FIELDS: tuple[str, ...] = (
 SET_FIELDS: tuple[str, ...] = ("started", "claim", "unclaimed")  # most have none
 LIST_EXTRA: tuple[str, ...] = (
     "legacy_id", "imported", "date", "milestone", "supersedes", "superseded_by",
-    "fixes", "then",
+    "fixes", "then", "rests_on",
 )
 BEHIND_S: float = 2.0  # how long an answer waits for a session that writes the index
 
@@ -108,7 +108,8 @@ def plan(state: core.entry.State) -> Row:
 
 def _list_row(led: trace.data.Ledger, e: core.entry.Entry) -> Row:
     """`e` in the list. What only some entries have is left out where it is empty.
-    `text` names the field that tells what `e` is about, for the page to ask for."""
+    `text` names the field that tells what `e` is about, for the page to ask for;
+    `gone` has the decisions behind a "check again" mark: finished work has none."""
     release: trace.shapes.MarkedRelease | None = trace.data.release(led, e)
     rare: Row = {
         **{k: getattr(e, k) for k in SET_FIELDS},
@@ -116,6 +117,10 @@ def _list_row(led: trace.data.Ledger, e: core.entry.Entry) -> Row:
         "status_at": _status_at(led, e),
         "opened_at": _opened_at(led.of[e.id]) if e.type == "stage" else "",
         "released_at": release["ts"] if release else "",
+        "check_again": entry_types.basis.mark(led.state, e),
+        "gone": entry_types.basis.gone(led.state, e)
+        if entry_types.basis.is_live(e)
+        else [],
     }
     return {
         **{k: getattr(e, k) for k in LIST_FIELDS},

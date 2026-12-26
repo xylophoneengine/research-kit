@@ -6,6 +6,8 @@
   commands   the options of those commands
   setting    rk set
   decisions  what follows from a decision
+  rests_on   --rests-on
+  again      rk check-again
   repairs    which debts a task repairs
   pins       rk pin
   reref      rk reref
@@ -22,6 +24,7 @@ from research_kit.scripts import loader
 if TYPE_CHECKING:  # for the type checker and the editor; Python itself skips it
     from research_kit.scripts.ledger.operations.entries import (
         add,
+        again,
         changes,
         commands,
         decisions,
@@ -30,6 +33,7 @@ if TYPE_CHECKING:  # for the type checker and the editor; Python itself skips it
         pins,
         repairs,
         reref,
+        rests_on,
         setting,
         steps,
     )

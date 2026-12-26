@@ -177,7 +177,7 @@ def _tasks(
             "type": "task", "title": title, "status": "open", "owner": "lead",
             "stage": stage,
             "note": arguments.checks.full_note(full, note) if full else note,
-            "links": [eid], "refs": [],
+            "links": [eid], "refs": [], "rests_on": eid,
         }))  # fmt: skip
     return events
 

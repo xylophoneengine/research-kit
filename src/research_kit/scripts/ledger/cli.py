@@ -93,6 +93,7 @@ HANDLERS: dict[str, Callable[[argparse.Namespace], int]] = {
     "pin": _pin, "unpin": entries.pins.cmd_pin, "index": search.upkeep.cmd_index,
     "add": entries.add.run,
     **dict.fromkeys(entries.commands.CHANGES, entries.commands.run),
+    "check-again": entries.again.run,  # without an ID it changes nothing
     "list": reports.views.cmd_list,
     "show": lambda a: reports.views.cmd_show(a, entries.notes.show_lines),
     "search": search.find.cmd_search,

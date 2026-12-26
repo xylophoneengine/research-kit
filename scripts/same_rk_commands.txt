@@ -75,6 +75,7 @@ set T-2 --note-replace "DELIVERABLE: a.txt NOT IN SCOPE: the rest CHECK: it is t
 set D-2 --then "later: the next stage" --because "asked again"
 supersede D-1 "Plain UTF-8 text files" --owner lead --desc "All files are UTF-8 text." --because "umlauts" --then "nothing: so already"
 show D-1
+check-again                                              # nothing is marked
 set T-3 --ref-drop AGENTS.md
 
 # ---- work: staged, land, close, drop, shelve, reopen ------------------------------

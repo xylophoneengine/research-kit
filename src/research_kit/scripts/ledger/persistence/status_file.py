@@ -35,6 +35,13 @@ def render_status(state: core.entry.State, now: datetime) -> str:
         """A line for each entry."""
         return [entry_types.status.item(e, now) for e in entries]
 
+    # from the whole state: a decision that no longer counts is in no section
+    again: list[str] = [
+        entry_types.status.clip(
+            f"- {i} {entry_types.basis.mark(state, state[i])}: {state[i].title}"
+        )
+        for i in entry_types.basis.check_again(state)
+    ]
     # leaves out entries that are finished and no recent decision: no section has them
     state = sqlite.book.some(
         state, f"{sqlite.book.SHOWN} OR {sqlite.book.LAST_DECISIONS}"
@@ -77,7 +84,7 @@ def render_status(state: core.entry.State, now: datetime) -> str:
             [entry_types.status.staged_item(e, now) for e in staged],
         ),
         ("Running", items(e for e in others if e.status == "running")),
-        ("Needs you", items(users)),
+        ("Needs you", [*again, *items(users)]),
         *((x, items(e for e in todo if e.type == typ)) for typ, x in titles.items()),
         ("Planned stages", _planned_items(state, now)),
         ("Shelved", items(shelved)),

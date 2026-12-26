@@ -51,13 +51,14 @@ def index_error(err: Exception) -> str:
 #     `guard` is about all indexed bytes. In a file of its own, INDEX_FILE: rk 0.3.9
 #     drops the tables of every other version in its index.sqlite
 # 16: the tables of weekly files (WEEKLY); fts keeps the words and not the texts
+# 17: links of the kind rests_on
 # 18: weekly files: lines of one moment go by their week first
 # 19: says-replaces links by the short rule of core.entry_types.wording
 # It goes up with each field that core.entry.Entry gets or loses too: entries.json holds
 # them all, and two states of rk with one version number would read each other's rows.
 # So it does with any change of what the rows say: over weekly files another version of
 # rk is no reason to build anew (R21).
-SCHEMA: int = 18
+SCHEMA: int = 19
 LEDGER_REL: str = "pm/ledger.jsonl"
 INDEX_FILE: str = "ledger-2.sqlite"
 DIR_ENV: str = "RK_INDEX_DIR"

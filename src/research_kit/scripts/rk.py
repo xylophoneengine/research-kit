@@ -343,6 +343,7 @@ OVERVIEW: dict[str, dict[str, str]] = {
         "reopen": "open it again",
         "set": "correct or add to an entry",
         "supersede": "replace a decision",
+        "check-again": "what rested on a decision that fell",
         "pin": "put an entry at the head of every brief",
         "unpin": "take that back",
     },

@@ -229,15 +229,21 @@ def _coming(led: trace.data.Ledger) -> trace.shapes.Steps:
 def _needs(
     led: trace.data.Ledger, again: dict[str, list[str]]
 ) -> list[trace.shapes.Need]:
-    """What waits for the user: their open entries, but none put aside on purpose; then
-    the open stages that only lack the sign-off."""
+    """What waits for the user: what rests on a decision that no longer counts; their
+    open entries, but none put aside on purpose; then the open stages that only lack
+    the sign-off."""
+    marked: list[core.entry.Entry] = [
+        led.state[i] for i in entry_types.basis.check_again(led.state)
+    ]
     mine: list[tuple[core.entry.Entry, str]] = (
-        [
+        [(e, entry_types.basis.mark(led.state, e)) for e in marked]
+        + [
             (e, f"{e.type} for you, {e.status}")
             for e in led.state.values()
             if e.owner == "user"
             and e.type not in ("deferred", "stage")
             and entry_types.status.shown_open(led.state, e)
+            and e not in marked
         ]
         + [
             (s, "its result is checked and waits for your sign-off")

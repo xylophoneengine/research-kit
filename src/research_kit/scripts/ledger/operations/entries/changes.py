@@ -1,10 +1,11 @@
-"""rk start, close, drop, shelve, reopen, staged, land, set, supersede: change entries.
+"""rk start, close, drop, shelve, reopen, staged, land, set, supersede, check-again.
 
 A part of the ledger store: __init__.py lists all of them.
 
 Every command is a class (CHANGES) with the steps of `Change` (steps.py; rk set is in
-setting.py): it checks its options when it is made, `events` finds the entries and turns
-each into its events, or refuses the whole call, and `receipt` prints what was done.
+setting.py, rk check-again in again.py): it checks its options when it is made, `events`
+finds the entries and turns each into its events, or refuses the whole call, and
+`receipt` prints what was done.
 What a command does with one entry stands in its `change`, or in `check` and `fields`
 where the entry gets a status.
 """
@@ -661,10 +662,20 @@ class Supersede(entries.steps.Change):
             "decision", a.title, owner=a.owner, note=a.note, desc=a.desc, link=a.link,
             ref=arguments.refs.check_refs(self.repo, a.ref), pin=a.pin, then=a.then,
             then_task=a.then_task, because=a.because, rejected=a.rejected,
+            rests_on=a.rests_on,
         )
         self.clean, self.kind = entries.add.check(
             self.new, ledger.constants.BUILTIN_TYPES, ""
         )
+        if a.carries_on is not None:
+            entries.rests_on.check_who(
+                self.who, f"whether the new decision only carries {a.id} on"
+            )
+            self.values.carries_on = arguments.checks.one_line(
+                a.carries_on, "--carries-on"
+            )
+        self.taken: list[str] = []  # of the old basis: what the new one rests on too
+        self.left: list[str] = []  # and what it does not
 
     def events(self, state: core.entry.State) -> list[core.entry.Fields]:
         """The new decision, the end of the old one, the tasks that follow; refuses an
@@ -677,6 +688,12 @@ class Supersede(entries.steps.Change):
             )
         if why := entries.decisions.out_of_force(state, old):
             raise ledger.errors.LedgerError(why)
+        given: list[str] = entries.rests_on.named(state, self.a.rests_on)
+        if old.id in given:
+            raise ledger.errors.LedgerError(
+                f"--rests-on {old.id}: the new decision replaces it; what only carries "
+                "it on says --carries-on"
+            )
         new: arguments.request.NewEntry = replace(
             self.clean, link=[old.id, *self.clean.link]
         )
@@ -684,8 +701,11 @@ class Supersede(entries.steps.Change):
             new, self.kind, state, ledger.constants.BUILTIN_TYPES["decision"]
         )
         f["supersedes"] = old.id
+        if self.values.carries_on is not None:
+            f["carries_on"] = self.values.carries_on
         if old.extra.get("pin") is True:
             f["pin"] = True
+        self._basis(state, old, given, f)
         tasks: list[core.entry.Fields] = entries.decisions.then_fields(
             state, self.who, self.new, eid, f
         )
@@ -695,6 +715,25 @@ class Supersede(entries.steps.Change):
             self.event(old, {"status": "superseded", "superseded_by": eid}),
             *tasks,
         ]
+
+    def _basis(
+        self, state: core.entry.State, old: core.entry.Entry, given: list[str],
+        f: core.entry.Fields,
+    ) -> None:
+        """Puts into `f` what the new decision rests on: what --rests-on names
+        (`given`), else what `old` rests on and still counts. What only carries `old` on
+        carries its open marks on too: the question stays until the user answers it."""
+        waiting: list[str] = (
+            [] if self.a.carries_on is None else entry_types.basis.gone(state, old)
+        )
+        for i in entry_types.basis.rests_on(old):
+            if i in given or i not in state or state[i].type != "decision":
+                continue
+            takes: bool = i in waiting or (
+                not given and entry_types.basis.counts(state, i)
+            )
+            (self.taken if takes else self.left).append(i)
+        entries.rests_on.put(state, [*given, *self.taken], f, [])
 
     def receipt(self, state: core.entry.State) -> None:
         """The new decision, which one it replaces, and what follows; the new one is not
@@ -708,4 +747,22 @@ class Supersede(entries.steps.Change):
             print(
                 entry_types.corrections.taken_off(old, f"rk pin {new.id} --correction")
             )
+        self._say_basis(old)
+        entries.rests_on.say_new(state, new)
         entries.add.hints(new, state, self.new)
+
+    def _say_basis(self, old: core.entry.Entry) -> None:
+        """One line on what the new decision took over of the basis of `old`, and what
+        it did not, each with the command that corrects it."""
+        said: list[str] = []
+        fix: str = f"(wrong? rk set {self.ids[0]}"
+        if self.taken:
+            said.append(
+                f"rests on {', '.join(self.taken)}, as {old.id} did {fix} "
+                "--rests-on-drop D-n)"
+            )
+        if self.left:
+            ids: str = ",".join(self.left)
+            said.append(f"not on {ids}, as {old.id} did {fix} --rests-on {ids})")
+        if said:
+            print(f"  {'; '.join(said)}")

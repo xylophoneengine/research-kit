@@ -50,6 +50,15 @@ def fixes(p: argparse.ArgumentParser) -> None:
     )
 
 
+def rests_on(p: argparse.ArgumentParser) -> None:
+    """The decisions an entry is there for."""
+    p.add_argument(
+        "--rests-on", action="append", default=[], metavar="D-n[,D-n]",
+        help="on a decision or a task: the decisions it rests on (repeatable); when "
+        "one is replaced or dropped, the entry is marked: check again",
+    )
+
+
 def place(p: argparse.ArgumentParser) -> None:
     """Where a planned stage stands in the queue."""
     one = p.add_mutually_exclusive_group()

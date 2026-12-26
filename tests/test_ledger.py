@@ -1093,10 +1093,14 @@ def test_set_type() -> None:
         # one refused entry refuses the whole call
         raw_refused(repo, "set", "D-3", "T-1", "--type", "event")
         assert reading_mod.load(repo)["D-3"].type == "decision"
+        lrun(repo, "add", "task", "on it", "--note", "n", "--rests-on", "D-3")
+        out = raw_refused(repo, "set", "D-3", "--type", "event")
+        assert "T-2" in out, out
         lrun(repo, "add", "decision", "do it", "--owner", "user", "--then", "T-1")
+        lrun(repo, "add", "decision", "so too", "--owner", "user", "--rests-on", "D-4")
         lrun(repo, "supersede", "D-4", "new", "--owner", "user")
-        # open work, both ends of a replacement
-        for i in ("D-5", "D-4", "D-6"):
+        # open work, a question to the user, both ends of a replacement
+        for i in ("D-5", "D-6", "D-4", "D-7"):
             raw_refused(repo, "set", i, "--type", "event")
 
 
@@ -3670,10 +3674,11 @@ def test_set_status_stage_transitions() -> None:
             "--status, --note, --note-replace, --desc, --link, --commit, "
             "--commit-drop, --ref, "
             "--ref-drop, --before, --after, --pin, --no-pin, --milestone, --type; "
-            "on a decision --then, --then-task, --because or --rejected; on a task "
+            "on a decision or a task --rests-on or --rests-on-drop; on a decision "
+            "--then, --then-task, --because, --rejected or --carries-on; on a task "
             "--fixes or --fixes-drop; on a stage --correction)\n"
             # --desc: DB-89; --commit: T-422; --type: D-641; --correction: T-508
-            # --commit-drop: T-555
+            # --commit-drop: T-555; --rests-on: T-826
             # --pin, --no-pin, --milestone: T-222; --then and the rest: D-636
         ), out
 

@@ -30,6 +30,11 @@ class Answers(core.entry.State):
         """The entries with `ref` as a label, or as the title or code of a stage."""
 
     @abstractmethod
+    def resting_on_given_up(self, finished: bool) -> core.entry.State:
+        """What rests on something that was given up: the finished tasks, or else the
+        decisions in force and the open tasks."""
+
+    @abstractmethod
     def repairing(self, debts: Iterable[str] | None) -> core.entry.State:
         """The tasks that say they repair one of `debts`, or any debt for None."""
 

@@ -187,7 +187,9 @@ def check_open(
 def check_startable(state: core.entry.State, e: core.entry.Entry) -> None:
     """Refuse starting `e` (rk start, task-brief, brief-check) while its stage is not
     open: work runs only in an open stage. An imported shelved stage cannot be planned
-    again, so its text gives no way back."""
+    again, so its text gives no way back. Refuse it also while a decision it rests on
+    no longer counts."""
+    entry_types.basis.check_startable(state, e)
     st: core.entry.Entry | None = state.get(e.stage) if e.stage else None
     if st is None or st.status not in ("planned", "shelved"):
         check_open(  # done or dropped

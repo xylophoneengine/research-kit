@@ -1458,7 +1458,7 @@ def test_a_command_that_breaks_off_after_its_write_says_so() -> None:
     faults: list[type[Exception]] = [sqlite3.DatabaseError, KeyError]
     for argv, where, name in (
         (add, "operations.entries.add", "_where"), (take, "operations.entries.add", "_where"),
-        (("set", "T-1", "--note", "x"), "operations.entries.repairs", "ask_links"),
+        (("set", "T-1", "--note", "x"), "operations.entries.rests_on", "say_marks"),
     ):
         module: ModuleType = importlib.import_module(
             f"research_kit.scripts.ledger.{where}")

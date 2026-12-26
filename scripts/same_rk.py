@@ -258,6 +258,7 @@ MOVED: dict[str, str] = {
     "ledger/persistence/sqlite/book": "ledger/core/book",
     "ledger/operations/entries/decisions": "ledger/decisions",
     "ledger/trace/way": "trace",
+    "ledger/operations/entries/again": "ledger/entry_ops/again",
     "ledger/operations/entries/changes": "ledger/changes",
     "ledger/operations/entries/steps": "ledger/entry_ops/steps",
     "ledger/operations/entries/add": "ledger/add",

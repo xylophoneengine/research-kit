@@ -40,6 +40,8 @@ class NewEntry:
     rejected: str | None = None
     # a task
     fixes: list[str] = field(default_factory=list)
+    # a decision or a task
+    rests_on: list[str] = field(default_factory=list)
     # an event
     commit: list[str] = field(default_factory=list)
     next: str | None = None

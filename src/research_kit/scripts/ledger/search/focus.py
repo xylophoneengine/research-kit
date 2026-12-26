@@ -19,6 +19,7 @@ from pathlib import Path
 from research_kit.scripts import ledger
 from research_kit.scripts.ledger import arguments, core, persistence, search
 from research_kit.scripts.ledger.core import entry_types
+from research_kit.scripts.ledger.persistence import sqlite
 
 # budgets in characters (design v2 3.7, frozen)
 FOCUS_BUDGET: int = 1400
@@ -247,7 +248,8 @@ def _mine(
 def _focus_parts(
     con: sqlite3.Connection, stage: str, sid: str, now: datetime
 ) -> list[_Part]:
-    """What runs, what is staged, and what of the stage waits on the user."""
+    """What runs, what is staged, what of the stage waits on the user, and what of any
+    stage is to check again."""
 
     def line(r: sqlite3.Row, who: str) -> str:
         """One entry; `who`: whose it is, or where it is."""
@@ -278,6 +280,17 @@ def _focus_parts(
         _Part("running", running, "rk list --status running"),
         _Part("staged", staged, "rk list --status staged"),
         _Part("needs you", asks, "rk list --owner user"),
+        _Part("needs you, before it goes on", _marks(con), "rk check-again"),
+    ]
+
+
+def _marks(con: sqlite3.Connection) -> list[str]:
+    """A line for each entry that rests on a decision which no longer counts."""
+    state: core.entry.State = sqlite.book.Book(sqlite.book.Lent(con))
+    return [
+        f"- {i} {entry_types.basis.mark(state, state[i])}: "
+        f"{search.lookup.clip(state[i].title, TITLE_CLIP)}"
+        for i in entry_types.basis.check_again(state)
     ]
 
 

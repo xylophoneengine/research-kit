@@ -126,7 +126,7 @@ COMMANDS: frozenset[str] = frozenset(
         "list", "show", "search", "recent", "render", "stage-close", "brief-check",
         "import", "doctor", "reref", "stage-open", "stage-rename", "staged", "land",
         "stage-claim", "stage-unclaim", "stage-sessions", "token", "teardown",
-        "stage-result",
+        "stage-result", "check-again",
     }
 )
 # What a command of rk does, for the guard of shell lines (hook/guard): each command
@@ -137,7 +137,7 @@ RK_READS: frozenset[str] = frozenset({  # writes no file that git could commit
     "search", "show", "stage-sessions", "story", "token", "trace",
 })
 RK_LOGS: frozenset[str] = frozenset({  # writes the ledger (and STATUS.md) at most
-    "add", "close", "drop", "land", "pin", "set", "shelve",
+    "add", "check-again", "close", "drop", "land", "pin", "set", "shelve",
     "stage-result", "staged", "start", "supersede", "trail", "unpin",
 })
 RK_FILES: frozenset[str] = frozenset({  # writes other files of pm/ too
@@ -151,15 +151,15 @@ RK_MORE: frozenset[str] = frozenset({  # starts programs, moves or removes files
 })
 # those of them that start no program, git neither (`rk set --commit` starts git)
 RK_ALONE: frozenset[str] = frozenset({
-    "add", "drop", "find", "inforce", "list", "recent", "search", "set",
+    "add", "check-again", "drop", "find", "inforce", "list", "recent", "search", "set",
     "shelve", "show", "stage-result", "start", "supersede",
 })
 
 
 ANSWERS: str = "checked_again"  # the field with the answers, one on each line
 
-# the field with the decisions that were taken out of `rests_on`: another computer that
-# did not know of it still names them there
+# the field with the decisions that --rests-on-drop took out: another computer that did
+# not know of it still names them in `rests_on`
 DROPPED: str = "rests_on_dropped"
 
 DIR_REL: str = "pm/ledger"

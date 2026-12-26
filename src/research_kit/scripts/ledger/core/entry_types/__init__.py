@@ -4,7 +4,7 @@ The ledger of a project is the model.
   naming       next number, finding an entry by its name
   status       which state is shown
   stage        stages, who holds them, the planned order
-  basis        the reason of a task, which decisions follow each other
+  basis        what rests on what ("check again"), the reason of a task
   wording      "replaces D-5" read out of a text
   corrections  your corrections
   fold         what a change does for one type only

@@ -14,7 +14,7 @@ import shlex
 import sqlite3
 import sys
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from research_kit.scripts import ledger
@@ -26,6 +26,7 @@ from research_kit.scripts.ledger import (
     reports,
     search,
 )
+from research_kit.scripts.ledger.core import entry_types
 from research_kit.scripts.ledger.persistence import sqlite
 
 NO_MATCH: str = (
@@ -124,6 +125,8 @@ class _Found:
     suspects: list[tuple[str, str]] | None = None
     alike: list[list[str]] | None = None  # same-subject groups, the newest last
     total: int = 0  # how many there are, when `lines` are only the first
+    # inforce only: {decision: its "check again" mark}, in --json "check_again" of a hit
+    marks: dict[str, str] = field(default_factory=dict)
 
     def shown(self) -> list[tuple[search.lookup.Line, float]]:
         """The lines that are shown, each with its number."""
@@ -149,8 +152,7 @@ class _Found:
             out["events"] = self.events
         return out
 
-    @staticmethod
-    def _hit(x: search.lookup.Line, num: float) -> dict[str, object]:
+    def _hit(self, x: search.lookup.Line, num: float) -> dict[str, object]:
         """One line for `--json`: the frozen keys, then those that it has."""
         d: dict[str, object] = {k: getattr(x, k) for k in JSON_KEYS}
         d.update(rel=round(x.rel, 4), score=round(num, 2), terms=list(x.terms))
@@ -162,6 +164,8 @@ class _Found:
             d["replaced_by"] = x.newer
         if x.alike:
             d["same_subject_as"] = x.alike
+        if x.id in self.marks:
+            d["check_again"] = self.marks[x.id]
         return d
 
     def show(self, footer: str, explain: bool = False) -> None:
@@ -172,6 +176,8 @@ class _Found:
         shown: list[tuple[search.lookup.Line, float]] = self.shown()
         for x, num in shown:
             print(search.lookup.hit_line(x, num))
+            if x.id in self.marks:
+                print(f"  {self.marks[x.id]}")
             if explain:
                 self._explain(x)
         if len(shown) < (self.total or len(self.lines)):
@@ -416,6 +422,11 @@ def cmd_inforce(a: argparse.Namespace) -> int:
         ])
         found: _Found = _Found(lines, a.limit, sqlite.database.backend(con), what)
         listed: set[str] = {x.id for x, _ in found.shown()}
+        state: core.entry.State = sqlite.book.Book(sqlite.book.Lent(con))
+        found.marks = {
+            i: entry_types.basis.mark(state, state[i])
+            for i in entry_types.basis.check_again(state)
+        }
         found.suspects = [p for p in search.query.suspects(con) if listed & {*p}]
         found.alike = [
             [*reversed(olds), new]  # the oldest first, the newest last

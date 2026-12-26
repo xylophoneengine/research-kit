@@ -56,6 +56,9 @@ KNOWN: dict[tuple[str, str], str] = {  # (user, used): why
     ("ledger/git/trail", "ledger/operations/entries/add"): "rk commit",
 }
 CIRCLES: dict[frozenset[str], str] = {  # the files of a circle: why
+    frozenset(
+        {"ledger/operations/entries/again", "ledger/operations/entries/commands"}
+    ): "check-again with fields runs a change command",
     frozenset({"hook/guard/delete", "hook/guard/programs"}): (
         "the delete guard and its table of programs"
     ),

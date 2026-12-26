@@ -24,10 +24,11 @@ class Set(entries.steps.Change):
     one_entry = (
         "label", "title", "note_replace", "status", "before", "after", "desc", "then",
         "then_task", "because", "rejected", "type", "correction", "ref_drop", "commit",
-        "commit_drop", "fixes_drop",
+        "commit_drop", "fixes_drop", "rests_on_drop", "carries_on",
     )
     shared: tuple[str, ...] = (  # DB-92 Q2
         "note", "ref", "link", "owner", "stage", "pin", "milestone", "fixes",
+        "rests_on",
     )
 
     def __init__(self, a: argparse.Namespace) -> None:
@@ -48,9 +49,12 @@ class Set(entries.steps.Change):
                 "nothing to set (give --title, --owner, --label, --stage, --status, "
                 "--note, --note-replace, --desc, --link, --commit, --commit-drop, "
                 "--ref, --ref-drop, --before, --after, --pin, --no-pin, --milestone, "
-                "--type; on a decision --then, --then-task, --because or --rejected; "
+                "--type; on a decision or a task --rests-on or --rests-on-drop; on a "
+                "decision --then, --then-task, --because, --rejected or --carries-on; "
                 "on a task --fixes or --fixes-drop; on a stage --correction)"
             )
+        if a.carries_on:  # '' takes it back, as --note-replace '' clears the note
+            new.carries_on = arguments.checks.one_line(a.carries_on, "--carries-on")
         if a.correction is not None:
             new.correction = arguments.checks.one_line(a.correction, "--correction")
         self._check_type()
@@ -95,10 +99,13 @@ class Set(entries.steps.Change):
         return [x for o in super().own_values() if (x := named.get(o, o))]
 
     def check_several(self, state: core.entry.State) -> list[str]:
-        """Also a bad --fixes and a bad --stage: one line, not one per id."""
+        """Also a bad --fixes, --rests-on and --stage: one line, not one per id."""
         bad: list[str] = super().check_several(state)
         bad += arguments.checks.refusal(
             lambda: entries.repairs.named(state, self.a.fixes, "--fixes")
+        )
+        bad += arguments.checks.refusal(
+            lambda: entries.rests_on.named(state, self.a.rests_on)
         )
         if self.a.stage is not None:
             bad += arguments.checks.refusal(
@@ -114,11 +121,12 @@ class Set(entries.steps.Change):
         f: core.entry.Fields = {}
         for step in (
             self._type, self._status, self._place, self._names, self._stage,
-            self._note, self._marks, self._correction, self._links,
+            self._note, self._marks, self._correction, self._carries, self._links,
         ):
             f.update(step(state, e))
         tasks: list[core.entry.Fields] = self._decision(state, e, f)
         f.update(self._repairs(state, e, f))
+        self._basis(state, e, f)
         f.update(self._work(state, e))
         f.update(self._refs(e))
         # the reason goes with the status of this line, also in the words of an old one
@@ -137,7 +145,7 @@ class Set(entries.steps.Change):
         to: str | None = self.values.type
         if to is None:
             return {}
-        _check_retype(state, e, to)
+        _check_retype(state, e, to, self.ids)
         return {"type": to} if to != e.type else {}
 
     def _status(
@@ -278,6 +286,50 @@ class Set(entries.steps.Change):
         old: str = str(e.extra.get("corrections", ""))
         return {"corrections": arguments.checks.note_plus(old, self.values.correction)}
 
+    def _carries(
+        self, state: core.entry.State, e: core.entry.Entry
+    ) -> core.entry.Fields:
+        """--carries-on: a reason that rk supersede was not given, '' for one that is
+        wrong. It takes marks away, so it is no teammate's to add."""
+        why: str | None = self.values.carries_on
+        if why is None:
+            return {}
+        if e.type != "decision" or not e.extra.get("supersedes"):
+            raise ledger.errors.LedgerError(
+                f"{e.id} replaced no decision: --carries-on goes on the new one of rk "
+                "supersede"
+            )
+        if why == e.extra.get("carries_on", ""):
+            return {}
+        if why:
+            entries.rests_on.check_who(
+                self.who, f"whether {e.id} only carries the old decision on"
+            )
+            if (new := _newest(state, e.id)) != e.id:
+                raise ledger.errors.LedgerError(
+                    f"{e.id} is replaced itself, so nobody would be asked what it "
+                    f"brings along; the newest one is {new}: say there what it rests "
+                    f"on (rk set {new} --rests-on D-n)"
+                )
+        return {"carries_on": why}
+
+    def _basis(
+        self, state: core.entry.State, e: core.entry.Entry, f: core.entry.Fields
+    ) -> None:
+        """--rests-on and --rests-on-drop, put into `f`; a teammate takes no mark away
+        with them. A new --carries-on brings the open marks of the old decision along,
+        as at rk supersede, but for what somebody took out of the basis."""
+        more: list[str] = [*self.values.rests_on]
+        if f.get("carries_on"):
+            old: core.entry.Entry | None = state.get(str(e.extra.get("supersedes")))
+            out: list[str] = core.entry.ids_of(e.extra.get(ledger.constants.DROPPED))
+            if old is not None:
+                more += [i for i in entry_types.basis.gone(state, old) if i not in out]
+        entries.rests_on.put(state, more, f, e.links, e, self.values.rests_on_drop)
+        kept: list[str] = core.entry.ids_of(f.get("rests_on"))
+        if "rests_on" in f and not set(entry_types.basis.gone(state, e)).issubset(kept):
+            entries.rests_on.check_who(self.who, f"whether {e.id} is still right")
+
     def _links(
         self, state: core.entry.State, e: core.entry.Entry
     ) -> core.entry.Fields:
@@ -374,6 +426,8 @@ class Set(entries.steps.Change):
                 )
             self.debts.say(e.id)
             entries.decisions.say_then(state, e, self.a)
+            if "rests_on" in keys:
+                entries.rests_on.say_new(state, e)
             if self.full and "title" in keys:
                 print(ledger.constants.TITLE_CUT)
         if self.a.status == "dropped":  # only with one id
@@ -462,10 +516,25 @@ def _check_stage_empty(state: core.entry.State, e: core.entry.Entry) -> None:
         )
 
 
-def _check_retype(state: core.entry.State, e: core.entry.Entry, to: str) -> None:
+def _newest(state: core.entry.State, eid: str) -> str:
+    """The decision that stands for `eid` now, however often it was replaced; lines of
+    two computers can close the way to a ring."""
+    seen: list[str] = [eid]
+    while (new := str(state[seen[-1]].extra.get("superseded_by", ""))) in state:
+        if new in seen:
+            break
+        seen.append(new)
+    return seen[-1]
+
+
+def _check_retype(
+    state: core.entry.State, e: core.entry.Entry, to: str, ids: list[str]
+) -> None:
     """Refuse `set --type` on an entry that is neither a decision nor an event, on a
-    decision that rk itself or a reader looks for (`_roles`), and on one that still has
-    work to do."""
+    decision that rk itself or a reader looks for (`_roles`), on one that still has work
+    to do, on the basis of other entries, but for `ids`, which the same call changes,
+    and on one that waits for an answer. First what never goes away, and the work before
+    the basis: nobody settles the one or cuts the other for nothing."""
     if e.type not in ("decision", "event"):
         raise ledger.errors.LedgerError(
             f"{e.id} is {entry_types.naming.with_article(e.type)}: --type makes a "
@@ -494,6 +563,29 @@ def _check_retype(state: core.entry.State, e: core.entry.Entry, to: str) -> None
             f"{e.id} has work to do: {', '.join(left) or e.extra['then']}; settle it "
             f"first (rk set {e.id} --then ...) or keep it a decision"
         )
+    # leaves out what does not name the decision
+    near: core.entry.State = sqlite.book.some(
+        state, "id IN (SELECT src FROM links WHERE kind = 'rests_on' AND dst = "
+        f"{sqlite.book.text(e.id)})")
+    resting: str = ", ".join(
+        x.id
+        for x in near.values()
+        if x.id not in ids
+        and e.id in entry_types.basis.rests_on(x)
+        and x.status not in ledger.constants.GIVEN_UP
+    )
+    if resting:
+        raise ledger.errors.LedgerError(
+            f"{e.id} stays a decision: it is the basis of {resting} (one that is "
+            f"wrong: rk set ID --rests-on-drop {e.id})"
+        )
+    if mark := entry_types.basis.mark(
+        state, e
+    ):  # an event has none: the question would end
+        raise ledger.errors.LedgerError(
+            f"{e.id} waits for the user's answer first ({mark}): rk check-again "
+            f"{e.id} with {entry_types.basis.WAYS}"
+        )
 
 
 def _roles(state: core.entry.State, e: core.entry.Entry) -> list[str]:
@@ -517,6 +609,21 @@ def _roles(state: core.entry.State, e: core.entry.Entry) -> list[str]:
         (f"it was superseded by {new}", new),
     )
     return [text for text, holds in roles if holds]
+
+
+def _basis_options(p: argparse.ArgumentParser) -> None:
+    """Those of rk set for what rests on a decision."""
+    arguments.options.rests_on(p)
+    p.add_argument(
+        "--rests-on-drop", action="append", default=[], metavar="D-n",
+        help="on a decision or a task: it does not rest on this decision after all; "
+        "the link stays",
+    )
+    p.add_argument(
+        "--carries-on", default=None, metavar="WHY",
+        help="on a decision that replaced another one: it only carries that one on "
+        "(why); '' takes a wrong one back",
+    )
 
 
 def set_options(p: argparse.ArgumentParser) -> None:
@@ -548,6 +655,7 @@ def set_options(p: argparse.ArgumentParser) -> None:
         "--ref-drop", action="append", default=[], metavar="PATH",
         help="removes this ref (exactly as shown by show); the history keeps it",
     )
+    _basis_options(p)
     arguments.options.fixes(p)
     p.add_argument(
         "--fixes-drop", action="append", default=[], metavar="DB-n",

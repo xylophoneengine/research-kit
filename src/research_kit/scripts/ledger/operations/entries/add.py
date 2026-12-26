@@ -44,6 +44,10 @@ ONLY_SOME: dict[tuple[str, ...], str] = {
         "--fixes: only on a task, which names the debts it repairs (add task ... "
         "--fixes DB-<n>)"
     ),
+    ("rests_on",): (
+        "--rests-on: only on a decision or a task, which names the decisions it is "
+        "there for; another entry names one with --link"
+    ),
     ("next",): "--next: only on add event, the next step for whoever goes on",
     ("before", "after"): (
         "--before/--after: only when a stage is planned (add stage "
@@ -116,8 +120,8 @@ class Task(Kind):
     """Work to be done; its note says what comes out of it."""
 
     def takes(self, new: arguments.request.NewEntry) -> set[str]:
-        """The debts it repairs."""
-        return {"fixes"}
+        """The debts it repairs, the decisions it rests on."""
+        return {"fixes", "rests_on"}
 
     def check(self, new: arguments.request.NewEntry) -> None:
         """A task needs a note, unless it is history."""
@@ -127,8 +131,12 @@ class Task(Kind):
     def why(
         self, new: arguments.request.NewEntry, state: core.entry.State, links: list[str]
     ) -> dict[str, object]:
-        """The debts it repairs, when some were named."""
-        return entries.repairs.new_fields(state, new.fixes, links)
+        """The debts it repairs and the decisions it rests on, when some were named."""
+        f: dict[str, object] = entries.repairs.new_fields(state, new.fixes, links)
+        entries.rests_on.put(state, new.rests_on, f, links)
+        if new.status == "running" and not new.imported:
+            entries.rests_on.check_running(state, f)
+        return f
 
 
 class Decision(Kind):
@@ -137,6 +145,10 @@ class Decision(Kind):
     start_status = "done"
     provable = False
     no_owner = "a decision needs --owner (who decided: user, lead or a teammate name)"
+
+    def takes(self, new: arguments.request.NewEntry) -> set[str]:
+        """The decisions it rests on."""
+        return {"rests_on"}
 
     def check_reasons(self, new: arguments.request.NewEntry) -> None:
         """A decision of today says what follows from it and what led to it."""
@@ -154,8 +166,11 @@ class Decision(Kind):
     def why(
         self, new: arguments.request.NewEntry, state: core.entry.State, links: list[str]
     ) -> dict[str, object]:
-        """What led to it, and which options it turned down (`check_reasons`)."""
-        return entries.decisions.why_fields(new)
+        """What led to it, which options it turned down (`check_reasons`), and the
+        decisions it rests on."""
+        f: dict[str, object] = entries.decisions.why_fields(new)
+        entries.rests_on.put(state, new.rests_on, f, links)
+        return f
 
 
 class Event(Kind):
@@ -537,6 +552,8 @@ def options(
     )
     # a task
     arguments.options.fixes(p)
+    # a decision or a task
+    arguments.options.rests_on(p)
     # an event
     p.add_argument(
         "--commit", action="append", default=[],
@@ -627,6 +644,7 @@ def _receipt(
         debts.warn()
         if e.status in ("staged", "done"):
             entries.repairs.ask_links(state, [e.id])
+        entries.rests_on.say_new(state, e)
     hints(e, state, new)
 
 

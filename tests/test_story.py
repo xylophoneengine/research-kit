@@ -372,10 +372,10 @@ def test_trace_entry_up_and_down() -> None:  # C25
     d4: dict[str, Any] = node_of(tr, "D-4")
     assert (d4["depth"], d4["label"], d4["parent"]) == (2, "DECIDED AFTER", "T-2"), d4
     assert d4["pin"] is True, d4
-    both: list[str] = [  # a task that links the old decision and the one in force
+    both: list[str] = [  # a task that rests on the old decision and the one in force
         *trace_lines(),
         add("2026-01-08T09:00", "T-3", "task", "a new store", "open", "S-1",
-            links=["D-2", "D-3"]),
+            rests_on="D-2, D-3"),
     ]
     with fixture(both) as (_repo, con):
         text: str = trace_mod.render_trace(trace_mod.trace(con, "T-3"))

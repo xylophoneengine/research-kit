@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 
 from research_kit.scripts.ledger import arguments, core, persistence
+from research_kit.scripts.ledger.core import entry_types
 from research_kit.scripts.ledger.operations import entries
 
 # ---- the commands -------------------------------------------------------------------
@@ -18,6 +19,7 @@ CHANGES: dict[str, type[entries.steps.Change]] = {
     "land": entries.changes.Land,
     "set": entries.setting.Set,
     "supersede": entries.changes.Supersede,
+    "check-again": entries.again.CheckAgain,
 }
 
 
@@ -30,6 +32,9 @@ def options(
         p: argparse.ArgumentParser = commands.add_parser(name, parents=[common])
         if name == "supersede":
             _supersede_options(p)
+            continue
+        if name == "check-again":
+            entries.again.options(p)
             continue
         p.add_argument("ids", nargs="*" if name == "land" else "+", metavar="ID")
         if name == "start":
@@ -114,23 +119,39 @@ def _supersede_options(p: argparse.ArgumentParser) -> None:
         action="store_true",
         help=arguments.options.PIN + " (inherited from the old one)",
     )
+    p.add_argument(
+        "--carries-on", default=None, metavar="WHY",
+        help="the new decision only carries the old one on (why): what rests on the "
+        "old one is still right and is not marked; a question the old one waits to "
+        "have answered comes over too",
+    )
+    arguments.options.rests_on(p)
     arguments.options.decision(p)
 
 
 def run(a: argparse.Namespace) -> int:
     """The command `a.cmd`: changes all its entries in one write, or none; the debts
-    that its tasks repair go with them."""
+    that its tasks repair go with them. What rests on a decision that no longer counts
+    after it is listed."""
     change: entries.steps.Change = CHANGES[a.cmd](a)
     ended: list[str] = []
+    counted: list[str] = []  # the decisions it changes, and those they carry on
 
     def events(state: core.entry.State) -> list[core.entry.Fields]:
         """What the command writes into `state`, and the moves of the debts."""
         own: list[core.entry.Fields] = change.events(state)
         ended.extend(entries.repairs.ended(state, own))
+        counted.extend(
+            x for i in (str(ev["id"]) for ev in own)
+            if i in state and state[i].type == "decision"
+            and entry_types.basis.counts(state, i)
+            for x in entry_types.basis.carried(state, i)
+        )
         return change.debts.follow(state, own)
 
     state: core.entry.State = persistence.writing.append(change.repo, events)
     change.receipt(state)
+    entries.rests_on.say_marks(state, list(dict.fromkeys(counted)))
     change.debts.warn()
     entries.repairs.ask_links(state, ended)
     return 0
