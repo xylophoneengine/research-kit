@@ -38,7 +38,7 @@ def repair(repo: Path, who: str) -> list[str]:
             jsonl.append.write_lines(repo, [
                 jsonl.line.summed({
                     **project.session.make_event(who, "renumber", x.old, {"to": x.new}),
-                    "ids": {x.old: x.uid, x.new: x.uid},
+                    "ids": {x.old: x.uid, x.new: x.uid}, "seen": x.seen,
                 })
                 for x in double.moves
             ])

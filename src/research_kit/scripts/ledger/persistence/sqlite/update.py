@@ -20,6 +20,7 @@ class Move(NamedTuple):
     old: str
     new: str
     title: str
+    seen: str  # its last line, for the line that moves it
 
 
 class Doubles(ledger.errors.DuplicateId):
@@ -50,8 +51,8 @@ class _Change:
         self.fts: bool = fts
         self.before: sqlite.lines.Moves = sqlite.lines.moved(con)
         self.touched: set[str] = set()  # the entries to be folded again
-        # second -> lines (hash -> time, entry) that may have another number there now
-        self.found: dict[int, dict[int, tuple[float, str]]] = {}
+        # second -> lines (hash -> time, entry, sum) that may have another number now
+        self.found: dict[int, dict[int, tuple[float, str, str]]] = {}
         self.lost: dict[int, str] = {}  # a line that left a file -> that file
         # file -> (entry, time) of its new lines: a lost one of these was only changed
         self.newer: dict[str, set[tuple[str, float]]] = {}
@@ -251,6 +252,7 @@ class _Change:
                 self.found.setdefault(int(x.at), {})[x.hash] = (
                     x.at,
                     sqlite.check.own_uid(x.ev),
+                    x.sum,
                 )
         moves: list[tuple[object, ...]] = [
             (
@@ -315,23 +317,23 @@ class _Change:
         again."""
         low: int = sec << sqlite.check.RANK_BITS
         was: dict[int, int] = {}
-        lines: dict[int, tuple[float, str]] = {}
+        lines: dict[int, tuple[float, str, str]] = {}
         for r in self.con.execute(
             "SELECT * FROM lines WHERE line BETWEEN ? AND ?",
             (low, low + (1 << sqlite.check.RANK_BITS) - 1),
         ):
             was[r["hash"]] = r["line"]
-            lines[r["hash"]] = r["at"], r["uid"]
+            lines[r["hash"]] = r["at"], r["uid"], r["sum"]
         lines.update(self.found[sec])
         order: list[int] = list(lines)
         if len(order) > 1:
             order.sort(key=lambda h: (lines[h][0], self._place(h)))
-        new: list[tuple[int, int, str, float]] = [
-            (n, h, lines[h][1], lines[h][0])
+        new: list[tuple[int, int, str, float, str]] = [
+            (n, h, lines[h][1], lines[h][0], lines[h][2])
             for n, h in enumerate(order, low) if was.get(h) != n
         ]
         self.con.executemany("DELETE FROM lines WHERE hash = ?", [(x[1],) for x in new])
-        self.con.executemany("INSERT INTO lines VALUES (?, ?, ?, ?)", new)
+        self.con.executemany("INSERT INTO lines VALUES (?, ?, ?, ?, ?)", new)
         self.touched.update(x[2] for x in new)
 
     # ---- lines -> entries
@@ -367,6 +369,7 @@ class _Change:
         }, made.rows, self.fts)
         con.executemany("INSERT INTO names VALUES (?, ?)", sorted(made.names))
         con.executemany("INSERT INTO orphans VALUES (?, ?)", made.orphans.items())
+        con.executemany("INSERT INTO twice VALUES (?, ?, ?, ?)", made.twice)
         sqlite.transform.recount(con, sorted(cited))
         if chained or self._in_force():  # the chains are made of nothing else
             sqlite.transform.rechain(con)
@@ -464,7 +467,10 @@ class _Change:
                 used.add(new)
                 for r in con.execute("SELECT title FROM entries WHERE uid = ?", (uid,)):
                     titles.setdefault(uid, r["title"])  # one that was there before
-                out.append(Move(uid, old, new, titles[uid]))
+                seen: str = con.execute(
+                    "SELECT sum FROM lines WHERE uid = ? ORDER BY line DESC", (uid,)
+                ).fetchone()["sum"]
+                out.append(Move(uid, old, new, titles[uid], seen))
         return out
 
     def _clear(self) -> set[str]:
@@ -489,6 +495,7 @@ class _Change:
         uids: list[tuple[str]] = [(uid,) for uid in self.touched]
         con.executemany("DELETE FROM names WHERE src = ?", uids)
         con.executemany("DELETE FROM orphans WHERE uid = ?", uids)
+        con.executemany("DELETE FROM twice WHERE uid = ?", uids)
         return cited
 
 

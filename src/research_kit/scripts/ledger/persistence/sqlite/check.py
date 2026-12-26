@@ -34,6 +34,11 @@ UNFINISHED: str = (
     "only this line is left out"
 )
 BY_HAND: str = "somebody changed this line; it counts as it is now"
+# an rk that learns to read such a change raises SCHEMA: the line counts already
+UNREAD: str = (
+    "rk cannot read how it changes {}; the rest of the line counts (a newer rk may "
+    "have written it: update research-kit)"
+)
 FOREIGN: str = "it says that it is another project's ledger"
 NEWER: str = "written by a newer rk, kit "  # then its version and a colon
 
@@ -47,6 +52,7 @@ class _Line(NamedTuple):
     size: int
     hash: int
     at: float  # its time in seconds
+    sum: str  # `persistence.jsonl.line.sum_of`
     ev: core.change.Event
 
 
@@ -86,17 +92,15 @@ def _try(ev: core.change.Event) -> None:
     stage: core.entry.Entry = core.entry.Entry(
         eid, "stage", "", "open", "", "", "", [], [], "", "", {}, []
     )
-    f: dict[str, object] = core.entry.whole(ev, stage)
     if ev["ev"] == "renumber":
         to: str = renumber_to(ev)
         if not ledger.constants.ID_RE.match(to) or (
             core.change.num(to) <= core.change.num(eid)
         ):
             raise ValueError("no higher number")
-        f = {"to": to}  # an older one has `lines` too, which nothing here reads
-    entry_types.fold.fold_as_given(
-        [(0, {**ev, "f": f})], {} if ev["ev"] == "add" else {eid: stage}
-    )
+        # an older one has `lines` too, which nothing here reads
+        ev = {**ev, "f": {"to": to}}
+    entry_types.fold.fold_as_given([(0, ev)], {} if ev["ev"] == "add" else {eid: stage})
 
 
 def _fault(ev: object) -> str:
@@ -189,8 +193,12 @@ class Found:
             return self._leave_out(self.no, line, why)
         if jsonl.line.sum_fits(line) is False:
             self.bad.append((self.no, BY_HAND, ""))
+        if unread := core.entry.unread_parts(ev):
+            self.bad.append((self.no, UNREAD.format(", ".join(unread)), ""))
         at: float = core.change.time_of(ev) or 0.0
-        self.lines.append(_Line(self.no, off, len(line), line_hash(line), at, ev))
+        self.lines.append(_Line(
+            self.no, off, len(line), line_hash(line), at, jsonl.line.sum_of(line), ev
+        ))
         return None
 
 
@@ -212,8 +220,9 @@ def trouble(con: sqlite3.Connection, most: int = NAMED_MAX) -> list[str]:
 
 
 def unread(con: sqlite3.Connection, most: int = NAMED_MAX) -> list[str]:
-    """Files that are not read, lines that cannot be read or were changed. A line that
-    is gone is left to `trouble`: a branch switch takes lines away on purpose."""
+    """Files that are not read, lines that cannot be read or were changed, and two
+    different adds with one fixed id (D-819). A line that is gone is left to `trouble`:
+    a branch switch takes lines away on purpose."""
     here: str = ledger.constants.DIR_REL
     out: list[str] = [
         f"{here}/{r['name']}: {r['why']}; its lines "
@@ -228,6 +237,20 @@ def unread(con: sqlite3.Connection, most: int = NAMED_MAX) -> list[str]:
             "SELECT parts.name, bad.no, bad.why FROM bad JOIN parts "
             "ON parts.part = bad.part ORDER BY parts.name, bad.no LIMIT ?",
             (most,),
+        )
+    ]
+    out += [
+        f'{here}/{r["name"]}:{r["no"]}: this line adds "{r["other"]}" under the fixed '
+        f'id of {r["id"]}, which another line added as "{r["title"]}"; rk shows them '
+        "as one entry, and no line is lost. Are they two? Then add the hidden one "
+        "again with rk add"
+        for r in con.execute(
+            "SELECT parts.name, min(places.no) AS no, entries.id, twice.title, other "
+            "FROM twice JOIN entries ON entries.uid = twice.uid "
+            "JOIN lines ON lines.line = twice.line "
+            "JOIN places ON places.hash = lines.hash "
+            "JOIN parts ON parts.part = places.part "
+            "GROUP BY twice.line ORDER BY twice.line LIMIT ?", (most,),
         )
     ]
     return out

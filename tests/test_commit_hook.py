@@ -830,7 +830,7 @@ def test_rk_commit_names_its_entries_and_notes_itself() -> None:
         h: str = git(repo, "rev-parse", "HEAD").stdout.decode().strip()
         for i in uids:
             e: Read = entry(repo, i)
-            assert len(e.commits) == 1 and h.startswith(e.commits[0]), e
+            assert e.commits == [h[:12]] and f"committed {h[:12]}: " in out, (e, out)
             assert "g" in [x["path"] for x in e.files] and e.extra["changes"], e
         assert sum(x.count(b"\n") for x in stored(repo).values()) == lines + 2
         assert judged(repo, True)["UTF-8 names are kept"][0] == ["DB-1", "T-2"]

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import secrets
 import sqlite3
 import sys
@@ -38,18 +37,21 @@ def ready(
     """(the lines `new` as they are written, the entries after them). Each says which
     entries it means by their fixed ids, and is not dated before the last change of its
     entry. Refuses one that does not fit the entries `state`."""
-    made: dict[str, str] = {
-        str(ev["id"]): secrets.token_hex(8) for ev in new if ev["ev"] == "add"
-    }
+    made: dict[str, str] = {}
     for ev in new:
         jsonl.line.refuse_half(ev)
+        if ev["ev"] == "add":
+            uid: str = secrets.token_hex(8)
+            while uid in made.values() or state.id_of(uid):  # drawn before (D-819)
+                uid = secrets.token_hex(8)
+            made[str(ev["id"])] = uid
+    new = _parted(new, state)
+    for ev in new:
         ev["ids"] = {
             x: made.get(x) or state.uid(x)
             for x in core.numbers.named_ids(ev) if x in made or x in state
         }
-    dated(new, state, lambda ev: sqlite.lines.holds(
-        state.source.con, jsonl.line.summed(ev)
-    ))
+    lines: list[bytes] = dated(new, state)
     after: sqlite.book.Layer = sqlite.book.Layer(state)
     changed: list[core.entry.Entry] = [
         state[eid] for eid in {str(ev["id"]) for ev in new} if eid in state
@@ -61,7 +63,24 @@ def ready(
     entry_types.fold.fold_as_given(
         [(0, ev) for ev in new], after.part(sqlite.book.STAGES)
     )
-    return [jsonl.line.summed(ev) for ev in new], after
+    return lines, after
+
+
+def _parted(
+    new: list[core.change.Event], state: core.entry.State
+) -> list[core.change.Event]:
+    """The lines `new` with only what each changes in its entry (`core.entry.parted`),
+    of several about one entry each against the one before."""
+    now: dict[str, core.entry.Entry] = {}
+    out: list[core.change.Event] = []
+    for ev in new:
+        e: core.entry.Entry | None = now.get(eid := str(ev["id"]), state.get(eid))
+        if ev["ev"] == "set" and e is not None:
+            now[eid] = replace(e, extra=dict(e.extra))
+            core.entry.apply_fields(now[eid], core.change.fields(ev["f"]), 0)
+            ev = core.entry.parted(ev, e)
+        out.append(ev)
+    return out
 
 
 def after_write(cmd: str) -> str:
@@ -194,30 +213,33 @@ def _make_sure(repo: Path, data: bytes, until: float) -> None:
     )
 
 
-def dated(
-    new: list[core.change.Event], state: core.entry.State,
-    is_there: Callable[[core.change.Event], bool],
-) -> None:
-    """Sees to it that each line of `new`, about to be written, counts (D-656): not
-    dated before the last change of its entry in `state` (a clock that is behind,
-    `by_time`), and a second later while the ledger has the same line already
-    (`is_there`; `numbered_lines` takes one of two)."""
-    latest: dict[object, object] = {}  # id -> ts of its last line in `new`
-    done: list[bytes] = []
+def dated(new: list[core.change.Event], state: sqlite.book.Book) -> list[bytes]:
+    """`new` as they are written, each so that it counts (D-656): not dated before the
+    last change of its entry in `state` (a clock that is behind, `by_time`), and a
+    second later while the ledger has the same line already (`numbered_lines` takes one
+    of two). A change names as `seen` the last line of its entry that is known here
+    (D-816): no rk judges by it yet, and no later one could find it out."""
+    lines: list[bytes] = []
+    latest: dict[str, tuple[object, str]] = {}  # id -> ts, sum of its last line
     for ev in new:
         eid: str = str(ev["id"])
-        known: object = latest.get(eid, state[eid].updated if eid in state else "")
+        if eid not in latest and eid in state:
+            latest[eid] = state[eid].updated, state.last_sum(eid)
+        known, seen = latest.get(eid, ("", ""))
         at: float | None = core.change.time_of(ev)
         if at is not None and at < (core.change.time_of({"ts": known}) or 0.0):
             ev["ts"] = known
-        while (line := json.dumps(ev).encode("ascii")) in done or is_there(ev):
+        if ev["ev"] != "add":
+            ev["seen"] = seen
+        while sqlite.lines.holds(state.source.con, line := jsonl.line.summed(ev)):
             if at is None:
                 break
             ev["ts"] = (
                 datetime.fromisoformat(str(ev["ts"])) + timedelta(seconds=1)
             ).isoformat()
-        done.append(line)
-        latest[eid] = ev["ts"]
+        lines.append(line)
+        latest[eid] = ev["ts"], jsonl.line.sum_of(line)
+    return lines
 
 
 # ---- writing ------------------------------------------------------------------------

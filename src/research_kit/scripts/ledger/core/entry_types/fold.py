@@ -9,10 +9,6 @@ from research_kit.scripts.ledger import core
 
 CHECK_FIELDS: tuple[str, ...] = ("result_check", "check_by", "check_key", "unchecked")
 
-# texts of several parts: two computers that each add one keep both, so no line takes a
-# part away by leaving it out (`constants.DROPPED` does it)
-JOINED: tuple[str, ...] = ("signed_off", "rests_on", "checked_again")
-
 
 # ---- folding: the lines become entries ----------------------------------------------
 def fold(
@@ -42,7 +38,8 @@ def fold_as_given(
         if entry is None:  # ignored: the entry's age and lines stay (DB-113)
             continue
         if ev["ev"] != "claim":
-            put_fields(entry, _own_fields(entry, f), n)
+            f = core.entry.whole(ev, entry)
+            core.entry.apply_fields(entry, _own_fields(entry, f), n)
         if f.get("status") == "running":
             entry.started = ts
         if entry.status != "open":  # stage-close, drop or shelve end a claim
@@ -131,32 +128,3 @@ def _own_fields(e: core.entry.Entry, f: dict[str, object]) -> dict[str, object]:
     if not checks_another(e, f):
         return f
     return {k: v for k, v in f.items() if k not in CHECK_FIELDS}
-
-
-def put_fields(e: core.entry.Entry, f: dict[str, object], n: int) -> None:
-    """`apply_fields`, where a field of JOINED keeps the parts that it had before."""
-    core.entry.apply_fields(e, {
-        k: _joined(k, e, f) if k in JOINED and isinstance(v, (str, bool)) else v
-        for k, v in f.items()
-    }, n)
-
-
-def _joined(key: str, e: core.entry.Entry, f: dict[str, object]) -> str:
-    """The value that the field `key` of JOINED has in `e` once a line has set `f`: with
-    the ids, or the lines of an answer, that it had before; without the decisions that
-    were taken out of `rests_on`."""
-    old, new = e.extra.get(key), f[key]
-    if key == ledger.constants.ANSWERS:
-        return "\n".join(
-            core.entry.union(str(old or "").splitlines(), str(new).splitlines())
-        )
-    out: list[str] = []
-    if key == "rests_on":
-        out = core.entry.ids_of(
-            f.get(ledger.constants.DROPPED, e.extra.get(ledger.constants.DROPPED))
-        )
-    return ", ".join(
-        i
-        for i in core.entry.union(core.entry.ids_of(old), core.entry.ids_of(new))
-        if i not in out
-    )

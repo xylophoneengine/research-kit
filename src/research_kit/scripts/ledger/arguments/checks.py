@@ -252,7 +252,7 @@ def say(lines: list[str]) -> None:
 def cut_title(value: str) -> tuple[str, str]:
     """D-549 (add, supersede, set --title): (title, full). A one-line title over
     TITLE_MAX is cut at the last word that fits and `full` is the whole text, which
-    the caller puts at the top of the note; otherwise `full` is "" and the title is
+    the caller puts into the note; otherwise `full` is "" and the title is
     checked as `valid_title` does. One word longer than TITLE_MAX is cut inside it."""
     text: str = value.strip()
     if len(text) <= ledger.constants.TITLE_MAX or "\n" in text or "\r" in text:
@@ -270,19 +270,6 @@ def cut_title(value: str) -> tuple[str, str]:
 def full_note(full: str, note: str) -> str:
     """D-549: the uncut title on the first line of the note, the note below it."""
     return f"{full}\n{note}" if note.strip() else full
-
-
-def drop_head(note: str, title: str) -> str:
-    """`note` without the full text a cut `title` left as its first line (D-549:
-    a line over TITLE_MAX whose cut is the title), else `note` as is; a long line
-    no cut wrote stays (crit1 R2-1)."""
-    first, _, rest = note.partition("\n")
-    cut: bool = (
-        bool(title)
-        and len(first) > ledger.constants.TITLE_MAX
-        and cut_title(first)[0] == title
-    )
-    return rest if cut else note
 
 
 # ---- labels, and the names no two entries share -------------------------------------

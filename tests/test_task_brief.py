@@ -311,6 +311,14 @@ def test_a_note_without_the_keys_is_refused_naming_the_fix() -> None:
         flag: str = "--note" if not note else "--note-replace"
         refused(r, ["T-1", "--to", "sr1"], f'\n  rk set T-1 {flag} "DELIVERABLE:')
         assert status_of(r, "T-1") == "open", name
+    # the full text of a cut title, a line at the end of the note, is no part of it
+    r = repo("note-title")
+    long: str = "build CHECK: the demo " * 10
+    assert run(["set", "T-1", "--title", long], r).returncode == 0
+    p: subprocess.CompletedProcess[str] = run(["task-brief", "T-1", "--to", "sr1"], r)
+    assert p.returncode == 0, p.stdout + p.stderr
+    brief: str = next(team_dir(r).glob("sr1-brief-*")).read_text()
+    assert long.strip() not in brief, brief
 
 
 def test_teammate_names() -> None:

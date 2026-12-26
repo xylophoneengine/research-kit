@@ -16,6 +16,30 @@ STR_FIELDS: tuple[str, ...] = (
 )
 LIST_FIELDS: tuple[str, ...] = ("links", "refs", "commits")
 
+# the fields of which a new line says only what comes and what goes (`parted`): those of
+# several items, and those that get one more line at their end
+PARTED: tuple[str, ...] = (
+    *LIST_FIELDS, "files", "changes", "fixes", "rests_on", ledger.constants.DROPPED,
+    "signed_off",
+)
+ADDED_TO: tuple[str, ...] = ("note", "corrections", ledger.constants.ANSWERS)
+# the fields of one value, to which nothing can be added
+SINGLE: tuple[str, ...] = (
+    "type", "title", "status", "owner", "stage", "branch", "queue", "date", "pin",
+    "imported",
+)
+# all fields that hold a text, or yes and no: a list in one of them cannot be read
+TEXTS: tuple[str, ...] = (
+    *STR_FIELDS, *SINGLE, *ADDED_TO,
+    *(x for x in ledger.constants.STAGE_FIELDS if x != "signed_off"),
+    "reason", "checked", "because", "rejected", "then", "carries_on", "next", "follows",
+    "supersedes", "superseded_by", "legacy_id", "milestone", "source", "result_key",
+    "check_key", "was", "old_commits",
+)
+# in a new line until it is written (`parted`): the items that a command named for a
+# list, and a whole text that is to replace the one before
+TYPED: str = "typed"
+
 FILE_STATUSES: tuple[str, ...] = ("A", "M", "D", "R")
 FILE_KEYS: tuple[str, ...] = ("path", "old", "status", "add", "del", "commit")
 
@@ -119,7 +143,8 @@ def added_entry(
 
 def apply_fields(e: Entry, f: dict[str, object], n: int) -> None:
     """Puts the fields `f` of line `n` into `e`; refuses a value of the wrong type.
-    A field that `Entry` has no place for goes into `extra`."""
+    A field that `Entry` has no place for goes into `extra`, one that this rk does not
+    know as a text, whatever it holds."""
     for key, val in f.items():
         if key in STR_FIELDS:
             if not isinstance(val, str):
@@ -137,29 +162,41 @@ def apply_fields(e: Entry, f: dict[str, object], n: int) -> None:
             e.extra[key] = val
             if key == "date" and isinstance(val, str):
                 e.created = val
-        else:
+        elif key in TEXTS or key in PARTED:
             raise ledger.errors.bad_line(n, f"field {key} must be a string or boolean")
+        else:
+            e.extra[key] = core.change.as_text(val)
 
 
 def _check_files(val: object, n: int) -> list[dict[str, object]]:
     """The `files` field of an event: a list of {path, old, status, add, del,
-    commit} (add and del ints, -1 for a binary file); a bad shape is refused."""
+    commit} (add and del ints, -1 for a binary file); a bad shape is refused. What a
+    newer rk may add: a key that is not known is left out, another status reads as M."""
     if not isinstance(val, list):
         raise ledger.errors.bad_line(n, "field files must be a list of file objects")
-    for x in val:
-        if not (
-            isinstance(x, dict)
-            and set(x) == set(FILE_KEYS)
-            and all(isinstance(x[k], str) for k in ("path", "old", "commit"))
-            and x["status"] in FILE_STATUSES
-            and all(isinstance(x[k], int) and not isinstance(x[k], bool)
-                    for k in ("add", "del"))
-        ):
-            raise ledger.errors.bad_line(
-                n, f"field files: each file needs {', '.join(FILE_KEYS)} "
-                "(status A, M, D or R; add and del integers)"
-            )
-    return [dict(x) for x in val]
+    if not all(map(_is_file, val)):
+        raise ledger.errors.bad_line(
+            n, f"field files: each file needs {', '.join(FILE_KEYS)} "
+            "(add and del integers)"
+        )
+    return [
+        {
+            k: "M" if k == "status" and x[k] not in FILE_STATUSES else x[k]
+            for k in FILE_KEYS
+        }
+        for x in val
+    ]
+
+
+def _is_file(x: object) -> bool:
+    """Whether `x` has all that a row of `files` needs."""
+    return (
+        isinstance(x, dict)
+        and set(x) >= set(FILE_KEYS)
+        and all(isinstance(x[k], str) for k in ("path", "old", "status", "commit"))
+        and all(isinstance(x[k], int) and not isinstance(x[k], bool)
+                for k in ("add", "del"))
+    )
 
 
 def later(ts: str, than: str) -> bool:
@@ -198,19 +235,91 @@ def union(old: list[str], new: list[str]) -> list[str]:
     return list(dict.fromkeys([*old, *new]))
 
 
+def unread_parts(ev: core.change.Event) -> list[str]:
+    """The fields that the line `ev` adds to or takes from in a way that this rk cannot
+    read: `whole` leaves them as they are. In `less` stands a list, in `more` a list or
+    a text; a field of items takes no text, and one that holds a text no list."""
+    out: list[str] = []
+    for change in ("less", "more"):
+        parts: object = ev.get(change, {})
+        if not isinstance(parts, dict):
+            out.append(change)
+            continue
+        for key, val in parts.items():
+            fits: bool = (
+                change == "more" and isinstance(val, str)
+                and key not in (*PARTED, *SINGLE)
+            )
+            if isinstance(val, list):
+                fits = key not in TEXTS and (key not in PARTED or all(
+                    _is_file(x) if (key, change) == ("files", "more")
+                    else isinstance(x, str) for x in val
+                ))
+            if not fits:
+                out.append(key)
+    return out
+
+
 def whole(ev: core.change.Event, e: Entry) -> dict[str, object]:
     """The fields of the entry `e` after the line `ev`: `f` holds whole values, `less`
     and then `more` what is taken from and added to those before."""
     out: dict[str, object] = dict(core.change.fields(ev.get("f")))
+    unread: list[str] = unread_parts(ev)
     for change, step in (
         ("less", core.change.without),
         ("more", core.change.joined_value),
     ):
         for key, val in core.change.fields(ev.get(change)).items():
+            if key in unread:
+                continue
             before: object = out.get(key, vars(e).get(key, e.extra.get(key)))
-            after: object = step(before, val)
+            after: object = step(before, val, key)
             if after is not None:
                 out[key] = after
+    return out
+
+
+def parted(ev: core.change.Event, e: Entry) -> core.change.Event:
+    """The new line `ev` about the entry `e` as it is written, so that another computer
+    that changes the same field at the same time loses nothing: of the fields in PARTED
+    and ADDED_TO only what goes (`less`) and what comes (`more`). What the command named
+    (TYPED) comes also when the entry has it: the other computer may just have taken it
+    out. A text that does not go on from the one before stays whole, as does one that is
+    to replace it. `whole` is the way back."""
+    f: dict[str, object] = dict(core.change.fields(ev["f"]))
+    typed: dict[str, object] = core.change.fields(ev.get(TYPED))
+    less: dict[str, object] = {}
+    more: dict[str, object] = {}
+    for key in [k for k in {**f, **typed} if k in PARTED]:
+        was: object = vars(e).get(key, e.extra.get(key))
+        old: list[object] = core.change.items(was)
+        new: list[object] = core.change.items(f.pop(key, was))
+        left: core.change.Items = core.change.Items(key, new)
+        if gone := [core.change.item_key(x, key) for x in old if x not in left]:
+            less[key] = gone
+        named: core.change.Items = core.change.Items(
+            key, core.change.items(typed.get(key))
+        )
+        if came := [x for x in new if x not in old or x in named]:
+            more[key] = came
+    for key in [k for k in f if k in ADDED_TO and k not in typed]:
+        before: str = str(vars(e).get(key, e.extra.get(key)) or "")
+        head: str = f"{before}\n" if before else ""
+        text: str = str(f[key])
+        if text == before:  # else it would replace what the other computer adds
+            del f[key]
+        elif text.startswith(head):
+            del f[key]
+            more[key] = text[len(head):]
+    out: core.change.Event = {}
+    for k, v in ev.items():  # the parts stand side by side, for who reads the file
+        if k == TYPED:
+            continue
+        out[k] = v
+        if k == "f":
+            out["f"] = f
+            out.update({"less": less} if less else {})
+            out.update({"more": more} if more else {})
     return out
 
 Fields = dict[str, object]  # what an event sets, or the event itself

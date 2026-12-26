@@ -160,7 +160,8 @@ def _renumbered(
     if ev["ev"] == "renumber":
         was: str = f"{now[uid].was} until {ev['ts']}"
         return {**ev, "id": known[uid], "f": {"was": was}}
-    return core.numbers.under(ev, {x: known.get(u, x) for x, u in ids.items()})
+    new: dict[str, str] = {x: y for x, u in ids.items() if (y := known.get(u, x)) != x}
+    return core.numbers.reread(ev, new) if new else ev
 
 
 # ---- lines -> entries ---------------------------------------------------------------
@@ -171,18 +172,24 @@ class Folded(NamedTuple):
     rows: list[core.change.Line]  # the lines that count, under the numbers of now
     names: set[tuple[str, str]]  # (entry, another one that its lines name)
     orphans: dict[str, str]  # entry without an add -> its number in a line
+    # (entry, another line that adds one with its fixed id, the two titles)
+    twice: list[tuple[str, int, str, str]]
 
 
-def folded(
-    events: list[core.change.Line], now: Moves, numbers: dict[str, tuple[int, str]],
-    known: dict[str, str],
-) -> Folded:
-    """The entries that `events` make, all lines of each of them; `numbers` and `known`
-    as from the functions of these names. A second add of an entry has no effect, nor
-    has a claim on what is no stage, nor an old line that stands there already: two
-    computers that both moved the ledger may have tied it to other entries."""
-    out: Folded = Folded({}, [], set(), {})
-    kept: list[tuple[int, bool, core.change.Line]] = []
+def _title(add: core.change.Event) -> str:
+    """The title in an add line, on one line."""
+    return " ".join(str(core.change.fields(add["f"]).get("title")).split())
+
+
+def _counting(
+    events: list[core.change.Line], numbers: dict[str, tuple[int, str]], out: Folded
+) -> Iterator[tuple[str, int, core.change.Line]]:
+    """(its entry, the number of the entry's add, the line) for each of `events` that
+    counts. A second add of an entry does not, nor does an old line that stands there
+    already: two computers that both moved the ledger may have tied it to other
+    entries. Any other second add may be of another entry: `out.twice` keeps it, and
+    `check.unread` tells of it (D-819)."""
+    adds: dict[str, core.change.Event] = {}  # entry -> its first add
     old: set[tuple[str, str]] = set()  # (entry, its line without the ids)
     for n, ev in events:
         uid: str = sqlite.check.own_uid(ev)
@@ -190,13 +197,29 @@ def folded(
             out.orphans.setdefault(uid, str(ev["id"]))
             continue
         add: int = numbers[uid][0]
-        if ev["ev"] == "add" and n != add:
+        if n == add:
+            adds[uid] = ev
+        elif ev["ev"] == "add":
+            if core.change.old_id(ev) != core.change.old_id(adds[uid]):
+                out.twice.append((uid, n, _title(adds[uid]), _title(ev)))
             continue
         if "sum" not in ev:
             line: tuple[str, str] = (uid, core.change.old_id(ev))
             if line in old:
                 continue
             old.add(line)
+        yield uid, add, (n, ev)
+
+
+def folded(
+    events: list[core.change.Line], now: Moves, numbers: dict[str, tuple[int, str]],
+    known: dict[str, str],
+) -> Folded:
+    """The entries that `events` make, all lines of each of them; `numbers` and `known`
+    as from the functions of these names. A claim on what is no stage has no effect."""
+    out: Folded = Folded({}, [], set(), {}, [])
+    kept: list[tuple[int, bool, core.change.Line]] = []
+    for uid, add, (n, ev) in _counting(events, numbers, out):
         out.names.update(
             (uid, x) for x in core.change.line_ids(ev).values() if x != uid
         )
@@ -204,10 +227,11 @@ def folded(
         kept.append((max(n, add), n != add, (n, _renumbered(ev, now, known))))
     for _, _, (n, ev) in sorted(kept, key=lambda x: x[:2]):
         e: core.entry.Entry | None = out.state.get(str(ev["id"]))
-        if e is not None:
-            if ev["ev"] == "claim" and e.type != "stage":
+        if ev["ev"] == "claim":
+            if e is not None and e.type != "stage":
                 continue
-            ev = {**ev, "f": core.entry.whole(ev, e)}
+        elif e is not None:
+            ev = {**ev, "f": core.entry.whole(ev, e), "less": {}, "more": {}}
         entry_types.fold.fold_as_given([(n, ev)], out.state)
         out.rows.append((n, ev))
     return out

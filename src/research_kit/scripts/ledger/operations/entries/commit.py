@@ -180,8 +180,8 @@ def _new_weeks(top: Path) -> list[str]:
 
 
 def _commit(top: Path, text: str, weeks: list[str]) -> str:
-    """Commits what is staged and `weeks`; the short hash. When git or a hook says no,
-    the index is as before."""
+    """Commits what is staged and `weeks`; the hash as the ledger stores it. When git or
+    a hook says no, the index is as before."""
     for x in weeks:
         r = project.git_call.git_commit(top, ["add", "--", x])
         if r is None or r.returncode != 0:
@@ -196,7 +196,7 @@ def _commit(top: Path, text: str, weeks: list[str]) -> str:
         )
     if said := _said(r):
         print(said, file=sys.stderr)
-    return git.reading.short_hash(top, "HEAD")
+    return git.reading.stored_hash(top, "HEAD")
 
 
 def _note(repo: Path, who: str, h: str, uids: list[str]) -> None:

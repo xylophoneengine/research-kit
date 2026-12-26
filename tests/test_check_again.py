@@ -23,7 +23,6 @@ from test_ledger import (  # noqa: E402
     clock,
     do,
     env,
-    jl,
     lrun,
     lrun_exit,
     new_repo,
@@ -263,24 +262,6 @@ def test_basis_and_answer_follow_a_new_number() -> None:
         assert got == {"work one": "D-1", "work two": "D-2"}, got
         assert marks(a) == {}, marks(a)
         assert "D-2" in str(state["T-2"].extra[ledger.constants.ANSWERS]), state["T-2"]
-
-
-def test_the_fields_survive_an_rk_that_does_not_know_them() -> None:
-    """They are texts, the one kind of an unknown field that rk 0.3.9 keeps, and the
-    newest line has the whole value, as that rk takes no other."""
-    with tempfile.TemporaryDirectory() as d:
-        repo: Path = on_basis(Path(d))
-        do(repo, "set T-1 --rests-on D-2")
-        do(repo, "drop D-1 D-2")
-        for eid in ("D-1", "D-2"):
-            rk_run(repo, "check-again", "T-1", *STILL, "--about", eid)
-        last: dict[str, object] = {}
-        for ev in jl(repo):
-            if ev["id"] == "T-1":
-                last.update(ev["f"])
-        now: Entry = reading_mod.load(repo)["T-1"]
-        for key in ("rests_on", ledger.constants.ANSWERS):
-            assert isinstance(last[key], str) and last[key] == now.extra[key], key
 
 
 def test_a_replacement_takes_the_basis_over() -> None:

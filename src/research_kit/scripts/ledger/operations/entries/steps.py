@@ -9,7 +9,7 @@ import argparse
 from pathlib import Path
 
 from research_kit.scripts import ledger
-from research_kit.scripts.ledger import arguments, core, project
+from research_kit.scripts.ledger import arguments, core, git, project
 from research_kit.scripts.ledger.core import entry_types
 from research_kit.scripts.ledger.operations import entries
 
@@ -107,6 +107,38 @@ class Change:
     def event(self, e: core.entry.Entry, f: core.entry.Fields) -> core.entry.Fields:
         """The event that sets `f` on `e`."""
         return project.session.make_event(self.who, "set", e.id, f)
+
+    def typed_event(
+        self, state: core.entry.State, e: core.entry.Entry, f: core.entry.Fields
+    ) -> core.entry.Fields:
+        """As `event`, with all items that the options --link, --ref, --fixes,
+        --rests-on and --commit name (`core.entry.TYPED`)."""
+        given: dict[str, list[str]] = {
+            o: getattr(self.values, o, None) or []
+            for o in ("link", "ref", "fixes", "rests_on", "commit")
+        }
+        commits: list[str] = [
+            git.reading.stored_hash(self.repo, h) for h in given["commit"]
+        ]
+        files: object = f.get("files", e.files)  # not in `f`: as the entry has them
+        marks: list[object] = core.change.items(
+            f.get("changes", e.extra.get("changes"))
+        )
+        typed: core.entry.Fields = {
+            "links": arguments.checks.real_links(state, given["link"]),
+            "refs": given["ref"],
+            "commits": commits,
+            "files": [
+                x for x in (files if isinstance(files, list) else [])
+                if x["commit"] in commits
+            ],
+            "changes": [x for x in marks if str(x).partition(":")[0] in commits],
+            "fixes": arguments.checks.real_links(state, given["fixes"]),
+            "rests_on": arguments.checks.real_links(state, given["rests_on"]),
+        }
+        return {
+            **self.event(e, f), core.entry.TYPED: {k: v for k, v in typed.items() if v}
+        }
 
     def receipt(self, state: core.entry.State) -> None:
         """Prints what was done; `state` is the ledger after the write."""

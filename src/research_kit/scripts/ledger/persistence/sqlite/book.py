@@ -203,6 +203,12 @@ class Book(_Parts):
             raise KeyError(eid)
         return row["uid"]
 
+    def last_sum(self, eid: str) -> str:
+        """The sum of the line of the entry `eid` that counts last."""
+        return self.source.con.execute(
+            "SELECT sum FROM lines WHERE line = ?", (self[eid].lines[-1],)
+        ).fetchone()["sum"]
+
     def id_of(self, uid: str) -> str:
         """The number that the entry with the fixed id `uid` has now; "" without one."""
         row: sqlite3.Row | None = self.source.con.execute(

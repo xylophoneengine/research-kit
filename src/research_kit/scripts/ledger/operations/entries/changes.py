@@ -202,6 +202,7 @@ class Move(entries.steps.Change):
         self.bad += arguments.checks.refusal(lambda: arguments.checks.need_note(a))
         self.note: str = (a.note or "").strip()
         self.refs: list[str] = arguments.refs.check_refs(self.repo, a.ref)
+        self.values.ref = self.refs
         self.desc: str = arguments.checks.desc_of(a)
         self.checked: str = arguments.checks.checked_of(a)
 
@@ -210,7 +211,7 @@ class Move(entries.steps.Change):
     ) -> list[core.entry.Fields]:
         """One event, when `check` lets the entry pass."""
         self.check(state, e)
-        return [self.event(e, self.fields(state, e))]
+        return [self.typed_event(state, e, self.fields(state, e))]
 
     def check(self, state: core.entry.State, e: core.entry.Entry) -> None:
         """Refuses an entry that cannot get this status."""
@@ -496,7 +497,7 @@ class Deliver(Move):
         for e in listed:
             if self.desc and e.desc and self.desc != e.desc:
                 _say_keeps_desc(e.id)
-        return [self.event(e, self.fields(state, e)) for e in listed]
+        return [self.typed_event(state, e, self.fields(state, e)) for e in listed]
 
     def find(self, state: core.entry.State) -> tuple[list[str], list[str]]:
         """The ids of the entries, and a refusal for every name that is none."""

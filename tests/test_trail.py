@@ -216,7 +216,8 @@ def test_settle_none() -> None:
     assert ledger_bytes(repo) == before
     git(repo, "reset", "-q", "--hard", "HEAD^")
     e: Any = entry(repo, "E-1")
-    assert e.type == "event" and e.commits == [one[:7], three[:7]], e
+    assert e.type == "event" and e.commits == [one[:12], three[:12]], e
+    assert e.extra["changes"].count(":") == 2 and one[:12] in e.extra["changes"], e
     assert judged(repo) == {
         "a": ([], "none", ""), "b": (["T-2"], "ledger", ""), "c": ([], "none", "")
     }
@@ -281,9 +282,9 @@ def test_a_number_that_two_entries_had() -> None:  # T-501, D-642
     for eid, commits in (("T-2", [five]), ("T-3", [four])):
         out = rk_out(repo, "close", eid, *TASK)
         assert f"warning: {eid}{left}{eid[2:]} settles one\n" in out, out
-        assert entry(repo, eid).commits == [x[:7] for x in commits], eid
+        assert entry(repo, eid).commits == [x[:12] for x in commits], eid
     out = rk_out(repo, "close", "T-1", *TASK)  # no doubt about T-1
-    assert "not recorded" not in out and entry(repo, "T-1").commits == [two[:7]], out
+    assert "not recorded" not in out and entry(repo, "T-1").commits == [two[:12]], out
     assert judged(repo)["T-2, T-1: b"] == (["T-1", "T-2", "T-3"], "gap", asks)
     rk_out(repo, "trail", "--settle", f"{one}=T-3", f"{two}=T-2", f"{three}=none")
     assert judged(repo) == {
@@ -426,15 +427,15 @@ def test_close_records_commits_by_itself() -> None:
     commit(repo, "c")
     out: str = rk_out(repo, "close", "T-1", *TASK)
     e: Any = entry(repo, "T-1")
-    assert e.commits == [one[:7], two[:7]] and "warning" not in out, (e.commits, out)
+    assert e.commits == [one[:12], two[:12]] and "warning" not in out, (e.commits, out)
     assert [(x["path"], x["commit"]) for x in e.files] == [
-        ("f", one[:7]), ("one.txt", one[:7]), ("one.txt", two[:7])
+        ("f", one[:12]), ("one.txt", one[:12]), ("one.txt", two[:12])
     ], e.files
     # a debt that a commit names, too
     rk_out(repo, "add", "debt", "x", *TASK)
     repair: str = commit(repo, "repair", "Ledger: DB-1")
     rk_out(repo, "close", "DB-1", *TASK)
-    assert entry(repo, "DB-1").commits == [repair[:7]]
+    assert entry(repo, "DB-1").commits == [repair[:12]]
     # staged: the branch, and what is on the base already
     put(repo, "early.txt", "1\n")
     early: str = commit(repo, "T-2: early")
@@ -445,9 +446,9 @@ def test_close_records_commits_by_itself() -> None:
     rk_out(repo, "staged", "T-2", *TASK)
     e = entry(repo, "T-2")
     assert e.branch == "t/T-2-fix", e.branch
-    assert sorted(e.commits) == sorted([late[:7], early[:7]]), e.commits
+    assert sorted(e.commits) == sorted([late[:12], early[:12]]), e.commits
     assert {(x["path"], x["commit"]) for x in e.files} == {
-        ("late.txt", ""), ("early.txt", early[:7])
+        ("late.txt", ""), ("early.txt", early[:12])
     }, e.files
     # landed by a merge: its own commit adds nothing to those it brought in
     git(repo, "checkout", "-q", "main")
@@ -456,7 +457,7 @@ def test_close_records_commits_by_itself() -> None:
     files: list[dict[str, Any]] = e.files
     assert "warning" not in rk_out(repo, "land", "T-2", *TASK)
     e = entry(repo, "T-2")
-    assert sorted(e.commits) == sorted([late[:7], early[:7]]) and e.files == files, e
+    assert sorted(e.commits) == sorted([late[:12], early[:12]]) and e.files == files, e
     # a merge that alone names the task
     git(repo, "checkout", "-q", "-b", "feature")
     put(repo, "feature.txt", "1\n")
@@ -515,7 +516,7 @@ def test_close_records_commits_by_itself() -> None:
 
 
 def message_hash(repo: Path) -> str:
-    return git(repo, "rev-parse", "--short", "HEAD").stdout.decode().strip()
+    return git(repo, "rev-parse", "HEAD").stdout.decode()[:12]
 
 
 def test_settled_on_two_computers() -> None:
@@ -593,7 +594,7 @@ def test_staged_and_land_keep_a_settled_commit() -> None:
     rk_out(repo, "staged", "T-1", *TASK)
     paths: list[str] = ["merged.txt", "mine.txt", "one.txt", "typo.txt"]
     e: Any = entry(repo, "T-1")
-    assert {typo[:7], *merges} <= {*e.commits}, e.commits
+    assert {typo[:12], *merges} <= {*e.commits}, e.commits
     assert sorted(x["path"] for x in e.files) == paths, e.files
     # rebased and staged again: the commit of the branch does not stand there twice
     git(repo, "checkout", "-q", "main")
@@ -609,16 +610,67 @@ def test_staged_and_land_keep_a_settled_commit() -> None:
     ))
     rk_out(repo, "staged", "T-1", *TASK)
     e = entry(repo, "T-1")
-    assert len(e.commits) == 5 and mine[:7] not in e.commits, e.commits
+    assert len(e.commits) == 5 and mine[:12] not in e.commits, e.commits
     assert {*merges} <= {*e.commits}, e.commits
     git(repo, "checkout", "-q", "main")
     git(repo, "merge", "-q", "--squash", "t/T-1")
     git(repo, "commit", "-q", "-m", "T-1: landed")
     rk_out(repo, "land", "T-1", *TASK)
     e = entry(repo, "T-1")
-    assert typo[:7] in e.commits, e.commits
+    assert typo[:12] in e.commits, e.commits
     assert sorted(x["path"] for x in e.files) == paths, e.files
     assert judged(repo)["typo"][0] == ["T-1"], judged(repo)["typo"]
+
+
+def test_staged_anew_while_another_computer_adds_a_commit() -> None:
+    """One computer rebases the branch and stages it again, the other one gives the task
+    a commit of its own: the old rows go and the other's stays, in both orders."""
+    a: Path = trail_repo("anew-a", 1)
+    commit(a, "start", "Task: none")
+    git(a, "checkout", "-q", "-b", "t/T-1")
+    put(a, "gone.txt", "1\n")
+    put(a, "one.txt", "1\n")
+    old: str = commit(a, "one")
+    rk_out(a, "staged", "T-1", *TASK)
+    b: Path = ROOT[0] / "anew-b"
+    shutil.copytree(a, b, ignore=shutil.ignore_patterns(".index"))
+    git(a, "checkout", "-q", "main")
+    commit(a, "more", "Task: none")
+    git(a, "checkout", "-q", "t/T-1")
+    git(a, "rebase", "-q", "main")
+    git(a, "rm", "-q", "gone.txt")
+    new: str = commit(a, "one", args=("--amend",))
+    rk_out(a, "start", "T-1")
+    rk_out(a, "staged", "T-1", *TASK)
+    git(b, "checkout", "-q", "main")
+    put(b, "other.txt", "2\n")
+    other: str = commit(b, "other")
+    rk_out(b, "set", "T-1", "--commit", other)
+    lines: list[list[str]] = [ledger_lines.read(x) for x in (a, b)]
+    for repo, own, more in ((a, *lines), (b, *lines[::-1])):
+        ledger_lines.append(repo, *(x for x in more if x not in own))
+        e: Any = entry(repo, "T-1")
+        assert old[:12] not in e.commits, e.commits
+        assert sorted(e.commits) == sorted([new[:12], other[:12]]), e.commits
+        assert sorted((x["path"], x["commit"]) for x in e.files) == [
+            ("one.txt", ""), ("other.txt", other[:12]),
+        ], e.files
+    # HEAD, where an older line has it by fewer digits and git shows more here. The two
+    # commits keep their order; of two lines of one second the file says which is first
+    git(b, "config", "core.abbrev", "20")
+    was: list[str] = entry(b, "T-1").commits
+    marks: str = str(entry(b, "T-1").extra["changes"])
+    f: list[dict[str, Any]] = entry(b, "T-1").files
+    short: list[str] = [other[:7] if x == other[:12] else x for x in was]
+    store(b, "T-1", commits=short, changes=marks.replace(
+        other[:12], other[:7]
+    ), files=[{**x, "commit": x["commit"][:7]} for x in f])
+    rk_out(b, "set", "T-1", "--commit", "HEAD")
+    e = entry(b, "T-1")
+    assert (e.commits, e.extra["changes"]) == (was, marks), e
+    assert sorted(map(str, e.files)) == sorted(map(str, f)), e.files
+    rk_out(b, "set", "T-1", "--commit-drop", other[:7])
+    assert entry(b, "T-1").commits == [new[:12]], entry(b, "T-1")
 
 
 # ---- T-555: a commit is taken out of an entry ---------------------------------------
@@ -659,27 +711,27 @@ def test_commit_drop() -> None:
     assert "T-1" in rk_out(repo, "trace", "two.txt")
     rk_out(repo, "set", "T-1", "--commit-drop", two[:5].upper())
     e: Any = entry(repo, "T-1")
-    assert e.commits == [one[:7]] and e.status == "done", e
-    assert counts(repo, "T-1") == [("A", "one.txt", 2, 0, one[:7])]
+    assert e.commits == [one[:12]] and e.status == "done", e
+    assert counts(repo, "T-1") == [("A", "one.txt", 2, 0, one[:12])]
     assert two[:7] not in head_part(repo, "T-1"), head_part(repo, "T-1")
     assert two[:7] in rk_out(repo, "show", "T-1").partition("history:")[2]
-    assert e.extra["changes"].startswith(f"{one[:7]}:"), e.extra
+    assert e.extra["changes"].startswith(f"{one[:12]}:"), e.extra
     assert rk_out(repo, "search", "--file", "two.txt") == ""
     assert "T-1" not in rk_out(repo, "trace", "two.txt")
     assert judged(repo)["b"] == NO_TASK and judged(repo)["a"][0] == ["T-1"]
     rk_out(repo, "set", "T-1", "--commit", two)  # on purpose it comes back
-    assert entry(repo, "T-1").commits == [one[:7], two[:7]]
+    assert entry(repo, "T-1").commits == [one[:12], two[:12]]
     assert len(counts(repo, "T-1")) == 3 and judged(repo)["b"][0] == ["T-1"]
     # old out and new in, in one call; both out; the same one out and in
     rk_out(repo, "set", "T-2", "--commit", one)
     lines: int = len(ledger_lines.read(repo))
     rk_out(repo, "set", "T-2", "--commit-drop", one, "--commit", two)
     assert len(ledger_lines.read(repo)) == lines + 1
-    assert entry(repo, "T-2").commits == [two[:7]]
+    assert entry(repo, "T-2").commits == [two[:12]]
     assert one[:7] not in head_part(repo, "T-2"), head_part(repo, "T-2")
-    assert {x[4] for x in counts(repo, "T-2")} == {two[:7]}, counts(repo, "T-2")
+    assert {x[4] for x in counts(repo, "T-2")} == {two[:12]}, counts(repo, "T-2")
     rk_out(repo, "set", "T-2", "--commit-drop", two, "--commit", two)
-    assert entry(repo, "T-2").commits == [two[:7]] and len(counts(repo, "T-2")) == 2
+    assert entry(repo, "T-2").commits == [two[:12]] and len(counts(repo, "T-2")) == 2
     rk_out(repo, "set", "T-1", "--commit-drop", one, "--commit-drop", two)
     assert (entry(repo, "T-1").commits, entry(repo, "T-1").files) == ([], [])
     assert "changes:" not in head_part(repo, "T-1"), head_part(repo, "T-1")
@@ -692,7 +744,7 @@ def test_commit_drop() -> None:
     rk_out(repo, "staged", "T-3", *TASK)
     assert [x[1] for x in counts(repo, "T-3")] == ["a.txt", "b.txt"]
     rk_out(repo, "set", "T-3", "--commit-drop", out)
-    assert counts(repo, "T-3") == [("A", "a.txt", 1, 0, kept[:7])], counts(repo, "T-3")
+    assert counts(repo, "T-3") == [("A", "a.txt", 1, 0, kept[:12])], counts(repo, "T-3")
 
 
 def main() -> int:

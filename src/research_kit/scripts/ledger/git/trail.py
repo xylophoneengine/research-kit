@@ -294,8 +294,8 @@ def _no_task(
         arguments.request.NewEntry("event", title), types, own
     )
     eid, f = entries.add.build(new, kind, state, types["event"])
-    f["files"], f["commits"] = git.reading.trace_commits(repo, shorts)
-    f.update(git.commits.changes(repo, shorts))
+    files, commits = git.reading.trace_commits(repo, shorts)
+    f.update(files=files, commits=commits, **git.commits.changes(repo, commits))
     return eid, f
 
 

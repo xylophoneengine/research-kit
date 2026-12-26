@@ -33,17 +33,25 @@ ID_LISTS: tuple[str, ...] = (  # several ids as text, "T-5, DB-3" (`ids_of`)
 
 # ---- the ids in one line ------------------------------------------------------------
 def named_ids(ev: core.change.Event) -> list[str]:
-    """The ids a line names as entries: its own, `links`, ID_FIELDS, ID_LISTS, the
-    records of a `result` and the start of an answer (a note or another text that holds
-    an id does not count)."""
-    f: object = ev.get("f")
-    if not isinstance(f, dict):
+    """The ids a line names as entries, also in what it adds and takes away: its own,
+    `links`, ID_FIELDS, ID_LISTS, the records of a `result` and the start of an answer
+    (a note or another text that holds an id does not count)."""
+    if not isinstance(ev.get("f"), dict):
         return []
-    links: object = f.get("links")
-    found: list[object] = [
-        ev.get("id"),
-        *(links if isinstance(links, list) else []),
-        *(i for k in ID_LISTS for i in core.entry.ids_of(f.get(k))),
+    found: list[object] = [ev.get("id")]
+    for part in ("f", "less", "more"):
+        found += _ids_in(core.change.fields(ev.get(part)))
+    return list(dict.fromkeys(
+        x for x in found if isinstance(x, str) and ledger.constants.ID_RE.match(x)
+    ))
+
+
+def _ids_in(f: dict[str, object]) -> list[object]:
+    """What the fields `f` name as entries, perhaps values that are no ids."""
+    lists: list[object] = [f.get(k) for k in ("links", *ID_LISTS)]
+    return [
+        *(i for x in lists for i in (x if isinstance(x, list) else ())),
+        *(i for x in lists for i in core.entry.ids_of(x)),
         *(f.get(k) for k in ID_FIELDS),
         *(
             i
@@ -57,9 +65,6 @@ def named_ids(ev: core.change.Event) -> list[str]:
             for i in ledger.constants.ANY_ID_RE.findall(head(x))
         ),
     ]
-    return list(dict.fromkeys(
-        x for x in found if isinstance(x, str) and ledger.constants.ID_RE.match(x)
-    ))
 
 
 def on_field(ev: Mapping[str, object]) -> dict[str, str]:
@@ -70,18 +75,25 @@ def on_field(ev: Mapping[str, object]) -> dict[str, str]:
 
 def reread(ev: core.change.Event, now: dict[str, str]) -> core.change.Event:
     """`ev` with other numbers (old -> new) wherever it names entries (`named_ids`)."""
+    parts: core.change.Event = {
+        k: _reread_fields(f, now)
+        for k in ("f", "less", "more") if isinstance(f := ev.get(k), dict)
+    }
+    return {**ev, "id": now.get(str(ev["id"]), ev["id"]), **parts}
+
+
+def _reread_fields(f: dict[str, object], now: dict[str, str]) -> dict[str, object]:
+    """The fields `f` with other numbers."""
 
     def new(x: object) -> object:
         """The number of now for an id; any other value as it is."""
         return now.get(x, x) if isinstance(x, str) else x
 
-    f: object = ev["f"]
-    assert isinstance(f, dict)
     out: dict[str, object] = {k: new(v) if k in ID_FIELDS else v for k, v in f.items()}
-    if isinstance(f.get("links"), list):
-        out["links"] = [new(x) for x in f["links"]]
-    for k in ID_LISTS:
-        if ids := core.entry.ids_of(f.get(k)):
+    for k in ("links", *ID_LISTS):
+        if isinstance(val := f.get(k), list):
+            out[k] = [new(x) for x in val]
+        elif ids := core.entry.ids_of(val):
             out[k] = ", ".join(now.get(i, i) for i in ids)
     if f.get("result"):
         said: list[str] = str(f["result"]).splitlines()
@@ -89,7 +101,7 @@ def reread(ev: core.change.Event, now: dict[str, str]) -> core.change.Event:
     if f.get(ledger.constants.ANSWERS):
         said = str(f[ledger.constants.ANSWERS]).splitlines()
         out[ledger.constants.ANSWERS] = "\n".join(_reread_answer(x, now) for x in said)
-    return {**ev, "id": new(ev["id"]), "f": out}
+    return out
 
 
 def _reread_answer(answer: str, now: dict[str, str]) -> str:
@@ -117,15 +129,3 @@ def moved_line(numbers: list[str], title: object, now: str) -> str:
     more: str = f" (for a time {', '.join(numbers[1:])})" if numbers[1:] else ""
     name: str = " ".join(str(title).split())
     return f'two entries were {numbers[0]}: "{name}" (added later) is now {now}{more}'
-
-
-def under(ev: core.change.Event, new: dict[str, str]) -> core.change.Event:
-    """`ev` with other numbers (old -> new) wherever it names entries, also in what it
-    adds and takes away."""
-    if all(x == y for x, y in new.items()):
-        return ev
-    out: core.change.Event = reread(ev, new)
-    for change in ("more", "less"):
-        if isinstance(ev.get(change), dict):
-            out[change] = reread({**ev, "f": ev[change]}, new)["f"]
-    return out

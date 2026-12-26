@@ -29,7 +29,7 @@ from research_kit.scripts.ledger.persistence import jsonl, sqlite
 ANY_TASK: re.Pattern[str] = re.compile(  # an id in the text of an older commit
     r"(?<![A-Za-z0-9-])T-[1-9][0-9]*(?![A-Za-z0-9])"
 )
-OLD_HEX: int = 12  # digits of a commit in the list of old commits
+OLD_HEX: int = core.change.COMMIT_HEX  # digits of one in the list of old commits
 OLD_ITEM: re.Pattern[str] = re.compile(  # an item of it, without the ids at its end
     rf"\b([0-9a-f]{{{OLD_HEX}}}):(T-[1-9][0-9]*):"
 )
@@ -741,13 +741,7 @@ def changes(repo: Path, shorts: list[str], old: str = "") -> dict[str, object]:
         f"{s}:{next((i for full, i in ids.items() if full.startswith(s)), '')}"
         for s in shorts
     ]
-    kept: list[str] = old.split(", ") if old else []
-    return {"changes": ", ".join(core.entry.union(kept, new))}
-
-
-def _same(a: str, b: str) -> bool:
-    """Two short forms of one hash: git shows more digits as a repo grows."""
-    return a.startswith(b) or b.startswith(a)
+    return {"changes": core.change.joined_value(old, new, "changes")}
 
 
 def _settled(e: core.entry.Entry) -> list[tuple[str, str]]:
@@ -755,7 +749,8 @@ def _settled(e: core.entry.Entry) -> list[tuple[str, str]]:
     pairs: list[tuple[str, str, str]] = [
         x.partition(":") for x in str(e.extra.get("changes", "")).split(", ") if x
     ]
-    return [(c, change) for h, _, change in pairs for c in e.commits if _same(c, h)]
+    same: Callable[[str, str], bool] = core.change.same_commit
+    return [(c, change) for h, _, change in pairs for c in e.commits if same(c, h)]
 
 
 def given(
@@ -773,7 +768,7 @@ def given(
     }
     old: dict[str, str] = {
         c: change for c, change in prints.items()
-        if not any(_same(c, h) for h in there)
+        if not any(core.change.same_commit(c, h) for h in there)
     }
     known: bool = any(old.values()) and bool(there)
     now: set[str] = set(_patch_ids(repo, *there).values()) if known else set()

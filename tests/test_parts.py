@@ -103,19 +103,92 @@ def test_the_bytes_that_computers_share() -> None:
 
 def test_more_and_less_give_the_whole_value() -> None:
     """Of two computers that add the same or another link, in either order."""
-    old_file: dict[str, object] = {"path": "a", "add": 1}
-    new_file: dict[str, object] = {"path": "a", "add": 2}
+
+    def row(path: str, commit: str = "", add: int = 1) -> dict[str, object]:
+        """A file of an entry."""
+        return {"path": path, "old": "", "status": "A", "add": add, "del": 0,
+                "commit": commit}
+
+    new_file: dict[str, object] = row("a", add=2)
     state: core.entry.State = entry_types.fold.fold([(1, json.loads(sample()[2]))])
     e: core.entry.Entry = state["T-1"]
-    e.files, e.note = [old_file, {"path": "b"}], "n"
+    e.files, e.note = [row("a"), row("b")], "n"
     change: core.change.Event = {
         "f": {"status": "done"},
-        "less": {"links": ["D-1"], "files": ["b"], "nothing": ["x"]},
-        "more": {"links": ["D-9"], "note": " and more", "files": [new_file]},
+        "less": {"links": ["D-1"], "files": [":b"], "nothing": ["x"]},
+        "more": {
+            "links": ["D-9"], "note": "and more", "files": [new_file],
+            "of a newer rk": ["x", "y"], "too": "a text",
+        },
     }
     got: dict[str, object] = core.entry.whole(change, e)
     assert got == {
-        "status": "done", "links": ["D-9"], "files": [new_file], "note": "n and more",
+        "status": "done", "links": ["D-9"], "files": [new_file], "note": "n\nand more",
+        "of a newer rk": "x, y", "too": "a text",
+    }, got
+    core.entry.apply_fields(e, {**got, "files": []}, 1)  # refuses no unknown field
+    e.files = [row("a", "1a2b3c4"), row("a", "5d6e7f8")]
+    e.extra["fixes"] = "DB-1, DB-2"
+    said: core.change.Event = {"ev": "set", "id": "T-1", "f": {  # as a command has it
+        "status": "open", "links": ["D-9", "DB-3"], "fixes": "DB-2, DB-3",
+        "files": e.files[1:], "note": "n\nand more\nlast", "corrections": "first",
+    }, "kit": "0.3.10"}
+    line: bytes = jsonl.line.summed(core.entry.parted(said, e))
+    assert line == (  # and as it is written; it never changes
+        b'{"ev": "set", "id": "T-1", "f": {"status": "open"}, '
+        b'"less": {"fixes": ["DB-1"], "files": ["1a2b3c4:a"]}, '
+        b'"more": {"links": ["DB-3"], "fixes": ["DB-3"], "note": "last", '
+        b'"corrections": "first"}, "kit": "0.3.10", "sum": "5405b1f0"}'
+    ), line
+    assert core.entry.whole(json.loads(line), e) == said["f"]
+    said["f"] = {"note": "another"}  # --note-replace
+    assert core.entry.parted(said, e) == said
+    same: dict[str, object] = {"note": e.note, "links": e.links, "files": e.files}
+    said["f"] = {**same, "title": "x"}  # no empty `less` or `more`, and no whole note
+    assert core.entry.parted(said, e) == {**said, "f": {"title": "x"}}
+    # what a command named goes into the line, also what is there: it may be gone there
+    named: core.change.Event = {**said, "f": {"title": "x"}, core.entry.TYPED: {
+        "fixes": ["DB-2"], "note": "n\nand more\nx", "links": [],
+    }}
+    named["f"] = {"title": "x", "note": "n\nand more\nx"}  # --note-replace, whole
+    assert core.entry.parted(named, e) == {
+        "ev": "set", "id": "T-1", "f": named["f"], "more": {"fixes": ["DB-2"]},
+        "kit": "0.3.10",
+    }, core.entry.parted(named, e)
+    # one commit by hashes of two lengths, and another one that begins like it
+    e.commits, e.files = ["1a2b3c4", "9f"], [row("a", "1a2b3c4"), row("b", "1a2b3c4")]
+    e.extra["changes"] = "1a2b3c4:ff, 5d6e7f8:"
+    long, other = "1a2b3c4d5e6f", "1a2b3c4d5e70"
+    change = {"f": {}, "less": {"files": [f"{long}:b"]}, "more": {
+        "commits": [long, other], "changes": [f"{long}:ff", "5d6e7f8:00"],
+        "files": [row("a", long, 3)],
+    }}
+    got = core.entry.whole(change, e)
+    assert got == {
+        "commits": [long, "9f", other], "files": [row("a", long, 3)],
+        "changes": f"{long}:ff, 5d6e7f8:, 5d6e7f8:00",
+    }, got
+    e.files = [row("a", long)]
+    got = core.entry.whole({"f": {}, "more": {"files": [row("a", "1a2b3c4", 9)]}}, e)
+    assert got == {"files": [row("a", long, 9)]}, got
+    # of a newer rk: a field of any kind, a row with more keys, another status letter
+    core.entry.apply_fields(e, {
+        "seen": ["Mac", 1], "effort": 5, "by": {"a": [1, 2]},
+        "files": [{**row("a"), "status": "T", "mode": "x"}],
+    }, 1)
+    assert [e.extra[k] for k in ("seen", "effort", "by")] == [
+        "Mac, 1", "5", '{"a":[1,2]}'
+    ], e.extra
+    assert e.files == [{**row("a"), "status": "M"}], e.files
+    e.files = [row("a:b", x) for x in ("", "1a2b3c4")]
+    change = {  # a path with a colon; an item that goes and comes, one that is there
+        "f": {}, "less": {"files": [":a:b"], "links": ["D-9"]},
+        "more": {"links": ["D-9", "D-9"], "fixes": ["DB-2"]},
+    }
+    got = core.entry.whole(change, e)
+    assert got == {
+        "files": e.files[1:], "links": [*(x for x in e.links if x != "D-9"), "D-9"],
+        "fixes": "DB-1, DB-2",
     }, got
     one: core.change.Event = {"f": {}, "more": {"links": ["D-2"]}}
     two: core.change.Event = {"f": {}, "more": {"links": ["D-2", "D-3"]}}

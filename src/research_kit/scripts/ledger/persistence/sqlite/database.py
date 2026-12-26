@@ -54,11 +54,13 @@ def index_error(err: Exception) -> str:
 # 17: links of the kind rests_on
 # 18: weekly files: lines of one moment go by their week first
 # 19: says-replaces links by the short rule of core.entry_types.wording
+# 20: `less` and `more` of a line; the last whole value of signed_off counts
+# 21: lines.sum, which a new line names as the one it has `seen`; the table twice
 # It goes up with each field that core.entry.Entry gets or loses too: entries.json holds
 # them all, and two states of rk with one version number would read each other's rows.
 # So it does with any change of what the rows say: over weekly files another version of
 # rk is no reason to build anew (R21).
-SCHEMA: int = 19
+SCHEMA: int = 21
 LEDGER_REL: str = "pm/ledger.jsonl"
 INDEX_FILE: str = "ledger-2.sqlite"
 DIR_ENV: str = "RK_INDEX_DIR"
@@ -74,7 +76,7 @@ LOCK_TIMEOUT_S: float = 0.25  # wait for another session's sync, then go stale
 
 # what persistence/sqlite/update.py keeps of the files and their lines
 WEEKLY: tuple[str, ...] = (
-    "parts", "places", "lines", "bad", "moves", "names", "orphans"
+    "parts", "places", "lines", "bad", "moves", "names", "orphans", "twice"
 )
 DERIVED: tuple[str, ...] = ("entries", "events", "links", "files", *WEEKLY)
 
@@ -130,7 +132,8 @@ _DDL: tuple[str, ...] = (
     "CREATE INDEX IF NOT EXISTS places_hash ON places(hash)",
     # each line once, under the number that `events` and `entries` give it
     "CREATE TABLE IF NOT EXISTS lines(line INTEGER PRIMARY KEY, "
-    "hash INTEGER NOT NULL UNIQUE, uid TEXT NOT NULL, at REAL NOT NULL)",
+    "hash INTEGER NOT NULL UNIQUE, uid TEXT NOT NULL, at REAL NOT NULL, "
+    "sum TEXT NOT NULL)",
     "CREATE INDEX IF NOT EXISTS lines_uid ON lines(uid, line)",
     # what is wrong with a line, and the numbers in one that cannot be read
     "CREATE TABLE IF NOT EXISTS bad(part INTEGER NOT NULL, no INTEGER NOT NULL, "
@@ -145,6 +148,9 @@ _DDL: tuple[str, ...] = (
     "CREATE INDEX IF NOT EXISTS names_dst ON names(dst)",
     # entries that have lines but no add, and the number those lines use
     "CREATE TABLE IF NOT EXISTS orphans(uid TEXT PRIMARY KEY, id TEXT NOT NULL)",
+    # lines that add another entry with the fixed id of an earlier one; both titles
+    "CREATE TABLE IF NOT EXISTS twice(uid TEXT NOT NULL, line INTEGER NOT NULL, "
+    "title TEXT NOT NULL, other TEXT NOT NULL)",
     # lines that stood in a file and are in none now; kept like shown
     "CREATE TABLE IF NOT EXISTS gone(hash INTEGER PRIMARY KEY, part TEXT NOT NULL, "
     "id TEXT NOT NULL)",

@@ -157,6 +157,17 @@ def short_hash(repo: Path, rev: str) -> str:
     return res.stdout.decode(errors="replace").split()[0] if res else ""
 
 
+def stored_hash(repo: Path, rev: str) -> str:
+    """The commit `rev`, or HEAD where the caller stands, as rk writes it: cut here, as
+    git shows more digits in a larger repo. '' as `short_hash`."""
+    res: subprocess.CompletedProcess[bytes] | None = project.git_call.git_ok(
+        own_checkout(repo) if rev == "HEAD" else repo,
+        ["rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}"],
+    )
+    full: str = res.stdout.decode(errors="replace").split()[0] if res else ""
+    return full[:core.change.COMMIT_HEX]
+
+
 def no_commit(repo: Path, h: str) -> str:
     """Why `h` (hex digits) names no commit."""
     r: subprocess.CompletedProcess[bytes] | None = project.git_call.git_ok(
@@ -178,10 +189,10 @@ def own_checkout(repo: Path) -> Path:
 def trace_commits(
     repo: Path, hashes: list[str], known: Iterable[str] = ()
 ) -> tuple[list[dict[str, object]], list[str]]:
-    """(files, short hashes) of `--commit HASH`...: each commit's files, each commit
-    once, under the hash it has among those `known` already (git shows more digits as
-    a repo grows). HEAD is stored as the hash it has now; any other name and a hash git
-    does not know are refused; without git nothing is stored."""
+    """(files, hashes as `stored_hash`) of `--commit HASH`...: each commit's files, each
+    commit once; one of those `known` keeps the shorter hash it has there. HEAD is
+    stored as the hash it has now; any other name and a hash git does not know are
+    refused; without git nothing is stored."""
     files: list[dict[str, object]] = []
     shorts: list[str] = []
     for h in hashes:
@@ -192,12 +203,10 @@ def trace_commits(
             )
         if project.git_call.skip_reason(repo):
             return [], []
-        sh: str = short_hash(own_checkout(repo) if h == "HEAD" else repo, h)
+        sh: str = stored_hash(repo, h)
         if not sh:
             raise ledger.errors.LedgerError(f"--commit {h}: {no_commit(repo, h)}")
-        name: str = next(
-            (c for c in known if c.startswith(sh) or sh.startswith(c)), sh
-        )
+        name: str = next((c for c in known if core.change.same_commit(c, sh)), sh)
         if name not in shorts:
             shorts.append(name)
             files += _commit_files(repo, sh, name)
@@ -358,14 +367,14 @@ def _branch_of_work(
 def _branch_diff(
     repo: Path, base: str, branch: str
 ) -> tuple[list[dict[str, object]], list[str]] | None:
-    """(files, short hashes with the oldest first) of what `branch` has beyond `base`;
-    None when git cannot say."""
+    """(files, hashes as `stored_hash` with the oldest first) of what `branch` has
+    beyond `base`; None when git cannot say."""
     rng: str = f"{base}...{branch}"
     out: list[bytes] = []
     for args in (
         ["diff", "--name-status", "--relative", "-M", "-z", rng, "--"],
         ["diff", "--numstat", "--relative", "-M", "-z", rng, "--"],
-        ["show", "-s", "--format=%h", f"{base}..{branch}", "--"],
+        ["show", "-s", "--format=%H", f"{base}..{branch}", "--"],
     ):
         r: subprocess.CompletedProcess[bytes] | None = project.git_call.run_git(
             repo, args
@@ -374,8 +383,9 @@ def _branch_diff(
             return None
         out.append(r.stdout)
     names, counts, hashes = out
+    found: list[str] = hashes.decode(errors="replace").split()[::-1]
     return (
-        _parse_diff(names, counts, ""), hashes.decode(errors="replace").split()[::-1]
+        _parse_diff(names, counts, ""), [x[:core.change.COMMIT_HEX] for x in found]
     )
 
 
@@ -519,15 +529,16 @@ class _Trace:
     def add(self, hashes: list[str]) -> bool:
         """Joins these commits to those there; False when there is nothing to join. A
         file that the trace of the branch has is not stored twice."""
-        files, self.last = trace_commits(self.repo, hashes, self.commits)
+        files, self.last = trace_commits(self.repo, hashes)
         if not self.last:
             return False
         keep: list[dict[str, object]] = [
-            x for x in self.files if x["commit"] not in self.last
+            x for x in self.files
+            if not any(core.change.same_commit(str(x["commit"]), h) for h in self.last)
         ]
         traced: set[object] = {x["path"] for x in keep if not x["commit"]}
         self.f.update(
             files=[*keep, *(x for x in files if x["path"] not in traced)],
-            commits=core.entry.union(self.commits, self.last),
+            commits=core.change.joined_value(self.commits, self.last, "commits"),
         )
         return True

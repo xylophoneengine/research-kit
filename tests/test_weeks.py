@@ -590,6 +590,195 @@ def test_lines_before_the_add_of_their_entry() -> None:
         same(repo, con, "late add")
 
 
+def test_a_line_names_the_last_one_that_its_writer_knew() -> None:
+    """`seen` is the sum of the line that counted last for the entry, not of the last
+    one in the file; of an old one the sum that it would have. So two computers write
+    two lines for one command when only one of them had what a third one wrote. A line
+    with a `seen` that no line has counts like any other."""
+    def last(repo: Path) -> Line:
+        """The line that the last command wrote."""
+        return json.loads(ledger_lines.read(repo)[-1])
+
+    old: str = old_lines(
+        test_story.add("2026-12-21T10:00", "T-1", "task", "t", "open", "")
+    )[0]
+    with project([old]) as repo:
+        rk_said(repo, "set", "T-1", "--owner", "ann")
+        first: Line = last(repo)
+        fits: bytes = jsonl.line.summed(json.loads(old))
+        assert str(first["seen"]).encode() == fits[-10:-2], first
+        assert [*first][-2:] == ["seen", "sum"], first
+        third: Path = Path(shutil.copytree(repo, repo.parent / "third"))
+        rk_said(third, "set", "T-1", "--note", "by a third one")
+        knew: Path = Path(shutil.copytree(third, repo.parent / "knew"))
+        for x in (repo, knew):
+            rk_said(x, "set", "T-1", "--desc", "d")
+        assert last(repo)["seen"] == first["sum"], last(repo)
+        assert last(knew)["seen"] == last(third)["sum"] != first["sum"], last(knew)
+        now: Line = last(repo)
+        ledger_lines.append(repo, jsonl.line.summed({  # an older one that comes last
+            **first, "ts": "2026-12-21T11:00:00+01:00", "f": {"title": "late"},
+            "seen": "00000000",
+        }).decode("ascii"))
+        assert entries(repo)["T-1"]["title"] == "late"
+        persistence.writing.append(repo, lambda state: [
+            project_pkg.session.make_event("lead", ev, eid, f) for ev, eid, f in (
+                ("set", "T-1", {"desc": "d2"}), ("set", "T-1", {"desc": "d3"}),
+                ("add", "T-2", {"type": "task", "title": "u", "status": "open"}),
+                ("set", "T-2", {"desc": "d"}),
+            )
+        ])
+        one, two, add, change = map(json.loads, ledger_lines.read(repo)[-4:])
+        assert one["seen"] == now["sum"] and two["seen"] == one["sum"], (one, two)
+        assert "seen" not in add and change["seen"] == add["sum"], (add, change)
+
+
+def test_the_same_change_again_in_one_second() -> None:
+    """A line of that second in a sync copy counts last, so all three changes name it
+    as `seen`: the third is not taken for the first one (D-656)."""
+    with project(old_lines(
+        test_story.add("2026-12-21T10:00", "T-1", "task", "t", "open", "")
+    )) as repo:
+        def change(**f: object) -> None:
+            """One change of T-1, always of the same second."""
+            persistence.writing.append(repo, lambda state: [{
+                **project_pkg.session.make_event("lead", "set", "T-1", f),
+                "ts": "2026-12-22T10:00:00+01:00",
+            }])
+
+        change(owner="ann")
+        week: Path = repo / ledger.constants.DIR_REL / max(jsonl.weekly.stats(repo))
+        head, *rest = week.read_bytes().splitlines(keepends=True)
+        week.with_name(f"{week.stem} 2.jsonl").write_bytes(
+            head + rest[0] * 9 + rest[1]
+        )
+        week.write_bytes(head + rest[0])
+        for note in ("a", "b", "a"):
+            change(desc=note)
+        assert entries(repo)["T-1"]["desc"] == "a", ledger_lines.read(repo)
+
+
+def test_a_change_on_a_clock_that_is_behind_counts() -> None:
+    """Catches: a new line dated before the last change of its entry, which then does
+    not count, so the status never changes (D-656)."""
+    ahead: str = (datetime.now().astimezone() + timedelta(minutes=5)).isoformat(
+        timespec="seconds"
+    )
+    with project() as repo:
+        log(repo, "t")
+        persistence.writing.append(repo, lambda _: [{  # the computer that is ahead
+            **project_pkg.session.make_event(
+                "lead", "set", "T-1", {"status": "running"}
+            ),
+            "ts": ahead,
+        }])
+        rk(repo, "close", "T-1", "--note", "ok", "--checked", "c", "--desc", "d")
+        assert entries(repo)["T-1"]["status"] == "done", ledger_lines.read(repo)
+        with tempfile.TemporaryDirectory() as d:  # and in an index that is built anew
+            with mock.patch.dict(os.environ, {"RK_INDEX_DIR": d}):
+                assert entries(repo)["T-1"]["status"] == "done"
+
+
+def test_a_fixed_id_is_drawn_again_when_it_is_taken() -> None:
+    """By an entry that is there, or by another one of the same command."""
+    with project(old_lines(
+        test_story.add("2026-12-21T10:00", "T-1", "task", "t", "open", "")
+    )) as repo:
+        def uids() -> list[str]:
+            """The fixed ids of the entries that were added."""
+            return [
+                sqlite.check.own_uid(json.loads(x)) for x in ledger_lines.read(repo)
+            ]
+
+        (uid,) = uids()
+        draws: list[str] = [uid, uid, "c" * 16, "c" * 16, uid, "d" * 16]
+        with mock.patch.object(
+            persistence.writing.secrets, "token_hex", side_effect=draws
+        ):
+            persistence.writing.append(repo, lambda state: [
+                project_pkg.session.make_event("lead", "add", eid, {
+                    "type": "task", "title": eid, "status": "open",
+                }) for eid in ("T-2", "T-3")
+            ])
+        assert sorted(uids()) == sorted([uid, "c" * 16, "d" * 16])
+
+
+def test_two_entries_with_one_fixed_id() -> None:
+    """Two copies drew the same id, and git joins them: a command says so once with both
+    titles, rk doctor each time, and both lines stay. Silent: the same line in two
+    files, and one old line that two computers moved with other ids."""
+    said: str = "as one entry"
+    old: str = old_lines(
+        test_story.add("2026-12-21T10:00", "T-1", "task", "t", "open", "")
+    )[0]
+    with project([old]) as repo:
+        (repo / ".gitattributes").write_text("pm/ledger/**/*.jsonl merge=union\n")
+        (repo / ".gitignore").write_text("pm/STATUS.md\npm/.index/\n")
+        test_story.git(repo, "init", "-q")
+        commit_all(repo)
+        test_story.git(repo, "branch", "other")
+        for title in ("mine", "theirs"):
+            if title == "theirs":
+                test_story.git(repo, "checkout", "-q", "other")
+            with mock.patch.object(
+                persistence.writing.secrets, "token_hex", return_value="e" * 16
+            ):
+                rk_said(repo, "add", "task", title, "--desc", "d", "--note", title)
+            commit_all(repo)
+        test_story.git(repo, "merge", "-q", "--no-edit", "-")
+        (told,) = [x for x in rk_said(repo, "list").split("\n") if said in x]
+        assert '"mine"' in told and '"theirs"' in told, told
+        assert said not in rk_said(repo, "list")
+        for _ in range(2):
+            assert rk_said(repo, "doctor").count(said) == 1
+        assert sum("e" * 16 in x for x in ledger_lines.read(repo)) == 2
+        with contextlib.closing(persistence.reading.open_index(repo)) as con:
+            persistence.reading.sync(con, repo)
+            same(repo, con, "one id")
+    add: Line = json.loads(old)
+    ids: dict[str, str] = core.change.line_ids(add)
+    moved: list[str] = [
+        json.dumps({**add, "ids": {**ids, "D-1": x * 16}}) for x in "ab"
+    ]
+    with project(moved) as repo:
+        week: Path = repo / ledger.constants.DIR_REL / max(jsonl.weekly.stats(repo))
+        shutil.copy(week, week.with_name(f"{week.stem} 2.jsonl"))
+        assert said not in rk_said(repo, "list") + rk_said(repo, "doctor")
+
+
+def test_a_change_that_this_rk_cannot_read() -> None:
+    """`less` and `more` of a shape or for a field that no rk writes today: the field
+    stays as it is, the rest of the line counts, and rk doctor names the line. Of two
+    old lines with whole sign-offs the later one counts, as rk 0.3.9 read them."""
+    add, change, *signs = old_lines(
+        test_story.add("2026-12-21T10:00", "S-1", "stage", "01-t", "open", ""),
+        test_story.ev("2026-12-21T10:03", "set", "S-1", desc="since"),
+        *(test_story.ev(f"2026-12-21T10:0{n}", "set", "S-1", signed_off=f"D-{n}")
+          for n in (1, 2)),
+    )
+    with project([add]) as repo:
+        before: Line = entries(repo)["S-1"]
+    for parts, names in (
+        ({"more": {"note": 5, "links": {"x": 1}}}, "note, links"),
+        ({"more": {"links": "D-1", "queue": ["x"], "status": "x"}}, "links, queue"),
+        ({"less": {"note": "n", "refs": None}}, "note, refs"),
+        ({"less": ["x"], "more": 7}, "less, more"),
+        ({"less": {"note": ["n"]}, "more": {"owner": ["x"]}}, "note, owner"),
+        ({"more": {"note": ["a"], "signed_off": "D-3"}}, "note, signed_off"),
+        ({"more": {"links": [5], "files": [{"path": "x"}]}}, "links, files"),
+    ):
+        line: str = json.dumps({**json.loads(change), **parts})
+        with project([add, *signs, line]) as repo:
+            now: Line = entries(repo)["S-1"]
+            assert now == {
+                **before, "desc": "since", "updated": now["updated"],
+                "extra": {"signed_off": "D-2"},
+            }, (parts, now)
+            assert names in rk_said(repo, "list")  # any command says it, once
+            (said,) = [x for x in rk_said(repo, "doctor").split("\n") if names in x]
+            assert "2026/12-W52-ledger.jsonl:5" in said, said
+
+
 def test_a_line_that_only_a_newer_rk_reads() -> None:
     """This computer has an older rk than the one that wrote the line: a command and
     rk doctor say so, with its place, and call nothing damaged. After the update the
@@ -979,6 +1168,8 @@ def test_a_command_ends_a_number_used_twice() -> None:
                 use(repo)
                 said: list[str] = persistence.repair.REPAIRS.take()
             assert len(said) == 1 and '"of b"' in said[0] and "T-5" in said[0], said
+            _, add, move = map(json.loads, ledger_lines.read(repo)[:3])
+            assert move["ev"] == "renumber" and move["seen"] == add["sum"], move
             state: core.entry.State = dict(persistence.reading.load(repo))
             assert [state[x].title for x in ("T-4", "T-5")] == ["of a", "of b"]
             assert len(state) == 2 + n, list(state)

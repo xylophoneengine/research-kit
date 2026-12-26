@@ -1076,13 +1076,15 @@ def test_one_line_that_does_not_fit() -> None:
     with folder() as root, settled():  # edited lines are not taken in again
         repo = moved(root / "repo")
         links: Line = {"links": ["T-2"]}
-        ledger_lines.append(repo, since(repo, "T-1", {"note": "n"}, more=links))
+        ours: str = since(repo, "T-1", {"note": "n"}, more=links)
+        ledger_lines.append(repo, ours)
         was: Files = weeks(repo)
         put(repo / "pm" / "ledger 2.jsonl", story().replace(b"too slow", b"too fast"))
         week: str = jsonl.weekly.week_name("2026-03-20")
         path = repo / ledger.constants.DIR_REL / week
         head: bytes = jsonl.weekly.head(str(jsonl.weekly.weekly(repo)), week)
-        link: bytes = since(repo, "T-1", {}, more=links).encode() + b"\n"
+        edited: Line = {**json.loads(ours), "f": {}}  # its sum does not fit any more
+        link: bytes = json.dumps(edited).encode() + b"\n"
         put(path.with_name(f"{path.stem} 2.jsonl"), head + link)
         importing.copies.join_copies(repo)
         assert weeks(repo) == was

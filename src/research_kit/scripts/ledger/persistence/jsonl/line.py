@@ -100,3 +100,10 @@ def sum_fits(line: bytes) -> bool | None:
     if line[-SUM_LEN:-SUM_LEN + len(SUM)] != SUM or not line.endswith(b'"}'):
         return None
     return line[-10:-2] == _digest(line[:-SUM_LEN])
+
+
+def sum_of(line: bytes) -> str:
+    """What `seen` in a later line calls `line` (D-816): its `sum`, also when somebody
+    changed the line since; for an old one, the sum over all of it."""
+    old: bool = sum_fits(line) is None
+    return (_digest(line[:-1]) if old else line[-10:-2]).decode("ascii", "replace")

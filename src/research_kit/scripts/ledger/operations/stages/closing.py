@@ -625,6 +625,9 @@ class StageClose:
             _close_fields(stage, sign, self.refs, self.unchecked, bool(stale)),
         )
         event["rules"] = project.config.rule_stamps(self.repo)
+        event[core.entry.TYPED] = {
+            "refs": self.refs, "links": [sign], "signed_off": [sign]
+        }
         return [event]
 
     def receipt(self, state: core.entry.State) -> None:

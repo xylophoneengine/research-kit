@@ -21,11 +21,6 @@ from research_kit.scripts.ledger.operations import entries
 # ---- rk check-again: an answer ------------------------------------------------------
 
 
-# behind an answer in the words of an earlier one that no longer counts: two computers
-# join the answers, and a line that is there keeps its place
-AGAIN: str = " (again)"
-
-
 class CheckAgain(entries.steps.Change):
     """The answer whether a marked entry is still right."""
 
@@ -88,12 +83,10 @@ class CheckAgain(entries.steps.Change):
         """The answer `line` of `e` about the decision `i` as it is stored; refuses the
         one that counts now, unless `i` waits for an answer all the same."""
         now: str = entry_types.basis.answered(e).get(i, "")
-        if not waits and now.replace(AGAIN, "") == line:
+        if not waits and now == line:
             raise ledger.errors.LedgerError(
                 f"{e.id} has this answer already, word for word: {now}"
             )
-        while line in entry_types.basis.answers(e):
-            line += AGAIN
         return line
 
     def _replaces(self, e: core.entry.Entry, about: list[str]) -> None:

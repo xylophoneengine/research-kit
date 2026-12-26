@@ -16,7 +16,7 @@ In a repo with `pm/ledger.jsonl` every work item has one task before its brief.
   the first two and prints the line that repairs it
   (`rk set T-<n> --note-replace "DELIVERABLE: ..."`).
 - A title over 160 characters is cut at the last word that fits; its full text becomes the
-  note's first line.
+  note's first line (with `rk set --title` its last one, after "full title: ").
 - `--ref` when the brief is saved to a file. `--label` when the stage plan names the item, in
   the form `<stage code>/<item>`, e.g. `03b/W4` (the `/` is required); later commands take it
   in place of the id. `--link` now, for the decisions that bind the task.

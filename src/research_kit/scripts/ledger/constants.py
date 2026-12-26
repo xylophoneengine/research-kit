@@ -63,6 +63,7 @@ TITLE_MAX: int = 160
 TITLE_CUT: str = (
     f"note: title cut to {TITLE_MAX} chars; full text kept in the note"
 )
+TITLE_LINE: str = "full title: "  # how rk set --title begins that line of the note
 LINE_MAX: int = 80
 RESULT_MAX: int = 5  # sentences of a result
 TURNS_MAX: int = 7
@@ -163,8 +164,8 @@ RK_ALONE: frozenset[str] = frozenset({
 
 ANSWERS: str = "checked_again"  # the field with the answers, one on each line
 
-# the field with the decisions that --rests-on-drop took out: another computer that did
-# not know of it still names them in `rests_on`
+# the field with the decisions that --rests-on-drop took out: rk does not ask again
+# about their links
 DROPPED: str = "rests_on_dropped"
 
 DIR_REL: str = "pm/ledger"

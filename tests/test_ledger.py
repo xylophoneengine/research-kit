@@ -681,7 +681,7 @@ def test_worktree_uses_main_ledger() -> None:
 
 def test_long_title_is_cut_and_kept_in_the_note() -> None:
     """D-549: add, supersede and set --title cut a title over TITLE_MAX at the last
-    word that fits, put the full text at the top of the note and say so; one word
+    word that fits, put the full text into the note and say so; one word
     longer than TITLE_MAX is cut inside it; an import is still refused."""
     with tempfile.TemporaryDirectory() as d:
         repo: Path = new_repo(Path(d))
@@ -692,24 +692,22 @@ def test_long_title_is_cut_and_kept_in_the_note() -> None:
         assert len(e.title) <= CONST.TITLE_MAX and words.startswith(e.title), e.title
         assert e.title.endswith(" fix the"), e.title  # 160 falls inside "parser"
         assert e.note == words.strip() + "\nDELIVERABLE: x", e.note
-        # crit1 B1: a new title takes the old full-title line out of the note
+        # a new title takes nothing out of the note, and a full text stands there once
         code, out = lrun(repo, "set", "T-1", "--title", "short")
-        assert code == 0 and reading_mod.load(repo)["T-1"].note == "DELIVERABLE: x", out
+        assert code == 0 and reading_mod.load(repo)["T-1"].note == e.note, out
         code, out = lrun(repo, "set", "T-1", "--title", words)
-        assert (
-            reading_mod.load(repo)["T-1"].note == words.strip() + "\nDELIVERABLE: x"
-        ), out
+        assert reading_mod.load(repo)["T-1"].note == e.note, out
         other: str = "rename it " * 20
         lrun(repo, "set", "T-1", "--title", other, "--note", "more")
-        assert reading_mod.load(repo)["T-1"].note == (
-            other.strip() + "\nDELIVERABLE: x\nmore"
-        ), reading_mod.load(repo)["T-1"].note
+        lines: list[str] = reading_mod.load(repo)["T-1"].note.split("\n")
+        assert lines[:3] == [words.strip(), "DELIVERABLE: x", "more"], lines
+        assert len(lines) == 4 and lines[3].endswith(other.strip()), lines
         lrun(repo, "set", "T-1", "--title", "short", "--note-replace", "keep me")
         assert reading_mod.load(repo)["T-1"].note == "keep me"
-        lrun(repo, "set", "T-1", "--title", words, "--note", "n")  # restore for below
-        lrun(repo, "set", "T-1", "--note-replace", "DELIVERABLE: x")
-        lrun(repo, "set", "T-1", "--title", words)  # the full line again, once
-        assert reading_mod.load(repo)["T-1"].note == words.strip() + "\nDELIVERABLE: x"
+        for _ in range(2):
+            lrun(repo, "set", "T-1", "--title", words)
+        lines = reading_mod.load(repo)["T-1"].note.split("\n")
+        assert len(lines) == 2 and lines[1].endswith(words.strip()), lines
         code, out = lrun(
             repo, "add", "task", "w" * (CONST.TITLE_MAX + 5), "--note", "n"
         )
@@ -720,7 +718,7 @@ def test_long_title_is_cut_and_kept_in_the_note() -> None:
         assert code == 0 and CONST.TITLE_CUT in out, out
         e = reading_mod.load(repo)["T-2"]
         assert e.title.endswith("short") and len(e.title) <= CONST.TITLE_MAX, e.title
-        assert e.note.startswith(("short " * 30).strip() + "\n"), e.note
+        assert e.note.endswith(("short " * 30).strip()), e.note
         lrun(repo, "set", "T-2", "--title", "short " * 30)  # again: kept once
         assert reading_mod.load(repo)["T-2"].note == e.note
         lrun(repo, "add", "decision", "keep it", "--owner", "user", "--desc", "d")
@@ -3035,10 +3033,10 @@ def test_stage_unclaim() -> None:  # B5, D-214..D-216
         ), err
         evs: list[dict[str, Any]] = jl(repo)[n:]
         assert [(e["ev"], e["id"], e["f"], e["sid"]) for e in evs] == [
-            ("set", "S-1", {"note": "pause: wait for data",
-                            "reason": "pause: wait for data"}, SB),
+            ("set", "S-1", {"reason": "pause: wait for data"}, SB),
             ("claim", "S-1", {"session": ""}, SB),
         ], evs
+        assert evs[0]["more"] == {"note": "pause: wait for data"}, evs
         st: Entry = reading_mod.load(repo)["S-1"]
         assert (st.claim, st.unclaimed, st.status) == ("", SA, "open"), st
         assert "\nS-1   open " in lrun(repo, "list")[1]
@@ -3720,7 +3718,7 @@ def test_stage_rename_done() -> None:
         assert st["S-1"].status == "done" and st["S-1"].title == "01-paper-y"
         assert st["DB-1"].refs == [f"{new}/notes/a.md"]
         ev: dict[str, Any] = next(e for e in jl(repo)[n:] if e["id"] == "S-1")
-        assert set(ev["f"]) == {"title", "refs", "note"}, ev  # the note: a new line
+        assert set(ev["f"]) == {"title"} and set(ev["more"]) == {"refs", "note"}, ev
         assert st["S-1"].note.endswith("\ntopic was wrong"), st["S-1"].note
         assert not (repo / old).exists() and (repo / new / "notes/a.md").is_file()
         rec: Path = repo / new / "LEDGER.md"
@@ -4047,14 +4045,14 @@ def test_reref() -> None:
             "changed 3 refs of 3 entries",
         ], out
         evs: list[dict[str, Any]] = jl(repo)[n:]
-        assert [(e["ev"], e["id"], list(e["f"])) for e in evs] == [
+        assert [(e["ev"], e["id"], list(e["more"])) for e in evs] == [
             ("set", "T-1", ["refs"]),
             ("set", "T-2", ["refs"]),
             ("set", "DB-1", ["refs"]),
         ], evs
         st: dict[str, Any] = reading_mod.load(repo)
         assert st["T-1"].refs == [f"{new}a.md"] and st["T-1"].status == "done"
-        assert st["T-2"].refs == [f"{new}b.md", "keep/pm/waste/team/03b/a.md"]
+        assert st["T-2"].refs == ["keep/pm/waste/team/03b/a.md", f"{new}b.md"]
         assert st["DB-1"].refs == [f"{new}c.md"] and st["DB-1"].status == "open"
         assert st["DB-1"].stage == "S-1"
         assert st["S-1"].status == "done"
@@ -4420,17 +4418,19 @@ def test_shelve_cycle() -> None:  # R1-R3, R8, R9, I1, I3
         assert ev["ev"] == "set" and ev["id"] == "T-1" and "kit" in ev, ev
         assert ev["f"] == {
             "status": "shelved",
-            "note": "n\nnot now: no user need\nmore",
             "reason": "not now: no user need\nmore",
             "desc": "d",  # DB-89: lrun adds --desc d to an ending command
         }, ev["f"]
+        note: str = reading_mod.load(repo)["T-1"].note
+        assert note == "n\nnot now: no user need\nmore", note
         # refs and links only when given
         code, out = lrun(repo, "shelve", "DB-1", "--note", "later", "--ref",
                          "notes/a.md", "--link", "T-2")
         assert code == 0 and out == "shelved DB-1: later (no stage)\n", out
         f: dict[str, Any] = jl(repo)[-1]["f"]
-        assert set(f) == {"status", "note", "reason", "refs", "links", "desc"}, f
-        assert f["refs"] == ["notes/a.md"] and f["links"] == ["T-2"], f
+        assert set(f) == {"status", "reason", "desc"}, f
+        more: dict[str, Any] = jl(repo)[-1]["more"]
+        assert more == {"refs": ["notes/a.md"], "links": ["T-2"], "note": "later"}, more
         # out of shelved: only reopen and drop; the existing refusal texts
         for cmd, text in (
             ("shelve", "cannot shelve T-1: it is shelved"),
@@ -5966,7 +5966,7 @@ def test_a_sign_off_moves_with_its_decision() -> None:  # crit36 finding 6
             rk_run(b, *close, "--sign-off", "D-1")
             if old:
                 *lines, last = jl(b)
-                assert last["f"].pop("signed_off") == "D-1", last
+                assert last["more"].pop("signed_off") == ["D-1"], last
                 last["f"]["note"] = "closed; sign-off D-1"
                 del last["sum"]
                 put_lines(b, [json.dumps(x) for x in (*lines, last)], PROJECT)
@@ -5987,6 +5987,157 @@ def test_a_sign_off_moves_with_its_decision() -> None:  # crit36 finding 6
             e = reading_mod.load(b)["S-1"]
             assert e.extra["signed_off"] == ("D-3" if old else "D-2, D-3"), (how, e)
             assert e.extra["reason"] == "closed" and "D-3" not in e.note, (how, e)
+
+
+def _change_all(repo: Path, x: str, commit: str) -> None:
+    """Computer `x` adds one of every field to T-1 and to S-1, most of them entries
+    whose numbers the other one uses too, and takes one out of the lists."""
+    log_task(repo, f"task {x}")  # T-2 on both, as are DB-3 and D-4
+    rk_run(repo, "add", "debt", f"debt {x}", "--note", "n", "--desc", "d")
+    log_decision(repo, f"rule {x}", "--link", "S-1")
+    n: str = {"A": "1", "B": "2"}[x]
+    rk_run(repo, "set", "T-1", "--link", "T-2", "--ref", f"doi:new{x}",
+           "--fixes", "DB-3", "--rests-on", "D-4", "--commit", commit,
+           "--ref-drop", f"doi:old{x}", "--fixes-drop", f"DB-{n}",
+           "--rests-on-drop", f"D-{n}")
+    rk_run(repo, "check-again", "T-1", "--still", f"why {x}")
+    rk_run(repo, "set", "S-1", "--correction", f"not {x}")
+    for eid in ("T-1", "T-2"):
+        rk_run(repo, "close", eid, "--note", f"note {x}", "--checked", "c")
+    rk_run(repo, "stage-close", "S-1", "--unchecked", "w", "--sign-off", "D-4")
+
+
+def _shared_task(root: Path) -> tuple[Path, Path, list[str]]:
+    """`two_computers`, both with a task T-1 that has two of what each is to take out,
+    and rests on D-3, which no longer counts; two commits for it."""
+    a, b = two_computers(root)
+    for x in ("old A", "old B", "gone"):
+        log_decision(a, x)
+    for x in ("old A", "old B"):
+        rk_run(a, "add", "debt", x, "--note", "n", "--desc", "d")
+    commits: list[str] = []
+    for x in ("a", "b"):
+        (a / f"{x}.py").write_text(x)
+        (a / "same.py").write_text(x)
+        commit_all(a)
+        commits.append(head_of(a))
+    rk_run(a, "add", "task", "both", "--note", "n", "--desc", "d", "--ref", "doi:oldA",
+           "--ref", "doi:oldB", "--fixes", "DB-1,DB-2", "--rests-on", "D-1,D-2,D-3")
+    rk_run(a, "drop", "D-3", "--note", "x", "--desc", "d")
+    push(a)
+    pull(b, "merge")
+    return a, b, commits
+
+
+def test_two_computers_add_to_one_entry() -> None:
+    """All that both added to the same entry is there, once, what one took out is gone,
+    and the names of the added entries follow their new numbers: with git's merge and
+    with a second file, whichever of the two gets the lines of the other."""
+    for way, turned in itertools.product(("git", "file"), (False, True)):
+        with tempfile.TemporaryDirectory() as d, clock():
+            a, b, commits = _shared_task(Path(d))
+            _change_all(a, "A", commits[0])
+            _change_all(b, "B", commits[1])
+            one, two = (b, a) if turned else (a, b)
+            if way == "git":
+                push(one)
+                pull(two, "merge")
+            else:
+                (two / "pm" / "ledger 2.jsonl").write_bytes(b"".join(
+                    x for name, x in files(one).items() if name != CONST.LEDGER_REL
+                ))
+            with mock.patch.object(MEND, "SETTLE_S", 0):
+                rk_run(two, "list")
+            state: Any = reading_mod.load(two)
+            e, s = state["T-1"], state["S-1"]
+
+            def named(ids: object) -> list[str]:
+                """The titles of the entries that a field names."""
+                found: Any = ids if isinstance(ids, list) else str(ids).split(", ")
+                return sorted(state[i].title for i in found)
+
+            rules: list[str] = ["rule A", "rule B"]
+            where: tuple[object, ...] = (way, turned, e, s)
+            assert named(e.links) == sorted([
+                "old A", "old A", "old B", "old B", "gone", "debt A", "debt B",
+                "task A", "task B", *rules,
+            ]), where
+            assert named(e.extra["fixes"]) == ["debt A", "debt B"], where
+            assert named(e.extra["rests_on"]) == ["gone", *rules], where
+            assert named(e.extra[CONST.DROPPED]) == ["old A", "old B"], where
+            assert named(s.extra["signed_off"]) == named(s.links) == rules, where
+            assert sorted(e.refs) == ["doi:newA", "doi:newB"], where
+            assert e.note.splitlines() == ["n", "note A", "note B"], where
+            assert s.extra["corrections"].splitlines() == ["not A", "not B"], where
+            assert [x[-5:] for x in e.extra[CONST.ANSWERS].splitlines()] == [
+                "why A", "why B",
+            ], where
+            py: list[str] = [x["path"] for x in e.files if x["path"].endswith(".py")]
+            assert sorted(py) == ["a.py", "b.py", "same.py", "same.py"], where
+            marks: list[str] = str(e.extra["changes"]).split(", ")
+            for got in (e.commits, [x.partition(":")[0] for x in marks]):
+                assert len(got) == 2, where
+                assert sorted(got) == sorted(c[:12] for c in commits), where
+
+
+def _joined(one: Path, two: Path, way: str) -> Any:
+    """T-1 on `two`, which got the lines of `one`; the project of `two` is a copy."""
+    here: Path = two.parent / f"{two.name}-{way}-{len(list(two.parent.iterdir()))}"
+    shutil.copytree(two, here)
+    data: bytes = b"".join(
+        x for name, x in files(one).items() if name != CONST.LEDGER_REL
+    )
+    (here / "pm" / "ledger 2.jsonl").write_bytes(data)
+    with mock.patch.object(MEND, "SETTLE_S", 0):
+        out: str = rk_run(here, "list")
+    assert "as the entry has another text" not in out, out
+    return reading_mod.load(here)["T-1"]
+
+
+def test_a_line_holds_what_its_command_named() -> None:
+    """Also what the entry has already, since the other computer may just have taken it
+    out; a title takes nothing from the note; a note that replaces one is whole; two
+    changes of one second are two."""
+    with tempfile.TemporaryDirectory() as d, clock():
+        a, b, commits = _shared_task(Path(d))
+        base: str = reading_mod.load(a)["T-1"].note
+        for x in (a, b):
+            rk_run(x, "set", "T-1", "--desc", "both had the commit", "--commit",
+                   commits[0])
+        rk_run(a, "set", "T-1", "--fixes-drop", "DB-1", "--ref-drop", "doi:oldA",
+               "--rests-on-drop", "D-1", "--commit-drop", commits[0], "--note", "by A")
+        full: str = "a very long title " * 12
+        rk_run(b, "set", "T-1", "--fixes", "DB-1,DB-2", "--ref", "doi:oldA",
+               "--rests-on", "D-1", "--commit", commits[0], "--title", full)
+        for one, two in ((a, b), (b, a)):
+            e: Any = _joined(one, two, "typed")
+            assert "DB-1" in e.extra["fixes"] and "doi:oldA" in e.refs, e
+            assert "D-1" in e.extra["rests_on"].split(", "), e
+            assert e.commits == [commits[0][:12]], e
+            assert {"a.py", "same.py"} <= {x["path"] for x in e.files}, e.files
+            assert e.extra["changes"].startswith(commits[0][:12]), e
+            assert e.note.startswith(f"{base}\nby A\n"), e.note
+            assert e.note.endswith(full.strip()), e.note
+        rk_run(b, "set", "T-1", "--title", "short")
+        assert full.strip() in reading_mod.load(b)["T-1"].note
+        rk_run(a, "set", "T-1", "--note", "goes")
+        now: str = reading_mod.load(b)["T-1"].note + "\nmore"
+        rk_run(b, "set", "T-1", "--note-replace", now)
+        for one, two in ((a, b), (b, a)):
+            assert _joined(one, two, "whole").note == now
+        a, b = (Path(shutil.copytree(b, Path(d) / x)) for x in ("C", "D"))
+        ticking: Callable[..., dict[str, object]] = session_mod.make_event
+        with mock.patch.object(session_mod, "make_event", lambda *x: {
+            **ticking(*x), "ts": "2026-12-23T10:00:00+01:00",
+        }):  # a clock that is ahead: the lines after it get its time
+            rk_run(a, "set", "T-1", "--desc", "ahead")
+            shutil.rmtree(b)
+            shutil.copytree(a, b)
+        for x, link in ((a, "DB-1"), (b, "DB-2")):
+            rk_run(x, "set", "T-1", "--link", link, "--note", f"in {x.name}")
+        for one, two in ((a, b), (b, a)):
+            e = _joined(one, two, "second")
+            assert {"in C", "in D"} <= set(e.note.split("\n")), e.note
 
 
 def raw_line(
@@ -6072,15 +6223,15 @@ def test_a_line_that_may_mean_another_entry() -> None:
 
 def test_later_change_counts() -> None:  # D-655
     """A pushes a change of T-1 (or a claim of S-1) and B makes one before it pulls:
-    the later one counts on both sides, wherever git puts the lines.
-    In a ledger in one file."""
+    the later one counts on both sides, wherever git puts the lines; of two notes both
+    do, the later one last."""
     start: tuple[str, ...] = ("start", "T-1")
     close: tuple[str, ...] = ("close", "T-1", "--note", "ok", "--desc", "d")
     changes: dict[str, tuple[tuple[str, ...], tuple[str, ...], str]] = {
         "owner": (("set", "T-1", "--owner", "ann"), ("set", "T-1", "--owner", "bob"),
                   "bob"),
         "note": (("set", "T-1", "--note", "one"), ("set", "T-1", "--note", "two"),
-                 "n\ntwo"),
+                 "n\none\ntwo"),
         "status": (start, close, "done"),
         "back": (close, start, "running"),
         "claim": (("stage-claim", "S-1"), ("stage-claim", "S-1"), "s-two"),

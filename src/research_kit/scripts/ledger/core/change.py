@@ -6,12 +6,16 @@ import hashlib
 import json
 import math
 import re
+from collections.abc import Iterable
 from datetime import datetime
 
 from research_kit.scripts import ledger
 
 # the `ev` values fold knows
 EVENTS: tuple[str, ...] = ("add", "set", "claim", "renumber")
+
+COMMIT_HEX: int = 12  # digits of a commit in a line, the same on every computer
+HASHED: tuple[str, ...] = ("commits", "changes", "files")  # items known by a commit
 
 Event = dict[str, object]  # what one line of the ledger holds
 Line = tuple[int, Event]  # an event and its line number in the file
@@ -136,25 +140,103 @@ def fields(val: object) -> dict[str, object]:
     return val if isinstance(val, dict) else {}
 
 
-def _key(item: object) -> str:
-    """What makes an item of a list the same one: the path of a file, else itself."""
-    return str(item.get("path")) if isinstance(item, dict) else str(item)
+def as_text(val: object) -> str:
+    """A value of a field that this rk does not know, as rk shows it."""
+    if isinstance(val, list):
+        return ", ".join(map(as_text, val))
+    if isinstance(val, str):
+        return val
+    return json.dumps(val, ensure_ascii=False, separators=(",", ":"))
 
 
-def without(before: object, gone: object) -> object:
-    """The list `before` minus the items `gone`; anything else stays as it is."""
-    if not isinstance(before, list) or not isinstance(gone, list):
+def same_commit(a: str, b: str) -> bool:
+    """Two short forms of one hash: rk writes COMMIT_HEX digits, older lines have as
+    many as git showed on that computer."""
+    return bool(a and b) and (a.startswith(b) or b.startswith(a))
+
+
+def item_key(item: object, field: str) -> str:
+    """What `less` calls an item of `field`, and what makes it the same one: the commit
+    and the path of a file, "1a2b3c4d5e6f:src/a.py", else itself. Files read from a
+    whole branch have no commit, ":src/a.py"."""
+    if field == "files" and isinstance(item, dict):
+        return f"{item.get('commit', '')}:{item.get('path', '')}"
+    return as_text(item)
+
+
+def items(val: object) -> list[object]:
+    """The items of a field: of a list, or of a text like "T-5, DB-3"."""
+    if isinstance(val, list):
+        return val
+    return [x for x in str(val or "").split(", ") if x]
+
+
+class Items:
+    """The items of one field, each once, in the order in which they came. In the fields
+    of commits an item begins with a hash, and the short forms of one are the same."""
+
+    def __init__(self, field: str, found: Iterable[object] = ()) -> None:
+        """Begins with the items `found`."""
+        self.field: str = field
+        self.all: list[object] = []
+        # (first digits of the commit, the rest of the key) -> (commit, place in `all`)
+        self.at: dict[tuple[str, str], list[tuple[str, int]]] = {}
+        for x in found:
+            self.put(x)
+
+    def _look(self, item: object) -> tuple[str, list[tuple[str, int]], int]:
+        """The commit of `item`, the ones that share the rest of its key, and which of
+        them is the same one; -1 for none."""
+        commit, rest = "", item_key(item, self.field)
+        if self.field in HASHED:
+            commit, _, rest = rest.partition(":")
+        near: list[tuple[str, int]] = self.at.setdefault((commit[:4], rest), [])
+        same: Iterable[int] = (
+            n for n, (x, _) in enumerate(near) if x == commit or same_commit(x, commit)
+        )
+        return commit, near, next(iter(same), -1)
+
+    def __contains__(self, item: object) -> bool:
+        """Whether the item is there."""
+        return self._look(item)[2] >= 0
+
+    def put(self, item: object) -> None:
+        """Adds the item. A file takes the place of the same one; of two short forms of
+        a commit the longer one stays."""
+        commit, near, n = self._look(item)
+        if n < 0:
+            near.append((commit, len(self.all)))
+            self.all.append(item)
+            return
+        old, place = near[n]
+        long: str = max(old, commit, key=len)
+        near[n] = long, place
+        if isinstance(item, dict):
+            self.all[place] = {**item, "commit": long}
+        elif long != old:
+            self.all[place] = item
+
+
+def _like(before: object, now: list[object]) -> object:
+    """The items `now` as a list or a text, as `before` was; a text when a field was not
+    there, since `Entry` has every list."""
+    return now if isinstance(before, list) else as_text(now)
+
+
+def without(before: object, gone: object, field: str) -> object:
+    """The value `before` of `field` minus the items that `gone` names; anything else
+    stays as it is."""
+    if before is None or not isinstance(gone, list):
         return before
-    drop: set[str] = {_key(x) for x in gone}
-    return [x for x in before if _key(x) not in drop]
+    drop: Items = Items(field, gone)
+    return _like(before, [x for x in items(before) if x not in drop])
 
 
-def joined_value(before: object, new: object) -> object:
-    """`before` with `new` added: text at its end, items of a list once each (a file
-    replaces the one of its path), so the same link from two computers counts once."""
+def joined_value(before: object, new: object, field: str) -> object:
+    """The value `before` of `field` with `new` added: a text on a new line, items of a
+    list once each (`Items`), so the same link from two computers counts once."""
     if isinstance(new, str):
-        return str(before or "") + new
+        return f"{before}\n{new}" if before else new
     if not isinstance(new, list):
         return before
-    old: list[object] = before if isinstance(before, list) else []
-    return list({_key(x): x for x in [*old, *new]}.values())
+    return _like(before, Items(field, [*items(before), *new]).all)

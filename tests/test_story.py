@@ -1062,7 +1062,8 @@ def test_thread_says_where_a_commit_is() -> None:
         git(repo, "switch", "-q", "-c", "t/T-30-more")  # holds what t/T-3 holds
         other: str = commit(repo, "a neighbour's\n\nTask: T-3")
         git(repo, "switch", "-q", "-c", "gone", "main")
-        gone: str = commit(repo, "rewritten since")
+        commit(repo, "rewritten since")
+        gone: str = git(repo, "rev-parse", "HEAD")[:12]  # as the entry has it
         rk("close", "T-4", "--note", "n", "--desc", "d", "--commit", gone)
         git(repo, "switch", "-q", "main")
         git(repo, "branch", "-q", "-D", "gone")  # git still has the object for a while

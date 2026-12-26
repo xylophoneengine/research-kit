@@ -60,16 +60,19 @@ def note_template(tid: str, replace: bool) -> str:
 def parse_note(note: str, tid: str, title: str = "") -> dict[str, str]:
     """The slots `deliverable`, `scope` and `check` of a task note: the keys
     DELIVERABLE: and NOT IN SCOPE:, then CHECK: when there is one ('none' when not),
-    each once, in this order, the note starting with the first. The full text a cut
-    title left as the first line (D-549: longer than `title`, starting with it) is
-    skipped, key words in it too (crit1 M1). Refused otherwise, with the command that
-    fixes it on a line of its own (T-422)."""
+    each once, in this order, the note starting with the first. The full texts that cut
+    titles left (D-549) are skipped, key words in them too (crit1 M1): the lines of rk
+    set, and a first line that is longer than `title` and starts with it. Refused
+    otherwise, with the command that fixes it on a line of its own (T-422)."""
     if not note.strip():
         raise ledger.errors.LedgerError(
             f"{tid} has no note, and the brief is built from it; set it with:\n"
             f"  {note_template(tid, False)}"
         )
     fix: str = f"; set it with:\n  {note_template(tid, True)}"
+    note = "\n".join(
+        x for x in note.split("\n") if not x.startswith(ledger.constants.TITLE_LINE)
+    )
     first, sep, rest = note.partition("\n")
     if title and sep and len(first.strip()) > len(title) and first.startswith(title):
         note = rest  # the keys are read below the full title only

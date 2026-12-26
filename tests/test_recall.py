@@ -287,7 +287,8 @@ def test_pin_is_a_set_event_with_a_boolean() -> None:  # contract 1
         assert ev["sid"] == S1 and ev["who"] == "lead" and "kit" in ev, ev
         ok(repo, "unpin", "D-1", "--note", "no longer standing", "--who", "exp1")
         ev = events(repo)[-1]
-        assert ev["f"] == {"pin": False, "note": "no longer standing"}, ev
+        assert ev["f"] == {"pin": False}, ev
+        assert ev["more"] == {"note": "no longer standing"}, ev
         assert ev["who"] == "exp1", ev
         assert all(e["ev"] in ("add", "set") for e in events(repo))
         assert reading_mod.load(repo)["D-1"].extra["pin"] is False

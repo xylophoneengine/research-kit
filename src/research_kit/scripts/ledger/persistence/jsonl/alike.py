@@ -73,9 +73,17 @@ def edited_lines(
     return out
 
 
+def _as_written(ev: core.change.Event) -> bool:
+    """The sum of the line `ev` fits: nobody edited it."""
+    return "sum" in ev and jsonl.line.summed(ev).endswith(f'"{ev["sum"]}"}}'.encode())
+
+
 def _is_alike(a: core.change.Event, b: core.change.Event, same_fields: bool) -> bool:
     """Whether the line `a` may be `b` with another text: with the same fields, else
-    with one of them at least. An entry is added once, whatever the fields."""
+    with one of them at least. An entry is added once, whatever the fields; two changes
+    that both stand there as rk wrote them are two."""
+    if a["ev"] != "add" and _as_written(a) and _as_written(b):
+        return False
     one, two = (fields(x).keys() | part_fields(x) for x in (a, b))
     return one == two if same_fields else a["ev"] == "add" or bool(one & two)
 

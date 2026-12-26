@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 
@@ -34,7 +35,7 @@ class Set(entries.steps.Change):
     def __init__(self, a: argparse.Namespace) -> None:
         """Refuses a call that sets nothing and a value that no entry can have."""
         super().__init__(a)
-        self.full: str = ""  # D-549: the uncut title, put at the top of the note
+        self.full: str = ""  # D-549: the uncut title, a line at the end of the note
         self.keys: dict[str, list[str]] = {}  # entry: the fields that were set
         new: argparse.Namespace = self.values
         if a.title is not None:
@@ -131,10 +132,20 @@ class Set(entries.steps.Change):
         f.update(self._refs(e))
         # the reason goes with the status of this line, also in the words of an old one
         now: core.entry.Fields = {**e.extra, **vars(e)}
+        whole: object = f.get("note")
         f = {k: v for k, v in f.items() if k == "reason" or v != now.get(k)}
+        if not f:
+            self.keys[e.id] = []
+            return []
+        if replaced := self.values.note_replace is not None:
+            f["note"] = whole
         _check_correction(state, e, f)
         self.keys[e.id] = ["label" if k == "legacy_id" else k for k in f]
-        return [self.event(e, f), *tasks] if f else []
+        event: core.entry.Fields = self.typed_event(state, e, f)
+        if replaced:
+            named: core.entry.Fields = core.change.fields(event[core.entry.TYPED])
+            event[core.entry.TYPED] = {**named, "note": whole}
+        return [event, *tasks]
 
     # each step gives the fields its options set, {} when none was given
 
@@ -237,22 +248,20 @@ class Set(entries.steps.Change):
     def _note(
         self, state: core.entry.State, e: core.entry.Entry
     ) -> core.entry.Fields:
-        """--note and --note-replace, and the full text of a title that was cut; the one
-        of the old title goes with it (D-549)."""
+        """--note and --note-replace, and behind them the full text of a title that was
+        cut (D-549), once. A title takes nothing out of the note: another computer may
+        have added to it."""
         new: argparse.Namespace = self.values
         f: core.entry.Fields = {}
         if new.note is not None:
             f["note"] = arguments.checks.note_plus(e.note, new.note)
         elif new.note_replace is not None:
             f["note"] = new.note_replace
-        if new.title is None or (new.title == e.title and not self.full):
-            return f
         body: str = str(f.get("note", e.note))
-        if new.note_replace is None:
-            body = arguments.checks.drop_head(body, e.title)
-        if self.full:
-            body = arguments.checks.full_note(self.full, body)
-        return {"note": body}
+        line: str = f"{ledger.constants.TITLE_LINE}{self.full}"
+        if self.full and not {self.full, line} & set(body.split("\n")):
+            f["note"] = arguments.checks.note_plus(body, line)
+        return f
 
     def _marks(
         self, state: core.entry.State, e: core.entry.Entry
@@ -381,7 +390,7 @@ class Set(entries.steps.Change):
         if drop:  # before --commit, so that old goes and new comes
             f = _drop_fields(self.repo, e, drop)
             e = replace(e, extra=dict(e.extra))
-            entry_types.fold.put_fields(e, f, 0)
+            core.entry.apply_fields(e, f, 0)
         if commits:
             if e.type == "stage":
                 raise ledger.errors.LedgerError(
@@ -446,7 +455,7 @@ def _check_correction(
     if not entry_types.corrections.listed(e):
         return
     after: core.entry.Entry = replace(e, extra=dict(e.extra))
-    entry_types.fold.put_fields(after, f, 0)
+    core.entry.apply_fields(after, f, 0)
     why: str = entry_types.corrections.unfit(after)
     if f.get("pin") is False:
         why = f"rk set does not unpin {e.id}"
@@ -689,11 +698,6 @@ def set_options(p: argparse.ArgumentParser) -> None:
 # ---- the commits an entry gives up (rk set --commit-drop) ---------------------------
 
 
-def _same_commit(a: str, b: str) -> bool:
-    """Two short forms of one hash: git shows more digits as a repo grows."""
-    return a.startswith(b) or b.startswith(a)
-
-
 def _drop_fields(
     repo: Path, e: core.entry.Entry, given: list[str]
 ) -> core.entry.Fields:
@@ -707,8 +711,9 @@ def _drop_fields(
         "files": _files_without(repo, e, out),
     }
     marks: list[str] = [x for x in str(e.extra.get("changes", "")).split(", ") if x]
+    same: Callable[[str, str], bool] = core.change.same_commit
     left: list[str] = [
-        x for x in marks if not any(_same_commit(x.partition(":")[0], c) for c in out)
+        x for x in marks if not any(same(x.partition(":")[0], c) for c in out)
     ]
     return {**f, "changes": ", ".join(left)} if left != marks else f
 
@@ -723,8 +728,10 @@ def _commits_named(e: core.entry.Entry, given: list[str]) -> list[str]:
             raise ledger.errors.LedgerError(
                 f"--commit-drop {h}: want a commit hash (4 to 40 hex digits)"
             )
-        hits: list[str] = [c for c in e.commits if _same_commit(c, h.lower())]
-        if not all(_same_commit(hits[0], c) for c in hits):
+        hits: list[str] = [
+            c for c in e.commits if core.change.same_commit(c, h.lower())
+        ]
+        if not all(core.change.same_commit(hits[0], c) for c in hits):
             raise ledger.errors.LedgerError(
                 f"--commit-drop {h}: names several commits of {e.id} "
                 f"({', '.join(hits)}), give more digits"
