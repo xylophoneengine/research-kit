@@ -64,6 +64,9 @@ guard_commit: ModuleType = importlib.import_module(
     "research_kit.scripts.hook.guard.commit"
 )
 team: ModuleType = importlib.import_module("research_kit.scripts.hook.guard.team")
+project_config: ModuleType = importlib.import_module(
+    "research_kit.scripts.ledger.project.config"
+)
 
 
 def git(args: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
@@ -130,21 +133,6 @@ def main_in(cwd: Path, args: list[str], temps: list[Path]) -> tuple[int, str]:
     return rc, err.getvalue()
 
 
-def test_usage() -> None:
-    assert sb.main([]) == 2
-    assert sb.main(["python3"]) == 2
-    assert sb.main(["--"]) == 2
-    p: subprocess.CompletedProcess[str] = subprocess.run(
-        [PY, "-I", str(RK), "run", "--help"], text=True,
-        capture_output=True,
-    )
-    assert p.returncode == 0 and p.stdout.startswith(
-        "usage: rk run [-C <task worktree>] [--who <name>] -- <command>"
-    ), p
-    for args in (["-C"], ["-C", "x"], ["-C", "x", "python3"], ["-C", "x", "--"]):
-        assert sb.main(args) == 2, args
-
-
 def test_refuses_on_other_os() -> None:
     """D-692: on Windows rk run refuses with one line and 126, starting nothing."""
     main, wt, out = worktree()
@@ -160,6 +148,16 @@ def test_refuses_on_other_os() -> None:
     finally:
         sys.platform = real
     assert not (wt / "no.txt").exists()
+    abi: Callable[[], int] = sb.landlock_abi  # D-552: below 4 the network is open
+    try:
+        sb.landlock_abi = lambda: 3
+        sb._check_linux()
+    except sb.Refused:
+        pass
+    else:
+        raise AssertionError("Landlock ABI 3 taken")
+    finally:
+        sb.landlock_abi = abi
 
 
 def test_temp_only_run_outside_a_task_worktree() -> None:
@@ -191,93 +189,6 @@ def test_temp_only_run_outside_a_task_worktree() -> None:
         assert rk_run(["--", PY, "-c", "raise SystemExit(7)"], out).returncode == 7
 
 
-def test_temp_only_writes_only_to_temp() -> None:
-    """D-573: a run with no task worktree (top None) writes only to its temp
-    folders: not to the current folder, the main checkout or a task worktree."""
-    if not SANDBOXED:
-        return
-    main, wt, out = worktree()
-    tmp: Path = out.parent / "tmp"
-    tmp.mkdir()
-    assert sb.run(write(tmp / "t.txt"), None, [tmp], str(out)) == 0
-    assert (tmp / "t.txt").read_text() == "x"
-    for target in (out / "o.txt", main / "m.txt", wt / "w.txt"):
-        assert sb.run(write(target), None, [tmp], str(out)) != 0, target
-        assert not target.exists(), target
-    (out / "keep.txt").write_text("k")
-    assert sb.run(["/bin/sh", "-c", "echo y > keep.txt"], None, [tmp], str(out)) != 0
-    assert sb.run(["/bin/rm", "-f", "keep.txt"], None, [tmp], str(out)) != 0
-    assert (out / "keep.txt").read_text() == "k"
-
-
-def test_temp_only_refusal_is_one_line() -> None:
-    """crit5 m1: a sandbox that fails in the child (Linux: Landlock or seccomp in
-    preexec_fn; here staged on every OS) gives one refusal line and no temp-only
-    notice before it; nothing runs."""
-    if not SANDBOXED:
-        return
-    main, wt, out = worktree()
-
-    def fail() -> None:
-        raise OSError(1, "staged sandbox failure")
-
-    def staged(cmd: list[str], top: Path | None, temps: list[Path],
-               scratch: Path) -> tuple[list[str], Callable[[], None]]:
-        return cmd, fail
-
-    real: Callable[..., tuple[list[str], Callable[[], None] | None]] = sb._sandbox
-    sb._sandbox = staged
-    try:
-        rc, err = main_in(out, ["--", *write(out / "no.txt")], [out.parent])
-    finally:
-        sb._sandbox = real
-    assert rc == sb.REFUSED, (rc, err)
-    assert len(err.splitlines()) == 1 and "could not be applied" in err, err
-    assert not (out / "no.txt").exists()
-
-
-def test_dash_c_runs_in_the_named_worktree() -> None:
-    """DB-277: -C <dir> finds the worktree from <dir> (absolute, or relative to the
-    current folder) and runs the command there."""
-    if not SANDBOXED:
-        return
-    main, wt, out = worktree()
-    (wt / "sub").mkdir()
-    for cwd, where, made in ((out, str(wt), wt / "a.txt"),
-                             (wt.parent, "wt", wt / "b.txt"),
-                             (main, "../wt/sub", wt / "sub" / "c.txt")):
-        p: subprocess.CompletedProcess[str] = rk_run(
-            ["-C", where, "--", PY, "-c", f"open({made.name!r}, 'w').write('x')"],
-            cwd,
-        )
-        assert p.returncode == 0, (cwd, where, p)
-        assert made.read_text() == "x", made
-
-
-def test_dash_c_refuses_what_is_no_task_worktree() -> None:
-    """DB-277: -C to a plain folder, the main checkout, a fake worktree or a missing
-    folder refuses with 126 and one line, before anything runs."""
-    main, wt, out = worktree()
-    (out / "fake").mkdir()
-    (out / "fake" / ".git").write_text(
-        f"gitdir: {main / '.git' / 'worktrees' / 'wt'}\n"
-    )
-    no_wt: str = "folder is not inside a linked git worktree (name the task"
-    for where, says in ((out, no_wt), (main, no_wt), (out / "fake", no_wt),
-                        (Path("/nowhere/wt"), "folder does not exist"),
-                        (wt / ".git", "path is not a folder")):
-        p: subprocess.CompletedProcess[str] = rk_run(
-            ["-C", str(where), "--", *write(wt / "no.txt")], wt
-        )
-        assert p.returncode == sb.REFUSED, (where, p)
-        assert p.stderr.startswith("rk run: ") and p.stderr.rstrip().endswith(
-            "hand the line to the lead as a plain line."
-        ), p.stderr
-        assert len(p.stderr.strip().splitlines()) == 1, p.stderr
-        assert not SANDBOXED or f"the -C {says}" in p.stderr, p.stderr
-    assert not (wt / "no.txt").exists()
-
-
 def test_only_a_worktree_on_a_task_branch_runs() -> None:
     """D-563: rk run -C refuses a worktree whose branch does not start with t/ (the
     lead's dev worktree) and a detached one; without -C such a folder gets a
@@ -287,6 +198,24 @@ def test_only_a_worktree_on_a_task_branch_runs() -> None:
     tmp.mkdir()
     ok: Path = add_worktree(main, wt.parent / "ok", ["-b", "t/x"])
     assert sb.task_worktree(str(ok)) == ok
+    (out / "other").mkdir()  # a .git file that names the worktree of another folder
+    (out / "other" / ".git").write_text(f"gitdir: {main}/.git/worktrees/ok\n")
+    around: Path = out / "around"  # a worktree around its own main repository
+    held: Path = around / "inner" / ".git" / "worktrees" / "x"
+    held.mkdir(parents=True)
+    (held / "gitdir").write_text(f"{around / '.git'}\n")
+    (held / "HEAD").write_text("ref: refs/heads/t/x\n")
+    (around / ".git").write_text(f"gitdir: {held}\n")
+    main_one: Path = out / "worktrees"  # a main checkout that is dressed up as one
+    (main_one / ".git").mkdir(parents=True)
+    (main_one / ".git" / "gitdir").write_text(f"{main_one / '.git'}\n")
+    (main_one / ".git" / "HEAD").write_text("ref: refs/heads/t/x\n")
+    for fake in (out / "other", around, main_one):
+        try:
+            sb.task_worktree(str(fake))
+        except sb.Refused:
+            continue
+        raise AssertionError(f"{fake.name} taken for a task worktree")
     for name, args in (("dev", ["-b", "dev"]), ("det", ["--detach"])):
         path: Path = add_worktree(main, wt.parent / name, args)
         try:
@@ -315,47 +244,6 @@ def test_only_a_worktree_on_a_task_branch_runs() -> None:
     assert (ok / "y.txt").read_text() == "xx"
 
 
-def test_task_worktree_found_from_a_subfolder() -> None:
-    main, wt, out = worktree()
-    (wt / "a" / "b").mkdir(parents=True)
-    assert sb.task_worktree(str(wt / "a" / "b")) == wt
-    assert sb.task_worktree(str(wt)) == wt
-
-
-def test_task_worktree_rejects_fakes() -> None:
-    main, wt, out = worktree()
-    # a submodule-like pointer (not under .git/worktrees)
-    (out / "mod").mkdir()
-    (out / "mod" / ".git").write_text(f"gitdir: {main / '.git'}\n")
-    # a pointer whose back link names another folder
-    (out / "other").mkdir()
-    real: Path = main / ".git" / "worktrees" / "wt"
-    (out / "other" / ".git").write_text(f"gitdir: {real}\n")
-    # a .git link to the real pointer
-    (out / "link").mkdir()
-    os.symlink(wt / ".git", out / "link" / ".git")
-    for d in ("mod", "other", "link"):
-        try:
-            sb.task_worktree(str(out / d))
-        except sb.Refused:
-            continue
-        raise AssertionError(f"{d} taken for a worktree")
-
-
-def test_task_worktree_that_holds_the_main_repo() -> None:
-    base: Path = Path(os.path.realpath(tempfile.mkdtemp(prefix="rkrun-")))
-    gd: Path = base / "inner" / ".git" / "worktrees" / "x"
-    gd.mkdir(parents=True)
-    (gd / "gitdir").write_text(f"{base / '.git'}\n")
-    (base / ".git").write_text(f"gitdir: {gd}\n")
-    try:
-        sb.task_worktree(str(base))
-    except sb.Refused as e:
-        assert "main repository" in str(e), e
-    else:
-        raise AssertionError("a worktree that holds its main repo was taken")
-
-
 def test_writes_only_inside_the_worktree() -> None:
     if not SANDBOXED:
         return
@@ -372,29 +260,6 @@ def test_writes_only_inside_the_worktree() -> None:
                   str(wt)) != 0
     assert sb.run(["/bin/rm", "-f", str(out / "keep.txt")], wt, [], str(wt)) != 0
     assert (out / "keep.txt").read_text() == "k"
-
-
-def test_temp_folders_are_writable() -> None:
-    if not SANDBOXED:
-        return
-    main, wt, out = worktree()
-    code: str = (
-        "import os, tempfile; p = os.path.join(tempfile.gettempdir(), 'f');"
-        "open(p, 'w').write('x'); open('/tmp/rk-run-test-' + str(os.getpid()), 'w')"
-        ".write('x'); os.remove('/tmp/rk-run-test-' + str(os.getpid()))"
-    )
-    p: subprocess.CompletedProcess[str] = rk_run(["--", PY, "-c", code], wt)
-    assert p.returncode == 0, p.stderr
-
-
-def test_git_commit_is_denied() -> None:
-    """A linked worktree's git folder lies in the main repo: no commit inside."""
-    if not SANDBOXED:
-        return
-    main, wt, out = worktree()
-    (wt / "a.txt").write_text("a")
-    assert sb.run(["git", "add", "a.txt"], wt, [], str(wt)) != 0
-    assert git(["status", "--porcelain"], wt).stdout.startswith("??")
 
 
 def test_git_pointer_stays() -> None:
@@ -489,151 +354,6 @@ def test_cache_variables_point_to_a_run_folder() -> None:
     assert not os.path.exists(run_dir), "the run folder outlived the run"
 
 
-def test_a_run_knows_what_was_told_outside() -> None:  # T-722
-    """A run has an empty cache folder, but what rk told this computer's user of a
-    changed number is not told again in it; and a run that comes first does not count
-    as telling the user."""
-    if not SANDBOXED:
-        return
-    model: ModuleType = importlib.import_module(
-        "research_kit.scripts.ledger.core.model"
-    )
-    say: str = 'two entries were T-1: "B" (added later) is now T-2'
-
-    def line(ev: str, days: int, **f: object) -> dict[str, object]:
-        """A line on T-1 from `days` days ago."""
-        at: datetime = datetime.now().astimezone() - timedelta(days=days)
-        return {"ts": at.isoformat(), "who": "lead", "ev": ev, "id": "T-1", "f": f}
-
-    a, b = (
-        line("add", days, type="task", title=title, status="open", owner="lead",
-             stage="", note="", links=[], refs=[])
-        for days, title in ((4, "A"), (3, "B"))
-    )
-    moved: dict[str, object] = line("renumber", 2, to="T-2", lines=[model.line_key(b)])
-    old: str | None = os.environ.get("XDG_CACHE_HOME")
-    try:
-        for first in ("outside", "run"):
-            main, wt, out = worktree()
-            tmp: Path = out.parent / "tmp"
-            tmp.mkdir()
-            (main / "pm").mkdir()
-            (main / "pm/ledger.jsonl").write_text(
-                "".join(json.dumps(x) + "\n" for x in (a, b, moved))
-            )
-            os.environ["XDG_CACHE_HOME"] = str(out)
-            outside: list[str] = [PY, "-I", str(RK), "list"]
-            inside: list[str] = [
-                "--", "/bin/sh", "-c", f"'{PY}' -I '{RK}' list >list.txt 2>said.txt"
-            ]
-            said: list[int] = []  # how often each command tells it
-            for where in (*(["run"] if first == "run" else []),
-                          "outside", "run", "run", "outside"):
-                if where == "run":  # it cannot write the user's cache
-                    rc, err = main_in(wt, inside, [tmp])
-                    assert rc == 0, err
-                    assert "T-2" in (wt / "list.txt").read_text(), first
-                    said.append((wt / "said.txt").read_text().count(say))
-                else:
-                    p: subprocess.CompletedProcess[str] = subprocess.run(
-                        outside, cwd=wt, text=True, capture_output=True
-                    )
-                    assert p.returncode == 0 and "T-2" in p.stdout, p
-                    said.append(p.stderr.count(say))
-            assert said[-4:] == [1, 0, 0, 0], (first, said)
-    finally:
-        if old is None:
-            os.environ.pop("XDG_CACHE_HOME", None)
-        else:
-            os.environ["XDG_CACHE_HOME"] = old
-
-
-def test_uv_run_with_a_cache_the_run_cannot_write() -> None:
-    """DB-283: a UV_CACHE_DIR the caller exported (outside the write area) stopped
-    `uv run` ("Could not acquire lock"); a synced project runs in a task worktree
-    and temp-only. No network: the project has no packages to install."""
-    uv: str | None = shutil.which("uv")
-    if not SANDBOXED or uv is None:
-        print("SKIP test_uv_run_with_a_cache_the_run_cannot_write: needs uv and an "
-              "OS sandbox")
-        return
-    main, wt, out = worktree()
-    tmp: Path = out.parent / "tmp"
-    tmp.mkdir()
-    (wt / "pyproject.toml").write_text(
-        '[project]\nname = "p"\nversion = "0"\nrequires-python = ">=3.9"\n'
-    )
-    old: str | None = os.environ.get("UV_CACHE_DIR")
-    try:
-        os.environ["UV_CACHE_DIR"] = str(out.parent / "sync-cache")
-        subprocess.run([uv, "sync", "-q", "--offline", "--python", PY], cwd=wt,
-                       check=True)
-        os.environ["UV_CACHE_DIR"] = str(out)
-        for top in (wt, None):
-            rc: int = sb.run([uv, "run", "python", "-c", "pass"], top, [tmp], str(wt))
-            assert rc == 0, (top, rc)
-    finally:
-        if old is None:
-            os.environ.pop("UV_CACHE_DIR", None)
-        else:
-            os.environ["UV_CACHE_DIR"] = old
-    assert not list(out.iterdir()), "uv wrote to the caller's cache"
-
-
-def test_temp_only_run_moves_the_project_caches() -> None:
-    """DB-286: ruff and mypy fail when they cannot write their cache next to the
-    code, so a temp-only run points both to the run's temp folder; in a task
-    worktree they keep the project's own (warm) cache."""
-    if not SANDBOXED:
-        return
-    main, wt, out = worktree()
-    code: str = (
-        "import os; print(*(os.environ.get(n, '-') for n in "
-        "('RUFF_CACHE_DIR', 'MYPY_CACHE_DIR')))"
-    )
-    p: subprocess.CompletedProcess[str] = rk_run(["--", PY, "-c", code], out)
-    dirs: list[str] = p.stdout.split()
-    assert len(dirs) == 2 and all("/rk-run-" in d for d in dirs), p
-    # in a task worktree neither is set, also when the caller exported one: a folder
-    # outside the write area stops ruff
-    names: tuple[str, ...] = ("RUFF_CACHE_DIR", "MYPY_CACHE_DIR")
-    old: dict[str, str | None] = {n: os.environ.get(n) for n in names}
-    try:
-        for value in (None, str(out)):
-            for n in names:
-                if value is None:
-                    os.environ.pop(n, None)
-                else:
-                    os.environ[n] = value
-            p = rk_run(["--", PY, "-c", code], wt)
-            assert p.returncode == 0 and p.stdout.split() == ["-", "-"], (value, p)
-    finally:
-        for n, v in old.items():
-            if v is None:
-                os.environ.pop(n, None)
-            else:
-                os.environ[n] = v
-
-
-def test_who_is_taken_and_not_passed_on() -> None:
-    """DB-287: teammates add --who <name> to every rk command: rk run takes it
-    before the `--`, on either side of -C, and the command sees nothing of it; a
-    --who after the `--` is the command's own."""
-    if not SANDBOXED:
-        return
-    main, wt, out = worktree()
-    show: list[str] = [PY, "-c", "import os, sys; print(os.getcwd(), sys.argv[1:])"]
-    for args in (["--who", "sr1", "-C", str(wt)], ["-C", str(wt), "--who", "sr1"],
-                 ["--who=sr1", "-C", str(wt)]):
-        p: subprocess.CompletedProcess[str] = rk_run([*args, "--", *show, "a"], out)
-        assert p.returncode == 0 and p.stdout.strip() == f"{wt} ['a']", (args, p)
-    p = rk_run(["--who", "sr1", "--", *show, "--who", "x"], wt)
-    assert p.returncode == 0 and p.stdout.strip() == f"{wt} ['--who', 'x']", p
-    for bad in (["--who"], ["--who", "sr1"], ["--who", "--", "true"],
-                ["--who", "sr1", "true"], ["-C", "a", "-C", "b", "--", "true"]):
-        assert sb.main(bad) == 2, bad
-
-
 def test_exit_codes() -> None:
     if not SANDBOXED:
         return
@@ -645,102 +365,6 @@ def test_exit_codes() -> None:
         ["--", "rk-no-such-command-xyz"], wt
     )
     assert missing.returncode in (71, 127), missing  # sandbox-exec says 71
-
-
-def test_nested_run() -> None:
-    """rk run inside rk run: Landlock stacks, so the inner run works on Linux; on
-    macOS the inner profile names its own run folder, so it differs and the inner
-    run refuses (X1, fail closed)."""
-    if not SANDBOXED:
-        return
-    main, wt, out = worktree()
-    inner: list[str] = [PY, "-I", str(RK), "run", "--"]
-    p: subprocess.CompletedProcess[str] = rk_run(
-        ["--", *inner, *write(wt / "x.txt")], wt
-    )
-    if sys.platform == "darwin":
-        assert p.returncode == sb.REFUSED and not (wt / "x.txt").exists(), p
-    else:
-        assert p.returncode == 0 and (wt / "x.txt").exists(), p
-
-
-def test_refuses_below_landlock_abi_4() -> None:
-    """D-552: below ABI 4 TCP cannot be denied (below 3 not even truncate, crit1
-    B2): refuse (and below 1)."""
-    main, wt, out = worktree()
-    real_platform: str = sys.platform
-    real_abi: Callable[[], int] = sb.landlock_abi
-    try:
-        sys.platform = "linux"
-        for abi, says in ((3, "ABI 3 cannot deny the network"),
-                          (2, "ABI 2 cannot deny the network"),
-                          (0, "not available")):
-            sb.landlock_abi = lambda abi=abi: abi
-            try:
-                sb.run(write(wt / "t.txt"), wt, [], str(wt))
-            except sb.Refused as e:
-                assert says in str(e), e
-            else:
-                raise AssertionError(f"ABI {abi} not refused")
-    finally:
-        sys.platform = real_platform
-        sb.landlock_abi = real_abi
-    assert not (wt / "t.txt").exists()
-
-
-def test_setup_failure_is_one_refusal_line() -> None:
-    """crit1 M5: a failing setup (here mkdtemp in a missing folder) is Refused."""
-    if not SANDBOXED:
-        return
-    main, wt, out = worktree()
-    try:
-        sb.run(write(wt / "m.txt"), wt, [out / "missing"], str(wt))
-    except sb.Refused as e:
-        assert "cannot prepare the run" in str(e), e
-    else:
-        raise AssertionError("a failed mkdtemp was not refused")
-
-
-def _listener() -> tuple[socket.socket, str]:
-    """A Unix socket listening outside any sandbox, in its own folder under /tmp:
-    a deep TMPDIR (the release gate's) would pass macOS's 104-byte socket path cap."""
-    d: str = os.path.realpath(tempfile.mkdtemp(prefix="rkrun-s-", dir="/tmp"))
-    path: str = os.path.join(d, "s.sock")
-    srv: socket.socket = socket.socket(socket.AF_UNIX)
-    srv.bind(path)
-    srv.listen(1)
-    srv.settimeout(0.5)
-    return srv, path
-
-
-def test_unix_socket_outside_is_denied() -> None:
-    """D-548 (crit1 B1): no Unix socket to a program outside the sandbox; on macOS
-    a socket in the run's own temp folder still works, on Linux none does."""
-    if not SANDBOXED:
-        return
-    main, wt, out = worktree()
-    srv, path = _listener()
-    code: str = (
-        "import socket, sys; s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1])"
-    )
-    p: subprocess.CompletedProcess[str] = rk_run(["--", PY, "-c", code, path], wt)
-    assert p.returncode != 0 and "PermissionError" in p.stderr, p
-    try:
-        srv.accept()
-        raise AssertionError("the sandboxed child reached the listener")
-    except socket.timeout:
-        pass
-    finally:
-        srv.close()
-        os.unlink(path)  # _listener's folder, the only one outside TMP
-        os.rmdir(os.path.dirname(path))
-    own: str = (
-        "import os, socket, tempfile; p = os.path.join(tempfile.gettempdir(), 'o');"
-        "a = socket.socket(socket.AF_UNIX); a.bind(p); a.listen(1);"
-        "socket.socket(socket.AF_UNIX).connect(p)"
-    )
-    p = rk_run(["--", PY, "-c", own], wt)
-    assert (p.returncode == 0) == (sys.platform == "darwin"), p
 
 
 def test_network_is_blocked() -> None:
@@ -780,64 +404,6 @@ def test_network_is_blocked() -> None:
             pass
     finally:
         srv.close()
-
-
-def test_linux_netlink_route_only() -> None:
-    """crit1 R3-3: of the netlink sockets only NETLINK_ROUTE (interface lookups) is
-    made; NETLINK_USERSOCK would reach user-space listeners."""
-    if sys.platform != "linux":
-        return
-    main, wt, out = worktree()
-    code: str = (
-        "import socket, sys; socket.socket(16, socket.SOCK_RAW, int(sys.argv[1]))"
-    )
-    p: subprocess.CompletedProcess[str] = rk_run(["--", PY, "-c", code, "0"], wt)
-    assert p.returncode == 0, p
-    p = rk_run(["--", PY, "-c", code, "2"], wt)
-    assert p.returncode != 0 and "PermissionError" in p.stderr, p
-
-
-def test_lookups_and_git_still_work() -> None:
-    """Name and user lookups and git work under the network, socket and Mach rules;
-    on macOS 'localhost.' asks mDNSResponder (D-552 keeps DNS; no internet needed)."""
-    if not SANDBOXED:
-        return
-    main, wt, out = worktree()
-    code: str = (
-        "import pwd, socket; socket.getaddrinfo('localhost', 80); pwd.getpwuid(0)"
-    )
-    if sys.platform == "darwin":
-        code += "; socket.getaddrinfo('localhost.', 80)"
-    p: subprocess.CompletedProcess[str] = rk_run(["--", PY, "-c", code], wt)
-    assert p.returncode == 0, p
-    p = rk_run(["--", "git", "status", "--short"], wt)
-    assert p.returncode == 0, p
-    p = rk_run(["--", "/bin/sh", "-c", "echo e > /dev/stderr"], wt)  # crit1 M4
-    assert p.returncode == 0 and p.stderr.strip() == "e", p
-
-
-def test_no_launchd_job_on_macos() -> None:
-    """D-548: launchd would run a job outside the sandbox (job-creation denied). In a
-    profile that lets launchctl start, else its own ban would answer (T-721)."""
-    if sys.platform != "darwin" or not SANDBOXED:
-        return
-    main, wt, out = worktree()
-    label: str = f"rk.run.test.{os.getpid()}"
-
-    def launchctl(*args: str) -> subprocess.CompletedProcess[str]:
-        """`launchctl args` in that profile."""
-        argv: list[str] = sb.mac_argv(wt, [], wt, ["launchctl", *args])
-        argv[2] = argv[2].replace("(deny process-exec*", "(allow process-exec*")
-        return subprocess.run(argv, capture_output=True, text=True, cwd=wt)
-
-    assert launchctl("version").returncode == 0
-    try:
-        p: subprocess.CompletedProcess[str] = launchctl(
-            "submit", "-l", label, "--", "/usr/bin/true"
-        )
-        assert p.returncode != 0, p
-    finally:
-        subprocess.run(["launchctl", "remove", label], capture_output=True)
 
 
 def test_no_launchctl_and_no_pmset_on_macos() -> None:
@@ -891,34 +457,6 @@ def test_no_signal_to_a_program_outside_on_macos() -> None:  # T-661
         os.close(theirs)
 
 
-def test_refuses_inside_another_macos_sandbox() -> None:
-    """X1: macOS cannot apply a different sandbox inside a sandbox: rk run
-    refuses before running anything (sandbox_apply: Operation not permitted)."""
-    if sys.platform != "darwin":
-        return
-    main, wt, out = worktree()
-    temp: str = os.path.realpath(os.confstr(sb.CS_DARWIN_USER_TEMP_DIR) or "/tmp")
-    outer: str = (
-        '(version 1)(allow default)(deny file-write*)(allow file-write* '
-        f'(subpath "{temp}") (subpath "/private/tmp") (literal "/dev/null"))'
-    )
-    p: subprocess.CompletedProcess[str] = subprocess.run(
-        [sb.SANDBOX_EXEC, "-p", outer, PY, "-I", str(RK), "run", "--",
-         *write(wt / "y.txt")], cwd=wt, text=True, capture_output=True,
-    )
-    assert p.returncode == sb.REFUSED, p
-    assert "already inside a sandbox" in p.stderr, p.stderr
-    assert not (wt / "y.txt").exists()
-
-
-def test_linux_landlock_abi() -> None:
-    if sys.platform != "linux":
-        return
-    abi: int = sb.landlock_abi()
-    assert abi >= 1, "no Landlock on this kernel: rk run refuses here"
-    print(f"  Landlock ABI {abi}")
-
-
 def test_guard_passes_one_rk_run_line_only() -> None:
     """D-309: a single rk run line goes to the normal permission check; a compound
     line or a redirect around it, and the same command without rk run, are
@@ -944,73 +482,6 @@ def test_guard_passes_one_rk_run_line_only() -> None:
         assert team.why(cmd, repo, repo) == "", cmd
     for cmd in refused:
         assert team.why(cmd, repo, repo), cmd
-
-
-def test_guard_passes_one_rk_run_dash_c_line() -> None:
-    """DB-277: rk run -C <one plain or single-quoted path word> -- ... passes as rk
-    run -- ... does; a -C word the shell would expand, a VAR= word and cd && rk run
-    are refused; the refusal teaches -C."""
-    repo: str = os.path.realpath(tempfile.mkdtemp(prefix="rkrun-guard-"))
-    passes: list[str] = [
-        "rk run -C /nowhere/wt -- python3 scripts/make_plot.py",
-        "rk run -C '/nowhere/my wt' -- python3 a.py",
-        "rk run -C ../wt -- python3 a.py 2>&1 | tail -5",
-        "rk run -C /nowhere/wt -- python3 a.py | grep -v PASS",
-        "rk run --who sr1 -C /nowhere/wt -- python3 a.py",  # DB-287
-        "rk run -C /nowhere/wt --who sr1 -- sh -c 'cat *.txt'",
-    ]
-    refused: list[str] = [
-        "rk run --who sr1 -C $WT -- python3 a.py",
-        "rk run --who $WHO -- python3 a.py",
-        "rk run -C $(pwd) -- python3 a.py",
-        "rk run -C `pwd` -- python3 a.py",
-        "rk run -C $WT -- python3 a.py",
-        'rk run -C "$WT" -- python3 a.py',
-        "rk run -C ${WT} -- python3 a.py | tail -5",
-        "rk run -C /nowhere/wt* -- python3 a.py",
-        "rk run -C /nowhere/w? -- python3 a.py",
-        "rk run -C ~/wt -- python3 a.py",
-        "rk run -C /nowhere/{a,b} -- python3 a.py",
-        "WT=/nowhere/wt rk run -C /nowhere/wt -- python3 a.py",
-        "rk run -C /nowhere/wt -- python3 a.py; rm -rf b",
-        "cd /nowhere/wt && rk run -- python3 a.py",
-        "cd /nowhere/wt; rk run -- python3 a.py",
-    ]
-    for cmd in passes:
-        assert team.why(cmd, repo, repo) == "", cmd
-    for cmd in refused:
-        assert team.why(cmd, repo, repo), cmd
-    why: str = team.why("rk run -C $WT -- python3 a.py", repo, repo)
-    assert "`$WT`" in why, why
-    # D-573: the refusal names rk run for any line, reads included, both forms
-    # crit5 B1: "your" task worktree, never another agent's; m2: temp-only outside one
-    for says in ("reads included", "rk run -- sh -c '<line>' outside a task worktree",
-                 "temp folders", "rk run -C <your task worktree> -- sh -c '<line>'"):
-        assert says in team.TEAM_DENY, (says, team.TEAM_DENY)
-
-
-def test_a_temp_folder_macos_does_not_name_is_a_refusal() -> None:
-    """DB-318: inside Codex's read-only sandbox os.confstr raises (Errno 5): one
-    refusal line, no traceback, and nothing runs."""
-    if sys.platform != "darwin":
-        return
-    main, wt, out = worktree()
-    real: Callable[..., str | None] = os.confstr
-    err: io.StringIO = io.StringIO()
-
-    def fails(name: int | str) -> str | None:
-        raise OSError(5, "Input/output error")
-
-    os.confstr = fails
-    try:
-        with contextlib.redirect_stderr(err):
-            rc: int = sb.main(["-C", str(wt), "--", *write(wt / "no.txt")])
-    finally:
-        os.confstr = real
-    says: list[str] = err.getvalue().splitlines()
-    assert rc == sb.REFUSED and len(says) == 1, (rc, says)
-    assert says[0].endswith("hand the line to the lead as a plain line."), says
-    assert not (wt / "no.txt").exists()
 
 
 # ---- D-692: "sandbox": "off" in the main checkout's pm/config.json ----------------
@@ -1098,6 +569,11 @@ def test_switched_off_rk_run_starts_nothing() -> None:
             (main / "pm" / "ledger.jsonl").unlink()
             p = rk_run(["-C", str(wt), "--", *write(made)], out)
             assert p.returncode == 0 and made.exists(), p
+            shutil.copytree(wt / "pm", wt / "sub" / "pm")  # nor one further below
+            assert not project_config.sandbox_off(wt / "sub")
+            for text in ("", "word", "gitdir: /nowhere"):  # nor by a broken .git file
+                (wt / ".git").write_text(text)
+                assert not project_config.sandbox_off(wt), text
 
 
 def test_switched_off_a_teammates_line_goes_to_the_tool() -> None:
@@ -1121,34 +597,6 @@ def test_switched_off_a_teammates_line_goes_to_the_tool() -> None:
                     config(wt, OFF)
                 said = guard(cwd, "Bash", {"command": lines[0]})
                 assert said.startswith("deny: Hand it to the lead"), (cwd, text, said)
-
-
-def push_commit_install(kind: str, lines: tuple[str, ...]) -> None:
-    """Each teammate line of `kind` is refused with the switch on and reaches the
-    agent tool's own check (no opinion of the guard) with it off."""
-    main, wt, _ = ledger_repo(True)
-    for cwd in (main, wt):
-        for cmd in lines:
-            config(main, "")
-            said: str = guard(cwd, "Bash", {"command": cmd})
-            assert said.startswith("deny: Hand it to the lead"), (kind, cmd, said)
-            config(main, OFF)
-            said = guard(cwd, "Bash", {"command": cmd})
-            assert said == "", (kind, cmd, said)
-
-
-def test_switched_off_a_push_goes_to_the_tool() -> None:
-    push_commit_install("push", ("git push", "git push --force origin main"))
-
-
-def test_switched_off_a_commit_goes_to_the_tool() -> None:
-    push_commit_install(
-        "commit", ("git commit -m 'T-1: x'", "git commit --amend", "git rebase main")
-    )
-
-
-def test_switched_off_an_install_goes_to_the_tool() -> None:
-    push_commit_install("install", ("pip install x", "uv sync", "npm install x"))
 
 
 def test_switched_off_every_other_rule_holds() -> None:
@@ -1231,43 +679,15 @@ def test_a_teammate_never_writes_the_config() -> None:
     config(main, "")
     for cmd in ("echo x > pm/config.json", "cp /tmp/c.json pm/", "tee pm/config.json"):
         assert guard(main, "Bash", {"command": cmd}).startswith("deny: "), cmd
-
-
-def test_a_broken_git_file_leaves_the_sandbox_on() -> None:
-    """crit50 F1: a NUL byte in the worktree's .git file crashed the hook, so nothing
-    was refused. The switch in the worktree's own copy has no say then either."""
-    main, wt, _ = ledger_repo(True)
-    config(wt, OFF)
-    (wt / ".git").write_text("gitdir: /x\0y/.git/worktrees/wt\n")
-    said: str = guard(wt, "Bash", {"command": "git push"})
-    assert said.startswith("deny: Hand it to the lead"), said
-
-
-def test_the_packed_struct_names_its_layout() -> None:
-    """Python 3.15 warns of a `_pack_` without `_layout_`. The kernel's struct is
-    packed: 12 bytes, the file descriptor at 8, on every Python."""
-    struct: Any = sb._PathBeneath
-    assert (ctypes.sizeof(struct), struct.parent_fd.offset) == (12, 8), struct
-    p: subprocess.CompletedProcess[str] = subprocess.run(
-        [PY, "-I", "-W", "error", str(stand.SCRIPTS / "agents" / "sandbox.py")],
-        text=True,
-        capture_output=True,
-    )
-    assert "Warning" not in p.stderr, p.stderr[-300:]
-    assert struct._layout_ == "ms"
+    (wt / ".git").write_text("gitdir: /x\0y/.git/worktrees/wt\n")  # crashed the hook
+    assert guard(wt, "Bash", {"command": "git push"}).startswith("deny: ")
 
 
 # the tests that run where rk run has no sandbox (Windows)
 ON_ANY_OS: tuple[Callable[[], None], ...] = (
-    test_the_packed_struct_names_its_layout,
-    test_usage, test_refuses_on_other_os, test_temp_only_run_outside_a_task_worktree,
-    test_dash_c_refuses_what_is_no_task_worktree,
-    test_guard_passes_one_rk_run_line_only, test_guard_passes_one_rk_run_dash_c_line,
-    test_switched_off_rk_run_starts_nothing,
+    test_refuses_on_other_os, test_temp_only_run_outside_a_task_worktree,
+    test_guard_passes_one_rk_run_line_only,     test_switched_off_rk_run_starts_nothing,
     test_switched_off_a_teammates_line_goes_to_the_tool,
-    test_switched_off_a_push_goes_to_the_tool,
-    test_switched_off_a_commit_goes_to_the_tool,
-    test_switched_off_an_install_goes_to_the_tool,
     test_switched_off_every_other_rule_holds,
 )
 

@@ -15,6 +15,7 @@ from typing import NamedTuple
 
 from research_kit.scripts import hook, ledger
 from research_kit.scripts.hook import guard
+from research_kit.scripts.ledger import git
 
 # ---- constants: the commit guard ----------------------------------------------------
 
@@ -232,7 +233,7 @@ def _is_ledger(name: str) -> bool:
     # ponytail: a ledger in a subfolder of the git repo is not watched; compare with
     # that folder's name when a project keeps one there
     return name == ledger.constants.LEDGER_REL or name.startswith(
-        f"{ledger.core.parts.DIR_REL}/"
+        f"{ledger.constants.DIR_REL}/"
     )
 
 
@@ -278,11 +279,15 @@ class Commits:
         rk command may have written the ledger; one that may have changed another file,
         or the index, makes that commit unknown."""
         name: str = guard.shell.command_name(c.argv[0], win) if c.argv else ""
-        if name == "rk" and c.argv[1:2] and c.argv[1] in guard.harmless.RK_LEDGER and (
+        # only a line with rk loads the ledger's constants
+        rk: str = "".join(c.argv[1:2]) if name == "rk" else ""
+        if rk and rk in ledger.constants.RK_LOGS and (
             c.argv[1:3] != ["add", "stage"]  # it may write the stage's folder
         ):
             self.logged = True
             self.taken -= set(filter(_is_ledger, self.taken))
+        elif rk and rk in ledger.constants.RK_READS:
+            pass
         elif self._may_change(name, c.argv, win):
             self.unsure = True
         for f in guard.effects.written_files(c, win):
@@ -347,9 +352,7 @@ class Commits:
         ):
             return None
         place: tuple[str, str] | None = self._place(cwd)
-        if place is None or not os.path.isfile(
-            os.path.join(place[0], ledger.constants.LEDGER_REL)
-        ):
+        if place is None or not ledger.project.place.has_ledger(Path(place[0])):
             return None
         tree: dict[str, str] | None = guard.effects.git_changes(
             self.call, cwd, [":/"], self.by
@@ -432,9 +435,9 @@ class Commits:
         texts: tuple[list[str], str | None] | None,
     ) -> None:
         """`git commit <words>` in `cwd`: sets `untold` when it names no task: no id in
-        the first line of its message, no Task: line, no branch t/T-n. No opinion where
-        the line does not show the message, on an amend, in a repo without a ledger,
-        and where _place has none."""
+        the first line of its message, no Task: line, no branch t/T-n. No opinion
+        where the line does not show the message, on an amend, in a repo without a
+        ledger, and where _place has none."""
         got: _CommitWords | None = _commit_paths(words)
         if got is None or not cwd or fed or texts is None:
             return
@@ -443,7 +446,7 @@ class Commits:
         if not first or re.search(rf"(?<![A-Za-z0-9-]){TASK_ID}", first):
             return
         # for TASK_LINE, which has no copy here
-        if re.search(ledger.git.commit_hook.TASK_LINE, text, re.M):
+        if re.search(git.commit_hook.TASK_LINE, text, re.M):
             return
         place: tuple[str, str] | None = None if self.switched else self._place(cwd)
         if place is None or hook.base.ledger_root(place[0]) is None:
@@ -453,6 +456,7 @@ class Commits:
         except OSError:
             return
         # .invalid: a repo whose branches are not in files (reftable) hides them so
-        self.untold = self.untold or not re.match(
-            rf"ref: refs/heads/(\.invalid$|t/{TASK_ID})", head, re.M
+        branch: str = head.strip().removeprefix("ref: refs/heads/")
+        self.untold = self.untold or not (
+            branch == ".invalid" or git.commit_hook.task_of(branch)
         )

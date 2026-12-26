@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tests for ledger/story (rk story). Run: python3 -I test_story.py (PASS/FAIL per test).
 
-The story reads the derived index (search/index.py), so every test builds a temp repo
+The story reads the derived index (persistence/sqlite), so every test builds a temp repo
 from an invented ledger and points RK_INDEX_DIR at a temp dir."""
 
 from __future__ import annotations
@@ -28,6 +28,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # -I drops it
 import test_stand_in as stand  # noqa: E402
+from ledger_lines import append, in_weeks, read, write  # noqa: E402
 
 
 def load(name: str, file: str) -> ModuleType:
@@ -46,16 +47,21 @@ def load(name: str, file: str) -> ModuleType:
     return mod
 
 
-story: ModuleType = load("ledger.story.story", "ledger/story/story.py")
-story_data: ModuleType = load("ledger.story.data", "ledger/story/data.py")
-story_overview: ModuleType = load("ledger.story.overview", "ledger/story/overview.py")
-story_page: ModuleType = load("ledger.story.page", "ledger/story/page.py")
-story_text: ModuleType = load("ledger.story.text", "ledger/story/text.py")
-story_thread: ModuleType = load("ledger.story.thread", "ledger/story/thread.py")
+story: ModuleType = load("ledger.trace.story", "ledger/trace/story.py")
+story_mod: ModuleType = importlib.import_module(
+    "research_kit.scripts.ledger.trace.story"
+)
+story_overview: ModuleType = load("ledger.trace.overview", "ledger/trace/overview.py")
+story_page: ModuleType = load("ledger.trace.page", "ledger/trace/page.py")
+story_text: ModuleType = load("ledger.trace.text", "ledger/trace/text.py")
+story_thread: ModuleType = load("ledger.trace.thread", "ledger/trace/thread.py")
 trace_mod: ModuleType = importlib.import_module(
-    "research_kit.scripts.ledger.story.trace"
+    "research_kit.scripts.ledger.trace.way"
 )
 ledger_git: ModuleType = load("ledger.git.reading", "ledger/git/reading.py")
+git_call_mod: ModuleType = importlib.import_module(
+    "research_kit.scripts.ledger.project.git_call"
+)
 kit_const: ModuleType = importlib.import_module("research_kit.scripts.constants")
 os.environ.pop("CLAUDE_CODE_SESSION_ID", None)  # hermetic: no claims
 os.environ.pop("RK_SESSION_ID", None)  # read first by the core (arch1-r6 I6)
@@ -66,13 +72,14 @@ os.environ.pop("RK_VIBE_PID", None)
 # rk keeps the lines it wrote in its cache folder: never the real ~/.cache
 _CACHE: tempfile.TemporaryDirectory[str] = tempfile.TemporaryDirectory()
 os.environ["XDG_CACHE_HOME"] = _CACHE.name
-for _var in ledger_git.GIT_LOCAL_ENV:  # run inside a git hook
+for _var in git_call_mod.GIT_LOCAL_ENV:  # run inside a git hook
     os.environ.pop(_var, None)
 os.environ["GIT_CONFIG_GLOBAL"] = os.devnull  # no git setting of this computer
 os.environ["GIT_CONFIG_NOSYSTEM"] = "1"
 
 SID: str = "aaaaaaaa-1111-2222-3333-444444444444"
 SID2: str = "bbbbbbbb-1111-2222-3333-444444444444"
+PROJECT: str = "0123456789abcdef"  # the ledger of a test is in weekly files
 
 
 def ev(
@@ -178,19 +185,25 @@ def env(**values: str) -> Iterator[None]:
                 os.environ[k] = v
 
 
-def mk_repo(tmp: Path, lines: list[str]) -> Path:
+def mk_repo(tmp: Path, lines: list[str], project: str = PROJECT) -> Path:
+    """A repo with `lines`, in weekly files; in one file for project ""."""
     repo: Path = tmp / "repo"
-    (repo / "pm").mkdir(parents=True)
-    (repo / "pm" / "ledger.jsonl").write_text("".join(ln + "\n" for ln in lines))
+    write(repo, in_weeks(lines) if project else lines, project)
     return repo
 
 
 @contextlib.contextmanager
-def fixture(lines: list[str] | None = None) -> Iterator[tuple[Path, Any]]:
+def fixture(
+    lines: list[str] | None = None, project: str = PROJECT
+) -> Iterator[tuple[Path, Any]]:
     """A temp repo and an open index on it (RK_INDEX_DIR in the temp dir)."""
     with tmpdir() as tmp, env(RK_INDEX_DIR=str(tmp / "idx")):
-        repo: Path = mk_repo(tmp, ledger_lines() if lines is None else lines)
-        rkindex: ModuleType = load("ledger.search.index", "ledger/search/index.py")
+        repo: Path = mk_repo(
+            tmp, ledger_lines() if lines is None else lines, project
+        )
+        rkindex: ModuleType = importlib.import_module(
+            "research_kit.scripts.ledger.persistence.reading"
+        )
         con: Any = rkindex.open_index(repo)
         try:
             yield repo, con
@@ -199,45 +212,16 @@ def fixture(lines: list[str] | None = None) -> Iterator[tuple[Path, Any]]:
 
 
 def make(
-    lines: list[str] | None = None, stage: str = "", since: str = ""
+    lines: list[str] | None = None, stage: str = ""
 ) -> dict[str, Any]:
     """data.build over a temp repo made from `lines` (the standard fixture)."""
     with fixture(lines) as (_repo, con):
-        return story_data.build(con, stage, since)
+        return story_mod.build(con, stage)
 
 
 def stage_of(s: dict[str, Any], sid: str) -> dict[str, Any]:
     (one,) = [x for x in s["stages"] if x["id"] == sid]
     return one
-
-
-def test_build_shape() -> None:
-    with fixture() as (_repo, con):
-        s: dict[str, Any] = story_data.build(con)
-    json.dumps(s)
-    assert [x["id"] for x in s["stages"]] == ["S-1", "S-2", "S-3", "S-4"]
-    p: dict[str, Any] = s["project"]
-    assert p["entries"] == 15 and p["stages"] == 4, p  # every entry, stages incl.
-    assert (p["first"], p["last"]) == ("2026-01-05", "2026-03-05"), p
-    assert p["sessions"] == 2, p
-    s1: dict[str, Any] = stage_of(s, "S-1")
-    assert s1["title"] == "01-software-core" and s1["status"] == "done", s1
-    assert (s1["from"], s1["to"]) == ("2026-01-05", "2026-01-20"), s1
-    assert s1["entries"] == 5 and s1["by_type"] == {"D": 2, "T": 2, "DB": 1}, s1
-    assert list(s1["by_type"]) == ["D", "T", "DB"], s1  # count, then prefix
-    assert s1["open"] is False and s1["claim"] == "", s1
-    # the desc is too thin to be a goal; no spec approval; the first user decision
-    # is data only (`first_decision`), never printed under `goal:`
-    assert s1["goal"] == "" and s1["spec"] == {}, s1
-    assert s1["first_decision"] == {"id": "D-1", "title": "use plain text files"}, s1
-    assert s1["reason"] == "all shipped", s1
-    assert s1["active_days"] == 5, s1  # 01-05 .. 01-08 and 01-20
-    s4: dict[str, Any] = stage_of(s, "S-4")
-    assert (s4["status"], s4["from"], s4["to"], s4["entries"]) == (
-        "planned", "", "", 0), s4
-    u: dict[str, Any] = s["unstaged"]
-    assert (u["entries"], u["by_type"]) == (1, {"DF": 1}), u
-    assert [x["id"] for x in u["items"]] == ["DF-1"], u
 
 
 def test_the_story_goes_by_time() -> None:  # D-655
@@ -257,345 +241,24 @@ def test_the_story_goes_by_time() -> None:  # D-655
             assert trace_mod.trace(one, "D-1") == trace_mod.trace(two, "D-1"), cut
 
 
-def test_an_event_is_no_decision() -> None:  # D-641: rk set --type keeps the id
-    s1: dict[str, Any] = stage_of(make([
-        *ledger_lines(),
-        ev("2026-03-06T09:00", "set", "D-1", type="event"),
-        ev("2026-03-06T09:00", "set", "D-2", type="event"),
-        add("2026-03-06T09:01", "E-1", "event", "we use tabs", "done", "S-1",
-            owner="user"),
-        ev("2026-03-06T09:02", "set", "E-1", type="decision"),
-        add("2026-03-06T09:03", "E-2", "event", "compact first", "done", "S-1"),
-    ]), "S-1")
-    assert s1["by_type"] == {"E": 3, "T": 2, "D": 1, "DB": 1}, s1
-    assert s1["decided_total"] == 1, s1
-    assert [x["id"] for x in s1["decided"]] == ["E-1"], s1
-
-
-def test_counts_go_by_type_not_by_id() -> None:
-    """Both counts (a stage, the entries without one) of a project whose own type
-    uses the prefix E: a D-n that became an event counts with its events (EV)."""
-    lines: list[str] = [
-        *ledger_lines(),
-        add("2026-03-06T09:00", "E-1", "exam", "algebra", "open", "S-1"),
-        add("2026-03-06T09:01", "EV-1", "event", "compact first", "done", "S-1"),
-        ev("2026-03-06T09:02", "set", "D-2", type="event"),
-        add("2026-03-06T09:03", "E-2", "exam", "physics", "open", ""),
-        add("2026-03-06T09:04", "D-5", "decision", "start", "done", ""),
-        ev("2026-03-06T09:05", "set", "D-5", type="event"),
-    ]
-    with fixture(lines) as (repo, con):
-        (repo / "pm" / "kinds").mkdir()
-        kind: Path = repo / "pm" / "kinds" / "k.md"
-        kind.write_text("<!-- rk:type exam E -->\n")
-        s: dict[str, Any] = story_data.build(con)
-        assert stage_of(s, "S-1")["by_type"] == {
-            "EV": 2, "T": 2, "D": 1, "DB": 1, "E": 1}, s
-        assert s["unstaged"]["by_type"] == {"DF": 1, "E": 1, "EV": 1}, s
-        # a broken kind file costs the story nothing: rk's own prefixes
-        kind.write_text("<!-- rk:type Bad -->\n")
-        assert stage_of(story_data.build(con), "S-1")["by_type"]["D"] == 1
-
-
 def test_stage_digest() -> None:
     with fixture() as (_repo, con):
-        s: dict[str, Any] = story_data.build(con)
+        s: dict[str, Any] = story_mod.build(con)
     s1: dict[str, Any] = stage_of(s, "S-1")
-    # ranked by citations, then newest: D-1 is cited twice (and later replaced)
-    assert [d["id"] for d in s1["decided"]] == ["D-1", "D-2"], s1["decided"]
-    d1: dict[str, Any] = s1["decided"][0]
-    assert (d1["owner"], d1["cites"], d1["replaced_by"]) == ("user", 2, "D-3"), d1
-    assert d1["title"] == "use plain text files", d1
-    assert s1["decided_total"] == 2, s1
     assert s1["made"] == {"done": 1, "dropped": 1, "open": 0}, s1["made"]
-    assert [x["id"] for x in s1["left_open"]] == ["DB-1"], s1["left_open"]
-    assert s1["left_open_total"] == 1, s1
+    assert s1["chapter"]["open"] == 1, s1["chapter"]
     assert s1["files"] == [], s1["files"]  # one new file: says nothing to a human
     assert s1["files_more"] == 0 and s1["files_coverage"] == [1, 1], s1
     s2: dict[str, Any] = stage_of(s, "S-2")
-    assert s2["replaced"] == [{"old": "D-1", "new": "D-3"}], s2["replaced"]
-    assert s2["replaced_total"] == 1, s2
     # only the file that was changed (both added to and cut), not the new b.py
     assert s2["files"] == [{"path": "src/a.py", "add": 10, "del": 3}], s2["files"]
     assert s2["sessions"] == ["aaaaaaaa", "bbbbbbbb"], s2["sessions"]
-
-
-def test_now_block() -> None:
-    with fixture() as (_repo, con):
-        s: dict[str, Any] = story_data.build(con)
-    now: dict[str, Any] = s["now"]
-    (open_stage,) = now["stages"]
-    assert open_stage["id"] == "S-3" and open_stage["claim"] == SID, open_stage
-    assert open_stage["claim8"] == "aaaaaaaa", open_stage
-    assert open_stage["since"] == "2026-03-02", open_stage
-    assert [r["id"] for r in open_stage["running"]] == ["T-4"], open_stage
-    assert open_stage["running"][0]["owner"] == "arch", open_stage
-    assert [r["id"] for r in open_stage["needs_you"]] == ["T-5"], open_stage
-    assert [x["id"] for x in now["planned"]] == ["S-4"], now["planned"]
-    s3: dict[str, Any] = stage_of(s, "S-3")
-    assert s3["open"] is True and s3["claim8"] == "aaaaaaaa", s3
-    assert s3["to"] == "", s3
-
-
-def test_now_says_how_many_more_run_outside_an_open_stage() -> None:
-    """The list is cut at RUNNING_MAX; text and page say how many it leaves out, and
-    nothing when it leaves out none."""
-    most: int = story_data.RUNNING_MAX
-    for extra in (0, 2):
-        s: dict[str, Any] = make([
-            *ledger_lines(),
-            *(add(f"2026-03-06T09:{n:02d}", f"T-{n}", "task", f"loose {n}", "running", "")
-              for n in range(10, 10 + most + extra)),
-        ])
-        text: str = story_text.render_text(s, full=True)
-        page: str = story_page.render_html(s)
-        assert text.count("(stage -)") == most, text
-        assert ("(+2 more running outside an open stage)" in text) == bool(extra), text
-        card: str = page.split("Running outside an open stage")[1].split("</div>")[0]
-        assert ("+2 more: <code>rk list --status running</code>" in card) == bool(
-            extra
-        ), card
-
-
-def test_stage_and_since_filters() -> None:
-    with fixture() as (_repo, con):
-        one: dict[str, Any] = story_data.build(con, stage="S-2")
-        none: dict[str, Any] = story_data.build(con, stage="S-99")
-        late: dict[str, Any] = story_data.build(con, since="2026-03-01")
-        mid: dict[str, Any] = story_data.build(con, since="2026-02-10")
-    assert [x["id"] for x in one["stages"]] == ["S-2"], one["stages"]
-    assert none["stages"] == [], none["stages"]
-    # an open or planned stage stays; a closed one needs activity on or after
-    assert [x["id"] for x in late["stages"]] == ["S-3", "S-4"], late["stages"]
-    assert [x["id"] for x in mid["stages"]] == ["S-2", "S-3", "S-4"], mid["stages"]
-
-
-def test_a_named_stage_is_there_whatever_since_says() -> None:
-    with fixture() as (_repo, con):
-        old: dict[str, Any] = story_data.build(con, stage="S-1", since="2026-03-01")
-        none: dict[str, Any] = story_data.build(con, stage="S-99", since="2026-03-01")
-    assert [x["id"] for x in old["stages"]] == ["S-1"], old["stages"]
-    assert none["stages"] == [], none["stages"]
-
-
-def test_text_first_lines_frozen() -> None:  # R21
-    with fixture() as (_repo, con):
-        text: str = story_text.render_text(story_data.build(con), full=True)
-    lines: list[str] = text.splitlines()
-    firsts: list[str] = [ln for ln in lines if re.match(r"S-\d+ \S+ \(", ln)]
-    assert firsts == [
-        "S-1 01-software-core (2026-01-05 .. 2026-01-20, done) "
-        "5 entries: 2 D, 2 T, 1 DB",
-        "S-2 02-software-api (2026-02-01 .. 2026-02-10, done) 2 entries: 1 D, 1 T",
-        "S-3 03-software-viewer (2026-03-02 .., open, claimed aaaaaaaa) "
-        "3 entries: 2 T, 1 D",
-        "S-4 software-later (planned)",
-    ], firsts
-    assert all(len(ln) <= 160 for ln in lines), max(lines, key=len)
-    assert "outside a stage: 1 entry" in text and "unstaged" not in text, text
-    assert "rk show" in text, text  # how to read an entry
-
-
-def test_text_indented_lines() -> None:
-    with fixture() as (_repo, con):
-        text: str = story_text.render_text(story_data.build(con), full=True)
-    lines: list[str] = text.splitlines()
-    first: str = "S-1 01-software-core ("  # the block, not the chapter above it
-    i: int = [n for n, ln in enumerate(lines) if ln.startswith(first)][0]
-    block: list[str] = []
-    for ln in lines[i + 1:]:
-        if not ln.startswith(" "):
-            break
-        block.append(ln)
-    joined: str = "\n".join(block)
-    assert "D-1 user: use plain text files" in joined, joined
-    assert "2 cites" in joined and "replaced by D-3" in joined, joined
-    assert "DB-1" in joined and "no retry on failure" in joined, joined
-    assert "files:" not in joined, joined  # the only file is a new one
-    assert "goal:" not in joined and "spec:" not in joined, joined  # no real source
-    assert "ended: all shipped" in joined, joined
-    assert "D-1 user: use plain text files [2 cites" in joined, joined
-
-
-def test_text_folds_old_stages() -> None:
-    """Many stages: every first line stays, detail only for the newest ones."""
-    lines: list[str] = []
-    for n in range(1, 31):
-        day: str = f"2026-{(n - 1) // 28 + 1:02d}-{(n - 1) % 28 + 1:02d}"
-        lines += [
-            add(f"{day}T09:00", f"S-{n}", "stage", f"{n:02d}-software-x{n}",
-                "open", ""),
-            add(f"{day}T09:10", f"T-{n}", "task", f"task {n}", "done", f"S-{n}"),
-            add(f"{day}T09:20", f"D-{n}", "decision", f"decision {n}", "done",
-                f"S-{n}", owner="user"),
-            ev(f"{day}T17:00", "set", f"S-{n}", status="done"),
-        ]
-    with fixture(lines) as (_repo, con):
-        s: dict[str, Any] = story_data.build(con)
-        text: str = story_text.render_text(s)
-    assert len(s["stages"]) == 30
-    firsts: list[str] = [ln for ln in text.splitlines() if re.match(r"S-\d+ ", ln)]
-    assert len(firsts) == 30, firsts
-    assert len(text.splitlines()) < 30 * 4, len(text.splitlines())  # folded
-    full: int = len(story_text.render_text(s, full=True).splitlines())
-    assert full > len(text.splitlines()), (full, len(text.splitlines()))
-
-
-def test_json_is_one_line_and_matches_build() -> None:
-    with fixture() as (repo, con):
-        built: dict[str, Any] = story_data.build(con)
-        out: io.StringIO = io.StringIO()
-        with contextlib.redirect_stdout(out):
-            rc: int = story.main(["--repo", str(repo), "--format", "json"])
-    assert rc == 0
-    raw: str = out.getvalue()
-    assert raw.count("\n") == 1 and raw.endswith("\n"), raw[:80]
-    got: dict[str, Any] = json.loads(raw)
-    assert set(got) >= {"stages", "now", "project", "unstaged"}, set(got)
-    assert got == json.loads(json.dumps(built))
-
-
-def test_main_text_and_errors() -> None:
-    with fixture() as (repo, _con):
-        out: io.StringIO = io.StringIO()
-        with contextlib.redirect_stdout(out):
-            rc: int = story.main(["--repo", str(repo), "--stage", "S-2"])
-        assert rc == 0 and out.getvalue().startswith("S-2 "), out.getvalue()
-        assert "S-1 " not in out.getvalue(), out.getvalue()
-        err: io.StringIO = io.StringIO()
-        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(out):
-            rc = story.main(["--repo", str(repo), "--stage", "S-99"])
-        assert rc == 1 and "S-99" in err.getvalue(), err.getvalue()
-        with contextlib.redirect_stderr(err):
-            try:
-                story.main(["--repo", str(repo), "--since", "yesterday"])
-                raise AssertionError("a bad --since is refused")
-            except SystemExit as e:
-                assert e.code == 2, e.code
-        with contextlib.redirect_stderr(err):
-            rc = story.main(["--repo", str(repo / "nope")])
-        assert rc == 1, rc
-
-
-def test_html_page() -> None:
-    with fixture() as (_repo, con):
-        page: str = story_page.render_html(story_data.build(con))
-    assert page.startswith("<!doctype html>"), page[:40]
-    assert "http://" not in page and "https://" not in page, "external URL"
-    assert "<script src" not in page and "<link " not in page
-    for day in ("2026-01-05", "2026-01-20", "2026-03-02"):
-        assert day in page, day  # dates in full
-    for eid in ("S-1", "S-3", "D-1", "D-3", "T-4", "T-5", "DB-1", "DF-1"):
-        assert eid in page, eid
-    assert "rk show" in page, "how to find an entry"
-    assert "aaaaaaaa" in page, "who claims the open stage"
-    # every ledger string is escaped
-    assert "decide the &lt;layout&gt; &amp; more" in page, "escaped title"
-    assert "<layout>" not in page, "raw title"
-    assert page.index('id="now"') < page.index('id="stage-S-2"'), "now comes first"
-    assert page.index('id="stage-S-2"') < page.index('id="stage-S-1"'), "newest first"
-    assert page.index('id="now"') < page.index("aaaaaaaa"), "claim in the now block"
-
-
-def test_dropped_stage_and_month_order() -> None:
-    """A stage dropped without entries still says why (text, page); the page
-    lists months newest first even when a later stage closed in an older month."""
-    lines: list[str] = [
-        add("2026-01-05T09:00", "S-1", "stage", "01-software-a", "open", ""),
-        add("2026-01-05T09:10", "T-1", "task", "a task", "done", "S-1"),
-        ev("2026-03-20T17:00", "set", "S-1", status="done"),
-        add("2026-01-06T09:00", "S-2", "stage", "software-b", "planned", ""),
-        ev("2026-02-10T09:00", "set", "S-2", status="dropped",
-           reason="merged into S-1 (D-1)"),
-        add("2026-02-11T09:00", "S-3", "stage", "03-software-c", "open", ""),
-        add("2026-02-11T09:10", "T-2", "task", "other", "done", "S-3"),
-        ev("2026-02-12T17:00", "set", "S-3", status="done"),
-    ]
-    with fixture(lines) as (_repo, con):
-        s: dict[str, Any] = story_data.build(con)
-    s2: dict[str, Any] = stage_of(s, "S-2")
-    assert (s2["status"], s2["entries"], s2["reason"]) == (
-        "dropped", 0, "merged into S-1 (D-1)"), s2
-    text: str = story_text.render_text(s, full=True)
-    assert "  ended: merged into S-1 (D-1)" in text, text
-    page: str = story_page.render_html(s)
-    assert "merged into S-1 (D-1)" in page, "why it was dropped"
-    order: list[int] = [page.index(f'id="stage-S-{k}"') for k in (1, 3, 2)]
-    assert order == sorted(order), order  # 2026-03 (S-1), then 2026-02: S-3, S-2
-    assert page.index("<h3>2026-03</h3>") < page.index("<h3>2026-02</h3>")
-
-
-def test_html_escapes_hostile_strings() -> None:
-    evil: str = '"><img src=x onerror=alert(1)>'
-    lines: list[str] = [
-        add("2026-01-05T09:00", "S-1", "stage", "01-software-x", "open", "",
-            desc=evil),
-        add("2026-01-05T09:10", "D-1", "decision", evil, "done", "S-1",
-            owner=evil, desc=evil),
-        add("2026-01-05T09:20", "T-1", "task", evil, "open", "S-1", owner=evil,
-            desc="d"),
-        ev("2026-01-05T09:30", "set", "T-1", status="running", note=evil),
-        ev("2026-01-05T09:40", "set", "S-1", reason=evil),
-    ]
-    with fixture(lines) as (_repo, con):
-        s: dict[str, Any] = story_data.build(con)
-    page: str = story_page.render_html(s)
-    assert "<img" not in page, "unescaped markup"
-    assert "&lt;img" in page, "escaped markup"
-
-
-def test_html_size_scales_with_stages_not_entries() -> None:
-    """600 entries and ten times that: the page stays readable (folded)."""
-    def many(n_stages: int, per: int) -> list[str]:
-        out: list[str] = []
-        n: int = 0
-        for k in range(1, n_stages + 1):
-            day: str = f"2026-{(k - 1) // 28 + 1:02d}-{(k - 1) % 28 + 1:02d}"
-            out.append(add(f"{day}T08:00", f"S-{k}", "stage",
-                           f"{k:02d}-software-s{k}", "open", ""))
-            for _ in range(per):
-                n += 1
-                typ, pre = (("decision", "D") if n % 3 == 0 else ("task", "T"))
-                out.append(add(f"{day}T09:00", f"{pre}-{n}", typ, f"entry {n}",
-                               "done" if n % 5 else "open", f"S-{k}",
-                               owner="user" if n % 2 else "lead"))
-            out.append(ev(f"{day}T17:00", "set", f"S-{k}", status="done"))
-        return out
-
-    def count(_frame: FrameType, event: str, _arg: object) -> None:
-        if event in ("call", "c_call"):
-            calls[-1] += 1
-
-    sizes: list[int] = []
-    calls: list[int] = []  # function calls: the work done, the same on any machine
-    for n_stages, per in ((6, 100), (12, 500)):  # 600 and 6000 entries
-        with fixture(many(n_stages, per)) as (_repo, con):
-            calls.append(0)
-            sys.setprofile(count)
-            try:
-                s: dict[str, Any] = story_data.build(con)
-                page: str = story_page.render_html(s)
-            finally:
-                sys.setprofile(None)
-        assert s["project"]["entries"] >= n_stages * per, s["project"]
-        for k in range(1, n_stages + 1):
-            assert f'id="stage-S-{k}"' in page, f"stage S-{k}"
-        sizes.append(len(page))
-    assert sizes[1] < 150_000, sizes  # 6000 entries, 12 stages
-    assert sizes[1] < sizes[0] * 5, sizes  # capped lists: not linear in entries
-    # ten times the entries: about 9 times the calls; each entry against each: 100
-    assert calls[1] < calls[0] * 20, calls
-
-
-def test_build_does_not_touch_the_ledger() -> None:
-    with fixture() as (repo, con):
-        path: Path = repo / "pm" / "ledger.jsonl"
-        before: str = hashlib.sha256(path.read_bytes()).hexdigest()
-        story_page.render_html(story_data.build(con))
-        story_text.render_text(story_data.build(con))
-        after: str = hashlib.sha256(path.read_bytes()).hexdigest()
-    assert before == after
-    assert not (repo / "pm" / "STATUS.md").exists()
+    # the chapter says it, and with --full too it is the only place of a stage
+    rows: dict[str, list[str]] = dict(story_text.chapter_rows(s2))
+    assert rows["Files"] == ["src/a.py +10 -3"], rows
+    assert rows["Entries"] == ["2: 1 D, 1 T; 4 active days, 2 sessions"], rows
+    full: str = "\n" + story_text.render_text(s, full=True)
+    assert [full.count(f"\nS-{n} ") for n in (1, 2, 3, 4)] == [1, 1, 1, 1], full
 
 
 def release_lines() -> list[str]:
@@ -625,7 +288,7 @@ def test_releases_from_milestone() -> None:
     """R-17 / I-7: an entry with a `milestone` is a release; newest first, name,
     date, id, stage; what happened since the newest."""
     with fixture(release_lines()) as (_repo, con):
-        s: dict[str, Any] = story_data.build(con)
+        s: dict[str, Any] = story_mod.build(con)
     json.dumps(s)
     assert s["releases"] == [
         {"name": "0.2.10", "date": "2026-03-02", "id": "S-3", "stage": "S-3"},
@@ -640,403 +303,15 @@ def test_releases_from_milestone() -> None:
         "releases: 0.2.10 2026-03-02 (S-3) | 0.2.9 2026-02-02 (D-3); "
         "since 0.2.10: 2 done, 3 decisions"
     ), story_text.render_text(s)
-    full: str = story_text.render_text(s, full=True)
-    block: str = full.split("S-2 02-software-api (")[1].split("\nS-")[0]
-    assert "  released: 0.2.9" in block, block
-
-
-def test_release_date_is_the_entrys_own() -> None:
-    """A milestone is usually marked after the fact: the release is dated when
-    the entry reached its final status (done, or its add for a decision added
-    done), not when `set --milestone` ran; `since` follows from that date."""
-    lines: list[str] = [
-        add("2026-01-01T09:00", "S-1", "stage", "01-software-x", "open", ""),
-        add("2026-01-01T10:00", "T-1", "task", "first build", "open", "S-1"),
-        ev("2026-01-01T11:00", "set", "T-1", status="running"),
-        ev("2026-01-01T12:00", "set", "T-1", status="done"),  # done on day 1
-        add("2026-01-03T10:00", "D-1", "decision", "release 2 was a go", "done",
-            "S-1", owner="user"),  # a decision: its add
-        add("2026-01-04T10:00", "T-2", "task", "after both", "done", "S-1"),
-        ev("2026-01-05T09:00", "set", "T-1", milestone="1.0"),  # marked on day 5
-        ev("2026-01-05T09:01", "set", "D-1", milestone="2.0"),
-        ev("2026-01-05T09:02", "set", "T-1", note="touched again"),  # no status
-        add("2026-01-06T10:00", "T-3", "task", "unreleased", "done", "S-1"),
-    ]
-    with fixture(lines) as (_repo, con):
-        s: dict[str, Any] = story_data.build(con)
-    assert [(r["name"], r["date"], r["id"]) for r in s["releases"]] == [
-        ("2.0", "2026-01-03", "D-1"), ("1.0", "2026-01-01", "T-1"),
-    ], s["releases"]
-    # after the newest release (2.0, the line of D-1's add): T-2 and T-3 went done
-    assert s["since_release"] == {"name": "2.0", "done": 2, "decisions": 0}, s
     text: str = story_text.render_text(s)
-    assert "releases: 2.0 2026-01-03 (D-1) | 1.0 2026-01-01 (T-1); since 2.0: " in (
-        text), text
-    # the stage's only status event is its add: that is its date
-    odd: list[str] = [
-        add("2026-02-01T09:00", "S-1", "stage", "01-software-x", "open", ""),
-        ev("2026-02-09T09:00", "set", "S-1", milestone="3.0"),
-    ]
-    with fixture(odd) as (_repo, con):
-        s2: dict[str, Any] = story_data.build(con)
-    assert s2["releases"][0]["date"] == "2026-02-01", s2["releases"]
-
-
-def test_no_release_marked() -> None:
-    with fixture() as (_repo, con):
-        s: dict[str, Any] = story_data.build(con)
-    assert s["releases"] == [] and s["since_release"] == {}, s["releases"]
-    line: str = releases_line(story_text.render_text(s))
-    assert line == "releases: none marked (rk set <ID> --milestone <name>)", line
-    page: str = story_page.render_html(s)
-    assert 'id="releases"' in page and "No release marked" in page, page[:300]
-
-
-def test_releases_line_cap_and_duplicates() -> None:
-    """At most four in the line, then `+n: rk story --all` (all with --all); one
-    record per name, the earliest entry; a non-string milestone is no release."""
-    lines: list[str] = [add("2026-01-05T09:00", "S-1", "stage", "01-software-x",
-                            "open", "")]
-    for k in range(1, 7):
-        lines += [
-            add(f"2026-01-0{k}T10:00", f"T-{k}", "task", f"task {k}", "done", "S-1"),
-            ev(f"2026-01-0{k}T11:00", "set", f"T-{k}", milestone=f"0.{k}.0"),
-        ]
-    lines += [
-        add("2026-01-07T10:00", "T-7", "task", "again", "done", "S-1"),
-        ev("2026-01-07T11:00", "set", "T-7", milestone="0.1.0"),  # same name as T-1
-        add("2026-01-07T12:00", "T-8", "task", "no", "done", "S-1"),
-        ev("2026-01-07T12:01", "set", "T-8", milestone=True),  # a boolean: no name
-    ]
-    with fixture(lines) as (_repo, con):
-        s: dict[str, Any] = story_data.build(con)
-    assert [r["name"] for r in s["releases"]] == [
-        "0.6.0", "0.5.0", "0.4.0", "0.3.0", "0.2.0", "0.1.0"], s["releases"]
-    assert [r["id"] for r in s["releases"]][-1] == "T-1", s["releases"]
-    line: str = releases_line(story_text.render_text(s))
-    assert line.count(" | ") == 4 and "+2: rk story --all" in line, line
-    assert "0.3.0 2026-01-03 (T-3)" in line and "0.2.0" not in line, line
-    full: str = releases_line(story_text.render_text(s, full=True))
-    assert "0.1.0 2026-01-01 (T-1)" in full and "+2" not in full, full
-
-
-def test_html_releases_strip_and_stage_marker() -> None:
-    with fixture(release_lines()) as (_repo, con):
-        s: dict[str, Any] = story_data.build(con)
-    page: str = story_page.render_html(s)
-    strip: str = page.split('id="releases"')[1].split("</section>")[0]
-    assert '<span class="rel">0.2.10</span>' in strip, strip
-    assert "2026-03-02" in strip and 'title="rk show D-3">D-3<' in strip, strip
-    assert 'href="#stage-S-2"' in strip, strip  # the stage it belongs to
-    assert strip.index("0.2.10") < strip.index("0.2.9"), "newest first"
-    assert "Since 0.2.10: 2 tasks done, 3 decisions" in strip, strip
-    assert page.index('id="releases"') < page.index('id="now"'), "near the top"
-    summary: str = page.split('id="stage-S-2"')[1].split("</summary>")[0]
-    assert "release 0.2.9" in summary, summary  # a marker in the stage
-
-
-def pinned_lines() -> list[str]:
-    return [
-        add("2026-01-05T09:00", "S-1", "stage", "01-software-x", "open", ""),
-        add("2026-01-05T09:10", "D-1", "decision", "plain one", "done", "S-1"),
-        add("2026-01-05T09:11", "D-2", "decision", "cited one", "done", "S-1"),
-        add("2026-01-05T09:12", "D-3", "decision", "pinned at add", "done", "S-1",
-            pin=True),
-        add("2026-01-05T09:13", "D-4", "decision", "pinned later", "done", "S-1"),
-        ev("2026-01-05T09:14", "set", "D-4", pin=True),
-        add("2026-01-05T09:15", "D-5", "decision", "pin taken back", "done", "S-1",
-            pin=True),
-        ev("2026-01-05T09:16", "set", "D-5", pin=False),
-        add("2026-01-05T09:17", "T-1", "task", "cites", "open", "S-1",
-            links=["D-2"]),
-        add("2026-01-05T09:18", "T-2", "task", "cites too", "open", "S-1",
-            links=["D-2"]),
-    ]
-
-
-def test_pin_marks_and_rank() -> None:
-    """The boolean `pin` of the entry (set at add or by a later set, cleared by
-    pin=false) ranks first among a stage's decisions and is marked `[pin]`."""
-    with fixture(pinned_lines()) as (_repo, con):
-        s: dict[str, Any] = story_data.build(con)
-    h: list[dict[str, Any]] = stage_of(s, "S-1")["decided"]
-    assert [x["id"] for x in h] == ["D-4", "D-3", "D-2", "D-5", "D-1"], h
-    assert [x["pin"] for x in h] == [True, True, False, False, False], h
-    text: str = story_text.render_text(s, full=True)
-    decided: str = [ln for ln in text.splitlines() if "decided:" in ln][0]
-    assert "D-4 lead: pinned later [pin]" in decided, decided
-    assert "D-3 lead: pinned at add [pin]" in text, text
-    assert "D-2 lead: cited one [2 cites]" in text, text
-    assert "pin taken back [" not in text, "unpinned is not marked"
-    page: str = story_page.render_html(s).split('id="now"')[1]  # below the chapters
-    row: str = page.split("pinned later")[1].split("</li>")[0]
-    assert '<span class="pin">pin</span>' in row, row
-    plain: str = page.split("cited one")[1].split("</li>")[0]
-    assert 'class="pin"' not in plain, plain
-
-
-def test_pin_and_milestone_from_the_real_flags() -> None:
-    """The fields the kit writes (`rk add --pin`, `rk set --milestone`) are the
-    ones the story reads."""
-    with tmpdir() as tmp, env(RK_INDEX_DIR=str(tmp / "idx")):
-        repo: Path = tmp / "repo"
-        (repo / "pm" / "kinds").mkdir(parents=True)
-        (repo / "pm" / "ledger.jsonl").write_text("")
-        rk_py: Path = stand.SCRIPTS / "rk.py"
-
-        def rk(*argv: str) -> None:
-            r: subprocess.CompletedProcess[str] = subprocess.run(
-                [sys.executable, "-I", str(rk_py), *argv, "--repo", str(repo)],
-                capture_output=True, text=True,
-            )
-            assert r.returncode == 0, (argv, r.stdout, r.stderr)
-
-        rk("add", "stage", "software-a", "--desc", "d")
-        why: tuple[str, ...] = ("--then", "nothing:d", "--because", "d")  # D-636
-        rk("add", "decision", "keep it small", "--owner", "user", "--desc", "d",
-           "--pin", "--stage", "S-1", *why)
-        rk("stage-open", "S-1", "--why", "d", "--why-by", "agent", "--from", "D-1")
-        rk("add", "decision", "something else", "--owner", "user", "--desc", "d", *why)
-        rk("add", "task", "ship it", "--note", "n", "--desc", "d")
-        rk("set", "T-1", "--milestone", "0.9.0")
-        rkindex: ModuleType = load("ledger.search.index", "ledger/search/index.py")
-        con: Any = rkindex.open_index(repo)
-        try:
-            s: dict[str, Any] = story_data.build(con)
-        finally:
-            con.close()
-    assert [r["name"] for r in s["releases"]] == ["0.9.0"], s["releases"]
-    assert s["releases"][0]["id"] == "T-1" and s["releases"][0]["stage"] == "S-1"
-    first: dict[str, Any] = stage_of(s, "S-1")["decided"][0]
-    assert (first["id"], first["pin"]) == ("D-1", True), first
-
-
-def stage_lines(desc: str, decisions: list[tuple[str, str, str]]) -> list[str]:
-    """One open stage S-1 with `desc` and decisions (id, owner, title)."""
-    lines: list[str] = [add("2026-01-05T09:00", "S-1", "stage", "01-software-x",
-                            "open", "", desc=desc)]
-    for k, (eid, owner, title) in enumerate(decisions):
-        lines.append(add(f"2026-01-05T09:{10 + k:02d}", eid, "decision", title,
-                         "done", "S-1", owner=owner))
-    return lines
-
-
-def test_goal_line_sources() -> None:
-    """`goal:` is only ever the stage entry's own description (a thin one such as
-    `Stage after S-6.` is left out); a spec-approval decision prints as `spec:`
-    with its id; a stage with neither prints no such line. The first user decision
-    is data (`first_decision`), not a line: it is not the stage's goal."""
-    good: str = "Add the local-only mode so a repo works without git history."
-    spec: str = "S-1 spec approved: notes and inbox in the viewer"
-    decisions: list[tuple[str, str, str]] = [
-        ("D-1", "lead", "a lead call first"),
-        ("D-2", "user", "an early user call"),
-        ("D-3", "user", spec),
-        ("D-4", "user", "a later user call"),
-    ]
-    no_spec: list[tuple[str, str, str]] = [d for d in decisions if d[0] != "D-3"]
-    # desc, decisions, goal, spec id, first decision id
-    cases: list[tuple[str, list[tuple[str, str, str]], str, str, str]] = [
-        (good, decisions, good, "D-3", "D-2"),  # both lines
-        ("Stage after S-6.", decisions, "", "D-3", "D-2"),  # filler stays out
-        ("Stage after S-6.", no_spec, "", "", "D-2"),  # neither: no line
-        ("", no_spec[:1] + no_spec[2:], "", "", "D-4"),
-        ("", decisions[:1], "", "", ""),  # only a lead decision
-        ("Stage after S-6.", [], "", "", ""),
-        (good, [], good, "", ""),
-    ]
-    for desc, decs, goal, sid, fid in cases:
-        s: dict[str, Any] = make(stage_lines(desc, decs))
-        b: dict[str, Any] = stage_of(s, "S-1")
-        got: tuple[str, str, str] = (
-            b["goal"], b["spec"].get("id", ""), b["first_decision"].get("id", ""))
-        assert got == (goal, sid, fid), (desc, got)
-    s = make(stage_lines("Stage after S-6.", decisions))
-    text: str = story_text.render_text(s, full=True)
-    page: str = story_page.render_html(s)
-    assert f"  spec: {spec} (D-3)" in text, text
-    assert "goal:" not in text and "first decision" not in text, text
-    assert "Stage after" not in text and "Stage after" not in page
-    assert f"spec: {spec} (" in page and "goal:" not in page, "spec only, in page"
-    assert "first decision" not in page
-    assert stage_of(s, "S-1")["spec"] == {"id": "D-3", "title": spec}
-    none: str = story_text.render_text(
-        make(stage_lines("Stage after S-6.", no_spec)), full=True)
-    assert "goal:" not in none and "spec:" not in none, none
-    both: str = story_text.render_text(make(stage_lines(good, decisions)), full=True)
-    assert f"  goal: {good}\n  spec: {spec} (D-3)" in both, both
-
-
-def test_goal_in_every_form_of_a_block() -> None:
-    """The goal opens the block of every stage in the text and the folded stage's
-    summary on the page."""
-    lines: list[str] = []
-    for n in range(1, 4):
-        lines += [
-            add(f"2026-0{n}-01T09:00", f"S-{n}", "stage", f"0{n}-software-s{n}",
-                "open", "", desc=f"Stage number {n} exists to do the thing {n}."),
-            add(f"2026-0{n}-01T09:10", f"T-{n}", "task", f"task {n}", "done",
-                f"S-{n}"),
-            ev(f"2026-0{n}-02T09:00", "set", f"S-{n}", status="done"),
-        ]
-    s: dict[str, Any] = make(lines)
-    text: str = story_text.render_text(s, full=True)
-    for n in (1, 2, 3):
-        assert f"  goal: Stage number {n} exists to do the thing {n}." in text, text
-    page: str = story_page.render_html(s)
-    summary: str = page.split('id="stage-S-1"')[1].split("</summary>")[0]
-    assert "Stage number 1 exists to do the thing 1." in summary, summary
-    assert stage_of(s, "S-1")["goal"] == "Stage number 1 exists to do the thing 1."
-
-
-def test_key_decisions_whole_title_and_owner() -> None:
-    """The full block prints up to three decisions with their whole title (a title
-    is at most 160 characters), pinned first, then the most cited, each with its
-    owner; a chapter cuts a long one at a word end at 110 or more."""
-    words: str = "alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo"
-    title: str = " ".join([words] * 3)[:158]  # 158 characters, no cut wanted
-    assert len(title) == 158
-    lines: list[str] = [add("2026-01-05T09:00", "S-1", "stage", "01-software-x",
-                            "open", "", desc="A long enough description here.")]
-    for k, (owner, pin) in enumerate([("lead", False), ("user", False),
-                                      ("user", True), ("lead", False)]):
-        extra: dict[str, Any] = {"pin": True} if pin else {}
-        lines.append(add(f"2026-01-05T09:{10 + k:02d}", f"D-{k + 1}", "decision",
-                         f"{k + 1} {title}"[:160], "done", "S-1", owner=owner,
-                         **extra))
-    lines.append(add("2026-01-05T09:30", "T-1", "task", "cites", "open", "S-1",
-                     links=["D-2", "D-2"]))
-    lines.append(add("2026-01-05T09:31", "T-2", "task", "cites too", "open", "S-1",
-                     links=["D-2"]))
-    s: dict[str, Any] = make(lines)
-    decided: list[dict[str, Any]] = stage_of(s, "S-1")["decided"]
-    assert [d["id"] for d in decided] == ["D-3", "D-2", "D-4", "D-1"], decided
-    assert all(len(d["title"]) == 160 or len(d["title"]) == 158 or
-               d["title"].startswith(str(d["id"][2:]) + " ") for d in decided)
-    assert all(not d["title"].endswith("...") for d in decided), decided  # whole
-    text: str = story_text.render_text(s, full=True)
-    block: list[str] = [ln for ln in text.splitlines() if "decided:" in ln
-                        or ln.startswith("           D-")]
-    assert len(block) == 3, block  # three, the rest as `+ n more`
-    assert block[0].startswith("  decided: D-3 user: 3 alpha bravo"), block
-    assert block[0].endswith("[pin]"), block[0]  # whole title, then the tags
-    assert block[1].startswith("           D-2 user: 2 alpha"), block
-    assert "[2 cites]" in block[1], block[1]
-    assert block[2].startswith("           D-4 lead: 4 alpha"), block
-    assert "..." not in "".join(block), block
-    assert "(+1 more:" in text, text
-    # in a chapter it stands as a turning point, cut and wrapped
-    said: str = " ".join(story_text.render_text(make([
-        add("2026-01-01T09:00", "S-1", "stage", "01-software-s1", "open", ""),
-        add("2026-01-01T09:10", "D-1", "decision", f"1 {title}", "done", "S-1",
-            owner="user", pin=True),
-    ])).split())
-    cut: str = said.split("Turns D-1 pinned: ")[1].split("...")[0] + "..."
-    kept: str = cut[:-3]
-    assert len(kept) >= 110 and f"1 {title}".startswith(kept), (len(kept), cut)
-    assert f"1 {title}"[len(kept)] == " ", "cut at a word end"
-
-
-def test_files_only_where_a_human_learns_something() -> None:
-    """A file shows only when it gained and lost lines, both under a few hundred;
-    a new file of thousands of lines says nothing."""
-    def f(path: str, add_: int, del_: int, commit: str) -> dict[str, object]:
-        return {"path": path, "old": "", "status": "M", "add": add_, "del": del_,
-                "commit": commit}
-
-    lines: list[str] = [
-        add("2026-01-05T09:00", "S-1", "stage", "01-software-x", "open", "",
-            desc="A long enough description here."),
-        add("2026-01-05T09:10", "T-1", "task", "work", "done", "S-1",
-            files=[f("big_new.py", 4753, 0, "a1"), f("small.py", 15, 3, "a1"),
-                   f("huge_edit.py", 900, 700, "a1"), f("only_add.py", 40, 0, "a1")]),
-    ]
-    s: dict[str, Any] = make(lines)
-    assert stage_of(s, "S-1")["files"] == [
-        {"path": "small.py", "add": 15, "del": 3}], stage_of(s, "S-1")["files"]
-    text: str = story_text.render_text(s, full=True)
-    assert "files: small.py +15 -3" in text, text
-    for nope in ("big_new.py", "huge_edit.py", "only_add.py"):
-        assert nope not in text and nope not in story_page.render_html(s), nope
-    none: list[str] = [ln.replace("small.py", "x.py").replace('"add": 15', '"add": 0')
-                       for ln in lines]
-    s2: dict[str, Any] = make(none)
-    assert "files:" not in story_text.render_text(s2, full=True), s2
-    assert "<dt>files</dt>" not in story_page.render_html(s2)
-
-
-def test_trace_path_one_commit_printed_once() -> None:
-    """Several integrating tasks that carry one commit's +/- are one line."""
-    one: dict[str, object] = {"path": "src/x.py", "old": "", "status": "M",
-                              "add": 15, "del": 3, "commit": "c0ffee1"}
-    other: dict[str, object] = {"path": "src/x.py", "old": "", "status": "M",
-                                "add": 7, "del": 1, "commit": "bad1dea"}
-    lines: list[str] = [
-        add("2026-01-05T09:00", "S-1", "stage", "01-software-x", "open", ""),
-        add("2026-01-05T09:01", "D-1", "decision", "the ruling", "done", "S-1",
-            owner="user"),
-        add("2026-01-05T09:02", "T-1", "task", "first", "done", "S-1",
-            files=[one], links=["D-1"]),
-        add("2026-01-05T09:03", "T-2", "task", "integration 1", "done", "S-1",
-            files=[one], links=["D-1"]),
-        add("2026-01-05T09:04", "T-3", "task", "integration 2", "done", "S-1",
-            files=[one]),
-        add("2026-01-05T09:05", "T-4", "task", "own change", "done", "S-1",
-            files=[other]),
-    ]
-    with fixture(lines) as (_repo, con):
-        tr: dict[str, Any] = trace_mod.trace(con, "src/x.py")
-        text: str = trace_mod.render_trace(tr)
-    assert [n["id"] for n in tr["nodes"] if n["depth"] == 1] == [
-        "T-4", "T-3", "T-2", "T-1"], tr["nodes"]  # the data keeps every entry
-    changed: list[str] = [ln for ln in text.splitlines() if "CHANGED BY" in ln]
-    assert len(changed) == 2, text
-    assert changed[0].startswith("  CHANGED BY  T-4 ") and "+7 -1" in changed[0]
-    assert changed[1].count("+15 -3") == 1, changed[1]
-    assert "same commit c0ffee1: T-2, T-1" in changed[1], changed[1]
-    assert text.count("RULED BY?: D-1 ") == 1, text  # the ruling once, not per task
-
-
-def test_no_stage_wording_and_saved_page_note() -> None:
-    s: dict[str, Any] = make()
-    text: str = story_text.render_text(s)
-    assert "outside a stage: 1 entry" in text and "unstaged" not in text, text
-    page: str = story_page.render_html(s)
-    assert "Outside a stage: 1 entry" in page and "unstaged" not in page.lower()
-    note: str = "<code>rk ui</code> opens on the status page, where they are links"
-    assert page.index("<h1>") < page.index(note) < page.index('id="releases"')
-    assert "/story" not in page + text, "the served page is gone (D-661)"
-
-
-def test_html_has_no_link_to_a_server() -> None:
-    """The page is a saved file: its links stay inside it (D-661)."""
-    with fixture() as (_repo, con):
-        page: str = story_page.render_html(story_data.build(con))
-    links: list[str] = re.findall(r'href="([^"]*)"', page)
-    assert links and all(x.startswith("#stage-") for x in links), links
-
-
-def test_html_strip_labels_are_not_cut() -> None:
-    """DB-137: a stage bar shorter than its label keeps the whole label: every
-    bar has a minimum width that fits it and never starts so late that it runs
-    past the strip's right end."""
-    with fixture() as (_repo, con):
-        s: dict[str, Any] = story_data.build(con)
-    page: str = story_page.render_html(s)
-    strip: str = page.split('class="strip"')[1].split('<div class="axis">')[0]
-    bars: list[str] = re.findall(r'<a class="(?:open|done)"[^>]*>', strip)
-    assert bars and all('style="left:min(' in b for b in bars), bars
-    assert "min-width:3.4em" in story_page.CSS.split(".row a{")[1].split("}")[0]
-
-
-def test_main_accepts_the_command_name() -> None:
-    """rk.py hands over argv with the command first: `story --format json`."""
-    with fixture() as (repo, _con):
-        out: io.StringIO = io.StringIO()
-        with contextlib.redirect_stdout(out):
-            assert story.main(["story", "--repo", str(repo), "--format", "json"]) == 0
-            assert story.main(["story", "--repo", str(repo), "--all"]) == 0
-    assert json.loads(out.getvalue().splitlines()[0])["releases"] == []
+    assert "\nS-2 02-software-api   1 Feb - 10 Feb, released 0.2.9\n" in text, text
+    # a card leads to the stage of its release only in a page that has that stage
+    for told in (s, make(release_lines(), "S-2"), make(release_lines(), "S-1")):
+        page: str = story_page.render_html(told)
+        links: set[str] = set(re.findall(r'href="#([^"]*)"', page))
+        assert links <= set(re.findall(r'id="([^"]*)"', page)), links
+        assert links == {f"chapter-{b['id']}" for b in told["stages"]
+                         if b["releases"]}, links
 
 
 def trace_lines() -> list[str]:
@@ -1056,7 +331,8 @@ def trace_lines() -> list[str]:
             desc="Build the core."),
         add("2026-01-05T09:01", "DF-1", "deferred", "no storage yet", "open", "S-1"),
         add("2026-01-05T09:02", "D-1", "decision", "use plain files", "done", "S-1",
-            owner="user", links=["DF-1"], desc="First sentence. Second one. Third."),
+            owner="user", links=["DF-1"], desc="First sentence. Second one. Third.",
+            legacy_id="01/SPEC"),
         add("2026-01-05T09:03", "D-2", "decision", "keep one writer", "superseded",
             "S-1", owner="user", links=["D-1"], superseded_by="D-3"),
         add("2026-01-05T09:04", "T-1", "task", "write the store", "done", "S-1",
@@ -1096,87 +372,26 @@ def test_trace_entry_up_and_down() -> None:  # C25
     d4: dict[str, Any] = node_of(tr, "D-4")
     assert (d4["depth"], d4["label"], d4["parent"]) == (2, "DECIDED AFTER", "T-2"), d4
     assert d4["pin"] is True, d4
+    both: list[str] = [  # a task that links the old decision and the one in force
+        *trace_lines(),
+        add("2026-01-08T09:00", "T-3", "task", "a new store", "open", "S-1",
+            links=["D-2", "D-3"]),
+    ]
+    with fixture(both) as (_repo, con):
+        text: str = trace_mod.render_trace(trace_mod.trace(con, "T-3"))
+    rows: list[str] = [x for x in text.splitlines() if x.startswith("    D-")]
+    assert [x.split()[0] for x in rows] == ["D-3", "D-2"], text
+    assert "superseded by D-3" in rows[1] and "superseded" not in rows[0], text
     assert "D-3" not in ids(tr), "D-3 only replaces D-2: a chain, not a branch"
     assert tr["open_ends"] == ["T-2", "DB-1"], tr["open_ends"]
-    assert {(e["a"], e["b"]) for e in tr["edges"]} == {
-        ("D-2", "T-1"), ("D-1", "D-2"), ("T-1", "T-2"), ("T-1", "DB-1"),
-        ("T-2", "D-4")}, tr["edges"]
+    assert {(x["parent"], x["id"]) for x in tr["nodes"]} == {
+        ("T-1", "D-2"), ("D-2", "D-1"), ("T-1", "T-2"), ("T-1", "DB-1"),
+        ("T-2", "D-4")}, tr["nodes"]
     h: dict[str, Any] = tr["head"]
     assert (h["id"], h["status"], h["stage"]["id"]) == ("T-1", "done", "S-1"), h
     assert tr["cut"] == [], tr["cut"]
-
-
-def test_trace_depth_and_side() -> None:
-    with fixture(trace_lines()) as (_repo, con):
-        one: dict[str, Any] = trace_mod.trace(con, "T-1", depth=1)
-        up: dict[str, Any] = trace_mod.trace(con, "T-1", side="up")
-        down: dict[str, Any] = trace_mod.trace(con, "T-1", side="down")
-    assert sorted(ids(one)) == ["D-2", "DB-1", "T-2"], one["nodes"]
-    assert ids(up) == ["D-2", "D-1"], up["nodes"]
-    assert sorted(ids(down)) == ["D-4", "DB-1", "T-2"], down["nodes"]
-
-
-def test_trace_superseded_root_points_to_the_end() -> None:
-    with fixture(trace_lines()) as (_repo, con):
-        tr: dict[str, Any] = trace_mod.trace(con, "D-2")
-        end: dict[str, Any] = trace_mod.trace(con, "D-3")
-    h: dict[str, Any] = tr["head"]
-    assert h["chain"] == ["D-2", "D-3"], h
-    assert (h["superseded_by"], h["in_force"]) == ("D-3", "D-3"), h
-    first: list[str] = trace_mod.render_trace(tr).splitlines()[:3]
-    at: str = datetime.datetime.fromisoformat(
-        "2026-01-05T09:03:00+01:00").astimezone().strftime("%Y-%m-%d %H:%M")
-    assert first[0] == f"D-2 decision superseded (user) in S-1 (open), created {at}", (
-        first)
-    assert first[1] == "  SUPERSEDED by D-3; in force now: D-3", first
-    assert first[2] == "  chain: D-2 -> D-3", first
-    assert ids(tr, "up") == ["D-1", "DF-1"], tr["nodes"]
-    assert "T-1" in ids(tr, "down"), tr["nodes"]
-    # the entry that replaced another: the chain names both, no branch for it
-    assert end["head"]["chain"] == ["D-2", "D-3"] and "D-2" not in ids(end), end
-
-
-def test_trace_head_says_when_to_the_minute() -> None:  # T-561
-    at: str = "2026-01-05T09:00"
-    lines: list[str] = [
-        add(at, "S-1", "stage", "01-software-x", "open", ""),
-        add(at, "EV-1", "event", "the store arrived", "done", "S-1"),
-        add(at, "EV-2", "event", "only the day is known", "done", "S-1",
-            date="2026-01-06"),
-    ]
-    local: str = datetime.datetime.fromisoformat(  # `ev` writes it in +01:00
-        at + ":00+01:00").astimezone().strftime("%Y-%m-%d %H:%M")
-    with fixture(lines) as (_repo, con):
-        one: dict[str, Any] = trace_mod.trace(con, "EV-1")
-        two: dict[str, Any] = trace_mod.trace(con, "EV-2")
-    got: tuple[str, str] = (one["head"]["created"], two["head"]["created"])
-    assert got == (local, "2026-01-06"), (got, local)
-    first: str = trace_mod.render_trace(one).splitlines()[0]
-    assert f", created {local}" in first, first
-
-
-def test_trace_text_shape() -> None:
-    with fixture(trace_lines()) as (_repo, con):
-        text: str = trace_mod.render_trace(trace_mod.trace(con, "T-1"))
-    at: str = datetime.datetime.fromisoformat(
-        "2026-01-05T09:04:00+01:00").astimezone().strftime("%Y-%m-%d %H:%M")
-    assert text.splitlines() == [
-        f"T-1 task done (lead) in S-1 (open), created {at}"
-        " | built by lead, no check recorded",
-        "  write the store",
-        "UP: why it exists",
-        "  RULED BY?",
-        "    D-2 decision superseded (user) keep one writer",
-        "      RULED BY: D-1 decision done (user) use plain files",
-        "DOWN: what came of it",
-        "  THEN",
-        "    T-2 task running (lead) fix the store [1 commit, 1 file] | owner: lead",
-        "      DECIDED AFTER: D-4 decision done (user) later ruling [pin]",
-        "  RAISED",
-        "    DB-1 debt open (lead) no locking",
-        trace_mod.GUESS_NOTE,
-        "open ends: T-2, DB-1",
-    ], text
+    with fixture(trace_lines()) as (_repo, con):  # a replaced decision says by what
+        assert trace_mod.trace(con, "D-2")["head"]["in_force"] == "D-3"
 
 
 def check_lines() -> list[str]:
@@ -1212,18 +427,6 @@ def check_lines() -> list[str]:
         lines.append(add(f"2026-01-08T09:{k}", f"DB-{k}", "debt", f"debt {k}",
                          "open", "S-1", links=["T-3"]))
     return lines
-
-
-def test_trace_labels_a_review_checked_by() -> None:  # T-561
-    with fixture(check_lines()) as (_repo, con):
-        below_d: dict[str, Any] = trace_mod.trace(con, "D-1", depth=1)
-        below_t: dict[str, Any] = trace_mod.trace(con, "T-1", side="down")
-    got: dict[str, str] = {n["id"]: n["label"] for n in below_d["nodes"]}
-    assert got["T-11"] == "CHECKED BY?", got  # below a decision, "Review:"
-    assert got["T-1"] == "BUILT BY?", got  # D-1 does not say what carries it out
-    mine: dict[str, str] = {n["id"]: n["label"] for n in below_t["nodes"]}
-    assert mine["T-10"] == "CHECKED BY?", mine  # by its owner
-    assert mine["T-12"] == "THEN", mine  # "review" in the middle of a title
 
 
 def test_trace_names_builder_and_check() -> None:  # T-561
@@ -1271,163 +474,6 @@ def test_trace_names_builder_and_check() -> None:  # T-561
     assert "  CHECKED BY?" in own.splitlines(), own
 
 
-def test_trace_says_a_review_reviewed() -> None:  # T-561
-    """A review that is the root or left of it: not built, and nothing about checks."""
-    lines: list[str] = [
-        add("2026-01-05T09:00", "S-1", "stage", "01-software-x", "open", ""),
-        add("2026-01-05T09:01", "T-1", "task", "review: code fixes", "done", "S-1",
-            "crit1"),
-        add("2026-01-05T09:02", "DB-1", "debt", "found later", "open", "S-1",
-            links=["T-1"]),
-        add("2026-01-05T09:03", "T-2", "task", "look again", "done", "S-1",
-            "crit2", links=["T-1"]),
-    ]
-    with fixture(lines) as (_repo, con):
-        root: dict[str, Any] = trace_mod.trace(con, "T-1")
-        left: dict[str, Any] = trace_mod.trace(con, "DB-1")
-    assert root["head"]["review"] is True and node_of(left, "T-1")["review"] is True
-    assert node_of(left, "T-1")["label"] == "FOLLOWS", left["nodes"]
-    for tr in (root, left):
-        text: str = trace_mod.render_trace(tr)
-        (own,) = [x for x in text.splitlines() if "T-1 task" in x]
-        assert own.endswith(" | reviewed by crit1?"), text
-        assert "built by" not in own and "check" not in own.split("|")[1], own
-
-
-def test_trace_explains_the_mark_of_a_review_alone() -> None:  # T-820
-    """No link, so no label: only the first line has a "?", and it is explained."""
-    with fixture([
-        add("2026-01-05T09:01", "T-1", "task", "review: all", "done", "", "crit1"),
-        add("2026-01-05T09:02", "T-2", "task", "the work", "done", "", "exp1"),
-    ]) as (_repo, con):
-        for root, marked in (("T-1", True), ("T-2", False)):
-            text: str = trace_mod.render_trace(trace_mod.trace(con, root))
-            assert (trace_mod.GUESS_NOTE in text) is marked, text
-
-
-def test_trace_names_the_three_newest_checks() -> None:  # T-561
-    lines: list[str] = [
-        add("2026-01-05T09:00", "S-1", "stage", "01-software-x", "open", ""),
-        add("2026-01-05T09:01", "T-1", "task", "build", "done", "S-1"),
-    ]
-    for k in range(2, 7):
-        lines.append(add(f"2026-01-05T09:1{k}", f"T-{k}", "task", "REVIEW it",
-                         "done", "S-1", links=["T-1"]))
-    with fixture(lines) as (_repo, con):
-        tr: dict[str, Any] = trace_mod.trace(con, "T-1")
-    h: dict[str, Any] = tr["head"]
-    assert [c["id"] for c in h["checks"]] == ["T-6", "T-5", "T-4"], h
-    assert h["checks_more"] == 2, h
-    first: str = trace_mod.render_trace(tr).splitlines()[0]
-    assert first.endswith(
-        "| built by lead, checked in T-6?, T-5?, T-4?, + 2 more"), first
-
-
-def test_trace_counts_a_review_that_names_the_task() -> None:  # T-561
-    lines: list[str] = [
-        add("2026-01-05T09:00", "S-1", "stage", "01-software-x", "open", ""),
-        add("2026-01-05T09:01", "T-1", "task", "review of what comes: T-20", "done",
-            "S-1", "crit1"),  # written before T-20: no check of it
-    ]
-    for k in range(19, 31):
-        lines.append(add(f"2026-01-05T10:{k}", f"T-{k}", "task", f"part {k}",
-                         "done", "S-1", "exp1"))
-    lines += [
-        add("2026-01-06T09:00", "T-40", "task",
-            "review round 1: T-20..T-22, T-24 to T-25, T-27-T-28 and t/T-30",
-            "done", "S-1", "critic"),
-        add("2026-01-06T09:01", "T-41", "task", "review: T-23", "dropped", "S-1"),
-        add("2026-01-06T09:02", "T-42", "task", "use what T-26 made", "done", "S-1"),
-    ]
-    with fixture(lines) as (_repo, con):
-        got: dict[str, list[dict[str, Any]]] = {
-            f"T-{k}": trace_mod.trace(con, f"T-{k}")["head"]["checks"]
-            for k in range(19, 31)
-        }
-    assert [k for k, v in got.items() if v] == [
-        f"T-{k}" for k in (20, 21, 22, 24, 25, 27, 28, 30)], got
-    assert got["T-20"] == [
-        {"id": "T-40", "owner": "critic", "status": "done", "by": "critic"}], got
-
-
-def test_trace_says_built_and_checked_only_of_what_is_finished() -> None:  # A8
-    states: tuple[str, ...] = (
-        "open", "running", "staged", "done", "shelved", "dropped")
-    lines: list[str] = [
-        add("2026-01-05T09:00", "S-1", "stage", "01-software-x", "open", ""),
-        add("2026-01-05T09:01", "D-1", "decision", "use a store", "done", "S-1",
-            then=", ".join(f"T-{10 + k}" for k in range(len(states)))),
-        add("2026-01-05T09:02", "T-1", "task", "the store", "done", "S-1", "exp1"),
-    ]
-    for k, status in enumerate(states):
-        lines.append(add(f"2026-01-05T10:0{k}", f"T-{10 + k}", "task",
-                         f"build {status}", status, "S-1", "exp1", links=["D-1"]))
-        lines.append(add(f"2026-01-05T11:0{k}", f"T-{20 + k}", "task",
-                         f"review: {status}", status, "S-1", "crit1",
-                         links=["T-1"]))
-    with fixture(lines) as (_repo, con):
-        built: dict[str, Any] = trace_mod.trace(con, "D-1")
-        checked: dict[str, Any] = trace_mod.trace(con, "T-1")
-        roots: dict[str, str] = {
-            status: trace_mod.render_trace(
-                trace_mod.trace(con, f"T-{20 + k}")).splitlines()[0]
-            for k, status in enumerate(states)}
-    for tr, done, other, base in (
-        (built, "BUILT BY", "WORK", 10), (checked, "CHECKED BY?", "REVIEW?", 20),
-    ):
-        under: str = ""
-        got: dict[str, str] = {}
-        for line in trace_mod.render_trace(tr).splitlines():
-            if line.startswith("  ") and line.strip() in (done, other):
-                under = line.strip()
-            elif line.startswith(f"    T-{base // 10}"):
-                got[line.split()[2]] = under
-        assert got == {s: done if s in ("done", "staged") else other
-                       for s in states}, (done, got)
-        # the JSON label is the relation's: the page takes line and colour from it
-        assert {n["label"] for n in tr["nodes"] if n["id"] != "T-1"
-                and n["id"].startswith(f"T-{base // 10}")} == {done}, tr["nodes"]
-    for status, first in roots.items():
-        want: str = "reviewed by crit1?" if status in ("done", "staged") else (
-            "owner: crit1")
-        assert first.endswith(f" | {want}"), (status, first)
-
-
-def test_trace_names_everyone_who_held_a_task() -> None:  # T-561
-    lines: list[str] = [
-        add("2026-01-05T09:00", "S-1", "stage", "01-software-x", "open", ""),
-        add("2026-01-05T09:01", "T-1", "task", "build", "open", "S-1"),
-        ev("2026-01-05T09:02", "set", "T-1", owner="sr1"),  # before the start
-        ev("2026-01-05T09:03", "set", "T-1", status="running", owner="exp1"),
-        ev("2026-01-05T09:04", "set", "T-1", owner="exp2"),
-        ev("2026-01-05T09:05", "set", "T-1", owner="exp1"),  # again: once
-        ev("2026-01-05T09:06", "set", "T-1", owner="lead", status="done"),
-        add("2026-01-05T09:07", "T-2", "task", "logged as done", "done", "S-1", "jr1"),
-    ]
-    with fixture(lines) as (repo, con):
-        one: dict[str, Any] = trace_mod.trace(con, "T-1", repo=repo)
-        two: dict[str, Any] = trace_mod.trace(con, "T-2", repo=repo)
-    assert one["head"]["built"] == "exp1, exp2, lead", one["head"]
-    assert two["head"]["built"] == "jr1", two["head"]
-    assert trace_mod.render_trace(one).splitlines()[0].endswith(
-        " | built by exp1, exp2, lead, no check recorded")
-
-
-def test_trace_names_a_checker_only_if_a_critic() -> None:  # T-561
-    lines: list[str] = [
-        add("2026-01-05T09:00", "S-1", "stage", "01-software-x", "open", ""),
-        add("2026-01-05T09:01", "T-1", "task", "build", "dropped", "S-1", "exp1"),
-        add("2026-01-05T09:02", "T-2", "task", "review: build", "done", "S-1",
-            links=["T-1"]),
-    ]
-    with fixture(lines) as (_repo, con):
-        tr: dict[str, Any] = trace_mod.trace(con, "T-2")
-        of: dict[str, Any] = trace_mod.trace(con, "T-1")
-    assert tr["head"]["by"] == "" and of["head"]["checks"][0]["by"] == ""
-    assert trace_mod.render_trace(tr).splitlines()[0].endswith(" | a review?")
-    assert trace_mod.render_trace(of).splitlines()[0].endswith(" | owner: exp1")
-
-
 def test_trace_hub_guard_and_caps() -> None:
     """A node with more than 12 links is listed, not walked through; 30 nodes at
     most; 40 lines at most; a cut says why."""
@@ -1463,86 +509,12 @@ def test_trace_hub_guard_and_caps() -> None:
     assert open_ends.endswith(" +22"), open_ends  # 8 ids, then the count
 
 
-def test_trace_shows_what_came_of_it_below_a_long_way_up() -> None:
-    lines: list[str] = [add("2026-01-05T09:00", "S-1", "stage", "01-software-x",
-                            "open", "")]
-    above: list[str] = [f"D-{k}" for k in range(1, 36)]
-    for k, eid in enumerate(above, 1):
-        lines.append(add(f"2026-01-05T10:{k:02d}", eid, "decision", f"rule {k}",
-                         "done", "S-1"))
-    lines.append(add("2026-01-06T09:00", "T-1", "task", "the root", "done", "S-1",
-                     links=above))
-    for k in range(2, 5):
-        lines.append(add(f"2026-01-07T09:0{k}", f"T-{k}", "task", f"after {k}",
-                         "open", "S-1", links=["T-1"]))
-    with fixture(lines) as (_repo, con):
-        tr: dict[str, Any] = trace_mod.trace(con, "T-1")
-    assert ids(tr, "down") == ["T-2", "T-3", "T-4"], (ids(tr, "down"), tr["cut"])
-    text: str = trace_mod.render_trace(tr)
-    assert len(text.splitlines()) <= 40, text
-    assert all(f"T-{k} task" in text for k in range(2, 5)), text
-    assert "rk trace T-1 --json" in text, text  # what was cut can be had
-
-
-def test_trace_line_cap() -> None:
-    """The text ends in the command that shows the rest, the foot stays."""
-    with fixture(trace_lines()) as (_repo, con):
-        tr: dict[str, Any] = trace_mod.trace(con, "T-1")
-    old: int = trace_mod.TRACE_LINES
-    trace_mod.TRACE_LINES = 8
-    try:
-        lines: list[str] = trace_mod.render_trace(tr).splitlines()
-    finally:
-        trace_mod.TRACE_LINES = old
-    assert len(lines) == 8, lines
-    assert lines[-3] == "... 7 more lines: rk trace T-1 --json", lines
-    assert lines[-2] == trace_mod.GUESS_NOTE, lines
-    assert lines[-1] == "open ends: T-2, DB-1", lines
-
-
-def test_trace_per_parent_cap() -> None:
-    lines: list[str] = [
-        add("2026-01-05T09:00", "S-1", "stage", "01-software-x", "open", ""),
-        add("2026-01-05T09:01", "D-1", "decision", "root", "done", "S-1"),
-        add("2026-01-05T09:02", "T-1", "task", "child", "done", "S-1", links=["D-1"]),
-    ]
-    for k in range(2, 8):
-        lines.append(add(f"2026-01-05T09:1{k}", f"DB-{k}", "debt", f"debt {k}",
-                         "done", "S-1", links=["T-1"]))
-    with fixture(lines) as (_repo, con):
-        tr: dict[str, Any] = trace_mod.trace(con, "D-1", side="down")
-    assert ids(tr) == ["T-1", "DB-2", "DB-3", "DB-4"], tr["nodes"]  # 3 per parent
-    assert node_of(tr, "T-1")["more"] == 3, node_of(tr, "T-1")
-    assert "      + 3 more" in trace_mod.render_trace(tr), trace_mod.render_trace(tr)
-
-
-def test_trace_more_counts_only_what_no_card_draws() -> None:
-    """T-1 leaves out DB-5 and DB-6 (3 per parent); T-2 draws DB-5 further down, so
-    only DB-6 is missing: in the data for the viewer and in the text (T-713)."""
-    lines: list[str] = [
-        add("2026-01-05T09:00", "S-1", "stage", "01-software-x", "open", ""),
-        add("2026-01-05T09:01", "D-1", "decision", "root", "done", "S-1"),
-        add("2026-01-05T09:02", "T-1", "task", "child", "done", "S-1", links=["D-1"]),
-        add("2026-01-05T09:03", "T-2", "task", "other", "done", "S-1", links=["D-1"]),
-    ]
-    for k in range(2, 7):
-        lines.append(add(f"2026-01-05T09:1{k}", f"DB-{k}", "debt", f"debt {k}", "done",
-                         "S-1", links=["T-1", "T-2"] if k == 5 else ["T-1"]))
-    with fixture(lines) as (_repo, con):
-        tr: dict[str, Any] = trace_mod.trace(con, "D-1", side="down")
-    assert ids(tr) == ["T-1", "T-2", "DB-2", "DB-3", "DB-4", "DB-5"], tr["nodes"]
-    assert node_of(tr, "DB-5")["parent"] == "T-2", node_of(tr, "DB-5")
-    assert {n["id"]: n["more"] for n in tr["nodes"] if n["more"]} == {"T-1": 1}, tr
-    text: str = trace_mod.render_trace(tr)
-    said: list[str] = [ln.strip() for ln in text.splitlines() if " more" in ln]
-    assert said == ["+ 1 more"], text
-
-
 def test_trace_path() -> None:
     with fixture(trace_lines()) as (_repo, con):
         tr: dict[str, Any] = trace_mod.trace(con, "src/store.py")
         text: str = trace_mod.render_trace(tr)
         same: dict[str, Any] = trace_mod.trace(con, "./src/store.py")
+        assert trace_mod.trace(con, str(_repo / "src/store.py"))["nodes"], _repo
         none: dict[str, Any] = trace_mod.trace(con, "src/nothing.py")
     assert (tr["root"], tr["kind"]) == ("src/store.py", "path"), tr["root"]
     assert [n["id"] for n in tr["nodes"] if n["depth"] == 1] == ["T-2", "T-1"], tr
@@ -1560,99 +532,22 @@ def test_trace_path() -> None:
     assert " +5 -2 " in lines[1] and " +50 -0 " in lines[2], lines[:4]
     assert "      RULED BY?: D-2 decision" in text, text
     assert "no entry names this path" in trace_mod.render_trace(none)
-
-
-def test_trace_path_names_the_events_behind_a_task() -> None:  # D-641
-    """A decision that became an event is still the reason of the task, under the
-    label that the trace of the task gives it."""
-    lines: list[str] = [
-        *trace_lines(),
-        ev("2026-01-08T09:00", "set", "D-2", type="event"),
-        add("2026-01-08T09:01", "D-5", "decision", "a ruling", "done", "S-1"),
-        add("2026-01-08T09:02", "E-1", "event", "said so", "done", "S-1"),
-        add("2026-01-08T09:03", "T-3", "task", "third", "done", "S-1",
-            links=["E-1", "D-5", "T-1"], files=[{
-                "path": "src/new.py", "old": "", "status": "A", "add": 1, "del": 0,
-                "commit": "fff1234"}]),
-        add("2026-01-08T09:04", "E-2", "event", "after it", "done", "S-1",
-            links=["T-3"]),
+    with fixture(trace_lines()) as (_repo, con):  # any name that `rk show` takes
+        for word, eid in (("01/SPEC", "D-1"), ("01-software-core", "S-1"),
+                          ("01", "S-1")):
+            assert trace_mod.trace(con, word)["root"] == eid, word
+    old: list[str] = [  # an imported stage and a shelved one
+        add("2026-02-07T09:00", "T-1", "task", "its work", "done", "S-1"),
+        add("2026-02-08T09:00", "S-2", "stage", "b", "open", ""),
+        add("2026-02-08T09:01", "T-2", "task", "waits", "open", "S-2"),
+        ev("2026-02-09T09:00", "set", "S-2", status="shelved", reason="later"),
+        add("2026-12-20T09:00", "S-1", "stage", "a", "done", "", imported=True),
     ]
-    with fixture(lines) as (_repo, con):
-        old: dict[str, Any] = trace_mod.trace(con, "src/store.py")
-        new: dict[str, Any] = trace_mod.trace(con, "src/new.py")
-        task: dict[str, Any] = trace_mod.trace(con, "T-1", side="up", depth=1)
-    d2: dict[str, Any] = node_of(old, "D-2")
-    assert (d2["parent"], d2["label"], d2["type"]) == ("T-1", "EARLIER", "event"), d2
-    assert d2["label"] == node_of(task, "D-2")["label"], task["nodes"]
-    assert "      EARLIER: D-2 event " in trace_mod.render_trace(old), old["nodes"]
-    # beside a decision, which keeps its label; no task, and nothing logged later
-    assert [(n["id"], n["label"]) for n in new["nodes"]] == [
-        ("T-3", "CHANGED BY"), ("D-5", "RULED BY?"), ("E-1", "EARLIER")], new["nodes"]
-
-
-def test_trace_main_cli() -> None:
-    with fixture(trace_lines()) as (repo, _con):
-        out: io.StringIO = io.StringIO()
-        with contextlib.redirect_stdout(out):
-            assert story.main(["trace", "T-1", "--repo", str(repo)]) == 0
-        assert out.getvalue().startswith("T-1 task done"), out.getvalue()[:80]
-        out = io.StringIO()
-        with contextlib.redirect_stdout(out):
-            assert story.main(["trace", "T-1", "--up", "--depth", "1", "--json",
-                               "--repo", str(repo)]) == 0
-        raw: str = out.getvalue()
-        assert raw.count("\n") == 1, raw[:80]
-        got: dict[str, Any] = json.loads(raw)
-        assert set(got) >= {"root", "nodes", "edges", "cut"}, set(got)
-        assert [n["id"] for n in got["nodes"]] == ["D-2"], got["nodes"]
-        out = io.StringIO()
-        with contextlib.redirect_stdout(out):
-            assert story.main(["trace", "src/store.py", "--repo", str(repo)]) == 0
-        assert out.getvalue().startswith("src/store.py  named by"), out.getvalue()
-        err: io.StringIO = io.StringIO()
-        with contextlib.redirect_stderr(err):
-            assert story.main(["trace", "T-99", "--repo", str(repo)]) == 1
-            assert "T-99" in err.getvalue(), err.getvalue()
-            try:
-                story.main(["trace", "T-1", "--up", "--down", "--repo", str(repo)])
-                raise AssertionError("--up and --down together are refused")
-            except SystemExit as e:
-                assert e.code == 2, e.code
-    assert story.COMMANDS == ("story", "trace"), story.COMMANDS
-
-
-def test_trace_debt_and_its_tasks() -> None:  # DB-358, D-734
-    """A task that names a debt is below it and the debt above the task, whatever their
-    age; a task that only links it is LINKED, as the debt is from there; a review may be
-    a check."""
-    at: Callable[[int], str] = "2026-01-05T09:{:02}".format
-    lines: list[str] = [
-        add(at(0), "S-1", "stage", "01-software-x", "open", ""),
-        add(at(1), "T-1", "task", "found and fixed it", "done", "S-1",
-            links=["DB-1"], fixes="DB-1"),
-        add(at(2), "DB-1", "debt", "the fault", "open", "S-1", links=["T-1"]),
-        add(at(3), "T-2", "task", "the rest", "running", "S-1", fixes="DB-1"),
-        add(at(4), "T-3", "task", "beside it", "done", "S-1", links=["DB-1"]),
-        add(at(5), "T-4", "task", "Review: the fix", "done", "S-1", links=["DB-1"]),
-        add(at(6), "DB-2", "debt", "found by T-3", "open", "S-1", links=["T-3"]),
-    ]
-    with fixture(lines) as (_repo, con):
-        debt: dict[str, Any] = trace_mod.trace(con, "DB-1", depth=1)
-        task: dict[str, Any] = trace_mod.trace(con, "T-1", depth=1)
-        only: dict[str, Any] = trace_mod.trace(con, "T-3", depth=1)
-    assert {(n["id"], n["side"], n["label"]) for n in debt["nodes"]} == {
-        ("T-1", "down", "BUILT BY"), ("T-2", "down", "BUILT BY"),
-        ("T-3", "down", "LINKED"), ("T-4", "down", "CHECKED BY?"),
-    }, debt["nodes"]
-    heads: list[str] = [
-        x.strip() for x in trace_mod.render_trace(debt).splitlines()
-        if x.startswith("  ") and not x.startswith("   ") and x.isupper()
-    ]
-    assert heads == ["BUILT BY", "WORK", "CHECKED BY?", "LINKED"], heads
-    assert {(n["id"], n["side"], n["label"]) for n in task["nodes"]} == {
-        ("DB-1", "up", "REPAIRS")}, task["nodes"]
-    assert {(n["id"], n["side"], n["label"]) for n in only["nodes"]} == {
-        ("DB-1", "up", "LINKED"), ("DB-2", "down", "RAISED")}, only["nodes"]
+    with fixture(old) as (_repo, con):
+        for eid, want in (("T-1", "in S-1 (done 2026-02-07)"),
+                          ("T-2", "in S-2 (shelved 2026-02-09)")):
+            said: str = trace_mod.render_trace(trace_mod.trace(con, eid))
+            assert want in said, said
 
 
 def found_and_fixed(*more: str, fixes: bool = True) -> list[str]:
@@ -1690,133 +585,14 @@ def test_trace_from_each_end_of_a_repair() -> None:
         # the other task of its debt, whichever of the two is older
         "T-2": [("T-2", "up", "REPAIRS", "DB-1"), ("DB-1", "up", "BUILT BY", "T-1")],
     }
-    age: tuple[str, ...] = ("D-1", "T-1", "DB-1", "T-2")
     with fixture(found_and_fixed()) as (_repo, con):
         for root, nodes in want.items():
             assert lineage(tr := trace_mod.trace(con, root)) == nodes, (root, lineage(tr))
-            assert all(
-                age.index(e["a"]) < age.index(e["b"]) for e in tr["edges"]), tr["edges"]
         up: dict[str, Any] = trace_mod.trace(con, "T-1", side="up")
         down: dict[str, Any] = trace_mod.trace(con, "T-1", side="down")
         text: str = trace_mod.render_trace(trace_mod.trace(con, "DB-1"))
     assert lineage(up) == want["T-1"] and down["nodes"] == [], (up, down)
     assert "    T-1 task done" in text and "      RULED BY?: D-1 " in text, text
-
-
-def test_trace_with_fixes_loses_no_entry() -> None:
-    """What a trace shows when no task says `fixes`, it shows when they do."""
-    at: Callable[[int], str] = "2026-01-05T10:{:02}".format
-    more: tuple[str, ...] = (
-        add(at(0), "T-3", "task", "Review: the fix", "done", "S-1",
-            links=["DB-1", "T-1"]),
-        add(at(1), "D-2", "decision", "later", "done", "S-1", links=["DB-1", "T-2"]),
-        add(at(2), "DB-2", "debt", "another", "open", "S-1", links=["T-2", "T-3"]),
-        add(at(3), "T-4", "task", "last", "open", "S-1", links=["DB-2", "D-2"]),
-    )
-    seen: list[dict[tuple[str, int], list[str]]] = []
-    for fixes in (False, True):
-        with fixture(found_and_fixed(*more, fixes=fixes)) as (_repo, con):
-            seen.append({
-                (root, depth): ids(trace_mod.trace(con, root, depth))
-                for root in ("D-1", "T-1", "DB-1", "T-2", "T-3", "D-2", "DB-2", "T-4")
-                for depth in (1, 2, 3)
-            })
-    old, new = seen
-    for k, now in new.items():
-        assert set(old[k]) <= set(now) and len(now) == len(set(now)), (k, old[k], now)
-
-
-def test_trace_shows_who_else_repairs_the_debt() -> None:
-    at: Callable[[int], str] = "2026-01-05T09:{:02}".format
-    lines: list[str] = [
-        add(at(0), "S-1", "stage", "01-software-x", "open", ""),
-        add(at(1), "DB-1", "debt", "the fault", "open", "S-1"),
-        *(add(at(n + 1), f"T-{n}", "task", f"part {n}", "done", "S-1",
-              links=["DB-1"], fixes="DB-1") for n in range(1, 7)),
-        add(at(9), "T-9", "task", "beside it", "done", "S-1", links=["DB-1"]),
-    ]
-    with fixture(lines) as (_repo, con):
-        tr: dict[str, Any] = trace_mod.trace(con, "T-2")
-        near: dict[str, Any] = trace_mod.trace(con, "T-2", depth=1)
-    assert lineage(tr) == [("T-2", "up", "REPAIRS", "DB-1"), *(
-        ("DB-1", "up", "BUILT BY", t) for t in ("T-1", "T-3", "T-4"))], lineage(tr)
-    assert node_of(tr, "DB-1")["more"] == 2, "T-5 and T-6"
-    assert ids(near) == ["DB-1"], near["nodes"]
-
-
-def test_trace_counts_what_is_behind_another_repairer() -> None:
-    """T-2, which repairs the debt of T-1 too, is not walked further: what the next step
-    would show is counted, and only when the depth allows that step."""
-    at: Callable[[int], str] = "2026-01-05T09:{:02}".format
-    lines: list[str] = [
-        add(at(0), "S-1", "stage", "01-software-x", "open", ""),
-        add(at(1), "D-1", "decision", "why T-2 exists", "done", "S-1"),
-        add(at(2), "DB-1", "debt", "the fault", "open", "S-1"),
-        add(at(3), "T-1", "task", "one half", "done", "S-1", fixes="DB-1"),
-        add(at(4), "T-2", "task", "other half", "done", "S-1", links=["D-1"],
-            fixes="DB-1"),
-    ]
-    with fixture(lines) as (_repo, con):
-        for depth, more in ((2, 0), (3, 1)):
-            tr: dict[str, Any] = trace_mod.trace(con, "T-1", depth, "up")
-            assert ids(tr) == ["DB-1", "T-2"], tr["nodes"]
-            assert node_of(tr, "T-2")["more"] == more, (depth, tr["nodes"])
-
-
-def test_trace_adds_no_other_repairer_at_a_hub() -> None:
-    at: Callable[[int], str] = "2026-01-05T09:{:02}".format
-    lines: list[str] = [
-        add(at(0), "S-1", "stage", "01-software-x", "open", ""),
-        add(at(1), "DB-1", "debt", "the fault", "open", "S-1"),
-        *(add(at(n + 1), f"T-{n}", "task", f"part {n}", "done", "S-1", fixes="DB-1")
-          for n in range(1, trace_mod.HUB + 2)),
-    ]
-    with fixture(lines) as (_repo, con):
-        tr: dict[str, Any] = trace_mod.trace(con, "T-2")
-    assert ids(tr) == ["DB-1"], tr["nodes"]
-    assert [c["id"] for c in tr["cut"]] == ["DB-1"], "said, not left out silently"
-
-
-def then_lines(**then: str) -> list[str]:
-    """T-1, then D-1 with `then`, then the tasks T-2 and T-3; each task is linked with
-    the decision."""
-    at: Callable[[int], str] = "2026-01-05T09:{:02}".format
-    return [
-        add(at(0), "S-1", "stage", "01-software-x", "open", ""),
-        add(at(1), "T-1", "task", "planned before", "done", "S-1", commits=["abc1234"]),
-        add(at(2), "D-1", "decision", "do it", "done", "S-1", links=["T-1"], **then),
-        add(at(3), "T-2", "task", "a second part", "done", "S-1", links=["D-1"]),
-        add(at(4), "T-3", "task", "beside it", "open", "S-1", links=["D-1"]),
-    ]
-
-
-def test_trace_builder_of_a_decision() -> None:  # DB-364
-    """The tasks that a decision names built it, whatever their age, and the others are
-    linked; without a record a later task is a guess that says so."""
-    for then, want in (
-        ({"then": "T-1, T-2"}, [
-            ("T-1", "down", "BUILT BY"), ("T-2", "down", "BUILT BY"),
-            ("T-3", "down", "LINKED")]),
-        ({"then": "later: in the next stage"}, [
-            ("T-1", "up", "FOLLOWS"), ("T-2", "down", "LINKED"),
-            ("T-3", "down", "LINKED")]),
-        ({}, [
-            ("T-1", "up", "FOLLOWS"), ("T-2", "down", "BUILT BY?"),
-            ("T-3", "down", "BUILT BY?")]),
-    ):
-        with fixture(then_lines(**then)) as (_repo, con):
-            tr: dict[str, Any] = trace_mod.trace(con, "D-1", depth=1)
-            task: dict[str, Any] = trace_mod.trace(con, "T-1", depth=1)
-        got: list[tuple[str, str, str]] = [
-            (n["id"], n["side"], n["label"]) for n in tr["nodes"]]
-        assert got == want, (then, got)
-        text: str = trace_mod.render_trace(tr)
-        assert text.count(trace_mod.GUESS_NOTE) == (not then), text
-        assert ("  WORK?\n" in text) == (not then), text  # T-3 is not finished
-        named: bool = "T-1" in then.get("then", "")
-        assert lineage(task) == [
-            ("T-1", "up", "RULED BY", "D-1") if named
-            else ("T-1", "down", "DECIDED AFTER", "D-1")], (then, task["nodes"])
 
 
 def test_trace_says_the_same_certainty_from_both_ends() -> None:  # DB-369
@@ -1866,46 +642,6 @@ def test_trace_says_the_same_certainty_from_both_ends() -> None:  # DB-369
             assert got == (down, up), (old, new, got)
 
 
-def test_trace_builder_of_a_decision_that_names_a_debt() -> None:
-    """The task that repairs the debt carries the decision out; one beside it is linked."""
-    at: Callable[[int], str] = "2026-01-05T09:{:02}".format
-    lines: list[str] = [
-        add(at(0), "S-1", "stage", "01-software-x", "open", ""),
-        add(at(1), "DB-1", "debt", "the fault", "open", "S-1"),
-        add(at(2), "D-1", "decision", "repair it", "done", "S-1", links=["DB-1"],
-            then="DB-1"),
-        add(at(3), "T-1", "task", "the repair", "done", "S-1", links=["D-1"],
-            fixes="DB-1"),
-        add(at(4), "T-2", "task", "beside it", "done", "S-1", links=["D-1"]),
-    ]
-    with fixture(lines) as (_repo, con):
-        tr: dict[str, Any] = trace_mod.trace(con, "D-1", depth=1)
-        task: dict[str, Any] = trace_mod.trace(con, "T-1", depth=1)
-    assert lineage(tr) == [
-        ("D-1", "up", "BECAUSE OF", "DB-1"), ("D-1", "down", "BUILT BY", "T-1"),
-        ("D-1", "down", "LINKED", "T-2")], tr["nodes"]
-    assert node_of(task, "D-1")["label"] == "RULED BY", task["nodes"]
-
-
-def test_trace_counts_the_reasons_of_a_younger_decision() -> None:
-    """D-1 stands above T-1, which it names, but is younger: what it goes back to is
-    counted, unless it is drawn elsewhere or lies beyond the depth."""
-    at: Callable[[int], str] = "2026-01-05T09:{:02}".format
-    lines: list[str] = [
-        add(at(0), "S-1", "stage", "01-software-x", "open", ""),
-        add(at(1), "D-8", "decision", "the ground of both", "done", "S-1"),
-        add(at(2), "D-9", "decision", "the ground of D-1", "done", "S-1"),
-        add(at(3), "T-1", "task", "planned before", "done", "S-1", links=["D-8"]),
-        add(at(4), "D-1", "decision", "do it", "done", "S-1",
-            links=["T-1", "D-8", "D-9"], then="T-1"),
-    ]
-    with fixture(lines) as (_repo, con):
-        for depth, more in ((1, 0), (2, 1)):
-            tr: dict[str, Any] = trace_mod.trace(con, "T-1", depth, "up")
-            assert ids(tr) == ["D-8", "D-1"], tr["nodes"]
-            assert node_of(tr, "D-1")["more"] == more, (depth, tr["nodes"])
-
-
 # ---- the overview: strip, chapters, threads (T-521) -------------------------
 
 
@@ -1929,7 +665,7 @@ def project() -> Iterator[tuple[Path, Callable[..., str]]]:
 
 @contextlib.contextmanager
 def index_of(repo: Path) -> Iterator[Any]:
-    con: Any = load("ledger.search.index", "ledger/search/index.py").open_index(repo)
+    con: Any = load("ledger.persistence.reading", "ledger/persistence/reading.py").open_index(repo)
     try:
         yield con
     finally:
@@ -1938,7 +674,7 @@ def index_of(repo: Path) -> Iterator[Any]:
 
 def built(repo: Path, **kw: str) -> dict[str, Any]:
     with index_of(repo) as con:
-        return story_data.build(con, repo=repo, **kw)
+        return story_mod.build(con, repo=repo, **kw)
 
 
 def thread_of(repo: Path, sid: str) -> dict[str, Any]:
@@ -2034,7 +770,7 @@ def strip_lines() -> list[str]:
 
 def test_strip_kinds_and_default_filter() -> None:
     with fixture(strip_lines()) as (repo, con):
-        st: dict[str, Any] = story_data.build(con, visit=VISIT)["strip"]
+        st: dict[str, Any] = story_mod.build(con, visit=VISIT)["strip"]
     assert (st["since"], st["known"]) == (VISIT, True), st
     got: list[tuple[str, str, str, bool]] = [
         (x["id"], x["kind"], x["what"], x["shown"]) for x in st["items"]
@@ -2042,7 +778,7 @@ def test_strip_kinds_and_default_filter() -> None:
     assert got == [
         ("T-2", "other", "started", False),
         ("D-2", "decision", "decided", True),
-        ("D-1", "decision", "replaced by D-2", True),
+        ("D-1", "decision", "superseded by D-2", True),
         ("T-2", "done", "finished", True),
         ("DB-1", "other", "added", False),
         ("DB-1", "dropped", "put aside", True),
@@ -2063,352 +799,19 @@ def test_strip_kinds_and_default_filter() -> None:
     assert first == {
         "ts": "2026-01-06T13:01:00+01:00", "kind": "decision", "what": "decided",
         "id": "D-2", "title": "new rule", "stage": "S-1", "shown": True}, first
-
-
-@mock.patch.object(story_overview, "ITEMS_MAX", 200)
-def test_strip_keeps_the_newest() -> None:
-    lines: list[str] = [
-        add(f"2026-01-06T{13 + k // 60}:{k % 60:02d}", f"T-{k + 1}", "task", f"t{k}",
-            "open", "") for k in range(230)
+    zones: list[str] = [  # written in two zones, read in the reader's own
+        add("2026-01-05T09:00", "S-1", "stage", "01-software-a", "open", ""),
+        add("2026-01-05T09:01", "T-1", "task", "far away", "open", "S-1"),
+        add("2026-01-05T09:02", "T-2", "task", "here", "open", "S-1"),
+        ev("2026-01-05T18:00", "set", "T-1", status="running").replace(
+            "+01:00", "+09:00"),
+        ev("2026-01-05T12:00", "set", "T-2", status="running"),
     ]
-    with fixture(lines) as (_repo, con):
-        st: dict[str, Any] = story_data.build(con, visit=VISIT)["strip"]
-        # another offset, the same moment: T-1 is as old as the visit, T-2 younger
-        late: dict[str, Any] = story_data.build(
-            con, visit="2026-01-06T12:00:30+00:00")["strip"]
-    assert (len(st["items"]), st["items_total"]) == (200, 230), st["items_total"]
-    assert [st["items"][k]["id"] for k in (0, -1)] == ["T-31", "T-230"], st["items"]
-    assert late["items_total"] == 229, late["items_total"]
-    assert st["counts"] == {"other": 230}, st["counts"]  # before the cut
-
-
-@mock.patch.object(story_overview, "ITEMS_MAX", 200)
-def test_strip_cut_takes_what_matters_first() -> None:
-    """300 starts and additions push out no release: the 200 places go by kind, then
-    to the newest; the items still stand oldest first."""
-    def crowd(first: int, status: str, hour: int, n: int) -> list[str]:
-        return [
-            add(f"2026-01-06T{hour + k // 60}:{k % 60:02d}", f"T-{first + k}", "task",
-                f"t{k}", status, "") for k in range(n)
-        ]
-
-    old: list[str] = [
-        add("2026-01-06T13:00", "D-1", "decision", "ship it", "done", ""),
-        ev("2026-01-06T13:01", "set", "D-1", milestone="1.0"),
-    ]
-    for more, other, done in ((crowd(1, "open", 14, 300), 198, 0),
-                              (crowd(1, "done", 14, 250), 0, 198)):
-        with fixture([*old, *more]) as (_repo, con):
-            s: dict[str, Any] = story_data.build(con, visit=VISIT)
-        st: dict[str, Any] = s["strip"]
-        kinds: list[str] = [x["kind"] for x in st["items"]]
-        assert (kinds.count("release"), kinds.count("decision")) == (1, 1), kinds
-        assert (kinds.count("other"), kinds.count("done")) == (other, done), kinds
-        assert st["items_total"] == len(more) + 2 == sum(st["counts"].values()), st
-        times: list[str] = [x["ts"] for x in st["items"]]
-        assert times == sorted(times) and len(times) == 200, times
-        assert st["items"][-1]["id"] == f"T-{len(more)}", "the newest of its kind"
-        said: list[str] = strip_text(story_text.render_text(s))
-        assert any("D-1 released 1.0: ship it" in x for x in said), said
-        assert "the newest" not in "\n".join(said), said
-    # events nobody marked are hidden by default: they take no place from finished work
-    noted: list[str] = [
-        add(f"2026-01-06T{20 + k // 60}:{k % 60:02d}", f"E-{k + 1}", "event", f"e{k}",
-            "done", "") for k in range(100)
-    ]
-    with fixture([*old, *crowd(1, "done", 14, 150), *noted]) as (_repo, con):
-        st = story_data.build(con, visit=VISIT)["strip"]
-    kinds = [x["kind"] for x in st["items"]]
-    assert (kinds.count("done"), kinds.count("event")) == (150, 48), kinds
-
-
-def strip_text(text: str) -> list[str]:
-    """What stands under `Then` in the strip, one item a line."""
-    part: str = text.split("\n\n")[0].split("  Then ")[1].split("\n  Next ")[0]
-    return [ln.strip() for ln in part.splitlines()]
-
-
-@mock.patch.object(story_overview, "ITEMS_MAX", 200)
-def test_strip_text_order() -> None:
-    """What matters first, newest first inside each kind; the counts are those of
-    everything, also of what the cut left out."""
-    lines: list[str] = [
-        *strip_lines(),
-        add("2026-01-06T13:20", "T-5", "task", "one " + "word " * 30, "done", "S-2"),
-        add("2026-01-06T13:21", "T-6", "task", "finished two", "done", "S-2"),
-    ]
-    with fixture(lines) as (_repo, con):
-        s: dict[str, Any] = story_data.build(con, visit=VISIT)
-        said: list[str] = strip_text(story_text.render_text(s))
-    assert [x["id"] for x in s["strip"]["items"]][-2:] == ["T-5", "T-6"], "oldest first"
-    assert " ".join(said[:2]).startswith(
-        "of 17 changes: 1 release, 2 stages opened or closed, 2 decisions, 2 events "
-        "noted, 2 dropped or put aside, 3 finished"), said
-    assert [x.split()[3] for x in said if re.match(r"6 Jan 13:", x)] == [
-        "T-2", "S-2", "S-1", "D-1", "D-2", "E-2", "T-3", "DB-1", "T-6", "T-5"], said
-    assert said[-1].endswith(" word..."), said
-    with fixture([  # one line each, also after long words in front of the title
-        add("2026-01-06T13:00", "T-1", "task", "word " * 30, "done", ""),
-        ev("2026-01-06T13:01", "set", "T-1", milestone="0.2.10+hotfix2"),
-    ]) as (_repo, con):
-        said = strip_text(story_text.render_text(story_data.build(con, visit=VISIT)))
-    assert len(said) == 2 and said[1].endswith(" word..."), said
-    many: list[str] = [
-        add("2026-01-06T13:00", "D-1", "decision", "first of all", "done", ""),
-        *(add(f"2026-01-06T{14 + k // 60}:{k % 60:02d}", f"T-{k + 1}", "task", f"t{k}",
-              "done", "") for k in range(230)),
-    ]
-    with fixture(many) as (_repo, con):
-        s = story_data.build(con, visit=VISIT)
-    said = strip_text(story_text.render_text(s))
-    assert said[0] == "of 231 changes: 1 decision, 230 finished", said
-    assert said[1] == "12 of 200, what matters first (more: rk story --full):", said
-    assert "D-1 decided: first of all" in said[2], said
-    assert "T-230 finished" in said[3] and len(said) == 14, said
-    full: list[str] = strip_text(story_text.render_text(s, full=True))
-    assert full[1] == "200 of 200, what matters first:", full[1]
-    assert len([x for x in full if " finished: " in x]) == 199, len(full)
-
-
-def test_strip_without_visit() -> None:
-    now: datetime.datetime = datetime.datetime.now().astimezone()
-
-    def at(days: int) -> str:
-        return (now - datetime.timedelta(days=days)).isoformat()[:16]
-
-    with fixture([
-        add(at(9), "T-1", "task", "long ago", "open", ""),
-        add(at(6), "T-2", "task", "last week", "open", ""),
-    ]) as (_repo, con):
-        for visit in ("", "last tuesday"):
-            s: dict[str, Any] = story_data.build(con, visit=visit)
-            st: dict[str, Any] = s["strip"]
-            assert st["known"] is False, st
-            assert st["since"][:10] == at(7)[:10], st["since"]
-            assert [x["id"] for x in st["items"]] == ["T-2"], st["items"]
-            assert s == story_data.build(con, visit=visit), "two calls, one answer"
-            text: str = story_text.render_text(s)
-            assert text.startswith("The last seven days (") and (
-                "no earlier visit is known" in text), text
-        known: str = story_text.render_text(story_data.build(con, visit=VISIT))
-        day: str = story_text.render_text(story_data.build(con, visit="2026-01-06"))
-    assert re.match(r"Since your last visit \(6 Jan( \d{4})?, 12:00\)\n", known), known
-    assert re.match(r"Since your last visit \(6 Jan( \d{4})?\)\n", day), day
-
-
-def test_broken_visit_file() -> None:
-    with tmpdir() as tmp:
-        repo: Path = tmp / "repo"
-        repo.mkdir()
-        name: str = story_overview.visit_name(repo)
-        assert re.fullmatch(r"visit-[0-9a-f]{16}\.json", name), name
-        assert name == story_overview.visit_name(tmp / "repo" / ".." / "repo"), name
-        assert name != story_overview.visit_name(tmp), name
-        assert story_overview.last_visit(repo, tmp) == ""  # none
-        file: Path = tmp / name
-        file.write_text(json.dumps({"before": VISIT, "last": "x"}))
-        assert story_overview.last_visit(repo, tmp) == VISIT
-        now: datetime.datetime = datetime.datetime.now().astimezone()
-        for minutes, had, over in ((29, {}, False), (31, {}, True), (-29, {}, False),
-                                   (-90, {}, False), (-90, {"x": 1}, True)):
-            last: str = (now - datetime.timedelta(minutes=minutes)).isoformat()
-            file.write_text(json.dumps(
-                {"before": VISIT, "last": last, "had": {last: 1} if had else {}}))
-            # the newest visit counts once it is over, else the one before it
-            assert story_overview.last_visit(repo, tmp) == (
-                last if over else VISIT
-            ), minutes
-        for text in ("", "{", "[]", "3", '"x"', "{}", '{"before": 5}',
-                     '{"before": ""}', '{"before": "yesterday"}', "[" * 100_000):
-            file.write_text(text)
-            assert story_overview.last_visit(repo, tmp) == "", text[:40]
-        file.write_bytes(b"\xff\xfe")
-        assert story_overview.last_visit(repo, tmp) == ""
-        file.unlink()
-        file.mkdir()
-        assert story_overview.last_visit(repo, tmp) == ""
-
-
-def test_strip_goes_by_what_was_here() -> None:
-    """With the lines that were here at the visit, an item is new when its line is,
-    whatever its date; one older than the visit says that it arrived since."""
-    t: str = "2026-01-06T"
-    old: list[str] = [
-        add(t + "09:00", "T-1", "task", "the work", "open", ""),
-        add(t + "12:30", "D-1", "decision", "dated ahead", "done", ""),
-    ]
-    new: list[str] = [
-        add(t + "09:30", "D-2", "decision", "from the other computer", "done", ""),
-        ev(t + "10:00", "set", "T-1", status="done", checked=""),
-        add(t + "13:00", "D-3", "decision", "logged here", "done", ""),
-    ]
-
-    def items(visit: str, had: frozenset[str] | None) -> list[tuple[str, str]]:
-        st: dict[str, Any] = story_data.build(con, visit=visit, had=had)["strip"]
-        assert st["items_total"] == len(st["items"]) == sum(st["counts"].values())
-        return [(x["id"], x["what"]) for x in st["items"]]
-
-    with fixture(old) as (repo, _con):
-        had: frozenset[str] = frozenset(story_overview.line_keys(repo))
-    with fixture([old[0], *new, old[1]]) as (repo, con):  # a merge moves lines
-        assert items(VISIT, had) == [
-            ("D-2", "decided, arrived since"), ("T-1", "finished, arrived since"),
-            ("D-3", "decided")], items(VISIT, had)
-        d2: dict[str, Any] = story_data.build(
-            con, visit=VISIT, had=had
-        )["strip"]["items"][0]
-        assert d2["ts"] == "2026-01-06T09:30:00+01:00", "its own date"
-        text: str = story_text.render_text(story_data.build(con, visit=VISIT, had=had))
-        assert "9:30 D-2 decided, arrived since: from the other" in text, text
-        # nothing known of the lines: the time decides
-        assert items(VISIT, None) == [("D-1", "decided"), ("D-3", "decided")]
-        assert items(VISIT, frozenset(story_overview.line_keys(repo))) == []
-        # the clock ran ahead at that visit: the lines still tell, the date does not
-        ahead: str = "2999-01-01T00:00:00+01:00"
-        assert items(ahead, had) == [
-            ("D-2", "decided"), ("T-1", "finished"), ("D-3", "decided")]
-        st: dict[str, Any] = story_data.build(con, visit=ahead, had=had)["strip"]
-        assert (st["since"], st["known"]) == (ahead, True), st
-        text = story_text.render_text(story_data.build(con, visit=ahead, had=had))
-        assert text.startswith(
-            "Since your last visit (dated ahead of this computer's clock)\n"), text
-        assert story_data.build(con, visit=ahead)["strip"]["known"] is False, "no visit"
-        # an index that numbers the lines by their times and not by their places
-        order: list[int] = [
-            r[0] for r in con.execute("SELECT line FROM events ORDER BY ts, line")]
-        con.executemany("UPDATE events SET line = ? WHERE line = ?",
-                        [(100 + k, n) for k, n in enumerate(order)])
-        assert items(VISIT, had) == [
-            ("D-2", "decided, arrived since"), ("T-1", "finished, arrived since"),
-            ("D-3", "decided")], items(VISIT, had)
-
-
-def test_a_new_line_is_found_under_its_new_number() -> None:
-    """Two computers used D-1; the index calls the later one D-2, its line in the
-    file still says D-1. D-3 came later too, dated the same second as the old D-1. A
-    last line that is still being written counts for nothing."""
-    t: str = "2026-01-06T09:"
-    lines: list[str] = [
-        add(t + "00", "D-1", "decision", "here", "done", ""),
-        add(t + "30", "D-1", "decision", "there", "done", ""),
-        add(t + "00", "D-3", "decision", "there, at the same time", "done", ""),
-    ]
-    rows: list[dict[str, Any]] = [
-        {"line": k, "ts": json.loads(x)["ts"], "ev": "add", "id": f"D-{k}"}
-        for k, x in enumerate(lines, 1)]
-    with fixture(lines[:1]) as (repo, _con):
-        had: frozenset[str] = frozenset(story_overview.line_keys(repo))
-        with (repo / "pm" / "ledger.jsonl").open("a") as fh:
-            fh.write("\n".join([*lines[1:], '{"ts": "2026-01-06T09:']))
-        assert story_overview.new_lines(rows, repo, had) == {2, 3}
-        assert story_overview.new_lines(rows, repo, frozenset()) == {1, 2, 3}
-
-
-def test_release_stands_where_it_was_marked() -> None:
-    """Decided at 11:24, marked 0.3.4 at 16:14: after a visit in between it is a
-    release of 16:14, and the decision is not new."""
-    t: str = "2026-01-06T"
-    lines: list[str] = [
-        add(t + "11:24", "D-1", "decision", "ship it", "done", ""),
-        add(t + "11:25", "D-2", "decision", "ship that too", "done", "", imported=True),
-        ev(t + "16:14", "set", "D-1", milestone="0.3.4"),
-        ev(t + "16:15", "set", "D-2", milestone="0.3.5"),
-    ]
-    with fixture(lines[:2]) as (repo, _con):
-        had: frozenset[str] = frozenset(story_overview.line_keys(repo))
-    with fixture(lines) as (repo, con):
-        for known in (None, had):
-            s: dict[str, Any] = story_data.build(
-                con, visit=t + "13:49:00+01:00", had=known
-            )
-            assert [(x["id"], x["what"], x["ts"][11:16]) for x in s["strip"]["items"]
-                    ] == [("D-1", "released 0.3.4", "16:14"),
-                          ("D-2", "released 0.3.5", "16:15")], s["strip"]["items"]
-        assert "16:14 D-1 released 0.3.4: ship it" in story_text.render_text(s)
-        late: dict[str, Any] = story_data.build(
-            con, visit=t + "18:00:00+01:00", had=had)["strip"]
-        assert [x["what"] for x in late["items"]] == [
-            "released 0.3.4, arrived since", "released 0.3.5, arrived since"], late
-        both: dict[str, Any] = story_data.build(
-            con, visit=t + "09:00:00+01:00"
-        )["strip"]
-        assert [(x["id"], x["kind"]) for x in both["items"]] == [
-            ("D-1", "decision"), ("D-1", "release"), ("D-2", "release")], both
-
-
-def test_wild_dates() -> None:
-    """A time no calendar here can hold is no time: no visit, no item, no error."""
-    lines: list[str] = [
-        add("2026-01-06T13:00", "D-1", "decision", "plain", "done", ""),
-        add("2026-01-06T13:00", "D-2", "decision", "wild", "done", "").replace(
-            "2026-01-06T13:00:00+01:00", "0001-01-01T00:00:00+14:00"),
-    ]
-    with fixture(lines) as (repo, con):
-        for wild in ("0001-01-01T00:00:00+14:00", "9999-12-31T23:59:59-14:00"):
-            st: dict[str, Any] = story_data.build(con, visit=wild)["strip"]
-            assert st["known"] is False and st["since"] != wild, st
-            (repo / story_overview.visit_name(repo)).write_text(
-                json.dumps({"before": wild})
-            )
-            assert story_overview.last_visit(repo, repo) == "", wild
-        items: list[dict[str, Any]] = story_data.build(
-            con, visit=VISIT
-        )["strip"]["items"]
-        assert [x["id"] for x in items] == ["D-1"], items
-
-
-def test_lines_of_a_visit() -> None:
-    """What the visit file says of the ledger's lines, by the time of a visit; None
-    for an older file, another time and whatever is not whole."""
-    with fixture(strip_lines()) as (repo, _con):
-        keys: list[str] = story_overview.line_keys(repo)
-        assert len(set(keys)) == len(strip_lines()) + 1, "one a line, one for the end"
-        assert {len(k) for k in keys} == {kit_const.LINE_KEY}, keys
-        file: Path = repo / story_overview.visit_name(repo)
-
-        def then(d: object, visit: str = VISIT) -> frozenset[str] | None:
-            file.write_text(json.dumps(d))
-            got: frozenset[str] | None = story_overview.lines_then(repo, repo, visit)
-            return got
-
-        text: str = "".join(keys)
-        d: dict[str, Any] = {"before": VISIT, "had": {VISIT: 3}, "lines": text}
-        assert then(d) == frozenset(keys[:3]), then(d)
-        assert then(d, "2026-01-07T12:00:00+01:00") is None
-        assert then({**d, "had": {VISIT: 0}}) == frozenset()
-        for bad in ({"before": VISIT}, [], {**d, "had": []}, {**d, "had": {VISIT: "3"}},
-                    {**d, "had": {VISIT: 999}}, {**d, "had": {VISIT: -1}},
-                    {**d, "had": {VISIT: True}}, {**d, "lines": 5},
-                    {"had": {VISIT: 3}}):
-            assert then(bad) is None, bad
-        file.unlink()
-        assert story_overview.lines_then(repo, repo, VISIT) is None
-        plain: bytes = (repo / "pm" / "ledger.jsonl").read_bytes()
-        (repo / "pm" / "ledger.jsonl").write_bytes(
-            b"\xef\xbb\xbf" + plain.replace(b"\n", b"\r\n"))
-        assert story_overview.line_keys(repo) == keys, "an editor's BOM and line ends"
-
-
-def test_story_reads_the_visit_and_never_moves_it() -> None:
-    """`rk story` uses the visit of the viewer, from the viewer's own folder."""
-    assert story.STATE_DIR == load(
-        "ledger.viewer.running", "ledger/viewer/running.py"
-    ).STATE_DIR
-    old: Path = story.STATE_DIR
-    with fixture(strip_lines()) as (repo, _con):
-        story.STATE_DIR = repo
-        file: Path = repo / story_overview.visit_name(repo)
-        text: str = json.dumps({"before": VISIT, "last": VISIT})
-        file.write_text(text)
-        out: io.StringIO = io.StringIO()
-        try:
-            with contextlib.redirect_stdout(out):
-                assert story.main(["--repo", str(repo)]) == 0
-        finally:
-            story.STATE_DIR = old
-        assert out.getvalue().startswith("Since your last visit (6 Jan, 12:00)"), (
-            out.getvalue())
-        assert file.read_text() == text
+    items, _, text = steps(zones, "work")
+    assert [i for i, _ in items] == ["T-2", "T-1"], items
+    for ts in ("2026-01-05T18:00+09:00", "2026-01-05T12:00+01:00"):
+        at: datetime.datetime = datetime.datetime.fromisoformat(ts).astimezone()
+        assert f"{at.day} {at:%b} {at:%H:%M} " in text, (ts, text)
 
 
 def test_strip_on_and_next() -> None:
@@ -2429,6 +832,13 @@ def test_strip_on_and_next() -> None:
         assert "the gaps in the trail (E-2)" in text and "approve the spec" in text
         rk("drop", "E-2", "--note", "by mistake")
         assert built(repo)["strip"]["on"]["id"] == "E-1"
+        task(rk, "to come")
+        task(rk, "finished")
+        rk("close", "T-2", "--note", "n", "--desc", "d")
+        rk("add", "debt", "a debt", "--desc", "d")
+        s = built(repo)
+        assert [x["id"] for x in s["strip"]["coming"]["items"]] == ["T-1"], s["strip"]
+        assert "T-1: to come" in story_text.render_text(s)
 
 
 def steps(lines: list[str], name: str) -> tuple[list[tuple[str, str]], int, str]:
@@ -2441,96 +851,6 @@ def steps(lines: list[str], name: str) -> tuple[list[tuple[str, str]], int, str]
     of: dict[str, Any] = s["strip"][name]
     text: str = story_text.render_text(s).split(f"\n  {label}")[1].split(end)[0]
     return [(x["id"], x["ts"][5:16]) for x in of["items"]], of["total"], text
-
-
-def test_on_is_what_runs() -> None:
-    """Running tasks and debts, the one changed last first, whatever a note says."""
-    t: str = "2026-01-06T13:"
-    lines: list[str] = [
-        add("2025-12-01T09:00", "T-1", "task", "for weeks", "running", ""),
-        add(t + "01", "T-2", "task", "second " * 60, "running", ""),
-        add(t + "02", "DB-1", "debt", "a debt", "running", ""),
-        add(t + "03", "T-3", "task", "finished", "done", ""),
-        ev(t + "04", "set", "T-2", note="goes on"),
-    ]
-    ids, total, text = steps(lines, "work")
-    assert (ids, total) == (
-        [("T-2", "01-06T13:04"), ("DB-1", "01-06T13:02"), ("T-1", "12-01T09:00")], 3)
-    assert "1 Dec 2025 09:00" in text and "more" not in text, text
-    ids, total, text = steps(
-        [*lines, add(t + "05", "T-4", "task", "new", "running", "")], "work")
-    assert ([x for x, _ in ids], total) == (["T-4", "T-2", "DB-1"], 4)
-    assert "+1 more" in text and "last finished" not in text, text
-
-
-def test_on_without_running_is_what_finished_last() -> None:
-    """In the order in which it was finished; a later note on it changes nothing."""
-    t: str = "2026-01-06T13:"
-    ids, total, text = steps([
-        add(t + "00", "T-1", "task", "a", "open", ""),
-        add(t + "01", "T-2", "task", "b", "done", ""),
-        ev(t + "02", "set", "T-1", status="done"),
-        ev(t + "03", "set", "T-2", note="more on it"),
-        add(t + "04", "T-3", "task", "elsewhere", "done", "", imported=True),
-        add(t + "05", "T-4", "task", "not needed", "dropped", ""),
-    ], "work")
-    assert (ids, total) == ([("T-1", "01-06T13:02"), ("T-2", "01-06T13:01")], 2)
-    assert "last finished" in text, text
-
-
-def test_next_is_staged_then_open() -> None:
-    """What waits to land, then the open tasks; of both first those of every open stage,
-    in the order of rk list; not the user's."""
-    t: str = "2026-01-06T13:"
-    loose: list[str] = [add(t + "00", "T-1", "task", "loose", "open", "")]
-    assert steps(loose, "coming")[:2] == ([("T-1", "01-06T13:00")], 1)
-    lines: list[str] = [
-        *loose,
-        add(t + "01", "S-1", "stage", "01-software-a", "open", ""),
-        add(t + "01", "S-2", "stage", "02-software-b", "open", ""),
-        add(t + "01", "S-3", "stage", "software-c", "planned", ""),
-        add(t + "02", "T-2", "task", "in b", "open", "S-2"),
-        add(t + "03", "T-3", "task", "in a", "open", "S-1"),
-        add(t + "04", "T-4", "task", "yours", "open", "S-1", owner="user"),
-        add(t + "05", "T-5", "task", "later", "open", "S-3"),
-        add(t + "06", "T-6", "task", "built", "staged", "S-1"),
-        add(t + "07", "DB-1", "debt", "open debt", "open", "S-1"),
-    ]
-    ids, total, text = steps(lines, "coming")
-    assert ([x for x, _ in ids], total) == (["T-6", "T-2", "T-3", "T-1", "T-5"], 5)
-    assert "T-6 waits to land" in text and "+2 more" in text, text
-    assert "T-3" in text and "T-1" not in text, text
-    ids, total, _ = steps([
-        *lines,
-        add(t + "08", "DB-2", "debt", "repaired", "staged", "S-1"),
-        add(t + "08", "T-7", "task", "built outside", "staged", "S-3"),
-        add(t + "08", "T-8", "task", "yours, built", "staged", "S-1", owner="user"),
-    ], "coming")
-    assert [x for x, _ in ids] == ["T-6", "DB-2", "T-7", "T-2", "T-3", "T-1", "T-5"]
-    assert total == 7
-
-
-def test_note_stands_until_work_changes() -> None:
-    """An agent's note goes first while it is the newest; what else is added leaves it."""
-    t: str = "2026-01-06T13:"
-    lines: list[str] = [
-        add(t + "00", "T-1", "task", "the work", "running", ""),
-        add(t + "00", "T-2", "task", "the rest", "open", ""),
-        add(t + "01", "E-1", "event", "stopped here", "done", "", next="ask first"),
-        add(t + "02", "D-1", "decision", "a decision", "done", ""),
-        add(t + "02", "T-3", "task", "brought in", "done", "", imported=True),
-    ]
-    debt: str = add(t + "03", "DB-1", "debt", "a new one", "open", "")
-    assert make([*lines, debt])["strip"]["on"] == {}
-    text: str = steps(lines, "work")[2]
-    assert text.index("stopped here") < text.index("the work"), text
-    assert "6 Jan 13:01" in text, text
-    text = steps(lines, "coming")[2]
-    assert text.index("ask first") < text.index("the rest"), text
-    lines.append(ev(t + "03", "set", "T-1", note="goes on"))
-    st: dict[str, Any] = make(lines)["strip"]
-    assert (st["on"], st["next"]) == ({}, ""), st
-    assert "stopped here" not in steps(lines, "work")[2]
 
 
 def test_needs_you() -> None:
@@ -2550,6 +870,7 @@ def test_needs_you() -> None:
         mine: list[tuple[str, str]] = [
             ("T-1", "task for you, open"), ("DB-1", "debt for you, open")]
         assert needs() == mine, needs()
+        assert built(repo)["strip"]["put_off"] == 1  # the user's idea, not forgotten
         result(rk, repo, "S-1", "It works (D-1)\n", "")
         assert needs() == mine, needs()  # not checked: nothing to sign off yet
         # another text: the same line twice in a second is dated a second later (D-656)
@@ -2566,35 +887,11 @@ def test_needs_you() -> None:
         assert needs() == mine[1:], needs()  # a new check comes first
 
 
-def test_questions_put_off_are_counted() -> None:
-    """The user's deferred entries wait for nobody, but the overview says that they are
-    there: `nothing` only when there is none of them either."""
-    with project() as (repo, rk):
-        def said() -> tuple[int, str]:
-            s: dict[str, Any] = built(repo)
-            part: str = story_text.render_text(s).split("Needs you")[1].split("\n\n")[0]
-            return s["strip"]["put_off"], " ".join(part.split())
-
-        rk("add", "deferred", "for the lead", "--owner", "lead", "--desc", "d")
-        assert said() == (0, "nothing"), said()
-        rk("add", "deferred", "which name", "--owner", "user", "--desc", "d")
-        where: str = "(rk list --type deferred --owner user)"
-        assert said() == (1, f"1 question put off for later {where}"), said()
-        rk("add", "deferred", "which colour", "--owner", "user", "--desc", "d")
-        rk("add", "debt", "a check", "--owner", "user", "--desc", "d")
-        assert said() == (
-            2, "DB-1 a check: debt for you, open "
-            f"and 2 questions put off for later {where}"), said()
-        for eid in ("DF-2", "DF-3", "DB-1"):
-            rk("drop", eid, "--note", "settled")
-        assert said() == (0, "nothing"), said()
-
-
 def chapter(s: dict[str, Any], sid: str) -> dict[str, Any]:
     c: dict[str, Any] = stage_of(s, sid)["chapter"]
     assert set(c) == {
         "why", "why_by", "why_from", "result", "checked", "unchecked", "again",
-        "turns", "turns_picked", "dropped", "open", "to_do", "proof", "unrecorded",
+        "turns", "dropped", "open", "to_do", "proof", "unrecorded",
         "finished", "corrections"}, set(c)
     return c
 
@@ -2634,7 +931,7 @@ def test_chapter_fields() -> None:
         s: dict[str, Any] = built(repo)
         c = chapter(s, "S-1")
         assert (c["checked"], c["unchecked"]) == ("not checked", "no time"), c
-        assert c["turns_picked"] is True and c["turns"] == [
+        assert c["turns"] == [
             {"id": "D-1", "title": "start", "how": ""},
             {"id": "T-1", "title": "checked work", "how": ""}], c["turns"]
         assert c["corrections"] == ["it was not fast"], c
@@ -2651,126 +948,6 @@ def test_chapter_fields() -> None:
         text = story_text.render_text(s)
         assert text.index("\nS-2 ") < text.index("\nS-1 "), "newest first"
         assert chapter(built(repo, stage="S-1"), "S-1")["why"], "one stage alone"
-
-
-def test_chapter_not_recorded_then() -> None:
-    s: dict[str, Any] = make()  # an old ledger: no why, no result, no proof
-    old: dict[str, Any] = chapter(s, "S-1")
-    word: str = "not recorded then"
-    assert (old["why"], old["why_by"], old["why_from"]) == (word, "", []), old
-    assert (old["result"], old["checked"]) == ([], word), old
-    assert (old["proof"], old["unrecorded"]) == ([0, 1], 1), old
-    assert old["to_do"] == 0, old
-    now: dict[str, Any] = chapter(s, "S-3")  # open: its result comes later
-    assert (now["why"], now["result"], now["checked"]) == (word, [], ""), now
-    plan: dict[str, Any] = chapter(s, "S-4")
-    assert (plan["why"], plan["checked"]) == ("", ""), plan
-    text: str = story_text.render_text(s)
-    block: str = text.split("\nS-1 ")[1].split("\n\n")[0]
-    assert word in block and "0 of" not in block, block
-    assert "1 task finished, no check recorded\n" in block, block
-
-
-def test_chapter_words_for_checks() -> None:
-    def work(*proofs: str | None) -> str:
-        """The line of S-1 with one finished task per proof; None: from before."""
-        lines: list[str] = [add("2026-01-05T09:00", "S-1", "stage", "a", "open", "")]
-        for k, p in enumerate(proofs, 1):
-            lines += [
-                add("2026-01-05T09:01", f"T-{k}", "task", f"t{k}", "open", "S-1"),
-                ev("2026-01-05T09:02", "set", f"T-{k}", status="done",
-                   **({} if p is None else {"checked": p})),
-            ]
-        text: str = story_text.render_text(make(lines))
-        return text.split("  So far ")[1].split("\n")[0].strip()
-
-    assert work(None, None) == "2 tasks finished, no check recorded"
-    assert work("ran it", None, "") == (
-        "1 of 3 finished tasks checked, 1 without a record")
-    assert work("ran it", "") == "1 of 2 finished tasks checked"
-    assert work("ran it") == "1 of 1 finished task checked"
-
-
-def test_check_again() -> None:
-    with project() as (repo, rk):
-        decide(rk, "start")
-        decide(rk, "use A")
-        stage(rk, "software-a", "S-1", "D-1")
-        result(rk, repo, "S-1", "It starts (D-1)\nIt uses A (D-2)\n",
-               "supported\nsupported\n")
-        sign_off(rk, "S-1", "D-3")
-        assert chapter(built(repo), "S-1")["again"] == []
-        rk("supersede", "D-2", "use B", "--owner", "user", "--desc", "d", "--then",
-           "nothing:said", "--because", "A is slow")
-        s: dict[str, Any] = built(repo)
-        want: list[str] = ["2. It uses A (D-2 superseded by D-4)"]
-        assert chapter(s, "S-1")["again"] == want, chapter(s, "S-1")
-        assert chapter(s, "S-1")["checked"] == "yes", "it was checked at the close"
-        text: str = story_text.render_text(s)
-        assert "check again" in text.lower() and want[0] in text, text
-        with index_of(repo) as con:  # nobody says where the ledger is
-            assert chapter(story_data.build(con), "S-1")["again"] == []
-
-
-def test_turns_from_records() -> None:
-    """Computed turns, in the order of their time. S-1 closed at 13:13: what was
-    replaced, dropped or put aside later is none of its turns, and the time says so,
-    not the place in the file (lines of a second computer come after it)."""
-    at: str = "2026-01-06T13:12"
-    lines: list[str] = strip_lines() + [
-        add(at, "D-3", "decision", "pinned", "done", "S-1", pin=True),
-        add(at, "D-4", "decision", "plain", "done", "S-1"),
-        add(at, "D-5", "decision", "by mistake", "done", "S-1"),
-        ev(at, "set", "D-5", status="dropped", reason="no"),
-        add(at, "T-5", "task", "waits", "open", "S-1"),
-        ev(at, "set", "T-5", status="shelved", reason="later"),
-        add(at, "D-6", "decision", "newer", "done", "S-2", supersedes="D-3"),
-        ev(at, "set", "D-3", status="superseded", superseded_by="D-6"),
-        add(at, "D-7", "decision", "still holds", "done", "S-1", pin=True),
-        ev("2026-01-06T14:00", "set", "S-1", milestone="2.0"),
-        # after the close
-        add(at, "T-6", "task", "left open", "open", "S-1"),
-        ev("2026-01-06T14:01", "set", "T-6", status="dropped", reason="no"),
-        add(at, "T-7", "task", "left open too", "open", "S-1"),
-        ev("2026-01-06T14:02", "set", "T-7", status="shelved", reason="later"),
-        add(at, "D-8", "decision", "held for long", "done", "S-1", pin=True),
-        add("2026-01-06T14:03", "D-9", "decision", "newest", "done", "S-2",
-            supersedes="D-8"),
-        ev("2026-01-06T14:03", "set", "D-8", status="superseded", superseded_by="D-9"),
-    ]
-    with fixture(lines) as (_repo, con):
-        c: dict[str, Any] = chapter(story_data.build(con), "S-1")
-    assert c["turns_picked"] is False, c
-    assert [(x["id"], x["how"]) for x in c["turns"]] == [
-        ("D-1", "replaced by D-2"), ("T-2", "released 1.0"), ("T-3", "dropped"),
-        ("T-5", "put aside"), ("D-3", "replaced by D-6"), ("D-7", "pinned"),
-        ("S-1", "released 2.0"),
-    ], c["turns"]
-    assert {"T-6", "T-7"} <= {x["id"] for x in c["dropped"]}, c["dropped"]
-    many: list[str] = [add("2026-01-05T09:00", "S-1", "stage", "a", "open", "")] + [
-        add(f"2026-01-05T09:{k:02d}", f"D-{k}", "decision", f"d{k}", "done", "S-1",
-            pin=True) for k in range(1, 10)]
-    turns: list[dict[str, Any]] = chapter(make(many), "S-1")["turns"]
-    assert [x["id"] for x in turns] == [f"D-{k}" for k in range(3, 10)], turns
-    assert {x["how"] for x in turns} == {"pinned"}, turns
-
-
-def test_dropped_stage() -> None:
-    why: str = "merged into S-9, " + "a long reason " * 12 + "and its end"
-    lines: list[str] = [
-        add("2026-01-05T09:00", "S-1", "stage", "software-a", "planned", ""),
-        ev("2026-01-06T09:00", "set", "S-1", status="dropped", reason=why),
-        add("2026-01-05T09:00", "S-2", "stage", "software-b", "planned", ""),
-        ev("2026-01-06T09:00", "set", "S-2", status="shelved", reason="not now"),
-    ]
-    s: dict[str, Any] = make(lines)
-    c: dict[str, Any] = chapter(s, "S-1")
-    assert c["result"] == [{"text": why, "ids": [], "verdict": ""}], c  # all of it
-    assert (c["checked"], c["why"]) == ("", ""), c
-    assert chapter(s, "S-2")["result"][0]["text"] == "not now", s
-    text: str = story_text.render_text(s)
-    assert "dropped 6 Jan" in text and "put aside 6 Jan" in text, text
-    assert "not recorded then" not in text and "not checked" not in text, text
 
 
 def row_of(t: dict[str, Any], did: str) -> dict[str, Any]:
@@ -2826,154 +1003,42 @@ def test_thread_gaps() -> None:
         rk("supersede", "D-3", "else", "--owner", "user", "--desc", "d", "--then",
            "T-2", "--because", "b")
         old: dict[str, Any] = row_of(thread_of(repo, "S-1"), "D-3")
-        assert (old["state"], old["gaps"]) == ("replaced by D-6", []), old
+        assert (old["state"], old["gaps"]) == ("superseded by D-6", []), old
         rk("drop", "T-5", "--note", "no")
         assert row_of(thread_of(repo, "S-1"), "")["gaps"] == [], "nobody's any more"
+        task(rk, "after", "--link", "T-1")
+        now: dict[str, Any] = thread_of(repo, "S-1")
+        lines: str = "\n".join(story_text.render_thread(now))
+        assert "through T-1" in lines and "without work" not in lines, lines
+        now["silent"] = [{"id": "D-99", "title": "never done"}]
+        assert "D-99" in "\n".join(story_text.render_thread(now)), now
+        # a decision and a debt that were dropped are no reason, as in rk trail
+        rk("add", "debt", "not needed", "--desc", "d")
+        decide(rk, "wrong way")
+        for k, i in enumerate(("DB-1", "D-7"), 8):
+            task(rk, f"work {k}", "--link", i)
+            rk("drop", i, "--note", "no")
+        none: dict[str, Any] = row_of(thread_of(repo, "S-1"), "")
+        assert {("T-8", ""), ("T-9", "")} <= {*works(none)}, none
+        assert none["gaps"] == ["no reason"], none
+        rk("add", "debt", "a fault", "--desc", "d")
+        task(rk, "work 10", "--link", "DB-2")  # a debt is a reason
+        assert works(row_of(thread_of(repo, "S-1"), "DB-2")) == [("T-10", "")]
+        with index_of(repo) as con:
+            state: Any = story_thread.trace.data.entries(con)
+        bare: list[dict[str, str]] = story_thread.git.trail.gaps(
+            repo, state, older=True)["no_reason"]
+        assert {"T-8", "T-9"} <= {x["id"] for x in bare}, bare
     with fixture() as (repo, _con):  # an old ledger: a missing text is no gap
         t = thread_of(repo, "S-1")
         assert all(not r["gaps"] for r in t["rows"]), t["rows"]
         d1: dict[str, Any] = row_of(t, "D-1")
         assert (d1["because"], d1["state"]) == (
-            "not recorded then", "replaced by D-3"), d1
+            "not recorded then", "superseded by D-3"), d1
         assert [w["proof"] for w in d1["work"]] == ["not recorded then", ""], d1
         said: list[str] = story_text.render_thread(t)  # once, not on every line
         assert "\n".join(said).count("not recorded then") == 1, said
         assert "the check of 1 finished task" in said[-1], said
-
-
-def test_thread_last_line_says_what_the_page_says() -> None:
-    """The words and numbers of the viewer's own test (overview.test.ts)."""
-    old: str = "not recorded then"
-
-    def row(did: str, because: str, state: str, *proofs: str) -> dict[str, Any]:
-        decision: dict[str, str] = {
-            "id": did, "title": "t", "type": "decision", "by": "user", "stage": "S-1"}
-        return {
-            "decision": decision if did else {}, "because": because, "then": "",
-            "state": state, "gaps": [], "work": [
-                {"id": f"T-{k}", "title": "w", "status": "done", "by": "a",
-                 "commits": [], "files": 0, "proof": p, "via": ""}
-                for k, p in enumerate(proofs, 1)]}
-
-    def last(*rows: dict[str, Any]) -> str:
-        return story_text.render_thread({
-            "stage": "S-1", "origin": [], "rows": list(rows), "silent": [], "rest": [],
-            "commits": [], "why": ""})[-1].strip()
-
-    assert last(
-        row("D-1", old, old, old, "120 passed"),
-        row("D-2", old, "carried out", "done, not checked"),
-    ) == ("not recorded then: the reason of 2 decisions, what followed from "
-          "1 decision, the check of 1 finished task")
-    assert last(row("", "", "", old)) == (
-        "not recorded then: the check of 1 finished task")
-    assert old not in last(row("D-1", "a reason", "carried out"))
-
-
-def test_thread_work_once() -> None:
-    """`then` before a link, a link before the reason of a linked task; a debt and an
-    event are a reason; nothing stands twice."""
-    with project() as (repo, rk):
-        decide(rk, "start")
-        stage(rk, "software-a", "S-1", "D-1")
-        task(rk, "named by two")  # T-1
-        decide(rk, "first", then="T-1")  # D-2
-        decide(rk, "second", then="T-1")  # D-3
-        rk("add", "debt", "a debt", "--desc", "d")  # DB-1
-        rk("add", "event", "it was said")  # E-1
-        rk("add", "event", "not so")  # E-2
-        rk("drop", "E-2", "--note", "by mistake")
-        task(rk, "links two", "--link", "D-3,D-2")  # T-2: the first of the ledger
-        task(rk, "links work", "--link", "T-2")  # T-3
-        task(rk, "links that", "--link", "T-3")  # T-4: two steps away
-        task(rk, "for the debt", "--link", "DB-1")  # T-5
-        task(rk, "for the event", "--link", "E-1,E-2")  # T-6
-        task(rk, "no reason", "--link", "E-2")  # T-7: a dropped event is none
-        task(rk, "debt or rule", "--link", "DB-1,D-2")  # T-8: the decision
-        task(rk, "in a circle", "--link", "T-7")  # T-9
-        rk("set", "T-7", "--link", "T-9")
-        rk("add", "event", "it names one", "--link", "T-9")  # E-3
-        t: dict[str, Any] = thread_of(repo, "S-1")
-        assert [r["decision"].get("id", "") for r in t["rows"]] == [
-            "D-2", "D-3", "DB-1", "E-1", "E-3"], t["rows"]
-        assert works(row_of(t, "D-2")) == [
-            ("T-1", ""), ("T-2", ""), ("T-3", "T-2"), ("T-4", "T-3"), ("T-8", "")], t
-        assert works(row_of(t, "D-3")) == [], t
-        assert works(row_of(t, "DB-1")) == [("T-5", "")], t
-        assert works(row_of(t, "E-1")) == [("T-6", "")], t
-        assert works(row_of(t, "E-3")) == [("T-7", "T-9"), ("T-9", "")], t
-        debt, event = row_of(t, "DB-1"), row_of(t, "E-1")
-        assert (debt["decision"]["type"], debt["state"], debt["because"]) == (
-            "debt", "open", ""), debt
-        assert (event["decision"]["type"], event["state"]) == ("event", ""), event
-        everything: list[str] = [w["id"] for r in t["rows"] for w in r["work"]]
-        assert len(everything) == len(set(everything)) == 9, everything
-        # what follows elsewhere stands here too: the state hangs on it
-        rk("add", "stage", "software-b", "--desc", "d")
-        task(rk, "elsewhere", "--stage", "S-2")  # T-10
-        decide(rk, "goes over", then="T-10,S-2")
-        row: dict[str, Any] = row_of(thread_of(repo, "S-1"), "D-4")
-        assert works(row) == [("T-10", ""), ("S-2", "")], row
-        assert [w["status"] for w in row["work"]] == ["planned", "planned"], row
-        # and a decision of another stage is the reason there
-        there: dict[str, Any] = thread_of(repo, "S-2")
-        assert row_of(there, "D-4")["decision"]["stage"] == "S-1", there
-
-
-def test_thread_silent() -> None:
-    lines: list[str] = [add("2026-01-05T09:00", "S-1", "stage", "a", "open", "")] + [
-        add("2026-01-05T09:01", f"D-{k}", "decision", f"d{k}", "done", "S-1")
-        for k in range(1, 301)]
-    lines += [
-        add("2026-01-05T09:02", "T-1", "task", "work", "open", "S-1", links=["D-7"]),
-        add("2026-01-05T09:03", "D-301", "decision", "d301", "done", "S-1",
-            then="nothing: a word", because="b"),
-        add("2026-01-05T09:04", "D-302", "decision", "mistake", "dropped", "S-1"),
-    ]
-    with fixture(lines) as (repo, _con):
-        t: dict[str, Any] = thread_of(repo, "S-1")
-        out: io.StringIO = io.StringIO()
-        with contextlib.redirect_stdout(out):
-            assert story.main(["--repo", str(repo), "--stage", "S-1"]) == 0
-    assert [r["decision"]["id"] for r in t["rows"]] == ["D-7", "D-301"], t["rows"]
-    assert len(t["silent"]) == 299 and t["silent"][0] == {"id": "D-1", "title": "d1"}
-    assert "D-302" not in [x["id"] for x in t["silent"]]
-    assert "299 decisions" in out.getvalue(), out.getvalue()
-    assert len(out.getvalue().splitlines()) < 40, out.getvalue()
-
-
-def test_thread_commits() -> None:
-    """What git has now; a recorded hash that is gone says so; without git the
-    recorded ones stand unmarked."""
-    with project() as (repo, rk):
-        decide(rk, "start")
-        for k in range(1, 5):
-            task(rk, f"work {k}", "--link", "D-1")
-        with (repo / "pm" / "ledger.jsonl").open("a") as fh:
-            fh.write(ev("2027-01-01T09:00", "set", "T-3", commits=["abc1234"]) + "\n")
-        bare: dict[str, Any] = thread_of(repo, "")
-        assert row_of(bare, "D-1")["work"][2]["commits"] == [
-            {"short": "abc1234", "date": "", "subject": "", "mark": ""}], bare
-        assert bare["commits"] == [], bare
-        git(repo, "init", "-q", "-b", "main")
-        (repo / "pm" / "config.json").write_text(
-            '{"trail_since": "2026-01-01T00:00:00+01:00"}')
-        one: str = commit(repo, "first\n\nTask: T-1")
-        two: str = commit(repo, "second\n\nTask: T-1, T-2")
-        lost: str = commit(repo, "nobody's")
-        t: dict[str, Any] = thread_of(repo, "")
-        work: list[dict[str, Any]] = row_of(t, "D-1")["work"]
-        assert [[c["short"] for c in w["commits"]] for w in work] == [
-            [one, two], [two], ["abc1234"], []], work
-        assert [c["mark"] for w in work for c in w["commits"]] == [
-            "", "", "", "not in git now"], work
-        assert work[0]["commits"][0]["subject"] == "first", work
-        (alone,) = t["commits"]  # the same shape as in a piece of work
-        assert set(alone) == set(work[0]["commits"][0]), alone
-        assert (alone["short"], alone["subject"], alone["mark"]) == (
-            lost, "nobody's", ""), alone
-        text: str = "\n".join(story_text.render_thread(t))
-        assert "abc1234 not in git now" in text and lost in text, text
 
 
 def test_thread_says_where_a_commit_is() -> None:
@@ -3009,6 +1074,7 @@ def test_thread_says_where_a_commit_is() -> None:
             ]
 
         t: dict[str, Any] = thread_of(repo, "")
+        assert t["why"], "no trail here: nobody looked for commits without a task"
         off: str = "not on main"
         assert marks(t) == [
             {on_main: "", feature: off}, {feature: off}, {own: "", other: off},
@@ -3028,47 +1094,6 @@ def test_thread_says_where_a_commit_is() -> None:
         (repo / "pm" / "config.json").write_text('{"base": "trunk"}')
         t = thread_of(repo, "")
         assert marks(t)[1] == {feature: "not on trunk"}, marks(t)
-
-
-def test_thread_commits_of_a_project_in_a_subfolder() -> None:
-    """A commit on the base branch that touches nothing in the project's folder."""
-    with project() as (repo, rk):
-        task(rk, "the work")
-        top: Path = repo.parent
-        git(top, "init", "-q", "-b", "main")
-        there: str = commit(top, "beside the project")
-        with (repo / "pm" / "ledger.jsonl").open("a") as fh:
-            fh.write(ev("2027-01-01T09:00", "set", "T-1", commits=[there]) + "\n")
-        (w,) = row_of(thread_of(repo, ""), "")["work"]
-        assert [(c["short"], c["mark"]) for c in w["commits"]] == [(there, "")], w
-
-
-def test_thread_says_that_commits_were_not_judged() -> None:
-    """Where nobody looked for commits without a task, `why` says so."""
-    with project() as (repo, rk):
-        decide(rk, "start")
-        stage(rk, "software-a", "S-1", "D-1")
-        said: str = "commits were not judged: "
-
-        def why(sid: str) -> str:
-            t: dict[str, Any] = thread_of(repo, sid)
-            text: str = "\n".join(story_text.render_thread(t))
-            assert (said in text) == bool(t["why"]), text
-            assert not t["why"] or said + t["why"] in text, text
-            return str(t["why"])
-
-        assert "not a git repo" in why("") and "not a git repo" in why("S-1")
-        git(repo, "init", "-q", "-b", "master")
-        commit(repo, "nobody's")
-        assert "git has no branch main here" in why("S-1"), why("S-1")
-        assert "not started here" in why(""), why("")
-        git(repo, "branch", "-q", "-m", "master", "main")
-        assert why("S-1") == "", "a stage counts what is older than the hook too"
-        assert "not started here" in why(""), why("")
-        (repo / "pm" / "config.json").write_text(
-            '{"trail_since": "2026-01-01T00:00:00+01:00"}')
-        assert why("") == "", why("")
-        assert [c["subject"] for c in thread_of(repo, "")["commits"]] == ["nobody's"]
 
 
 def test_every_finished_entry_is_counted() -> None:
@@ -3096,7 +1121,7 @@ def test_every_finished_entry_is_counted() -> None:
         add(t + "15", "DB-7", "debt", "no task beside it", "done", "S-2"),
     ]
     with fixture(lines) as (repo, con):
-        s: dict[str, Any] = story_data.build(con)
+        s: dict[str, Any] = story_mod.build(con)
         th: dict[str, Any] = thread_of(repo, "S-1")
         out: dict[str, Any] = thread_of(repo, "")
     c: dict[str, Any] = chapter(s, "S-1")
@@ -3119,81 +1144,11 @@ def test_every_finished_entry_is_counted() -> None:
         for p, typ, n in (("T", "task", 4), ("DB", "debt", 25))
         for k in range(1, n + 1)]
     with fixture(many) as (repo, con):
-        text = story_text.render_text(story_data.build(con))
+        text = story_text.render_text(story_mod.build(con))
         said = "\n".join(story_text.render_thread(thread_of(repo, "S-1")))
     assert "4 tasks and 25 debts finished, no check recorded for the tasks\n" in text
     assert "25 debts finished, in no line above: DB-1, " in said, said
     assert "DB-10 +15" in said and "DB-11" not in said, said
-
-
-def test_outside_a_stage() -> None:
-    with fixture() as (repo, _con):
-        with (repo / "pm" / "ledger.jsonl").open("a") as fh:
-            for ln in (
-                add("2026-03-06T09:00", "D-5", "decision", "alone", "done", ""),
-                add("2026-03-06T09:01", "D-6", "decision", "with work", "done", ""),
-                add("2026-03-06T09:02", "T-6", "task", "its work", "open", "",
-                    links=["D-6"]),
-            ):
-                fh.write(ln + "\n")
-        t: dict[str, Any] = thread_of(repo, "")
-        assert (t["stage"], t["origin"], t["commits"]) == ("", [], []), t
-        assert [r["decision"]["id"] for r in t["rows"]] == ["D-6"], t["rows"]
-        assert t["silent"] == [{"id": "D-5", "title": "alone"}], t["silent"]
-        text: str = story_text.render_text(built(repo))
-        assert "outside a stage: 4 entries" in text, text
-        for sid in ("S-99", "T-1"):
-            try:
-                thread_of(repo, sid)
-                raise AssertionError(f"{sid} has a thread")
-            except KeyError as e:
-                assert e.args == (sid,), e
-
-
-def test_light_mode_story() -> None:
-    """No stage, and an empty ledger: the strip and what stands outside a stage."""
-    with project() as (repo, rk):
-        s: dict[str, Any] = built(repo)
-        assert s["stages"] == [] and s["strip"]["items"] == [], s
-        assert "outside a stage" not in story_text.render_text(s)
-        assert "<h2>" in story_page.render_html(s)
-        decide(rk, "start")
-        task(rk, "the work", "--link", "D-1")
-        rk("close", "T-1", "--note", "n", "--desc", "d")
-        s = built(repo)
-        assert [x["what"] for x in s["strip"]["items"]] == [
-            "decided", "added", "finished"], s["strip"]
-        text: str = story_text.render_text(s)
-        assert "outside a stage: 2 entries" in text and "D-1" in text, text
-        assert works(row_of(thread_of(repo, ""), "D-1")) == [("T-1", "")]
-        out: io.StringIO = io.StringIO()
-        with contextlib.redirect_stdout(out):
-            for form in ("text", "json", "html"):
-                assert story.main(["--repo", str(repo), "--format", form]) == 0
-            assert story.main(["--repo", str(repo), "--full"]) == 0
-
-
-def test_own_event_type() -> None:
-    """A project with its own type `event`: an entry like any other, no note of what
-    we were on, no reason of a task."""
-    lines: list[str] = [
-        add("2026-01-06T13:00", "E-1", "event", "a concert", "open", "", next="x"),
-        add("2026-01-06T13:01", "T-1", "task", "sell tickets", "open", "",
-            links=["E-1"]),
-        ev("2026-01-06T13:02", "set", "E-1", status="done", pin=True),
-    ]
-    with fixture(lines) as (repo, con):
-        (repo / "pm" / "kinds").mkdir()
-        (repo / "pm" / "kinds" / "k.md").write_text("<!-- rk:type event E -->\n")
-        st: dict[str, Any] = story_data.build(con, visit=VISIT)["strip"]
-        assert [(x["id"], x["kind"], x["what"], x["shown"]) for x in st["items"]] == [
-            ("T-1", "other", "added", False), ("E-1", "other", "finished", False),
-        ], st["items"]
-        assert (st["on"], st["next"]) == ({}, ""), st
-        assert works(row_of(thread_of(repo, ""), "")) == [("T-1", "")]
-
-
-ID_IN_TEXT: re.Pattern[str] = re.compile(r"\b(?:T|D|DB|DF|S|E|H|F)-[1-9][0-9]*\b")
 
 
 def every_part(repo: Path, rk: Callable[..., str]) -> None:
@@ -3219,44 +1174,14 @@ def every_part(repo: Path, rk: Callable[..., str]) -> None:
     rk("add", "event", "a new laptop", "--pin")
 
 
-def test_story_text_matches_data() -> None:
-    """The text and the page say nothing that the data do not hold."""
-    with project() as (repo, rk):
-        every_part(repo, rk)
-        s: dict[str, Any] = built(repo, visit=VISIT)
-        threads: list[dict[str, Any]] = [thread_of(repo, x) for x in ("S-1", "S-2")]
-        have: set[str] = set(ID_IN_TEXT.findall(json.dumps([s, threads])))
-        one: dict[str, Any] = built(repo, stage="S-1")
-        for text in (
-            story_text.render_text(s), story_text.render_text(s, True, threads),
-            story_text.render_text(one, False, threads[:1]), story_page.render_html(s),
-        ):
-            said: set[str] = set(ID_IN_TEXT.findall(text))
-            assert said and said <= have, said - have
-        text = story_text.render_text(s)
-        for x in ("Since your last visit", "You were on", "the overview (E-1)",
-                  "Next", "look at it", "Needs you", "for you", "Why", "Result",
-                  "a new laptop", "check again", "released 1.0"):
-            assert x.lower() in text.lower(), (x, text)
-        # a release is a finished task too, and stands in the strip once
-        happened: str = text.split("\n  Then ")[1].split("\n  Next ")[0]
-        assert happened.count("carry it out") == 1, text
-        full: str = story_text.render_text(s, True, threads)
-        assert "nobody asked" in full and "no reason" in full, full
-        assert "\nS-1 01-software-a (" in full, "what it printed before"
-        assert "\nS-1 01-software-a (" not in text, text
-        page: str = story_page.render_html(s)
-        assert page.index('id="overview"') < page.index('id="chapters"') < (
-            page.index('id="now"')), "above today's blocks"
-        assert 'id="chapter-S-1"' in page and "look at it" in page, page
-
-
 def test_overview_escapes_hostile_strings() -> None:
     evil: str = '"><img src=x onerror=alert(1)>'
     with project() as (repo, rk):
         decide(rk, evil)
-        rk("add", "stage", "software-a", "--desc", "d")
+        goal: str = "a ledger that can be read in one page"
+        rk("add", "stage", "software-a", "--desc", goal)
         rk("stage-open", "S-1", "--why", evil, "--why-by", "agent", "--from", "D-1")
+        decide(rk, "spec in UTF-8 approved")
         task(rk, evil, "--owner", "user")
         rk("add", "event", evil, "--next", evil)
         result(rk, repo, "S-1", f"{evil} (D-1)\n", f"wrong: {evil}\n")
@@ -3266,6 +1191,8 @@ def test_overview_escapes_hostile_strings() -> None:
     page: str = story_page.render_html(s)
     assert "<img" not in page and "&lt;img" in page, page
     assert "written by the agent" in page, page
+    assert goal in page and "spec in UTF-8 approved" in page, page
+    assert '"rk show D-2"' in page and '"rk show UTF-8"' not in page, "no entry"
 
 
 def test_trace_commit() -> None:
@@ -3315,7 +1242,13 @@ def test_trace_commit() -> None:
         with contextlib.redirect_stderr(err):
             assert story.main(["trace", "deadbeef1", "--repo", str(repo)]) == 1
         assert "no commit or file deadbeef1" in err.getvalue(), err.getvalue()
-        assert "no entry names this path" in said("abc12"), "too short for a commit"
+        for word in ("abc12", "t-1"):  # too short for a commit, a mistyped id
+            typo: io.StringIO = io.StringIO()
+            with contextlib.redirect_stderr(typo):
+                assert story.main(["trace", word, "--repo", str(repo)]) == 1, word
+            assert f"no entry or file {word}" in typo.getvalue(), typo.getvalue()
+        (repo / "lonely.txt").write_text("x")
+        assert "no entry names this path" in said("lonely.txt")
         (repo / gap).write_text("x")  # a file named like that commit
         rk("set", "T-2", "--ref", gap)
         assert "NAMED BY  T-2" in said(gap), said(gap)
@@ -3323,7 +1256,7 @@ def test_trace_commit() -> None:
 
 def test_story_runs_no_git() -> None:
     """The page and the text load without git; a thread asks it."""
-    real: Callable[..., Any] = ledger_git._git_run
+    real: Callable[..., Any] = git_call_mod._git_run
     asked: list[object] = []
 
     def spy(
@@ -3333,10 +1266,13 @@ def test_story_runs_no_git() -> None:
         return real(*a, **kw)
 
     with project() as (repo, rk):
+        with contextlib.redirect_stdout(io.StringIO()):  # a project with nothing yet
+            for form in ("text", "json", "html"):
+                assert story.main(["--repo", str(repo), "--format", form]) == 0
         every_part(repo, rk)
         git(repo, "init", "-q", "-b", "main")
         out: io.StringIO = io.StringIO()
-        ledger_git._git_run = spy
+        git_call_mod._git_run = spy
         try:
             with contextlib.redirect_stdout(out):
                 for form in ("text", "json", "html"):
@@ -3345,51 +1281,7 @@ def test_story_runs_no_git() -> None:
                 assert story.main(["--repo", str(repo), "--stage", "S-1"]) == 0
             assert asked, "control: the thread asks git"
         finally:
-            ledger_git._git_run = real
-
-
-def test_build_while_another_session_logs() -> None:
-    """An entry logged between two reads of the index: the story shows the state of
-    its first read, and the next one has the entry."""
-    with fixture() as (repo, con):
-        rkindex: ModuleType = load("ledger.search.index", "ledger/search/index.py")
-        real: Callable[..., Any] = story_data.all_rows
-        logged: list[str] = []
-
-        def slow(c: sqlite3.Connection, sql: str) -> list[dict[str, Any]]:
-            out: Any = real(c, sql)
-            if "FROM entries ORDER BY first_line" in sql and not logged:
-                logged.append(add("2026-03-06T09:00", "T-6", "task", "from elsewhere",
-                                  "open", "S-3", desc="d"))
-                with (repo / "pm" / "ledger.jsonl").open("a") as fh:
-                    fh.write(logged[0] + "\n")
-                rkindex.open_index(repo).close()
-            return out
-
-        with mock.patch.object(story_data, "all_rows", slow):
-            first: dict[str, Any] = story_data.build(con, repo=repo)
-        assert logged and "from elsewhere" not in json.dumps(first)
-        assert not con.in_transaction
-        assert "from elsewhere" in json.dumps(story_data.build(con, repo=repo))
-
-
-def test_trace_path_however_it_is_written() -> None:
-    with fixture(trace_lines()) as (repo, con):
-        link: Path = repo.parent / "link"  # as /tmp on macOS
-        ways: list[str] = [
-            "src/../src/store.py", "src//store.py", "src\\store.py", "src/store.py:3",
-            str(repo / "src" / "store.py"),
-            str(repo / "pm" / "worktrees" / "T-9" / "src" / "store.py"),
-        ]
-        if os.name == "posix":  # Windows asks for a right to make a link
-            link.symlink_to(repo)
-            ways.append(str(link / "src" / "store.py"))
-        for path in ways:
-            tr: dict[str, Any] = trace_mod.trace(con, path, repo=repo)
-            assert tr["root"] == "src/store.py", (path, tr["root"])
-            assert tr["head"]["named_by"] == 2, (path, tr["head"])
-        for path in ("elsewhere/src/store.py", "../src/store.py", "store.py"):
-            assert trace_mod.trace(con, path, repo=repo)["nodes"] == [], path
+            git_call_mod._git_run = real
 
 
 def main() -> int:

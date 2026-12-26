@@ -23,18 +23,22 @@ import importlib.util
 import json
 import os
 import re
+import sqlite3
 import sys
 import tempfile
 from collections.abc import Callable, Mapping
 from pathlib import Path
-from types import ModuleType
 from typing import Any, NamedTuple
 
-from research_kit.scripts.ledger import core, search
+from research_kit.scripts import ledger
+from research_kit.scripts.ledger import persistence, project, search
+from research_kit.scripts.ledger.persistence import sqlite
 
 COMMANDS: tuple[str, ...] = ("on", "off", "status")
 KEY: str = "semantic"  # the key in pm/config.json
 DEFAULT: str = "leaf-ir-int8"
+# an index in memory keeps no vectors
+IN_MEMORY: str = "the index is in memory (no writable index folder)"
 PACKAGES: tuple[str, ...] = ("onnxruntime", "tokenizers", "numpy")
 TIMEOUT_S: float = 60.0
 CHUNK: int = 1 << 20
@@ -338,7 +342,8 @@ def fetch(setup: str, folder: Path) -> list[str]:
 
 def _own_config(repo: Path, off: bool) -> dict[str, object]:
     """The object of the repo's own pm/config.json, as the file has it ({} when
-    there is none): no default added, no main checkout's file (core.config.read_config
+    there is none): no default added, no main checkout's file
+    (project.config.read_config
     does both). A linked worktree without its own file is refused, one line naming
     the main checkout, whose file `rk` reads there; `off` passes when the key is
     not on anyway. SemanticError: the file cannot be used."""
@@ -346,11 +351,11 @@ def _own_config(repo: Path, off: bool) -> dict[str, object]:
     try:
         raw: bytes = path.read_bytes()
     except FileNotFoundError:
-        main: Path = core.model.main_checkout(repo)
+        main: Path = project.place.main_checkout(repo)
         theirs: Path = main / "pm" / "config.json"
         if main == repo or not theirs.exists():
             return {}
-        if off and KEY not in core.config.read_config(repo):
+        if off and KEY not in project.config.read_config(repo):
             return {}
         raise SemanticError(
             f"pm/config.json: this worktree has none and reads {theirs}: "
@@ -381,19 +386,11 @@ def _write_key(repo: Path, setup: str | None) -> bool:
     else:
         cfg[KEY] = setup
     text: str = json.dumps(cfg, indent=2, ensure_ascii=False) + "\n"
-    core.model.write_utf8(repo / "pm" / "config.json", text)
+    project.place.write_utf8(repo / "pm" / "config.json", text)
     return True
 
 
 # ---- the vectors --------------------------------------------------------------------
-
-
-def _vectors_modules() -> tuple[ModuleType, ModuleType]:
-    """(vectors, index); SemanticError when one will not load."""
-    try:
-        return search.vectors, search.index
-    except (ImportError, OSError) as e:
-        raise SemanticError(str(e)) from None
 
 
 def _oneline(e: Exception, plain: type) -> str:
@@ -405,33 +402,24 @@ def _oneline(e: Exception, plain: type) -> str:
     return msg[:200]
 
 
-def _embed_all(repo: Path, folder: Path) -> int:
-    """Embeds every entry without a fresh vector and prints how many have one; the
-    exit code: 1 when some have none."""
-    try:
-        vx, ix = _vectors_modules()
-    except SemanticError as e:
-        print(f"vectors: cannot embed: {e}")
+def embed_all(con: sqlite3.Connection, folder: Path) -> int:
+    """Embeds every entry without a fresh vector and prints how many have one, or why
+    none can have; the exit code: 1 when some have none."""
+    if sqlite.database.is_memory(con):  # its rows would die with the process
+        print(f"vectors: {IN_MEMORY}")
         return 1
-    con: Any = None
     try:
-        emb: Any = vx.load(folder)
-        con = ix.open_index(repo)
-        if ix.is_memory(con):  # its rows would die with the process (as rk index)
-            print("vectors: the index is in memory (no writable index folder)")
-            return 1
-        docs: list[tuple[str, str]] = ix.docs(con)
-        written, left = vx.embed(con, folder.name, emb, docs, None)
-        fresh: int = vx.count(con, folder.name, docs)
+        docs: list[tuple[str, str]] = sqlite.transform.docs(con)
+        emb: Callable[[list[str], bool], list[bytes]] = search.model.load(folder)
+        written, left = sqlite.vectors.embed(con, folder.name, emb, docs, None)
+        fresh: int = sqlite.vectors.count(con, folder.name, docs)
     except Exception as e:  # noqa: BLE001 - VectorsError, an onnxruntime error in
-        # inference, LedgerError from open_index: one line, never a traceback
-        print(f"vectors: {_oneline(e, vx.VectorsError)}")
+        # inference, the index: one line, never a traceback
+        sqlite.database.doubt(e)
+        print(f"vectors: {_oneline(e, sqlite.vectors.VectorsError)}")
         return 1
-    finally:
-        if con is not None:
-            con.close()
     print(f"vectors: {written} new, {fresh} of {len(docs)} entries ({folder.name})")
-    if left:
+    if left:  # another session held the write lock
         print(f"vectors: {left} entries not embedded (index busy): rk index --embed")
         return 1
     return 0
@@ -439,37 +427,29 @@ def _embed_all(repo: Path, folder: Path) -> int:
 
 def _vectors_line(repo: Path, folder: Path) -> str:
     """How many entries have a fresh vector, or why that cannot be said."""
-    try:
-        vx, ix = _vectors_modules()
-    except SemanticError as e:
-        return f"vectors: unavailable: {e}"
     con: Any = None
     try:
-        con = ix.open_index(repo)
-        docs: list[tuple[str, str]] = ix.docs(con)
+        con = persistence.reading.open_index(repo)
+        docs: list[tuple[str, str]] = sqlite.transform.docs(con)
         return (
-            f"vectors: {vx.count(con, folder.name, docs)} of {len(docs)} entries "
-            f"({folder.name})"
+            f"vectors: {sqlite.vectors.count(con, folder.name, docs)} of {len(docs)} "
+            f"entries ({folder.name})"
         )
     except Exception as e:  # noqa: BLE001 - status stays four lines
-        return f"vectors: {_oneline(e, vx.VectorsError)}"
+        return f"vectors: {_oneline(e, sqlite.vectors.VectorsError)}"
     finally:
         if con is not None:
             con.close()
 
 
 def _load_problem(folder: Path) -> str:
-    """"" when search.vectors.load() loads the model in `folder` and it embeds one
+    """"" when search.model.load() loads the model in `folder` and it embeds one
     query, else "does not load: <the one-line reason rk find gives>" (D-530:
     files that pass their hashes can still fail in the runtime, DB-264)."""
     try:
-        vx: ModuleType = _vectors_modules()[0]
-    except SemanticError as e:
-        return f"does not load: {_oneline(e, SemanticError)}"
-    try:
-        vx.load(folder)(["status"], True)
+        search.model.load(folder)(["status"], True)
     except Exception as e:  # noqa: BLE001 - VectorsError, an onnxruntime error
-        return f"does not load: {_oneline(e, vx.VectorsError)}"
+        return f"does not load: {_oneline(e, sqlite.vectors.VectorsError)}"
     return ""
 
 
@@ -482,7 +462,7 @@ def _on(repo: Path) -> int:
         print(NOT_INSTALLED)
         return 1
     # a config that cannot take the key is told before 25 MB are fetched
-    core.config.read_config(repo)
+    project.config.read_config(repo)
     _own_config(repo, False)
     folder: Path = model_dir(DEFAULT)
     todo: list[ModelFile] = missing(DEFAULT, folder)
@@ -494,7 +474,16 @@ def _on(repo: Path) -> int:
     print(f"model: {folder} ok")
     _write_key(repo, DEFAULT)
     print(f"semantic: on ({DEFAULT})")
-    return _embed_all(repo, folder)
+    con: sqlite3.Connection | None = None
+    try:
+        con = persistence.reading.open_index(repo)
+        return embed_all(con, folder)
+    except Exception as e:  # noqa: BLE001 - the index does not open: one line
+        print(f"vectors: {_oneline(e, ledger.errors.LedgerError)}")
+        return 1
+    finally:
+        if con is not None:
+            con.close()
 
 
 def _off(repo: Path) -> int:
@@ -513,7 +502,7 @@ def _runtime() -> str:
 
 def _status(repo: Path | None) -> int:
     """rk semantic status: always four lines; without a repo, what the machine has."""
-    key: object = None if repo is None else core.config.read_config(repo).get(KEY)
+    key: object = None if repo is None else project.config.read_config(repo).get(KEY)
     on: bool = isinstance(key, str)
     print(f"semantic: on ({key})" if on else "semantic: off")
     if isinstance(key, str) and key not in SETUPS:  # the reason rk find gives too
@@ -542,11 +531,8 @@ def _run(action: str, repo_arg: Path | None) -> int:
     """The command `action` in the repo it names or stands in; LedgerError or
     SemanticError when it cannot be done."""
     try:
-        repo: Path = (
-            core.model.find_repo(repo_arg, explicit=True) if repo_arg
-            else core.model.find_repo(Path.cwd())
-        )
-    except core.model.LedgerError:
+        repo: Path = project.place.repo_for(repo_arg)
+    except ledger.errors.LedgerError:
         if action != "status":  # status outside a repo: what the machine has
             raise
         return _status(None)
@@ -571,6 +557,6 @@ def main(argv: list[str]) -> int:
         return 1 if a.action == "on" else 0
     try:
         return _run(a.action, a.repo)
-    except (core.model.LedgerError, SemanticError) as e:
+    except (ledger.errors.LedgerError, SemanticError) as e:
         print(e)
         return 1

@@ -17,7 +17,8 @@ from datetime import datetime
 from pathlib import Path
 
 from research_kit.scripts import ledger
-from research_kit.scripts.ledger import core, search
+from research_kit.scripts.ledger import arguments, core, persistence, search
+from research_kit.scripts.ledger.core import entry_types
 
 # budgets in characters (design v2 3.7, frozen)
 FOCUS_BUDGET: int = 1400
@@ -59,8 +60,8 @@ BRIEF_COLD: str = "no pinned decisions yet: rk pin --suggest"
 def _listed(r: sqlite3.Row) -> bool:
     """Whether this decision stands on the list of the user's corrections, which the
     start of a session prints before all this: nothing here says it again."""
-    return bool(r["pin"]) and core.corrections.listed(
-        core.model.Entry(**json.loads(r["json"]))
+    return bool(r["pin"]) and entry_types.corrections.listed(
+        core.entry.Entry(**json.loads(r["json"]))
     )
 
 
@@ -255,7 +256,7 @@ def _focus_parts(
     running: list[str] = [
         line(
             r,
-            f"{r['owner']} " + core.status.age(
+            f"{r['owner']} " + entry_types.status.age(
                 search.lookup.field(r, "started") or r["updated"], now
             ),
         )
@@ -285,7 +286,7 @@ def _focus_head(
 ) -> list[str]:
     """The first two lines of the focus: the session, and the stage it claims."""
     note: str = f"ledger records; {FOCUS_COMPACT}" if compact else "ledger records"
-    tok: str = core.model.sid_token(sid)  # D-497
+    tok: str = core.entry.sid_token(sid)  # D-497
     head: str = f"[rk focus] session {tok} ({note})"
     if not stage:
         return [head, "stage: none claimed"]
@@ -369,7 +370,7 @@ def brief_options(
     common: argparse.ArgumentParser,
 ) -> None:
     """The options of rk brief."""
-    p: argparse.ArgumentParser = search.lookup.add_command(
+    p: argparse.ArgumentParser = arguments.options.add_command(
         commands, common, "brief",
         "The decisions in force as the session-start hook prints them.",
     )
@@ -380,10 +381,10 @@ def brief_options(
 def cmd_brief(a: argparse.Namespace) -> int:
     """rk brief: the list of the user's corrections, whole and beside the budget, then
     the brief; nothing when there is nothing in force."""
-    repo: Path = ledger.inputs.repo_of(a)
+    repo: Path = arguments.checks.repo_of(a)
     with search.lookup.Opened(repo) as con:
         text: str = brief(con, search.lookup.sid_of(a), a.budget)[0]
-    for x in (core.corrections.read(repo), text):
+    for x in (persistence.reading.read(repo), text):
         if x:
             print(x)
     return 0
@@ -394,7 +395,7 @@ def focus_options(
     common: argparse.ArgumentParser,
 ) -> None:
     """The options of rk focus."""
-    p: argparse.ArgumentParser = search.lookup.add_command(
+    p: argparse.ArgumentParser = arguments.options.add_command(
         commands, common, "focus",
         "Where a session stands: stage, running, staged, needs you, last.",
     )
@@ -409,7 +410,7 @@ def cmd_focus(a: argparse.Namespace) -> int:
         print(f"rk focus: no session id ({ledger.constants.SID_NAMES} is not set); "
               "give --sid SID", file=sys.stderr)
         return 0
-    with search.lookup.Opened(ledger.inputs.repo_of(a)) as con:
+    with search.lookup.Opened(arguments.checks.repo_of(a)) as con:
         text: str = focus(con, search.lookup.sid_of(a), compact=a.compact)
     if text:
         print(text)

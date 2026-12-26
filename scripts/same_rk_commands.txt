@@ -252,6 +252,7 @@ upgrade tracked
 # one number used twice, as two computers leave it, with lines of fixed dates: the
 # `on` of the last line must still name the second T-1, and rk repairs the number
 $ mkdir -p twice/pm && printf '%s\n' '{"ts":"2026-01-05T09:00:00+00:00","who":"lead","ev":"add","id":"T-1","f":{"type":"task","title":"Here","status":"open","owner":"lead","stage":"","note":"n","desc":"Here.","links":[],"refs":[]},"kit":"0.3.9","sid":"s-a","harness":"claude-code"}' '{"ts":"2026-01-05T09:05:00+00:00","who":"jr1","ev":"add","id":"T-1","f":{"type":"task","title":"There","status":"open","owner":"lead","stage":"","note":"n","desc":"There.","links":[],"refs":[]},"kit":"0.3.9","sid":"s-b","harness":"claude-code"}' '{"ts":"2026-01-05T09:06:00+00:00","who":"jr1","ev":"set","id":"T-1","f":{"note":"of There"},"kit":"0.3.9","sid":"s-b","harness":"claude-code","on":{"T-1":"a0567706"}}' > twice/pm/ledger.jsonl
+migrate --repo twice
 list --repo twice
 show T-1 T-2 --repo twice
 doctor --repo twice

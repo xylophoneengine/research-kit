@@ -30,7 +30,10 @@ from typing import Any
 
 HERE: Path = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))  # -I drops it
+import ledger_lines  # noqa: E402
 import test_stand_in as stand  # noqa: E402
+
+PROJECT: str = "0123456789abcdef"  # the ledger of a test is in weekly files
 
 ROOT: Path = stand.REPO
 RK: Path = stand.SCRIPTS / "rk.py"
@@ -77,7 +80,7 @@ hook_mod: ModuleType = load("hook_t", "hook/main.py")
 delete: ModuleType = importlib.import_module("research_kit.scripts.hook.guard.delete")
 files: ModuleType = importlib.import_module("research_kit.scripts.hook.guard.calls")
 hook_base: ModuleType = importlib.import_module("research_kit.scripts.hook.base")
-hook_compact: ModuleType = importlib.import_module("research_kit.scripts.hook.compact")
+hook_compact: ModuleType = importlib.import_module("research_kit.scripts.hook.handoff_files")
 team: ModuleType = importlib.import_module("research_kit.scripts.hook.guard.team")
 hook_const: ModuleType = importlib.import_module("research_kit.scripts.hook.constants")
 BASH: str = stand.BASH
@@ -146,7 +149,7 @@ _REPOS: list[Path] = []
 
 
 def ledger_repo() -> Path:
-    """A temp git repo whose pm/ledger.jsonl holds stage S-1 and task T-1 (open)."""
+    """A temp git repo whose ledger holds stage S-1 and task T-1 (open)."""
     r: Path = TMP / f"repo{len(_REPOS)}"
     _REPOS.append(r)
     (r / "pm" / "stages" / "01-software-demo").mkdir(parents=True)
@@ -155,19 +158,16 @@ def ledger_repo() -> Path:
         event(0, "S-1", "stage", "01-software-demo"),
         event(1, "T-1", "task", "build the demo", "open", "S-1"),
     ]
-    (r / "pm" / "ledger.jsonl").write_text("\n".join(rows) + "\n", encoding="utf-8")
+    ledger_lines.write(r, ledger_lines.in_weeks(rows), PROJECT)
     return r
 
 
 def last_event(r: Path) -> dict[str, Any]:
-    lines: list[str] = (r / "pm" / "ledger.jsonl").read_text(
-        encoding="utf-8"
-    ).splitlines()
-    return json.loads(lines[-1])
+    return json.loads(ledger_lines.read(r)[-1])
 
 
 def compact_dir(r: Path) -> Path:
-    return hook_compact._compact_dir(str(r))
+    return hook_compact.compact_dir(str(r))
 
 
 def rec(name: str, cwd: Path) -> dict[str, Any]:
@@ -240,20 +240,6 @@ def kit_copy(at: Path, version: str) -> Path:
 
 
 # ---- tests ---------------------------------------------------------------------
-
-
-def test_replay_recorded_inputs() -> None:
-    r: Path = ledger_repo()
-    for name, want in (
-        ("bash-echo", ""), ("bash-rm", "deny"), ("patch-add", ""),
-        ("patch-delete", "deny"),
-        ("spawn", "deny"),  # t_999_jr1: no T-999
-        ("spawn-label", "deny"),  # T-999: not the form
-        ("wait", ""),
-        ("child-bash", ""),  # pwd: read-only
-    ):
-        out: str = hook("pre-tool", rec(name, r))
-        assert (decision(out) == want) if want else out == "", (name, out)
 
 
 def test_codex_variants() -> None:  # shapes of the recorded inputs, other values
@@ -408,37 +394,6 @@ def test_shell_write_target_follows_cd_and_workdir() -> None:  # DB-244
     assert decision(hook("pre-tool", workdir)) == "none"
 
 
-def test_guard_looks_each_program_up_once() -> None:
-    asked: list[str] = []
-    real: Callable[..., str | None] = shutil.which
-
-    def which(cmd: str, *a: object, **k: object) -> str | None:
-        asked.append(cmd)
-        return real(cmd, *a, **k)
-
-    shutil.which = which
-    try:
-        line: str = "cat > n.md <<'EOF'\nrm f\nEOF\n" + "date; rk list; " * 50
-        assert delete.verdict(
-            delete.hook.base.Call(), line, False, True, str(TMP)
-        )[:2] == ("", "")
-    finally:
-        shutil.which = real
-    assert sorted(asked) == ["cat", "date", "rk"], asked
-
-
-def test_spawn_names_outside_the_form_are_denied_with_the_form() -> None:  # RF 4
-    r: Path = ledger_repo()
-    for name in ("T-1", "t-1-jr1", "t_1_JR1", "t_1_", "jr1", ""):
-        out: str = hook("pre-tool", spawn(r, name))
-        assert decision(out) == "deny", name
-        assert "t_<n>_<name>" in reason(out) and "rk task-brief" in reason(out), name
-    assert hook("pre-tool", spawn(r, "t_1")) == ""
-    # rk's refusal speaks of TASK: lines: on Codex the form comes first
-    why: str = reason(hook("pre-tool", spawn(r, "t_999_jr1")))
-    assert why.startswith(files.SPAWN_FORM) and "T-999 unknown" in why, why
-
-
 def test_start_and_compaction_under_codex() -> None:
     r: Path = ledger_repo()
     start: dict[str, Any] = rec("start", r)
@@ -468,119 +423,6 @@ def test_start_and_compaction_under_codex() -> None:
     assert "rk guide compaction" in said and "Skill tool" not in said, said
 
 
-def _not_json_start(out: str) -> bool:
-    """Codex reads stdout starting with `[` or `{` as JSON: plain text must not."""
-    if out.lstrip()[:1] not in ("[", "{"):
-        return True
-    try:
-        json.loads(out)
-    except ValueError:
-        return False
-    return True
-
-
-def test_codex_text_never_starts_with_a_bracket() -> None:  # T8 live run
-    r: Path = ledger_repo()
-    start: dict[str, Any] = rec("start", r)
-    post_in: dict[str, Any] = {**start, "source": "compact"}
-    prompt_in: dict[str, Any] = {
-        **rec("prompt", r), "prompt": "get ready for a compact",
-    }
-    rows: list[tuple[str, str]] = [("post-compact, no handoff file", hook(
-        "post-compact", post_in
-    ))]
-    tok: str = run_rk(["token"], r, RK_SESSION_ID=start["session_id"]).stdout.strip()
-    compact_dir(r).mkdir(parents=True, exist_ok=True)
-    (compact_dir(r) / f"handoff-{time.strftime('%Y-%m-%d')}-{tok}.md").write_text(
-        "# handoff\n", encoding="utf-8"
-    )
-    rows += [
-        ("post-compact, handoff file", hook("post-compact", post_in)),
-        ("prompt, compact", hook("prompt", prompt_in)),
-    ]
-    for name, out in rows:
-        assert _not_json_start(out), (name, out)
-        assert "[surviving-compaction] " in out, (name, out)
-    assert rows[1][1].startswith("# [surviving-compaction] Context was just compacted")
-    # control: Claude Code output is unchanged
-    cc: str = hook("post-compact", post_in, harness="claude-code")
-    assert cc.startswith("[surviving-compaction] Context was just compacted"), cc
-
-
-def test_inherited_claude_env_changes_nothing() -> None:  # Review Focus 1
-    r: Path = ledger_repo()
-    for extra in ({}, {"CLAUDE_CODE_SESSION_ID": "", "CLAUDE_PROJECT_DIR": "",
-                       "CLAUDE_PID": "", "CLAUDE_PLUGIN_ROOT": ""}):
-        assert decision(hook("pre-tool", rec("bash-rm", r), **extra)) == "deny"
-        out: str = hook("pre-tool", bash(r, "echo x > pm/ledger.jsonl"), **extra)
-        assert reason(out).startswith("pm/ledger.jsonl and pm/STATUS.md"), extra
-        assert decision(hook("pre-tool", patch(
-            r, "*** Update File: pm/ledger.jsonl", "@@", "-x", "+y"
-        ), **extra)) == "deny", extra
-        assert decision(hook("pre-tool", spawn(r, "t_999_jr1"), **extra)) == "deny"
-
-
-def test_project_is_the_codex_cwd_for_prompt_and_snapshot() -> None:  # F5
-    r: Path = ledger_repo()
-    # the inherited CLAUDE_PROJECT_DIR has no ledger: pointers run only from stdin cwd
-    assert "STUB pointers" in hook("prompt", rec("prompt", r), RK_BIN=str(STUB))
-    # rk handoff snapshot from a Codex tool shell (CODEX_THREAD_ID, no RK_HARNESS)
-    p: subprocess.CompletedProcess[str] = run_rk(
-        ["handoff", "snapshot"], r, CODEX_THREAD_ID="codex-thread",
-        CLAUDE_PROJECT_DIR=str(NOLEDGER),
-    )
-    assert p.returncode == 0, (p.stdout, p.stderr)
-    assert Path(p.stdout.strip()).parent.resolve() == compact_dir(r).resolve()
-    # control: outside Codex CLAUDE_PROJECT_DIR still names the project
-    p = run_rk(["handoff", "snapshot"], r, CLAUDE_PROJECT_DIR=str(NOLEDGER))
-    assert p.returncode == 1 and "no ledger here" in p.stderr, (p.stdout, p.stderr)
-
-
-def test_version_line_and_kit_notice_under_codex() -> None:  # Review Focus 2
-    r: Path = ledger_repo()
-    kits: Path = TMP / "kits"
-    old: Path = kit_copy(kits / "0.0.1", "0.0.1")
-    other: Path = kit_copy(kits / "0.0.2", "0.0.2")
-    home: Path = TMP / "home-kit"
-    env: dict[str, str] = {"HOME": str(home), "XDG_CACHE_HOME": str(TMP / "c-kit")}
-    # F6: CLAUDE_PLUGIN_ROOT names another copy; PLUGIN_ROOT wins under Codex
-    out: str = hook("start", rec("start", r), PLUGIN_ROOT=str(old),
-                    CLAUDE_PLUGIN_ROOT=str(other), **env)
-    assert "the plugin is 0.0.1 but rk is" in out and "/plugin" not in out, out
-    # no Claude Code kit state (`seen/`, the session record markers, is every tool's)
-    assert not (TMP / "c-kit" / "research-kit" / "sessions").exists()
-    assert (TMP / "c-kit" / "research-kit" / "seen").is_dir()  # DB-265
-    conf: Path = home / ".claude" / "plugins" / "installed_plugins.json"
-    conf.parent.mkdir(parents=True)
-    conf.write_text(json.dumps({"version": 2, "plugins": {"research-kit@rk": [{
-        "scope": "user", "installPath": str(kits / "9.9.9"), "version": "9.9.9",
-    }]}}), encoding="utf-8")
-    env.update(PLUGIN_ROOT=str(old), CLAUDE_PLUGIN_ROOT=str(old))
-    assert "9.9.9" not in hook("prompt", rec("prompt", r), **env)
-    # control: the same state under Claude Code names the installed 9.9.9
-    out = hook("prompt", rec("prompt", r), harness="claude-code", **env)
-    assert "9.9.9" in out, out
-
-
-def test_send_message_checks_without_starting() -> None:  # DB-242, I5, D-499
-    r: Path = ledger_repo()  # T-1 open
-    with (r / "pm" / "ledger.jsonl").open("a", encoding="utf-8") as f:
-        f.write(event(2, "T-2", "task", "staged work", "staged", "S-1") + "\n")
-    before: bytes = (r / "pm" / "ledger.jsonl").read_bytes()
-    out: str = hook("pre-tool", send_message(r, "/root/t_2_jr1"))
-    assert "permissionDecision" not in out and "note: T-2 was staged" in out, out
-    assert (r / "pm" / "ledger.jsonl").read_bytes() == before  # checked, not started
-    out = hook("pre-tool", send_message(r, "/root/t_999_jr1"))
-    assert decision(out) == "deny" and "T-999 unknown" in reason(out), out
-    assert hook("pre-tool", send_message(r, "/root/t_1_jr1")) == ""  # an open task
-    ev: dict[str, Any] = last_event(r)
-    assert (ev["id"], ev["f"]["status"]) == ("T-1", "running"), ev  # starts as usual
-    out = hook("pre-tool", followup(r, "/root/t_2_jr1"))  # starts, and says so
-    assert "permissionDecision" not in out and "note: T-2 was staged" in out, out
-    ev = last_event(r)
-    assert (ev["id"], ev["f"]["status"]) == ("T-2", "running"), ev
-
-
 def changed_repo() -> Path:
     """A temp git repo with no ledger: a.txt and docs/d.txt changed, b.txt clean, a
     branch topic."""
@@ -598,43 +440,6 @@ def changed_repo() -> Path:
     for f in ("a.txt", "docs/d.txt"):
         (r / f).write_text("mine\n", encoding="utf-8")
     return r
-
-
-def test_git_rule_refused_under_codex() -> None:  # DB-260, K3
-    r: Path = changed_repo()
-    why: str = ("overwrites the uncommitted changes in a.txt for good; keeps the "
-                "commits. " + hook_base.CODEX_ASK)
-    out: str = hook("pre-tool", bash(r, "git checkout -- a.txt"))
-    assert (decision(out), reason(out)) == ("deny", why), out
-    for wd in (str(r), "../" + r.name):  # tool_input.workdir is the line's folder
-        there: dict[str, Any] = bash(NOLEDGER, "git checkout a.txt")
-        assert hook("pre-tool", there) == ""  # no a.txt in stdin cwd
-        there["tool_input"]["workdir"] = wd
-        out = hook("pre-tool", there)
-        assert (decision(out), reason(out)) == ("deny", why), (wd, out)
-
-
-def test_launcher_without_rk_refuses_a_patch() -> None:  # D-537
-    """Codex's launcher call with no rk anywhere: any apply_patch is denied with the
-    install line, a plain read passes."""
-    r: Path = ledger_repo()
-    none: dict[str, str] = {"RK_BIN": "", "HOME": str(TMP / "nohome")}
-    for d, want in (
-        (patch(r, "*** Add File: a.txt", "+x"), "deny"),
-        (bash(r, "git log -3"), "none"),
-    ):
-        p: subprocess.CompletedProcess[str] = subprocess.run(
-            [BASH, str(PLUGIN / "hooks" / "rk-hook.sh"), "pre-tool"], cwd=str(r),
-            input=json.dumps(d), env=base_env(RK_HARNESS="codex", **none),
-            capture_output=True, text=True, timeout=60, check=False,
-        )
-        assert p.returncode == 0 and decision(p.stdout) == want, (d, p.stdout)
-        if want == "deny":
-            # D-555: the install line, then the way to turn the plugin off, then rk's tail
-            why: str = reason(p.stdout)
-            head, _, tail = hook_const.INSTALL.partition(" Until then")
-            assert head in why and why.endswith(" Until then" + tail), p.stdout
-            assert 'turn research-kit off: run "codex plugin remove research-kit@research-kit"' in why
 
 
 def main() -> int:

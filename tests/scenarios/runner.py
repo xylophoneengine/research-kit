@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import copy
 import glob
+import importlib
 import importlib.util
 import json
 import os
@@ -34,6 +35,11 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, overload
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # tests/
+ledger_lines = importlib.import_module("ledger_lines")  # no checker finds tests/
+
+PROJECT: str = "0123456789abcdef"  # the ledger of a scenario is in weekly files
 
 HERE: Path = Path(__file__).resolve().parent
 PLUGIN: Path = HERE.parents[1] / "adapters" / "plugin"  # of the clone it lives in
@@ -70,7 +76,7 @@ SCENARIO_KEYS: frozenset[str] = frozenset({
     "id", "title", "tags", "source", "needs", "budget_s", "setup", "steps", "via",
     "variants", "_error",
 })
-SETUP_KEYS: frozenset[str] = frozenset({"preset", "git", "worktree"})
+SETUP_KEYS: frozenset[str] = frozenset({"preset", "git", "worktree", "one_file"})
 PRESET_KEYS: frozenset[str] = frozenset({"fixture", "big", "ledger_file", "cut_at"})
 TAGS: frozenset[str] = frozenset({"current", "target"})
 BASE_ENV: tuple[str, ...] = (
@@ -522,6 +528,8 @@ class Play:
         ledger: Path = self.repo / "pm" / "ledger.jsonl"
         preset: Any = cfg.get("preset", "empty")
         self._write_ledger(preset, ledger)
+        if not cfg.get("one_file"):
+            self._to_weeks(preset, ledger)
         if cfg.get("git") or cfg.get("worktree"):
             self.git("init", "-q")
             self.git("commit", "-q", "--allow-empty", "-m", "scenario base")
@@ -532,6 +540,24 @@ class Play:
                                    "Demo stage for the scenarios."], who="lead")
             if o.rc != 0:
                 raise ScenarioError(f"stage-open preset failed: {o.out}{o.err}")
+
+    def _to_weeks(self, preset: object, ledger: Path) -> None:
+        """Puts the ledger of a preset into weekly files; a copy of a real ledger
+        (`ledger_file`) stays in one file, as it is."""
+        if isinstance(preset, dict) and "ledger_file" in preset:
+            return
+        lines: list[str] = ledger.read_text(encoding="utf-8").splitlines()
+        if not lines:
+            ledger.unlink()  # this preset's own empty file
+            ledger_lines.init(self.repo)
+            return
+        ledger_lines.write(self.repo, ledger_lines.in_weeks(lines), PROJECT)
+
+    def ledger_path(self, rel: str) -> Path:
+        """The file a scenario names; for pm/ledger.jsonl of weekly files the newest
+        week's file, where the lines are."""
+        weeks: list[Path] = sorted(self.repo.glob("pm/ledger/*/*-ledger.jsonl"))
+        return weeks[-1] if rel == ledger_lines.LEDGER and weeks else self.repo / rel
 
     def rk_call(self, argv: list[str], who: str = "", sid: str = "",
                 cwd: Path | None = None, repo_flag: bool = True,
@@ -624,10 +650,21 @@ class Play:
         return " ".join(bits)
 
     def ledger_bytes(self) -> bytes:
-        """The ledger as it is, empty when it cannot be read."""
+        """The lines of the ledger as they are, empty when it cannot be read. Of weekly
+        files also what pm/ledger.jsonl holds beside its marker: a write there is a
+        change of the ledger too."""
+        ledger: Path = self.repo / ledger_lines.LEDGER
         try:
-            return (self.repo / "pm" / "ledger.jsonl").read_bytes()
-        except OSError:
+            data: bytes = ledger.read_bytes()
+            mark: bytes = ledger_lines.jsonl.weekly.FORM_MARK
+            if mark not in data:
+                return data
+            lines: list[str] = ledger_lines.read(self.repo)
+            stray: list[bytes] = [
+                x for x in data.split(b"\n") if x.strip() and mark not in x
+            ]
+            return b"".join(x + b"\n" for x in [*(y.encode() for y in lines), *stray])
+        except (OSError, UnicodeDecodeError):
             return b""
 
     def check(self, step: dict[str, Any], o: Out, before: bytes) -> list[str]:
@@ -763,8 +800,10 @@ class Play:
                 bad.append(f"files: {pat} exists")
             elif want.startswith(("has:", "lacks:")):
                 needle: str = want.split(":", 1)[1]
+                named: Path = self.ledger_path(pat)  # of weekly files a week's
                 text: str = (
-                    Path(hits[0]).read_text(encoding="utf-8", errors="replace")
+                    (named if pat == ledger_lines.LEDGER else Path(hits[0]))
+                    .read_text(encoding="utf-8", errors="replace")
                     if hits else ""
                 )
                 if not hits:
@@ -866,7 +905,7 @@ class Play:
 
     def do_edit(self, step: dict[str, Any]) -> None:
         """A hand edit of a repo file: append, write or replace once."""
-        p: Path = self.repo / step["path"]
+        p: Path = self.ledger_path(step["path"])
         if not self.inside(p):
             raise ScenarioError(f"edit path {p} is outside the temp dir")
         if "append" in step:

@@ -72,7 +72,8 @@ def select(
 
 
 def select_setup(text: str, values: dict[str, str]) -> str:
-    """`text` with the `rk:when` parts of a repo with these `core.config.core_values`: a
+    """`text` with the `rk:when` parts of a repo with these
+    `project.config.core_values`: a
     part stays when, on each axis it names, the repo's value is among the names; a
     value rk does not know ("") keeps every part of its axis."""
     axes: dict[str, tuple[str, ...]] = ledger.constants.CORE_AXES

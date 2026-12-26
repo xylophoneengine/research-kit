@@ -4,21 +4,22 @@ the viewer notes and the inbox (DF-3).
 Serves, from the derived index (entries.py), GET /api/entries (every entry with the few
 fields a list needs), GET /api/entry (one entry whole, with its lines), GET /api/log
 (the log, piece by piece) and GET /api/match (which entries hold a text, a file or a
-commit). Also GET /api/ledger (the whole ledger, read fresh per request), GET /api/diff
+commit) and GET /api/origin (which task made a file, its reason and its check).
+Also GET /api/ledger (the whole ledger, read fresh per request), GET /api/diff
 (read-only git for a recorded entry, diff.py), GET /api/notes (notes and inbox items),
 GET /api/head (a change probe the open viewer polls),
-GET /api/story (the project's evolution stage by stage, story/data.py, from the
+GET /api/story (the project's evolution stage by stage, trace/data.py, from the
 derived index: the status page the viewer opens on), GET /api/thread (one stage's
 decisions, their work and the proof), GET /api/trace (what led to an entry and what
 came of it), and the built frontend bundle in ../ui/dist on 127.0.0.1. The old pages
 /story and /trace lead to the status page and to the trace's chart.
-Writes go through notes.py only: POST /api/notes/add, /api/notes/edit,
+Writes go through entries/notes.py only: POST /api/notes/add, /api/notes/edit,
 /api/notes/remove, /api/inbox/add and /api/inbox/withdraw, each behind
 WRITE-GUARD (`_guard`): own Host and Origin, a same-origin fetch, a small JSON
 body. POST /api/visit, behind the same guard, stores when the status page was last
 open, in STATE_DIR. Never writes the ledger or STATUS.md, except for the repair of
-a number that two computers used (`core.store.mended`, as every rk command that reads
-the ledger).
+a number that two computers used (`persistence.repair.end_doubles`), as every rk
+command that reads the ledger.
 
 GET_ROUTES and POST_ROUTES are the tables of addresses: a new one is a line there and a
 function that gives the data (answers.py, diff.py). `Handler` checks each request and
@@ -47,7 +48,6 @@ import socketserver
 import sys
 import webbrowser
 from collections.abc import Callable, Iterator, Mapping
-from concurrent.futures import ThreadPoolExecutor
 from email.message import Message
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
@@ -62,8 +62,10 @@ if not __package__:
     _kit.__path__ = [str(Path(__file__).resolve().parents[3])]
     sys.modules.setdefault("research_kit", _kit)
 
-from research_kit.scripts import constants
-from research_kit.scripts.ledger import core, viewer
+from research_kit.scripts import constants, ledger
+from research_kit.scripts.ledger import persistence, project, viewer
+from research_kit.scripts.ledger.operations import entries
+from research_kit.scripts.ledger.persistence import jsonl, sqlite
 
 DIST: Path = Path(__file__).resolve().parents[3] / "ui" / "dist"
 DEFAULT_PORT: int = 8765  # first port tried when no --port is given
@@ -80,8 +82,9 @@ GET_ROUTES: dict[str, Callable[[Path, str], viewer.answers.Answer]] = {
     "/api/entry": viewer.answers.entry_data,
     "/api/log": viewer.answers.log_data,
     "/api/match": viewer.answers.match_data,
+    "/api/origin": viewer.answers.origin_data,
     "/api/head": lambda repo, query: (200, viewer.answers.head(repo)),
-    "/api/notes": lambda repo, query: (200, viewer.notes.payload(repo)),
+    "/api/notes": lambda repo, query: (200, persistence.notes.payload(repo)),
     "/api/diff": lambda repo, query: viewer.diff.payload(repo, query),
     "/api/story": viewer.answers.story_data,
     "/api/thread": viewer.answers.thread_data,
@@ -93,13 +96,13 @@ GET_ROUTES: dict[str, Callable[[Path, str], viewer.answers.Answer]] = {
 def _noted(
     write: Callable[[Path, viewer.answers.Data], object]
 ) -> Callable[[Path, viewer.answers.Data], Mapping[str, object]]:
-    """`write`, a change through notes.py, answering with all notes and items after
-    it. Every write of the viewer is by `user`."""
+    """`write`, a change through entries/notes.py, answering with all notes and
+    items after it. Every write of the viewer is by `user`."""
 
     def answer(repo: Path, b: viewer.answers.Data) -> Mapping[str, object]:
         """Writes `b`; the notes and items as they are now."""
         write(repo, b)
-        return viewer.notes.payload(repo)
+        return persistence.notes.payload(repo)
 
     return answer
 
@@ -110,24 +113,24 @@ POST_ROUTES: dict[str, tuple[
 ]] = {
     "/api/notes/add": (
         {"text": str, "links": list},
-        _noted(lambda repo, b: viewer.notes.add_note(
+        _noted(lambda repo, b: entries.notes.add_note(
             repo, constants.USER, b["text"], b["links"])),
     ),
     "/api/notes/edit": (  # an edit keeps the links; `was`: the text the page showed
         {"id": str, "text": str, "was": str},
-        _noted(lambda repo, b: viewer.notes.edit_note(
+        _noted(lambda repo, b: entries.notes.edit_note(
             repo, b["id"], b["text"], b["was"])),
     ),
     "/api/notes/remove": (
-        {"id": str}, _noted(lambda repo, b: viewer.notes.remove_note(repo, b["id"]))
+        {"id": str}, _noted(lambda repo, b: entries.notes.remove_note(repo, b["id"]))
     ),
     "/api/inbox/add": (
         {"type": str, "title": str, "text": str, "links": list},
-        _noted(lambda repo, b: viewer.notes.add_item(
+        _noted(lambda repo, b: entries.notes.add_item(
             repo, constants.USER, b["type"], b["title"], b["text"], b["links"])),
     ),
     "/api/inbox/withdraw": (  # D-211
-        {"id": str}, _noted(lambda repo, b: viewer.notes.withdraw_item(repo, b["id"]))
+        {"id": str}, _noted(lambda repo, b: entries.notes.withdraw_item(repo, b["id"]))
     ),
     # when the status page was last open; touches no file of the project
     "/api/visit": ({}, lambda repo, b: {"stored": viewer.answers.note_visit(repo)}),
@@ -136,6 +139,7 @@ POST_ROUTES: dict[str, tuple[
 # ---- the server ---------------------------------------------------------------------
 
 BODY_MAX: int = 65536  # WRITE-GUARD (e): the largest POST body read
+DRAIN_MAX: int = 1 << 24  # the most that is read and thrown away of a refused body
 # Fixed types for what the bundle holds: on Windows mimetypes reads the registry,
 # where .js is often text/plain, and a browser refuses that as a module script.
 BUNDLE_TYPES: dict[str, str] = {
@@ -191,15 +195,28 @@ class Handler(BaseHTTPRequestHandler):
     def send_error(
         self, code: int, message: str | None = None, explain: str | None = None
     ) -> None:
-        """Takes in the body of the refused request first: Windows cuts a
-        connection closed on unread data, and the answer is lost with it."""
+        """The standard error page, after the body of the refused request."""
+        self._take_in()
+        super().send_error(code, message, explain)
+
+    def _refuse(self, code: int, why: str) -> None:
+        """A refused write: as send_error, but in JSON, which the page shows."""
+        self._take_in()
+        self._json(code, {"error": why})
+
+    def _take_in(self) -> None:
+        """Reads the body of a refused request before the answer: a connection closed
+        on unread data is cut (on Windows, and anywhere with a large body), and the
+        answer is lost with it."""
         headers: Message | None = getattr(self, "headers", None)  # a bad first line
         size: str = headers.get("Content-Length", "") if headers else ""
-        if re.fullmatch(r"[0-9]{1,5}", size) and int(size) <= BODY_MAX:
-            self.connection.settimeout(1)  # one that never comes
-            with contextlib.suppress(OSError):
-                self.rfile.read(int(size))
-        super().send_error(code, message, explain)
+        if not re.fullmatch(r"[0-9]{1,9}", size):
+            return
+        left: int = min(int(size), DRAIN_MAX)
+        self.connection.settimeout(1)  # one that never comes
+        with contextlib.suppress(OSError):
+            while left > 0 and (got := self.rfile.read(min(left, BODY_MAX))):
+                left -= len(got)
 
     def _send(
         self, code: int, ctype: str, body: bytes,
@@ -224,14 +241,16 @@ class Handler(BaseHTTPRequestHandler):
         LedgerError, 500 for a ledger that cannot be read, 400 for a value that cannot
         be written."""
         try:
+            jsonl.weekly.refuse_unmoved(self.project)  # a write beside it too
             code, data = ask()
         except viewer.answers.BadQuery as e:
             code, data = 400, {"error": str(e)}
-        except viewer.notes.StoreError as e:  # R8: a store that does not parse
+        except persistence.notes.StoreError as e:  # R8: a store that does not parse
             code, data = 500, {"error": str(e)}
-        except core.model.LedgerError as e:
+        except ledger.errors.LedgerError as e:
             code, data = refused, {"error": str(e)}
         except Exception as e:  # e.g. a non-UTF-8 pm/kinds file, pm/ not writable
+            sqlite.database.doubt(e)
             code, data = 500, {"error": f"{type(e).__name__}: {e}"}
         self._json(code, data)
 
@@ -257,18 +276,18 @@ class Handler(BaseHTTPRequestHandler):
         h = self.headers
         size: str = h.get("Content-Length", "")
         if h.get("Origin") != f"http://{h.get('Host')}":  # (b)
-            self.send_error(403, "bad Origin header")
+            self._refuse(403, "bad Origin header")
         elif h.get("Sec-Fetch-Site", "same-origin") != "same-origin":  # (c)
-            self.send_error(403, "not a same-origin request")
+            self._refuse(403, "not a same-origin request")
         elif (
             h.get("Content-Type", "").split(";")[0].strip().lower()
             != "application/json"
         ):  # (d)
-            self.send_error(415, "want application/json")
+            self._refuse(415, "want application/json")
         elif "Transfer-Encoding" in h or not re.fullmatch(r"[0-9]+", size):  # (e)
-            self.send_error(411, "want a Content-Length, no chunked body")
+            self._refuse(411, "want a Content-Length, no chunked body")
         elif int(size) > BODY_MAX:
-            self.send_error(413, f"body over {BODY_MAX} bytes")
+            self._refuse(413, f"the text is longer than {BODY_MAX // 1024} KB")
         else:
             return self._body(int(size), keys)  # (f)
         return None
@@ -413,30 +432,24 @@ def _options() -> argparse.ArgumentParser:
 
 def _listen(repo: Path, wanted: int | None) -> ThreadingHTTPServer:
     """The server for `repo` on the port `wanted`, else on the first free one of
-    PORT_TRIES. Refuses when none is free, or when a viewer of this repo runs on one of
-    them: never a second viewer by accident."""
-    explicit: bool = wanted is not None  # an explicit port means that port
-    ports: list[int] = (
-        [DEFAULT_PORT + i for i in range(PORT_TRIES)] if wanted is None else [wanted]
+    PORT_TRIES. Refuses when none is free, when `wanted` is taken, or without `wanted`
+    when a viewer of this repo runs: never a second viewer by accident."""
+    runs: int | None = (
+        None if wanted is not None else viewer.running.running_viewer(repo)
     )
-    # check and probe all ports at once: about one deadline, not one per port
-    with ThreadPoolExecutor(max_workers=len(ports)) as pool:
-        taken: list[int] = [
-            q for q, t in zip(ports, pool.map(viewer.running.port_taken, ports)) if t
-        ]
-        found: list[bool] = list(
-            pool.map(viewer.running.is_viewer_of, taken, [repo] * len(taken))
-        )
-    viewers: list[int] = [q for q, ok in zip(taken, found) if ok]
-    if viewers or (explicit and taken):
-        shown: int = viewers[0] if viewers else taken[0]  # ports ascend
-        raise core.model.LedgerError(
-            viewer.running.port_taken_message(shown, bool(viewers))
-        )
-    for port in ports:
-        if port not in taken and (server := _bind(repo, port, explicit)) is not None:
-            return server
-    raise core.model.LedgerError(
+    if runs is not None:
+        raise ledger.errors.LedgerError(viewer.running.port_taken_message(runs, True))
+    ports: range = range(DEFAULT_PORT, DEFAULT_PORT + PORT_TRIES)
+    for port in ports if wanted is None else [wanted]:
+        if not viewer.running.port_taken(port):
+            if (server := _bind(repo, port, wanted is not None)) is not None:
+                return server
+        elif wanted is not None:
+            ours: bool = viewer.running.is_viewer_of(port, repo)
+            raise ledger.errors.LedgerError(
+                viewer.running.port_taken_message(port, ours)
+            )
+    raise ledger.errors.LedgerError(
         f"127.0.0.1:{ports[0]} to {ports[-1]} are all taken; pick a --port"
     )
 
@@ -449,17 +462,17 @@ def _bind(repo: Path, port: int, explicit: bool) -> ThreadingHTTPServer | None:
     except (OSError, OverflowError) as e:
         if not (isinstance(e, OSError) and e.errno == errno.EADDRINUSE):
             why: str = (e.strerror if isinstance(e, OSError) else None) or str(e)
-            raise core.model.LedgerError(
+            raise ledger.errors.LedgerError(
                 f"cannot listen on 127.0.0.1:{port}: {why}; pick another --port"
             ) from None
     if explicit:  # taken after all (e.g. bound, not listening): say so
-        raise core.model.LedgerError(
+        raise ledger.errors.LedgerError(
             viewer.running.port_taken_message(
                 port, viewer.running.is_viewer_of(port, repo)
             )
         )
-    # ponytail: lost a race for this port; go on to the next free one with
-    # no new probe round, so a viewer of this repo that won it is not seen.
+    # ponytail: lost a race for this port; go on to the next free one without
+    # asking the state files again, so a viewer of this repo that won it is not seen.
     return None
 
 
@@ -531,18 +544,15 @@ def main(argv: list[str]) -> int:
     if a.statusline:
         return viewer.running.print_statusline(a.repo)
     try:
-        repo: Path = (
-            core.model.find_repo(a.repo, explicit=True)
-            if a.repo
-            else core.model.find_repo(Path.cwd())
-        )
+        repo: Path = project.place.repo_for(a.repo)
+        jsonl.weekly.refuse_unmoved(repo)
         if not (DIST / "index.html").is_file():
-            raise core.model.LedgerError(
+            raise ledger.errors.LedgerError(
                 f"no built bundle in {DIST}; run: cd {DIST.parent} && npm ci && "
                 "npm run build"
             )
         server: ThreadingHTTPServer = _listen(repo, a.port)
-    except core.model.LedgerError as e:
+    except ledger.errors.LedgerError as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
     _serve(server, repo, open_page=not a.no_open)

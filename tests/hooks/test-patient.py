@@ -4,7 +4,8 @@ rk gives up on a git, ps, recall or input that takes longer than a few seconds. 
 suites test what rk does with the answer, so on a slow machine they must wait for it:
 they start rk through this file, and each limit of rk lasts SLOWER times as long. It
 names no limit of rk, only the clock and the waits of Python they are made of. A row that
-tests a limit itself sets REAL_LIMITS=1, or a limit so small that it is short here too.
+tests a limit itself sets REAL_LIMITS=1, or RK_LIMIT, the seconds a hook then gives an rk
+or git (RK_TIMEOUT in hook/base.py), so small that it is short here too.
 
 HUNG names a file of the suite. Each time even the long limit runs out, it grows by a
 byte. Once may be chance on a slow machine; from the third time on the limits are the
@@ -14,9 +15,11 @@ limit run out on purpose sets HUNG= (empty): it leaves no such file and heeds no
 
 from __future__ import annotations
 
+import importlib
 import os
 import runpy
 import select
+import signal
 import sys
 import threading
 import time
@@ -62,6 +65,14 @@ def slow_down() -> None:
     ) -> tuple[list[object], list[object], list[object]]:
         return wait(r, w, x, None if timeout is None else timeout * since[2])
 
+    if hasattr(signal, "setitimer"):  # the alarm that bounds a part of the state file
+        alarm: Callable[..., Any] = signal.setitimer
+
+        def slow_alarm(which: int, seconds: float, interval: float = 0) -> Any:
+            return alarm(which, seconds * since[2], interval)
+
+        setattr(signal, "setitimer", slow_alarm)
+
     def late_kill(pid: int, sig: int) -> None:  # so subprocess ends what is too late
         kill(pid, sig)
         if sig == 9:
@@ -77,4 +88,10 @@ if __name__ == "__main__":
     if not os.environ.get("REAL_LIMITS") and not hangs():
         slow_down()
     sys.argv = sys.argv[1:]
-    runpy.run_path(sys.argv[0], run_name="__main__")
+    if not os.environ.get("RK_LIMIT"):
+        runpy.run_path(sys.argv[0], run_name="__main__")
+        sys.exit()
+    rk: dict[str, Any] = runpy.run_path(sys.argv[0], run_name="rk")
+    base: Any = importlib.import_module("research_kit.scripts.hook.base")
+    base.RK_TIMEOUT = float(os.environ["RK_LIMIT"])
+    sys.exit(rk["main"]())

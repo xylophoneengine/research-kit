@@ -9,13 +9,15 @@ from __future__ import annotations
 
 import difflib
 import itertools
+import os
 import re
+import shutil
 import sys
 from pathlib import Path
 from typing import NamedTuple
 
 from research_kit.scripts import agents, ledger
-from research_kit.scripts.ledger import core, git
+from research_kit.scripts.ledger import project
 
 TEMPLATE_DIR: Path = Path(__file__).resolve().parents[2] / "template"
 APPENDIX: str = "## Project appendix"
@@ -27,7 +29,6 @@ GIT_POLICIES: dict[str, str] = {
 }
 INTEGRATOR: str = "<session name>"  # `Integrator:` placeholder, filled by hand
 CORE_STAMP_RE: re.Pattern[str] = re.compile(r"<!-- research-kit: \S+ -->")
-LEGACY_STAMP_RE: re.Pattern[str] = re.compile(r"<!-- paper-playbook: \S+ -->")
 KINDS_RE: re.Pattern[str] = re.compile(
     r"^<!-- rk:kinds -->[ \t]*$.*?^<!-- /rk:kinds -->[ \t]*$", re.M | re.S
 )
@@ -57,10 +58,20 @@ def _line_end(text: str) -> str:
 
 def write(path: Path, text: str) -> None:
     """`text` as UTF-8 on every OS. A file whose lines end in \\r\\n keeps that (`read`
-    does not show it); a new file gets \\n."""
+    does not show it); a new file gets \\n. The new text is written beside the file
+    and then takes its place: a full disk leaves the old one. A link stays a link."""
     if "\r\n" not in text and _line_end(read_own(path)) == "\r\n":
         text = text.replace("\n", "\r\n")
-    path.write_bytes(text.encode("utf-8", "surrogateescape"))
+    real: Path = Path(os.path.realpath(path))
+    beside: Path = real.with_name(f".{real.name}.rk-{os.getpid()}")
+    try:
+        beside.write_bytes(text.encode("utf-8", "surrogateescape"))
+        if real.exists():
+            shutil.copymode(real, beside)
+        project.place.replace_file(beside, real)
+    except OSError:
+        beside.unlink(missing_ok=True)
+        raise
 
 
 def diff(old: str, new: str, name: str) -> str:
@@ -103,11 +114,6 @@ def stamp(text: str) -> str:
     return m.group(1) if m else "none"
 
 
-def is_legacy(text: str) -> bool:
-    """An AGENTS.md of paper-playbook, the kit's forerunner, not yet migrated."""
-    return bool(LEGACY_STAMP_RE.search(text)) and not CORE_STAMP_RE.search(text)
-
-
 def _template_name(name: str) -> str:
     """What `split` calls the template of the repo file `name`."""
     return name if name.startswith("kind:") else "template"
@@ -119,26 +125,22 @@ def merge(template: str, repo: str, name: str = "repo AGENTS.md") -> str:
 
 
 def dropped_lines(
-    template: str, repo: str, name: str = "repo AGENTS.md", extra: str = ""
+    template: str, repo: str, name: str = "repo AGENTS.md"
 ) -> list[str]:
-    """Non-blank lines in the repo's generic part that the template lacks.
-
-    `extra` = more text whose lines count as kept (legacy: the paper kind).
-    """
+    """Non-blank lines in the repo's generic part that the template lacks."""
     keep: set[str] = set(split(template, _template_name(name))[0].splitlines())
-    keep |= set(extra.splitlines())
     r_head: str = split(repo, name)[0]
     return [ln for ln in r_head.splitlines() if ln.strip() and ln not in keep]
 
 
 def own_lines(
-    template: str, repo: str, name: str = "repo AGENTS.md", extra: str = ""
+    template: str, repo: str, name: str = "repo AGENTS.md"
 ) -> list[str]:
     """`dropped_lines` without the lines rk owns, the stamp and the written-for line:
     a new version or another setup is not a dropped rule."""
     return [
         ln
-        for ln in dropped_lines(template, repo, name, extra)
+        for ln in dropped_lines(template, repo, name)
         if not ledger.constants.STAMP_RE.search(ln)
         and not ledger.constants.WRITTEN_RE.fullmatch(ln)
     ]
@@ -148,12 +150,12 @@ def own_lines(
 
 
 def render_core(template: str, values: dict[str, str]) -> str:
-    """The core template for a repo with these `core.config.core_values`: its parts
+    """The core template for a repo with these `project.config.core_values`: its parts
     (`agents.guide.select_setup`) and the common text; line 2 says which values the text
     was written for."""
     text: str = agents.guide.select_setup(template, values)
     line1, sep, rest = text.partition("\n")
-    return f"{line1}{sep}{core.config.written_for(values)}\n{rest}"
+    return f"{line1}{sep}{project.config.written_for(values)}\n{rest}"
 
 
 def core_variants() -> dict[str, str]:
@@ -203,12 +205,20 @@ def add_lines(appendix: str, lines: str) -> str:
 
 
 def set_field(appendix: str, key: str, value: str) -> str:
-    """Rewrite the first `Key:` line; append `Key: value` if there is none."""
-    line: str = f"{key}: {value}"
+    """Rewrite the first `Key:` line; append `Key: value` if there is none. Words
+    after a value the kit knows are the user's remark and stay on that line."""
     pat: re.Pattern[str] = field_re(key)
-    if pat.search(appendix):
-        return pat.sub(lambda _m: line, appendix, count=1)
-    return add_lines(appendix, line)
+    old: re.Match[str] | None = pat.search(appendix)
+    if old is None:
+        return add_lines(appendix, f"{key}: {value}")
+    values: dict[str, re.Pattern[str]] = dict(project.config.APPENDIX.values())
+    known: re.Match[str] | None = (
+        values[f"{key}:"].match(old.group()) if f"{key}:" in values else None
+    )
+    remark: str = old.group()[known.end() :].rstrip() if known else ""
+    first, sep, rest = value.partition("\n")
+    line: str = f"{key}: {first}{remark}{sep}{rest}"
+    return pat.sub(lambda _m: line, appendix, count=1)
 
 
 def set_git(appendix: str, policy: str) -> str:
@@ -329,8 +339,10 @@ class Exclude(NamedTuple):
 
 def exclude_state(repo_dir: Path) -> Exclude | None:
     """The exclude file as it is and as it should be; None: no git."""
-    path: Path | None = git.reading.git_exclude_file(repo_dir)
-    prefix: str | None = git.reading.git_prefix(repo_dir)  # anchors the lines (D-76)
+    path: Path | None = project.git_call.git_exclude_file(repo_dir)
+    prefix: str | None = project.git_call.git_prefix(
+        repo_dir
+    )  # anchors the lines (D-76)
     if path is None or prefix is None:
         return None
     old: str = read_own(path)
@@ -341,24 +353,3 @@ def exclude_state(repo_dir: Path) -> Exclude | None:
     return Exclude(
         path, old, _marked_block(old, start, lines), start in old.splitlines()
     )
-
-
-def ensure_exclude(repo_dir: Path) -> bool:
-    """Add or refresh the local block in git's exclude file; False (line printed)
-    when there is no git repo."""
-    state: Exclude | None = exclude_state(repo_dir)
-    if state is None:
-        print(NO_GIT)
-        return False
-    if state.new != state.old:
-        state.path.parent.mkdir(parents=True, exist_ok=True)
-        write(state.path, state.new)
-    return True
-
-
-def ensure_ignore(repo_dir: Path, local: bool) -> None:
-    """The ignore write of add-kind and upgrade for the repo's mode."""
-    if local:
-        ensure_exclude(repo_dir)
-    else:
-        ensure_gitignore(repo_dir)

@@ -4,13 +4,14 @@
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import os
 import re
 from pathlib import Path
 
 from research_kit.scripts import ledger
-from research_kit.scripts.ledger import core, git, viewer
+from research_kit.scripts.ledger import core, git, project, viewer
 
 # ---- what git shows of an entry -----------------------------------------------------
 
@@ -121,31 +122,42 @@ def _diff_changes(raw: bytes) -> list[bytes]:
     return out
 
 
-def _not_on_base(repo: Path, commits: list[str]) -> set[str]:
-    """Those of `commits` that the base branch does not have; none when git cannot
-    tell (no such branch here, an unreadable config)."""
+def _unlanded(repo: Path, commits: list[str]) -> dict[str, list[str]]:
+    """Commit -> its parents, for `commits` and all before them that the base branch
+    does not have; {} when git cannot tell (no such branch here, an unreadable
+    config)."""
     try:
         base: str = git.commits.base_branch(repo)
-    except core.model.LedgerError:
-        return set()
-    r = git.reading.run_git(repo, [
-        "log", "--no-show-signature", "--format=%H", *commits, f"^{base}", "--",
+    except ledger.errors.LedgerError:
+        return {}
+    r = project.git_call.run_git(repo, [
+        "log", "--no-show-signature", "--format=%H %P", *commits, f"^{base}", "--",
     ]) if commits else None  # fmt: skip
     if r is None or r.returncode != 0:
-        return set()
-    full: list[str] = r.stdout.decode("ascii", "replace").split()
-    starts: set[str] = {h[:n] for n in {len(c) for c in commits} for h in full}
-    return {c for c in commits if c.lower() in starts}
+        return {}
+    lines: list[str] = r.stdout.decode("ascii", "replace").splitlines()
+    return {line.split()[0]: line.split()[1:] for line in lines}
 
 
-def _sides(repo: Path, commit: str, later: str) -> set[bytes]:
-    """Which of the two has commits that the other lacks: b"<" the first, b">" the
-    second. Empty when git cannot tell."""
-    r = git.reading.run_git(repo, [
-        "log", "--no-show-signature", "--left-right", "--format=%m",
-        f"{commit}...{later}", "--",
+def _history(parents: dict[str, list[str]], commit: str) -> set[str]:
+    """`commit` and all that it comes after, as far as `parents` goes."""
+    out: set[str] = set()
+    todo: list[str] = [commit]
+    while todo:
+        cur: str = todo.pop()
+        if cur not in out:
+            out.add(cur)
+            todo += parents.get(cur, [])
+    return out
+
+
+def _outside(repo: Path, later: str, old: str) -> bool:
+    """Whether `later`, a commit of the base branch, is not in the history of `old`;
+    False when git cannot tell."""
+    r = project.git_call.run_git(repo, [
+        "log", "--no-show-signature", "-n", "1", "--format=%H", later, f"^{old}", "--",
     ])  # fmt: skip
-    return set(r.stdout.split()) if r and r.returncode == 0 else set()
+    return bool(r and r.returncode == 0 and r.stdout.strip())
 
 
 def _held_later(
@@ -154,28 +166,28 @@ def _held_later(
     """(commit, change) -> the later commit in `done` that has the same change, when
     the base branch does not have the commit and neither of the two comes after the
     other in git: what a rebase leaves. A commit on the base is work that landed; on
-    one line of history the work was undone and done again: not in here. Asks git once
-    for two commits, and not for what follows from an answer it has."""
-    old: set[str] = _not_on_base(repo, [c for c, _ in done])
+    one line of history the work was undone and done again: not in here."""
+    parents: dict[str, list[str]] = _unlanded(repo, [c for c, _ in done])
+    full: dict[str, str] = {
+        c: h for c, _ in done for h in parents if h.startswith(c.lower())
+    }
+    history = functools.cache(functools.partial(_history, parents))
+    outside = functools.cache(functools.partial(_outside, repo))
     out: dict[tuple[str, bytes], str] = {}
     holders: dict[bytes, list[str]] = {}  # those that show the change, next one first
-    after: dict[str, set[str]] = {c: set() for c, _ in done}  # c -> known descendants
-    apart: dict[tuple[str, str], bool] = {}
     for commit, changes in reversed(done):
+        old: str | None = full.get(commit)
         for change in changes:
-            holders.setdefault(change, [])
-            for later in holders[change] if commit in old else ():
-                pair: tuple[str, str] = (commit, later)
-                if later not in after[commit] and pair not in apart:
-                    sides: set[bytes] = _sides(repo, commit, later)
-                    apart[pair] = len(sides) == 2  # each has commits the other lacks
-                    if sides == {b">"}:
-                        after[commit] |= {later, *after[later]}
-                if apart.get(pair):
-                    out[commit, change] = later
-                    break
+            twin: str | None = next((
+                later for later in holders.get(change, [])
+                if old and old not in history(full.get(later, later))
+                and full.get(later, later) not in history(old)
+                and (later in full or outside(later, old))  # `parents` ends at base
+            ), None)
+            if twin:
+                out[commit, change] = twin
             else:
-                holders[change].insert(0, commit)
+                holders.setdefault(change, []).insert(0, commit)
     return out
 
 
@@ -193,16 +205,16 @@ def _rebased(again: dict[tuple[str, bytes], str]) -> str:
 class _Diff:
     """What git shows of the commits of an entry, or of its branch when it has none."""
 
-    def __init__(self, repo: Path, entry: core.model.Entry) -> None:
+    def __init__(self, repo: Path, entry: core.entry.Entry) -> None:
         """Asks git for all of it, but where git cannot be used at all."""
         self.repo: Path = repo
-        self.entry: core.model.Entry = entry
+        self.entry: core.entry.Entry = entry
         self.source: str = "none"
         self.files: list[Block] = []
         self.missing: list[str] = []  # commits git does not have
         self.skipped: dict[str, None] = {}  # paths git cannot use (DB-108 F4, F7)
         self.notes: list[str] = []
-        if note := git.reading.skip_reason(repo):
+        if note := project.git_call.skip_reason(repo):
             self.notes.append(note)
         elif entry.commits:
             self._read_commits()
@@ -256,7 +268,7 @@ class _Diff:
         paths: list[str] = _diff_paths(selected, self.skipped)
         if selected and not paths:
             return None  # an unusable recorded path must not select the whole commit
-        result = git.reading.run_git(self.repo, [
+        result = project.git_call.run_git(self.repo, [
             "show", "--format=", "--patch", "--diff-merges=first-parent",
             *DIFF_OPTIONS, commit, "--", *paths,
         ])  # fmt: skip
@@ -269,8 +281,11 @@ class _Diff:
         """The changes of `branch` since it left the base branch."""
         ref: str = f"refs/heads/{branch}"
         exists = (
-            git.reading.run_git(self.repo, ["rev-parse", "--verify", "--quiet", ref])
-            if ledger.constants.GITNAME_RE.fullmatch(branch) else None
+            project.git_call.run_git(
+                self.repo, ["rev-parse", "--verify", "--quiet", ref]
+            )
+            if ledger.constants.GITNAME_RE.fullmatch(branch)
+            else None
         )
         if exists is None or exists.returncode != 0:
             self.notes.append(f"branch {branch} not found")
@@ -280,7 +295,7 @@ class _Diff:
         paths: list[str] = _diff_paths(self.entry.files, self.skipped)
         if self.entry.files and not paths:
             return  # as in _patch: not the whole branch instead
-        result = git.reading.run_git(
+        result = project.git_call.run_git(
             self.repo, ["diff", *DIFF_OPTIONS, f"{base}...{ref}", "--", *paths]
         )
         if result is None or result.returncode != 0:  # DB-108 F3
@@ -309,7 +324,7 @@ def payload(repo: Path, query: str) -> viewer.answers.Answer:
         viewer.answers.parse_query(query), "id", viewer.answers.ENTRY_ID.fullmatch,
         "expected one entry id", needed=True
     )
-    entry: core.model.Entry | None = viewer.entries.some(repo, [eid]).get(eid)
+    entry: core.entry.Entry | None = viewer.entries.some(repo, [eid]).get(eid)
     if entry is None:
         return 404, {"error": f"no such entry {eid}"}
     return 200, _Diff(repo, entry).data()

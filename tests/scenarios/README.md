@@ -69,7 +69,10 @@ SCENARIO = {
 }
 ```
 
-`setup`: `preset` is `"empty"` (pm/ledger.jsonl empty), `"stage-open"` (empty plus one
+The ledger of a scenario is in weekly files (a `ledger_file` copy stays in one file): a step
+that names `pm/ledger.jsonl` in `edit` or in `has:`/`lacks:` means the newest week's file.
+
+`setup`: `preset` is `"empty"` (no entry), `"stage-open"` (empty plus one
 open stage made through `rk add stage ... --open`, unclaimed; the runner logs the decision it
 comes from as E-1, here and before any such step without `--why`), `{"fixture": "name.jsonl"}`
 (copied from `fixtures/` next to the scenario file, else from `scenarios/fixtures/`), or

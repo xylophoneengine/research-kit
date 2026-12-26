@@ -37,6 +37,8 @@
 #      export of 6, in every mode. A tool that is not installed (a GUI client's
 #      PATH) is skipped with a warning, never refused. RK_RUFF and RK_PYREFLY
 #      name other programs than ruff and pyrefly
+#  5b. the order of the code folders (scripts/layers.py, the tip's, on the export
+#      of 6, in every mode): no file uses what stands above it, no circle of files
 #   6. every test-*.sh / test_*.py under tests/ (D-718; one anywhere else
 #      fails the gate: it would never run), run on an
 #      export of the range's tip commit (not the working tree); run a second
@@ -323,6 +325,16 @@ lint() { # lint <name> <program> <args...>
 }
 lint ruff "${RK_RUFF:-ruff}" check --no-cache
 lint pyrefly "${RK_PYREFLY:-pyrefly}" check
+# 5b. the order of the code folders (header)
+if [ -f scripts/layers.py ]; then
+  python3 -I scripts/layers.py . >"$work/log" 2>&1 || {
+    cat "$work/log" >&2
+    fail "layers check (its output above)"
+  }
+  echo "release_check: layers ok"
+else # the gate's own test repos
+  echo "release_check: no scripts/layers.py at the tip, layers check skipped"
+fi
 # 6a. plain-shell proof (W9, header): each part prints its hits or failed steps
 if [ -n "$reused" ]; then
   echo "release_check: suites skipped: tree ${tree:0:12} passed them $reused; RK_GATE_FULL=1 runs them"

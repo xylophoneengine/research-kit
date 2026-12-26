@@ -19,6 +19,7 @@ pat@example.invalid
 token": _cmd_token
 token": sessions
 token": stage_ops
+token": stages
 token: ffffffff
 # Geist web fonts (OFL) bundled with the ledger browser UI; compressed binary.
 # The first path is where 47bb9eb added them (scanned by --all), the second where

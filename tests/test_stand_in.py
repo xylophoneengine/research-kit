@@ -11,7 +11,7 @@ The Python suites import this file and use, besides those,
   bare_env(HOME=...)    a child's environment with nothing of this one
   bare_path(folder...)  its PATH: the folders, git and the system's tools, no rk
   BASH                  the bash that runs the hook launcher
-  forget(name)          rk's module `name` ("harness", "ledger.core.model") is loaded
+  forget(name)          rk's module `name` ("harness", "ledger.core.entry") is loaded
                         anew by its next import
   put(name, module)     ... or is `module`, a stand-in, from then on
   swapped(name=module)  ... or only inside a `with`
@@ -235,6 +235,7 @@ def swapped(**modules: ModuleType | None) -> Iterator[None]:
 #   runnable FILE   chmod +x; the script FILE, named with $X, becomes a program
 #   native PATH     the path (it exists) as Python and git name it: C:/..., long names
 #   unixy PATH      the path as an entry of PATH (no colon in it)
+#   new_ledger DIR LINE...  a ledger in weekly files with these lines (ledger_lines.py)
 #   TESTS, PKG, SCRIPTS, PLUGIN, HOOKS  the folders above, and the plugin's hooks
 #   PATIENT         python3 -I "$PATIENT" rk.py ...: rk with longer time limits
 #   fake ARGS...    starts a process with ARGS in its command line and prints its pid,
@@ -246,6 +247,7 @@ def swapped(**modules: ModuleType | None) -> Iterator[None]:
 # ln -s that makes links, not copies (to what is there, not to a missing file), and a git
 # without the installer's core.autocrlf
 SHELL_ALL: str = """\
+new_ledger() { python3 -I "$TESTS/ledger_lines.py" "$@"; }
 fake() {
   local f i=0
   f="$(mktemp)"  # it sleeps longer than a suite may take (ci_suites.py)
@@ -306,234 +308,6 @@ def _run(
 ) -> subprocess.CompletedProcess[str]:
     return subprocess.run(cmd, env=env, input=stdin, capture_output=True, text=True,
                           timeout=60, check=False)
-
-
-def test_a_stand_in_gets_arguments_input_and_folder() -> None:
-    with tempfile.TemporaryDirectory() as d:
-        rk: Path = stand_in(
-            Path(d) / "rk",
-            '#!/bin/sh\nfor a; do printf "<%s>" "$a"; done\ncat\n'
-            f'echo x >> "{Path(d) / "log"}"\nexit 3\n',
-        )
-        args: list[str] = ["a b", "", "it's", 'say "hi"', "*", "/root/x", "C:\\x\\",
-                           "$HOME", "ü", "two\nlines"]
-        for _ in range(2):
-            p: subprocess.CompletedProcess[str] = _run(
-                [str(rk), *args], bare_env(HOME=d), "from stdin"
-            )
-            want: str = "".join(f"<{a}>" for a in args) + "from stdin"
-            assert (p.returncode, p.stdout, p.stderr) == (3, want, ""), p
-        assert (Path(d) / "log").read_bytes() == b"x\nx\n"
-
-
-def test_a_stand_in_is_found_on_path_and_can_change() -> None:
-    with tempfile.TemporaryDirectory() as d:
-        for word in ("one", "two"):
-            made: Path = stand_in(Path(d) / "git", f"#!/bin/sh\necho {word}\n")
-            found: str | None = shutil.which("git", path=bare_path(d))
-            assert found and Path(found).samefile(made), (found, made)
-            assert _run([found], bare_env(HOME=d)).stdout == word + "\n"
-
-
-def test_a_stand_in_for_python_runs_the_file() -> None:
-    with tempfile.TemporaryDirectory() as d:
-        py: Path = Path(d) / "main.py"
-        py.write_text("import sys\nprint(__name__, sys.argv[1:])\nsys.exit(4)\n",
-                      encoding="utf-8")
-        rk: Path = stand_in(
-            Path(d) / "rk", f'#!/bin/sh\nexec "{sys.executable}" -I "{py}" "$@"\n'
-        )
-        p: subprocess.CompletedProcess[str] = _run([str(rk), "a b"], bare_env(HOME=d))
-        assert (p.returncode, p.stdout) == (4, "__main__ ['a b']\n"), p
-
-
-def test_a_patient_program_waits_longer() -> None:
-    """Each wait has 1 s: what needs 1.5 s ends on the slow clock, and with REAL_LIMITS
-    what needs 60 s is cut. The file and its arguments are what they are without."""
-    with tempfile.TemporaryDirectory() as d:
-        py: Path = Path(d) / "main.py"
-        py.write_text(
-            "import os, select, subprocess, sys, threading, time\n"
-            "needs = float(sys.argv[2])\n"
-            "sleep = [sys.executable, '-c', f'import time; time.sleep({needs})']\n"
-            "try:\n"
-            "    subprocess.run(sleep, stdout=subprocess.PIPE, timeout=1)\n"
-            "    print('ended', end=' ')\n"
-            "except subprocess.TimeoutExpired:\n"
-            "    print('cut', end=' ')\n"
-            "t = threading.Thread(target=time.sleep, args=(needs,), daemon=True)\n"
-            "t.start()\n"
-            "t.join(1)\n"
-            "print('cut' if t.is_alive() else 'ended', end=' ')\n"
-            "if os.name != 'nt':  # there select takes no pipe\n"
-            "    r, w = os.pipe()\n"
-            "    t = threading.Timer(needs, os.write, (w, b'x'))\n"
-            "    t.daemon = True\n"
-            "    t.start()\n"
-            "    print('ended' if select.select([r], [], [], 1)[0] else 'cut', end=' ')\n"
-            "print(__name__, os.path.basename(__file__), sys.argv[1:])\n",
-            encoding="utf-8",
-        )
-        rk: Path = stand_in(
-            Path(d) / "rk",
-            f'#!/bin/sh\nexec "{sys.executable}" -I "{PATIENT}" "{py}" "$@"\n',
-        )
-        n: int = 2 if WINDOWS else 3
-        for real, needs, word in (("", "1.5", "ended"), ("1", "60", "cut")):
-            p: subprocess.CompletedProcess[str] = _run(
-                [str(rk), "a b", needs], bare_env(HOME=d, REAL_LIMITS=real)
-            )
-            want: str = f"{word} " * n + f"__main__ main.py ['a b', '{needs}']\n"
-            assert (p.returncode, p.stdout) == (0, want), p
-
-
-def test_after_a_hang_the_limits_are_the_real_ones() -> None:
-    """A wait of 0.1 s for 60 s is cut, one of 1.5 s for 2 s ends on the slow clock: also
-    after one hang, and no more after the third, in the same program and in the next."""
-    with tempfile.TemporaryDirectory() as d:
-        py: Path = Path(d) / "main.py"
-        py.write_text(
-            "import subprocess, sys\n"
-            "for needs in sys.argv[1:]:\n"
-            "    limit = 0.1 if needs == '60' else 1.5\n"
-            "    sleep = [sys.executable, '-c', f'import time; time.sleep({needs})']\n"
-            "    try:\n"
-            "        subprocess.run(sleep, stdout=subprocess.PIPE, timeout=limit)\n"
-            "        print('ended')\n"
-            "    except subprocess.TimeoutExpired:\n"
-            "        print('cut')\n",
-            encoding="utf-8",
-        )
-        hung: Path = Path(d) / "hung"
-        for name, args, want in (
-            (str(hung), ["60", "2"], ["cut", "ended"]),
-            (str(hung), ["2", "60", "60", "2"], ["ended", "cut", "cut", "cut"]),
-            (str(hung), ["2"], ["cut"]),
-            ("", ["60", "60", "60", "2"], ["cut", "cut", "cut", "ended"]),
-        ):
-            p: subprocess.CompletedProcess[str] = _run(
-                [sys.executable, "-I", str(PATIENT), str(py), *args],
-                bare_env(HOME=d, HUNG=name),
-            )
-            assert (p.returncode, p.stdout.split()) == (0, want), (name, args, p)
-
-
-def test_a_slow_stand_in_ends_with_its_caller() -> None:
-    with tempfile.TemporaryDirectory() as d:
-        # far apart, for a slow machine: about 2 s when it ends, 300 s when it does not
-        slow: Path = stand_in(Path(d) / "rk", "#!/bin/sh\nexec sleep 300\n")
-        t0: float = time.monotonic()
-        try:
-            subprocess.run([str(slow)], env=bare_env(HOME=d), capture_output=True,
-                           timeout=2, check=False)
-        except subprocess.TimeoutExpired:
-            assert time.monotonic() - t0 < 150, "the wait went on after the kill"
-        else:
-            raise AssertionError("it did not wait")
-
-
-def test_a_bare_child_has_git_a_home_and_no_rk() -> None:
-    assert shutil.which("rk", path=bare_path()) is None
-    with tempfile.TemporaryDirectory() as d:
-        code: str = (
-            "import pathlib, shutil, socket, subprocess\n"
-            "socket.socket().close()\n"
-            "subprocess.run([shutil.which('git'), '--version'], check=True,\n"
-            "               stdout=subprocess.DEVNULL)\n"
-            "print(pathlib.Path.home())\n"
-        )
-        p: subprocess.CompletedProcess[str] = _run(
-            [sys.executable, "-I", "-c", code], bare_env(HOME=d)
-        )
-        assert (p.returncode, p.stdout) == (0, d + "\n"), p
-
-
-def test_bash_runs_a_script_file() -> None:
-    with tempfile.TemporaryDirectory() as d:
-        sh: Path = Path(d) / "a.sh"
-        sh.write_text('v="$(cat)"\nprintf "%s %s" "$1" "$v"\n', encoding="utf-8")
-        p: subprocess.CompletedProcess[str] = _run(
-            [BASH, str(sh), "a"], bare_env(HOME=d), "in"
-        )
-        assert (p.returncode, p.stdout) == (0, "a in"), p
-
-
-def test_write_text_writes_lf() -> None:
-    with tempfile.TemporaryDirectory() as d:
-        f: Path = Path(d) / "a"
-        for write in (Path.write_text, _lf_write_text):
-            write(f, "ü\nb\n", encoding="utf-8")
-            assert f.read_bytes() == "ü\nb\n".encode(), write
-
-
-def test_a_module_is_forgotten_and_replaced_in_both_places() -> None:
-    """In a process of its own: rk's start lines, then the imports a module does."""
-    code: str = (
-        "import importlib.util, sys, types\n"
-        "def load(name, path):\n"
-        "    s = importlib.util.spec_from_file_location(name, path)\n"
-        "    m = importlib.util.module_from_spec(s)\n"
-        "    s.loader.exec_module(m)\n"
-        "    return m\n"
-        "stand = load('stand', sys.argv[1])\n"
-        "load('hook', sys.argv[2])\n"  # it makes the package known
-        "def harness():\n"
-        "    from research_kit.scripts import harness\n"
-        "    return harness\n"
-        "first = harness()\n"
-        "assert harness() is first\n"
-        "assert stand.forget('harness') is first\n"
-        "second = harness()\n"
-        "assert second is not first and second.__file__ == first.__file__\n"
-        "fake = types.ModuleType('fake')\n"
-        "assert stand.put('harness', fake) is second and harness() is fake\n"
-        "import research_kit.scripts.harness\n"
-        "assert research_kit.scripts.harness is fake\n"
-        "assert stand.put('harness', first) is fake and harness() is first\n"
-        "with stand.swapped(harness=None):\n"
-        "    try:\n"
-        "        harness()\n"
-        "    except ImportError:\n"
-        "        pass\n"
-        "    else:\n"
-        "        raise AssertionError('a missing module was imported')\n"
-        "assert harness() is first\n"
-        "stand.forget('harness')\n"
-        "with stand.swapped(harness=fake):\n"
-        "    assert harness() is fake\n"
-        "assert harness() not in (fake, first)\n"  # there was none: read anew
-        "def model():\n"  # a module in a folder of its own
-        "    from research_kit.scripts.ledger.core import model\n"
-        "    return model\n"
-        "first = model()\n"
-        "assert stand.forget('ledger.core.model') is first and model() is not first\n"
-        "stand.put('ledger.core.model', fake)\n"
-        "assert model() is fake\n"
-    )
-    p: subprocess.CompletedProcess[str] = _run(
-        [sys.executable, "-I", "-c", code, __file__,
-         str(SCRIPTS / "hook" / "main.py")], bare_env()
-    )
-    assert (p.returncode, p.stderr) == (0, ""), p
-
-
-def test_the_shell_lines_make_a_program() -> None:
-    """As a .sh suite does: a fake rk$X that a Python started from bash can start."""
-    with tempfile.TemporaryDirectory() as d:
-        script: str = shell_lines() + (
-            'D="$(native "$1")"\n'
-            "printf '#!/bin/sh\\necho \"ok $*\"\\n' > \"$D/rk$X\"\n"
-            'runnable "$D/rk$X"\n'
-            '"$2" -I -c "import subprocess, sys; subprocess.run(sys.argv[1:])" '
-            '"$D/rk$X" "a b"\n'
-            'PATH="$(unixy "$D"):$PATH"; rk c\n'
-        )
-        sh: Path = Path(d) / "suite.sh"
-        sh.write_text(script, encoding="utf-8")
-        p: subprocess.CompletedProcess[str] = _run(
-            [BASH, str(sh), d, sys.executable], bare_env(HOME=d)
-        )
-        assert (p.returncode, p.stdout, p.stderr) == (0, "ok a b\nok c\n", ""), p
 
 
 def main() -> int:

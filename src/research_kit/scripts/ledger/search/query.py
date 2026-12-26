@@ -1,4 +1,5 @@
-"""What is asked of the derived index (index.py): the words of a query, ranked search,
+"""What is asked of the derived index (persistence/sqlite): the words of a query, ranked
+search,
 what is known of a file and of a session, and the entries that seem to replace each
 other. Nothing here writes. Standard library only.
 """
@@ -8,6 +9,7 @@ from __future__ import annotations
 import functools
 import json
 import math
+import os
 import re
 import sqlite3
 from collections.abc import Callable, Iterable, Set
@@ -15,7 +17,9 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TypeVar
 
-from research_kit.scripts import ledger
+from research_kit.scripts.ledger import core, project
+from research_kit.scripts.ledger.core import entry_types
+from research_kit.scripts.ledger.persistence import sqlite
 
 _T = TypeVar("_T")
 # the six ranking constants (design 3.3); only the scenario lane tunes them
@@ -26,7 +30,7 @@ W_CITED: float = 0.1  # per entry that links to it, CITED_CAP at most
 CITED_CAP: int = 5
 BODY: float = 0.6  # a term matched outside title and label
 GATE_REL: float = 0.34  # the prompt hook's floor on `rel`
-TERM_MIN: int = 3
+TERM_MIN: int = 2  # letters of a query word
 TERMS_MAX: int = 40
 TERMS_KEPT: int = 12
 # reciprocal-rank fusion with a semantic provider, equal weights (D-318)
@@ -68,7 +72,9 @@ STOP: frozenset[str] = frozenset(
     "the and for are but not you all any can had her his was one our out has have "
     "with this that from they will would there their what about which when how "
     "into than then them these those some could other its also should please does "
-    "did why where who whom been were just only over very each such per via".split()
+    "did why where who whom been were just only over very each such per via "
+    "of in on is no to it as by at or an up so be if do go we me my us ok am "
+    "he re ve ll vs".split()
 )
 _ID_RE: re.Pattern[str] = re.compile(r"\b[A-Z]{1,3}-[1-9][0-9]*\b")
 _SPLIT_RE: re.Pattern[str] = re.compile(r"[\s,;()\[\]{}<>\"'`]+")
@@ -99,12 +105,12 @@ def snapshot(fn: Callable[..., _T]) -> Callable[..., _T]:
     return run
 
 
-def terms(text: str) -> list[str]:
-    """The query terms of `text`: lowercase runs of TERM_MIN or more letters
+def terms(text: str, shortest: int = TERM_MIN) -> list[str]:
+    """The query terms of `text`: lowercase runs of `shortest` or more letters
     and digits, minus the stop list, the first TERMS_MAX distinct."""
     out: list[str] = []
-    for w in ledger.search.index.WORD_RE.findall(text.lower()):
-        if len(w) >= TERM_MIN and w not in STOP and w not in out:
+    for w in sqlite.transform.WORD_RE.findall(text.lower()):
+        if len(w) >= shortest and w not in STOP and w not in out:
             out.append(w)
             if len(out) == TERMS_MAX:
                 break
@@ -152,11 +158,11 @@ def _sets_scan(
     stems: dict[str, str] = {t: _stem(t) for t in ts}
     out: dict[str, tuple[set[int], set[int]]] = {t: (set(), set()) for t in ts}
     for r in con.execute("SELECT rid, title, label, json FROM entries"):
-        e: ledger.core.model.Entry = ledger.core.model.Entry(**json.loads(r["json"]))
+        e: core.entry.Entry = core.entry.Entry(**json.loads(r["json"]))
         title: str = f"{r['title']} {r['label']}".lower()
-        head: set[str] = {_stem(w) for w in ledger.search.index.WORD_RE.findall(title)}
-        text: str = f"{e.desc} {ledger.search.index.note_text(e)}".lower()
-        body: set[str] = {_stem(w) for w in ledger.search.index.WORD_RE.findall(text)}
+        head: set[str] = {_stem(w) for w in sqlite.transform.WORD_RE.findall(title)}
+        text: str = f"{e.desc} {sqlite.transform.note_text(e)}".lower()
+        body: set[str] = {_stem(w) for w in sqlite.transform.WORD_RE.findall(text)}
         for t, s in stems.items():
             if s in head:
                 out[t][1].add(r["rid"])
@@ -172,14 +178,14 @@ def _sets(
     query."""
     if not ts:
         return {}
-    if ledger.search.index.backend(con) == "fts5":
+    if sqlite.database.backend(con) == "fts5":
         return _sets_fts(con, ts)
     return _sets_scan(con, ts)
 
 
 def held(con: sqlite3.Connection, term: str) -> int:
     """How many entries hold one term of `terms` anywhere, events left out (D-641)."""
-    if ledger.search.index.backend(con) != "fts5":
+    if sqlite.database.backend(con) != "fts5":
         return len(_sets(con, [term])[term][0] - _events(con))
     return con.execute(
         "SELECT count(*) FROM fts WHERE fts MATCH ? AND rowid NOT IN "
@@ -204,20 +210,16 @@ def _among(con: sqlite3.Connection, events: bool) -> set[int]:
 def _naming(
     con: sqlite3.Connection, path: str, among: Set[int]
 ) -> tuple[str, list[int]]:
-    """`path` as `files` has it, and the rids of `among` that name it; ("", []) when
-    none does."""
-    for name in ledger.search.index.path_names(path):
-        rids: list[int] = [
-            r[0]
-            for r in con.execute(
-                "SELECT e.rid FROM entries e JOIN (SELECT DISTINCT id FROM files "
-                "WHERE path = ?) f ON e.id = f.id ORDER BY e.id", (name,)
-            )
-            if r[0] in among
-        ]
-        if rids:
-            return name, rids
-    return "", []
+    """`path` as `files` has it (`file_key`), and the rids of `among` that name it."""
+    name: str = file_key(con, path)
+    return name, [
+        r[0]
+        for r in con.execute(
+            "SELECT e.rid FROM entries e JOIN (SELECT DISTINCT id FROM files "
+            "WHERE path = ?) f ON e.id = f.id ORDER BY e.id", (name,)
+        )
+        if r[0] in among
+    ]
 
 
 def _holder(
@@ -278,13 +280,21 @@ def _hit(
     )
 
 
-def _ordered(hits: list[Hit], rows: dict[str, sqlite3.Row]) -> list[Hit]:
-    """score descending, then updated descending, then id."""
+def _said(h: Hit) -> bool:
+    """Whether the query names this entry: by id, label or a path of it."""
+    return any(t.startswith(MENTION) for t in h.terms)
+
+
+def _ordered(
+    hits: list[Hit], rows: dict[str, sqlite3.Row], named: bool = True
+) -> list[Hit]:
+    """The named ones first (D-318; not with `named` False), then score descending,
+    then updated descending, then id."""
     hits = sorted(hits, key=lambda h: h.id)
     hits.sort(
-        key=lambda h: ledger.search.index.instant(rows[h.id]["updated"]), reverse=True
+        key=lambda h: sqlite.transform.instant(rows[h.id]["updated"]), reverse=True
     )
-    hits.sort(key=lambda h: h.score, reverse=True)
+    hits.sort(key=lambda h: (named and _said(h), h.score), reverse=True)
     return hits
 
 
@@ -300,27 +310,25 @@ def _fuse(
     the provider scores no candidate."""
     ranked: list[tuple[str, float]] = sorted(
         (x for x in semantic(
-            text, [d for d in ledger.search.index.docs(con) if d[0] in cand]
+            text, [d for d in sqlite.transform.docs(con) if d[0] in cand]
         )
          if x[0] in cand),
         key=lambda x: -x[1],
     )
     if not ranked:
         return hits
-    words: list[str] = [  # the stage only weighs the lexical answer (D-318)
-        h.id for h in _ordered(
-            [_hit(cand[h.id], h.rel, h.terms, "", h.why, h.head) for h in hits], cand
-        )
+    plain: list[Hit] = [
+        _hit(cand[h.id], h.rel, h.terms, "", h.why, h.head) for h in hits
     ]
+    # the stage only weighs the lexical answer (D-318)
+    words: list[str] = [h.id for h in _ordered(plain, cand, named=False)]
     vectors: list[str] = [eid for eid, _ in ranked]
     fused: dict[str, float] = {}
     for ids in (words, vectors):
         for k, eid in enumerate(ids, 1):
             fused[eid] = fused.get(eid, 0.0) + 1.0 / (RRF_K + k)
     place: dict[str, int] = {eid: n for n, eid in enumerate(fused)}
-    said: list[str] = [
-        h.id for h in hits if any(t.startswith(MENTION) for t in h.terms)
-    ]
+    said: list[str] = [h.id for h in hits if _said(h)]
     rest: list[str] = sorted(
         (eid for eid in fused if eid not in said), key=lambda e: (-fused[e], place[e])
     )
@@ -349,11 +357,13 @@ class _Matches:
     rel: dict[int, float]  # how much of the query it matches, 1 for a mention
 
 
-def _match(con: sqlite3.Connection, text: str, among: Set[int]) -> _Matches:
+def _match(
+    con: sqlite3.Connection, text: str, among: Set[int], shortest: int = TERM_MIN
+) -> _Matches:
     """The entries of `among` that `text` names or shares a word with. A rare word
     counts more than an everyday one (`idf`), one in the body less than in the title."""
     mentions, rest = _mentions(con, text, among)
-    ts: list[str] = terms(rest)
+    ts: list[str] = terms(rest, shortest)
     sets: dict[str, tuple[set[int], set[int]]] = {
         t: (anywhere & among, head & among)
         for t, (anywhere, head) in _sets(con, ts).items()
@@ -452,7 +462,7 @@ def search(
     con: sqlite3.Connection, text: str, *, types: tuple[str, ...] = (),
     inforce: bool = False, stage: str = "", ctx_stage: str = "", limit: int = 20,
     semantic: SemanticProvider | None = None, events: bool = False,
-    least: float = 0.0,
+    least: float = 0.0, shortest: int = TERM_MIN,
 ) -> list[Hit]:
     """Entries ranked for `text` by the one formula of design 3.3, on either
     backend. `types`, `inforce` and `stage` filter; `ctx_stage` only weighs.
@@ -462,10 +472,10 @@ def search(
     type event (D-641) are as good as absent, also for the weight of a term,
     without `events` or "event" in `types`. Without a provider only the rows of
     entries that can be among the first `limit` are read, none below `least` (`rel`);
-    a provider weighs every entry."""
+    a provider weighs every entry. `shortest`: as for `terms`."""
     with_events: bool = events or "event" in types
     keep: _Filter = _Filter(types, inforce, stage)
-    found: _Matches = _match(con, text, _among(con, with_events))
+    found: _Matches = _match(con, text, _among(con, with_events), shortest)
     if semantic is None:
         return _first(con, found, keep, ctx_stage, limit, least)
     cand: dict[str, sqlite3.Row] = {
@@ -487,8 +497,8 @@ def search(
     )
     try:
         hits = _fuse(con, text, hits, cand, ctx_stage, semantic)
-    except Exception:  # a provider's trouble never costs the lexical answer
-        pass
+    except Exception as e:  # a provider's trouble never costs the lexical answer
+        sqlite.database.doubt(e)
     return hits[: max(limit, 0)]
 
 
@@ -497,21 +507,29 @@ def search(
 
 def file_key(con: sqlite3.Connection, path: str) -> str:
     """The path in `files` that `path` means: itself (normalised); for an
-    absolute path the one relative to the ledger's repo, else its longest
-    suffix of two or more parts that `files` knows (the same file in a
-    worktree or another checkout). '' when the index knows none."""
+    absolute path in the ledger's repo or a worktree of it the one relative to the
+    repo, else its longest suffix of two or more parts that `files` knows (the same
+    file in the worktree). '' when the index knows none."""
     tries: list[str] = []
-    for p in ledger.search.index.path_names(path):
+    for p in sqlite.transform.path_names(path):
         if not (p.startswith("/") or re.match(r"[A-Za-z]:/", p)):
             tries.append(p)
             continue
         row: sqlite3.Row | None = con.execute(
             "SELECT value FROM meta WHERE key = 'ledger_path'"
         ).fetchone()
-        root: str = Path(row["value"]).parents[1].as_posix() if row else ""
-        parts: list[str] = [x for x in p.split("/") if x]
-        if root and p.startswith(root + "/"):
-            tries.append(p[len(root) + 1:])
+        if row is None:
+            continue
+        top: Path = Path(row["value"]).parents[1]
+        real: str = Path(os.path.realpath(p)).as_posix()
+        if real.startswith(top.as_posix() + "/"):
+            tries.append(real[len(top.as_posix()) + 1:])
+        elif not any(  # os.path: no error for a name that is too long
+            os.path.isdir(d) and project.place.main_checkout(d) == top
+            for d in Path(real).parents
+        ):
+            continue  # another project's file is not this one's
+        parts: list[str] = [x for x in real.split("/") if x]
         tries += ["/".join(parts[k:]) for k in range(len(parts) - 1)]
     for t in tries:
         if t and con.execute(
@@ -552,8 +570,8 @@ def about_file(
     for d in direct:
         for r in con.execute(
             f"SELECT dst AS x FROM links WHERE src = ? AND kind IN "
-            f"{ledger.search.index.CITING} UNION SELECT src FROM links WHERE dst = ? "
-            f"AND kind IN {ledger.search.index.CITING} ORDER BY 1",
+            f"{sqlite.transform.CITING} UNION SELECT src FROM links WHERE dst = ? "
+            f"AND kind IN {sqlite.transform.CITING} ORDER BY 1",
             (d, d),
         ):
             x: str = r["x"]
@@ -616,12 +634,7 @@ def session_events(
 
 def claimed_stage(con: sqlite3.Connection, sid: str) -> str:
     """The open stage session `sid` claims (S-n), or ''."""
-    if not sid:
-        return ""
-    for r in con.execute(
-        "SELECT id, json FROM entries WHERE type = 'stage' AND status = 'open' "
-        "ORDER BY rid"
-    ):
-        if json.loads(r["json"]).get("claim") == sid:
-            return str(r["id"])
-    return ""
+    mine: core.entry.Entry | None = entry_types.stage.claimed_stage(
+        sqlite.book.Book(sqlite.book.Lent(con)), sid
+    )
+    return mine.id if mine else ""

@@ -7,6 +7,7 @@ cheaply.
 from __future__ import annotations
 
 import re
+from pathlib import Path
 
 # ---- sessions ------------------------------------------------------------------------
 SID_ENV: str = "CLAUDE_CODE_SESSION_ID"
@@ -50,4 +51,5 @@ CORE_MAX: int = 24576  # bytes of each variant: Codex reads 32 KiB, the appendix
 NOTES_REL: str = "pm/viewer-notes.jsonl"
 INBOX_REL: str = "pm/inbox.jsonl"
 USER: str = "user"  # the viewer's author name; rk refuses it as --who
-LINE_KEY: int = 8  # characters that stand for one ledger line in the visit file
+# where the viewer keeps its files, and so the user's visits
+STATE_DIR: Path = Path.home() / ".cache" / "research-kit" / "ui"

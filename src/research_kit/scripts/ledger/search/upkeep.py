@@ -7,11 +7,10 @@ from __future__ import annotations
 import argparse
 import sqlite3
 import time
-from collections.abc import Callable
 from pathlib import Path
 
-from research_kit.scripts import ledger
-from research_kit.scripts.ledger import core, search
+from research_kit.scripts.ledger import arguments, persistence, search
+from research_kit.scripts.ledger.persistence import jsonl, sqlite
 
 # rk index on a damaged file
 INDEX_MENDED: str = (
@@ -36,7 +35,7 @@ def index_options(
     common: argparse.ArgumentParser,
 ) -> None:
     """The options of rk index."""
-    p: argparse.ArgumentParser = search.lookup.add_command(
+    p: argparse.ArgumentParser = arguments.options.add_command(
         commands, common, "index", "The derived index (pm/.index): status (default), "
         "rebuild, drop, path."
     )
@@ -48,9 +47,10 @@ def index_options(
 
 
 def _drop_index(folder: Path) -> int:
-    """rk index drop: deletes the index files; it is derived, the next read rebuilds
-    it. Leaves the index of an older rk. Refuses when a file cannot be deleted."""
-    files: list[Path] = sorted(folder.glob(f"{search.index.INDEX_FILE}*"))
+    """rk index drop: deletes the index files; it is derived, and whoever reads it next
+    builds it: over weekly files that is the end of this very call (rk.py's `_tell`).
+    Leaves the index of an older rk. Refuses when a file cannot be deleted."""
+    files: list[Path] = sorted(folder.glob(f"{sqlite.database.INDEX_FILE}*"))
     for f in files:
         try:
             f.unlink()
@@ -71,10 +71,10 @@ def _refresh(con: sqlite3.Connection, repo: Path, anew: bool) -> str:
     """Brings the index up to the ledger, or builds it `anew`; what that took."""
     if anew:
         t0: float = time.monotonic()
-        search.index.rebuild(con, repo)
+        sqlite.current.rebuild(con, repo)
         return f"{int((time.monotonic() - t0) * 1000)} ms"
-    state: str = search.index.sync(con, repo)
-    kb: int = round(sum(f.stat().st_size for f in core.store.files(repo)) / 1024)
+    state: str = persistence.reading.sync(con, repo)
+    kb: int = round(sum(f.stat().st_size for f in jsonl.weekly.files(repo)) / 1024)
     return f"{state} (ledger {kb} KB)"
 
 
@@ -85,27 +85,16 @@ def _embed_index(con: sqlite3.Connection, setup: str) -> int:
         print('vectors: off (no "semantic" key in pm/config.json; rk semantic on)')
         return 1
     folder, why = search.semantic.ready(setup)
-    if folder is not None and search.index.is_memory(con):
-        folder, why = None, search.find.IN_MEMORY
     if folder is None:
         print(f"vectors: {why}")
         return 1
-    docs: list[tuple[str, str]] = search.index.docs(con)
-    try:
-        emb: Callable[[list[str], bool], list[bytes]] = search.vectors.load(folder)
-        written, left = search.vectors.embed(con, folder.name, emb, docs, cap=None)
-    except Exception as e:  # a load or embedder error: one line (crit7 F4)
-        print(f"vectors: {search.lookup.error_line(e)}")
-        return 1
-    fresh: int = search.vectors.count(con, folder.name, docs)
-    print(f"vectors: {written} new, {fresh} of {len(docs)} entries ({folder.name})")
-    return 1 if left else 0  # left: another session held the write lock
+    return search.semantic.embed_all(con, folder)
 
 
 def cmd_index(a: argparse.Namespace) -> int:
     """rk index: path and drop, or the index brought up to date and what it holds."""
-    repo: Path = ledger.inputs.repo_of(a)
-    folder: Path = search.index.index_dir(repo)
+    repo: Path = arguments.checks.repo_of(a)
+    folder: Path = sqlite.database.index_dir(repo)
     if a.embed and a.action not in ("status", "rebuild"):
         raise search.lookup.RecallError("--embed goes with status or rebuild")
     if a.action == "path":
@@ -113,9 +102,9 @@ def cmd_index(a: argparse.Namespace) -> int:
         return 0
     if a.action == "drop":
         return _drop_index(folder)
-    damaged: bool = search.index.damaged(repo)  # asked first: to open it mends it
+    damaged: bool = sqlite.database.damaged(repo)  # asked first: to open it mends it
     with search.lookup.Opened(repo, sync=False) as con:
-        if damaged and search.index.is_memory(con):
+        if damaged and sqlite.database.is_memory(con):
             print(INDEX_HELD)
             return 1
         setup: str = search.find.semantic_setup(repo)
@@ -124,6 +113,6 @@ def cmd_index(a: argparse.Namespace) -> int:
         took: str = _refresh(con, repo, a.action == "rebuild")
         n: int = con.execute("SELECT count(*) FROM entries").fetchone()[0]
         m: int = con.execute("SELECT count(*) FROM events").fetchone()[0]
-        print(f"index: {n} entries, {m} events, {search.index.backend(con)}, {took}")
+        print(f"index: {n} entries, {m} events, {sqlite.database.backend(con)}, {took}")
         # without --embed neither vectors.py nor semantic.py is loaded (D-303)
         return _embed_index(con, setup) if a.embed else 0

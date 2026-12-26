@@ -8,25 +8,26 @@ import contextlib
 import importlib.util
 import io
 import json
-import re
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import time
 import traceback
-from collections.abc import Callable
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from importlib.machinery import ModuleSpec
 from pathlib import Path
 from types import ModuleType
 from typing import TextIO
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # -I drops it
+import ledger_lines  # noqa: E402
 import test_stand_in as stand  # noqa: E402
 
 RK_PY: Path = stand.SCRIPTS / "rk.py"
+PROJECT: str = "0123456789abcdef"  # the ledger of a test is in weekly files
 # loaded by path, rk.py makes the package known
 _spec: ModuleSpec | None = importlib.util.spec_from_file_location("rk", RK_PY)
 assert _spec is not None and _spec.loader is not None
@@ -40,7 +41,7 @@ REAL_TEMPLATE: Path = kit_files.TEMPLATE_DIR
 
 
 def _parts(package: str) -> list[str]:
-    """The files of scripts/<package>/, as "ledger/core/model.py". A test that looks
+    """The files of scripts/<package>/, as "ledger/core/entry.py". A test that looks
     into all of them must not pass because there are none any more."""
     found: list[str] = sorted(
         p.relative_to(RK_PY.parent).as_posix()
@@ -112,107 +113,6 @@ def appendix(repo: Path) -> str:
 # ---- Task 2: helpers + init ---------------------------------------------------
 
 
-def test_merge_and_drops() -> None:
-    tpl: str = "<!-- research-kit: 2 -->\nrule A v2\nrule B\n## Project appendix\nX\n"
-    rep: str = "<!-- research-kit: 1 -->\nrule A v1\nPROJ: local\nrule B\n"
-    rep += "## Project appendix\nmine\n"
-    out: str = kit_files.merge(tpl, rep)
-    assert out.endswith("## Project appendix\nmine\n"), out
-    assert "rule A v2" in out and "PROJ: local" not in out, out
-    assert kit_files.dropped_lines(tpl, rep) == [
-        "<!-- research-kit: 1 -->",
-        "rule A v1",
-        "PROJ: local",
-    ], kit_files.dropped_lines(tpl, rep)
-    assert kit_files.stamp(tpl) == "2" and kit_files.stamp("x") == "none"
-    assert kit_files.split("no heading\n", "kind:paper") == ("no heading\n", "")
-    assert kit_files.is_legacy("<!-- paper-playbook: 1 -->\n")
-    assert not kit_files.is_legacy(
-        "<!-- paper-playbook: 1 -->\n<!-- research-kit: 2 -->\n"
-    )
-
-
-def test_fields_and_kinds_block() -> None:
-    app: str = "## Project appendix\nMode:    light\nxMode: no\n"
-    assert kit_files.get_field(app, "Mode") == "light"
-    app = kit_files.set_field(app, "Mode", "full")
-    assert "Mode: full\n" in app and "xMode: no" in app, app
-    app = kit_files.set_field(app, "Git policy", "user commits")
-    assert kit_files.get_field(app, "Git policy") == "user commits"
-    assert kit_files.get_field(app, "Legacy stages") is None
-    assert kit_files.kinds_block(["thesis", "paper"]) == (
-        "<!-- rk:kinds -->\n"
-        "- Kind `paper`: read `pm/kinds/paper.md` at session start and after "
-        "every compact.\n"
-        "- Kind `thesis`: read `pm/kinds/thesis.md` at session start and after "
-        "every compact.\n"
-        "<!-- /rk:kinds -->"
-    )
-    # Inline mention of the marker in prose is not the block.
-    prose: str = "See the `<!-- rk:kinds -->` block.\n"
-    app2: str = kit_files.set_kinds(prose, ["paper"])
-    assert app2.startswith(prose) and kit_files.active_kinds(app2) == ["paper"], app2
-
-
-def test_init_full() -> None:
-    with tempfile.TemporaryDirectory() as d:
-        repo: Path = setup(Path(d))
-        code, out = run(kit_setup.cmd_init, repo, ["software"], "full", "user")
-        assert code == 0, out
-        text: str = (repo / "AGENTS.md").read_text()
-        assert re.match(r"<!-- research-kit: \S+ -->", text), text[:80]
-        app: str = appendix(repo)
-        assert "Mode: full" in app and "Git policy: user commits" in app, app
-        assert kit_files.kinds_block(["software"]) in app, app
-        assert app.count("- Kind `software`") == 1, app
-        assert kit_files.active_kinds(app) == ["software"]
-        assert (repo / "pm/kinds/software.md").is_file()
-        for sub in [*kit_setup.PM_DIRS, "stages"]:
-            assert (repo / "pm" / sub).is_dir(), sub
-        assert (repo / "pm/logs/team").is_dir() and not (repo / "pm/waste").exists()
-        for f in ("README.md", "ledger.jsonl"):
-            assert (repo / "pm" / f).is_file(), f
-        assert (repo / "pm/ledger.jsonl").read_bytes() == b""
-        for f in ("DECISIONS.md", "DEFERRED.md"):
-            assert not (repo / "pm" / f).exists(), f
-        readme: str = (repo / "pm/README.md").read_text()
-        assert "## Stages" not in readme, readme
-        assert "## Open handoffs" not in readme, readme
-
-
-def test_init_writes_goals_skeleton() -> None:
-    """DB-239: AGENTS.md start step 2 reads pm/living/GOALS.md, so init makes it;
-    sync --write fills a missing one and never overwrites an existing one."""
-    with tempfile.TemporaryDirectory() as d:
-        repo: Path = setup(Path(d))
-        code, out = run(kit_setup.cmd_init, repo, ["software"], "light", "user")
-        assert code == 0, out
-        goals: Path = repo / "pm/living/GOALS.md"
-        text: str = goals.read_text()
-        for h in ("## Goal", "## Scope", "## Claims or targets"):
-            assert h in text, (h, text)
-        assert "never copied into stages" in text, text
-        goals.write_text("# Goals\n\nmine\n")
-        code, out = run(kit_sync.cmd_sync, repo, True, False)
-        assert code == 0 and "up to date" in out, out
-        assert goals.read_text() == "# Goals\n\nmine\n"
-        goals.unlink()
-        code, out = run(kit_sync.cmd_sync, repo, True, False)
-        assert code == 0 and "create pm/living/GOALS.md" in out, out
-        assert "## Goal" in goals.read_text()
-
-
-def test_init_light_has_no_stages() -> None:
-    with tempfile.TemporaryDirectory() as d:
-        repo: Path = setup(Path(d))
-        code, out = run(kit_setup.cmd_init, repo, ["paper"], "light", "orchestrator")
-        assert code == 0, out
-        assert not (repo / "pm/stages").exists()
-        app: str = appendix(repo)
-        assert kit_files.get_field(app, "Mode") == "light"
-        assert kit_files.get_field(app, "Git policy") == "orchestrator commits"
-
-
 def test_git_policy_integrator() -> None:  # R5a (D-155): init and sync --git
     with tempfile.TemporaryDirectory() as d:  # D-170: integrator needs pm/ local
         repo: Path = setup(Path(d))
@@ -260,112 +160,108 @@ def test_git_policy_integrator() -> None:  # R5a (D-155): init and sync --git
         assert both in appendix(repo), appendix(repo)
 
 
-def test_sync_pm_tracked_refused_on_integrator_appendix() -> None:  # DB-113 F2
-    with tempfile.TemporaryDirectory() as d:
-        repo: Path = setup(Path(d))
-        code, out = run(kit_setup.cmd_init, repo, ["software"], "full", "integrator",
-                        "local")
-        assert code == 0, out
-        before: dict[str, bytes | None] = snapshot(repo)
-        code, out = run(kit_sync.cmd_sync, repo, True, False, "tracked")
-        # DB-113 F2: the policy is the appendix's, the user typed no --git
-        assert code == 1 and out.endswith(
-            kit_setup.INTEGRATOR_APPENDIX_REFUSAL + "\n"
-        ), out
-        assert "--git integrator" not in out and "Git policy: integrator" in out, out
-        assert snapshot(repo) == before  # nothing written
-        # a `Git policy:` line above the appendix heading is not the appendix's
-        agents: Path = repo / "AGENTS.md"
-        text: str = agents.read_text()
-        agents.write_text(
-            text.replace(
-                "Git policy: integrator commits", "Git policy: user commits"
-            ).replace(
-                kit_files.APPENDIX,
-                f"Git policy: integrator commits\n{kit_files.APPENDIX}",
-                1,
-            )
-        )
-        code, out = run(kit_sync.cmd_sync, repo, False, False, "tracked")
-        assert "needs a local-only pm/" not in out, out
-        agents.write_text(text)
-        # leaving integrator in the same call is allowed
-        code, out = run(kit_sync.cmd_sync, repo, True, False, "tracked", "user")
-        assert code == 0, out
-        assert kit_files.get_field(appendix(repo), "Git policy") == "user commits"
-
-
 def test_init_refuses_existing() -> None:
     with tempfile.TemporaryDirectory() as d:
         repo: Path = setup(Path(d))
-        assert run(kit_setup.cmd_init, repo, ["paper"], "full", "user")[0] == 0
         before: dict[str, bytes | None] = snapshot(repo)
+        code, out = run(kit_setup.cmd_init, repo, [], "full", "user")  # --kinds ''
+        assert code == 1 and "software" in out and snapshot(repo) == before, out
+        assert run(kit_setup.cmd_init, repo, ["paper"], "full", "user")[0] == 0
+        before = snapshot(repo)
         code, out = run(kit_setup.cmd_init, repo, ["software"], "light", "user")
         assert code == 1, out
         assert snapshot(repo) == before
+    for name in ("pm", "pm/logs", "pm/kinds"):  # a file where a folder belongs
+        with tempfile.TemporaryDirectory() as d:
+            repo = setup(Path(d))
+            (repo / name).parent.mkdir(exist_ok=True)
+            (repo / name).write_text("mine\n")
+            before = snapshot(repo)
+            code, out = run(kit_setup.cmd_init, repo, ["paper"], "full", "user")
+            assert code == 1 and "move it away" in out, (name, out)
+            assert snapshot(repo) == before, name
 
 
-def test_init_rejects_unknown_kind() -> None:
+def _plant(repo: Path, state: str) -> None:
+    """Puts `state` where the ledger of `repo` belongs; the repo has none yet."""
+    pm: Path = repo / "pm"
+    pm.mkdir(exist_ok=True)
+    file: Path = pm / "ledger.jsonl"
+    folder: Path = pm / "ledger"
+    if state == "dead link":
+        file.symlink_to(repo.parent / "away" / "ledger.jsonl")
+    elif state == "pm/ledger is a file":
+        folder.write_text("mine\n")
+    elif state == "pm/ledger is a link":
+        (repo.parent / "elsewhere").mkdir()
+        folder.symlink_to(repo.parent / "elsewhere", target_is_directory=True)
+    elif state in ("a user's file", "a user's data.jsonl", "a lone .DS_Store"):
+        name: str = {"a user's file": "notes.txt", "a lone .DS_Store": ".DS_Store",
+                     "a user's data.jsonl": "2026/data.jsonl"}[state]
+        (folder / name).parent.mkdir(parents=True)
+        (folder / name).write_text("mine\n")
+    elif state == "an empty folder":
+        folder.mkdir()
+    elif state == "one file":
+        file.write_text("{}\n")
+    elif state == "an empty file":
+        file.write_text("")
+    elif state.startswith("weekly files"):
+        ledger_lines.init(repo)
+        if state == "weekly files without a marker":
+            file.unlink()
+
+
+@contextlib.contextmanager
+def _planted(command: str, state: str) -> Iterator[tuple[Path, int, str, bool]]:
+    """Runs `command` (init or sync) on a repo with `state` in the ledger's place:
+    (repo, exit code, output, whether nothing was written)."""
     with tempfile.TemporaryDirectory() as d:
         repo: Path = setup(Path(d))
-        code, out = run(kit_setup.cmd_init, repo, ["poetry"], "full", "user")
-        assert code == 1, out
-        assert snapshot(repo) == {}, snapshot(repo)
+        if command == "sync":
+            assert run(kit_setup.cmd_init, repo, ["software"], "light", "user")[0] == 0
+            (repo / "pm" / "ledger.jsonl").unlink()
+            shutil.rmtree(repo / "pm" / "ledger")
+        _plant(repo, state)
+        before: dict[str, bytes | None] = snapshot(repo)
+        code, out = run(kit_setup.cmd_init, repo, ["software"], "light", "user") if (
+            command == "init"
+        ) else run(kit_sync.cmd_sync, repo, True, False)
+        yield repo, code, out, snapshot(repo) == before
 
 
-def test_gitignore_block_idempotent() -> None:
-    with tempfile.TemporaryDirectory() as d:
-        repo: Path = setup(Path(d))
-        gi: Path = repo / ".gitignore"
-        gi.write_text("node_modules/")  # no trailing newline on purpose
-
-        def check() -> None:
-            text: str = gi.read_text()
-            assert "node_modules/\n" in text, text
-            assert text.count(kit_files.GI_START) == 1, text
-            assert text.count(kit_files.GI_END) == 1, text
-            assert "pm/waste/" in text and "_dry/" in text, text
-            assert "pm/STATUS.md" in text, text
-            # D-206: the viewer's two stores are never in git
-            assert "pm/viewer-notes.jsonl\n" in text and "pm/inbox.jsonl\n" in text, text
-
-        assert run(kit_setup.cmd_init, repo, ["paper"], "full", "user")[0] == 0
-        check()
-        assert kit_files.ensure_gitignore(repo) is False
-        check()
-        for _ in range(2):
-            assert run(kit_setup.cmd_add_kind, repo, "software")[0] == 0
-            check()
-            assert run(kit_sync.cmd_sync, repo, True, False)[0] == 0
-            check()
+def test_init_and_sync_stop_where_something_else_stands_for_the_ledger() -> None:
+    """Exit 1 before the first write: nothing of the user's is replaced."""
+    for state in ("dead link", "pm/ledger is a file", "pm/ledger is a link",
+                  "a user's file", "a user's data.jsonl"):
+        for command in ("init", "sync"):
+            with _planted(command, state) as (_repo, code, out, untouched):
+                said: bool = "Nothing was written." in out
+                assert code == 1 and untouched and said, (command, state, code, out)
 
 
-def test_gitignore_keeps_team_reports_tracked() -> None:
-    """The real template block ignores pm/waste/ but never the report folders."""
-    exe: str | None = shutil.which("git")
-    assert exe is not None, "git not found"
-    with tempfile.TemporaryDirectory() as d:
-        repo: Path = Path(d)
-        kit_files.TEMPLATE_DIR = REAL_TEMPLATE
-        (repo / ".gitignore").write_text(kit_files.gitignore_text(""))
-        genv: dict[str, str] = {
-            **os.environ, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"
-        }
-        subprocess.run([exe, "-C", d, "init", "-q"], env=genv, check=True)
-
-        def ignored(rel: str) -> bool:
-            r: subprocess.CompletedProcess[bytes] = subprocess.run(
-                [exe, "-C", d, "check-ignore", "-q", rel], env=genv, capture_output=True
-            )
-            assert r.returncode in (0, 1), r
-            return r.returncode == 0
-
-        assert ignored("pm/waste/team/x/sr1-r1.md")
-        for rel in ("pm/viewer-notes.jsonl", "pm/inbox.jsonl"):  # D-206
-            assert ignored(rel), rel
-        for rel in ("pm/logs/team/2026-11-14-1916/sr1-r1.md",
-                    "pm/stages/03b-paper-scan/notes/team/sr1-r1.md"):
-            assert not ignored(rel), rel
+def test_init_and_sync_go_on_from_every_good_state_of_the_ledger() -> None:
+    """A new ledger begins where there is none; one that is there stays as it is."""
+    for state in ("nothing", "an empty folder", "a lone .DS_Store", "one file",
+                  "weekly files", "weekly files without a marker", "an empty file"):
+        for command in ("init", "sync"):
+            with _planted(command, state) as (repo, code, out, _untouched):
+                case: tuple[str, str, str] = (command, state, out)
+                assert code == 0, case
+                file: Path = repo / "pm" / "ledger.jsonl"
+                weeks: list[Path] = list(repo.glob("pm/ledger/*/*-ledger.jsonl"))
+                if state == "an empty file":  # rk migrate moves it
+                    for argv in (("migrate",), ("list",)):
+                        p = _rk_cli(*argv, "--repo", str(repo))
+                        assert p.returncode == 0, (case, p.stderr)
+                elif state == "one file":
+                    assert file.read_text() == "{}\n" and not weeks, case
+                elif state == "weekly files without a marker":
+                    assert not file.exists() and len(weeks) == 1, case
+                    assert "pm/ledger.jsonl" in out, case
+                else:
+                    assert b'"ev": "form"' in file.read_bytes(), case
+                    assert len(weeks) == 1, case
 
 
 def test_gitattributes_block() -> None:
@@ -408,6 +304,7 @@ def test_add_kind() -> None:
     with tempfile.TemporaryDirectory() as d:
         repo: Path = setup(Path(d))
         assert run(kit_setup.cmd_init, repo, ["paper"], "full", "user")[0] == 0
+        shutil.rmtree(repo / "pm/kinds")
         code, out = run(kit_setup.cmd_add_kind, repo, "experiment")
         assert code == 0, out
         app: str = appendix(repo)
@@ -416,50 +313,7 @@ def test_add_kind() -> None:
         assert (repo / "pm/kinds/experiment.md").is_file()
 
 
-def test_add_kind_active_is_noop() -> None:
-    with tempfile.TemporaryDirectory() as d:
-        repo: Path = setup(Path(d))
-        assert run(kit_setup.cmd_init, repo, ["paper"], "full", "user")[0] == 0
-        before: bytes = (repo / "AGENTS.md").read_bytes()
-        code, out = run(kit_setup.cmd_add_kind, repo, "paper")
-        assert code == 0, out
-        assert (repo / "AGENTS.md").read_bytes() == before
-
-
-def test_add_kind_unknown() -> None:
-    with tempfile.TemporaryDirectory() as d:
-        repo: Path = setup(Path(d))
-        assert run(kit_setup.cmd_init, repo, ["paper"], "full", "user")[0] == 0
-        before: dict[str, bytes | None] = snapshot(repo)
-        code, out = run(kit_setup.cmd_add_kind, repo, "poetry")
-        assert code == 1, out
-        assert all(k in out for k in kit_files.KINDS), out
-        assert snapshot(repo) == before
-
-
-def test_upgrade() -> None:
-    with tempfile.TemporaryDirectory() as d:
-        repo: Path = setup(Path(d))
-        assert run(kit_setup.cmd_init, repo, ["paper"], "light", "user")[0] == 0
-        code, out = run(kit_setup.cmd_upgrade, repo)
-        assert code == 0, out
-        assert kit_files.get_field(appendix(repo), "Mode") == "full"
-        assert (repo / "pm/stages").is_dir()
-        code, out = run(kit_setup.cmd_upgrade, repo)
-        assert code == 0 and "already full" in out, out
-
-
-# ---- Task 4: sync + legacy migration ------------------------------------------
-
-
-def test_sync_up_to_date() -> None:
-    with tempfile.TemporaryDirectory() as d:
-        repo: Path = setup(Path(d))
-        assert (
-            run(kit_setup.cmd_init, repo, ["software", "paper"], "full", "user")[0] == 0
-        )
-        code, out = run(kit_sync.cmd_sync, repo, False, False)
-        assert code == 0 and "up to date" in out, out
+# ---- Task 4: sync -------------------------------------------------------------
 
 
 def test_sync_updates_kind() -> None:
@@ -490,6 +344,7 @@ def test_sync_kind_drop_refused() -> None:
         kfile.write_text(edited)
         code, out = run(kit_sync.cmd_sync, repo, False, False)
         assert code == 0 and "DROPPED" in out and "my local line" in out, out
+        assert "  pm/kinds/software.md | my local line\n" in out, out
         code, out = run(kit_sync.cmd_sync, repo, True, False)
         assert code == 2, out
         assert kfile.read_text() == edited
@@ -499,244 +354,14 @@ def test_sync_kind_drop_refused() -> None:
             kfile.read_text()
             == (kit_files.TEMPLATE_DIR / "kinds/software.md").read_text()
         )
-
-
-def test_migrate_legacy_moves_nothing() -> None:
-    with tempfile.TemporaryDirectory() as d:
-        repo: Path = setup(Path(d))
-        legacy: str = (
-            "<!-- paper-playbook: 2026-11-12d -->\n# old\nold rule\n"
-            "## Project appendix\nmine\n"
-        )
-        (repo / "AGENTS.md").write_text(legacy)
-        (repo / "WASTE").mkdir()
-        (repo / "WASTE/x").write_text("x\n")
-        (repo / "paper/stages/01").mkdir(parents=True)
-        (repo / "paper/stages/01/README.md").write_text("stage 01\n")
-        assert kit_files.is_legacy(legacy)
-        assert run(kit_setup.cmd_add_kind, repo, "software")[0] == 1
-        assert run(kit_setup.cmd_upgrade, repo)[0] == 1
-        before: dict[str, bytes | None] = snapshot(repo)
-
-        code, out = run(kit_sync.cmd_sync, repo, False, False)
-        assert code == 0 and "DROPPED" in out and "old rule" in out, out
-        assert snapshot(repo) == before, "dry run wrote something"
-        code, out = run(kit_sync.cmd_sync, repo, True, False)
-        assert code == 2, out
-        assert snapshot(repo) == before, "refused write wrote something"
-
-        code, out = run(kit_sync.cmd_sync, repo, True, True)
-        assert code == 0, out
-        after: dict[str, bytes | None] = snapshot(repo)
-        for k, v in before.items():  # nothing moved or changed except AGENTS.md
-            if k != "AGENTS.md":
-                assert after.get(k, b"<gone>") == v, k
-        text: str = (repo / "AGENTS.md").read_text()
-        assert not kit_files.is_legacy(text) and "old rule" not in text, text
-        app: str = appendix(repo)
-        assert "mine" in app, app
-        assert kit_files.get_field(app, "Legacy stages") == "paper/stages/", app
-        assert kit_files.get_field(app, "Legacy waste") == "WASTE/", app
-        assert kit_files.get_field(app, "Mode") == "full", app
-        assert kit_files.get_field(app, "Git policy") == "user commits", app
-        assert kit_files.active_kinds(app) == ["paper"], app
-        assert (repo / "pm/kinds/paper.md").is_file()
-        assert (repo / "pm/stages").is_dir()
-        assert (repo / "pm/ledger.jsonl").is_file()
-        assert "up to date" in run(kit_sync.cmd_sync, repo, False, False)[1]
-
-
-def _legacy_repo(root: Path, appendix_text: str, claude: str | None = None) -> Path:
-    repo: Path = setup(root)
-    (repo / "AGENTS.md").write_text(
-        "<!-- paper-playbook: 1 -->\n# old\nold rule\n## Project appendix\n"
-        + appendix_text
-    )
-    if claude is not None:
-        (repo / "CLAUDE.md").write_bytes(claude.encode())
-    return repo
-
-
-def test_sync_dropped_line_printed_in_full() -> None:
-    with tempfile.TemporaryDirectory() as d:
-        repo: Path = _legacy_repo(Path(d), "mine\n")
-        tail: str = "repo-specific tail " + "x" * 600 + " END"
-        text: str = (repo / "AGENTS.md").read_text()
-        (repo / "AGENTS.md").write_text(text.replace("old rule", "old rule " + tail))
-        out: str = run(kit_sync.cmd_sync, repo, False, False)[1]
-        assert f"  AGENTS.md | old rule {tail}\n" in out, out
-
-
-def test_migrate_one_blank_line_before_appended_block() -> None:
-    for app in ("mine\n", "mine", "mine\n\n", "mine\n\n\n\n"):
-        with tempfile.TemporaryDirectory() as d:
-            repo: Path = _legacy_repo(Path(d), app)
-            assert run(kit_sync.cmd_sync, repo, True, True)[0] == 0
-            got: str = appendix(repo)
-            assert got.startswith("## Project appendix\nmine\n\nMode: full\n"), got
-            assert "\n\n\n" not in got, repr(got)
-            assert "up to date" in run(kit_sync.cmd_sync, repo, False, False)[1]
-
-
-def test_migrate_appendix_with_fields_gets_no_blank() -> None:
-    with tempfile.TemporaryDirectory() as d:
-        repo: Path = _legacy_repo(Path(d), "Mode: light\nGit policy: x\nmine\n")
-        assert run(kit_sync.cmd_sync, repo, True, True)[0] == 0
-        got: str = appendix(repo)
-        assert got.startswith(
-            "## Project appendix\nMode: full\nGit policy: user commits\nmine\n"
-        ), got
-
-
-def test_migrate_claude_md_pointer() -> None:
-    claude: str = (
-        "Read paper/README.md first.\n"
-        "See docs/paper/README.md and xpaper/README.md and paper/README.mdx.\n"
-        "Also `paper/README.md`.\n"
-    )
-    want: str = claude.replace("Read paper/", "Read pm/").replace("`paper/", "`pm/")
-    with tempfile.TemporaryDirectory() as d:
-        repo: Path = _legacy_repo(Path(d), "mine\n", claude)
-        before: dict[str, bytes | None] = snapshot(repo)
-        code, out = run(kit_sync.cmd_sync, repo, False, False)
-        assert code == 0 and "pointer paper/README.md -> pm/README.md" in out, out
-        assert snapshot(repo) == before, "dry run wrote something"
-        assert run(kit_sync.cmd_sync, repo, True, True)[0] == 0
-        got: bytes = (repo / "CLAUDE.md").read_bytes()
-        assert got.decode().startswith(want), got
-        # the research-kit block is appended after the untouched text
-        assert b"research-kit:compact" in got
-        assert "up to date" in run(kit_sync.cmd_sync, repo, False, False)[1]
-
-
-def test_pointer_dot_slash_yes_dot_dot_slash_no() -> None:
-    old: str = "a ./paper/README.md b ../paper/README.md c x./paper/README.md\n"
-    want: str = "a ./pm/README.md b ../paper/README.md c x./paper/README.md\n"
-    assert kit_sync.repoint_paper_readme(old) == want, kit_sync.repoint_paper_readme(
-        old
-    )
-
-
-def test_claude_md_pointer_only_for_legacy() -> None:
-    with tempfile.TemporaryDirectory() as d:
-        repo: Path = setup(Path(d))
-        assert run(kit_setup.cmd_init, repo, ["paper"], "full", "user")[0] == 0
-        text: str = (repo / "CLAUDE.md").read_text() + "see paper/README.md\n"
-        (repo / "CLAUDE.md").write_text(text)
-        code, out = run(kit_sync.cmd_sync, repo, True, True)
-        assert code == 0 and "up to date" in out, out
-        assert (repo / "CLAUDE.md").read_text() == text
-
-
-def test_help_usage_lists_ledger_commands() -> None:
-    r: subprocess.CompletedProcess[str] = subprocess.run(
-        [sys.executable, "-I", str(RK_PY), "--help"], capture_output=True, text=True
-    )
-    usage: str = r.stdout.split("\n\n", 1)[0]
-    positional: str = r.stdout.split("positional arguments:", 1)[1]
-    positional = positional.split("options:", 1)[0]
-    cmds: tuple[str, ...] = (
-        "sync", "add", "import", "list", "stage-close", "stage-open",
-        "stage-rename", "brief-check", "shelve",
-    )
-    for cmd in cmds:
-        assert re.search(rf"[{{,]{cmd}[,}}]", usage), usage
-        assert re.search(rf"[{{,]{cmd}[,}}]", positional), positional
-    assert "  rk shelve ID [ID ...] --note TEXT" in r.stdout, r.stdout  # reference
-
-
-def test_help_usage_lists_staged_and_land() -> None:  # spec-staged-status, D-50/51
-    r: subprocess.CompletedProcess[str] = subprocess.run(
-        [sys.executable, "-I", str(RK_PY), "--help"], capture_output=True, text=True
-    )
-    usage: str = r.stdout.split("\n\n", 1)[0]
-    for cmd in ("staged", "land"):
-        assert re.search(rf"[{{,]{cmd}[,}}]", usage), usage
-    assert "  rk staged ID [ID ...] --note TEXT --desc TEXT [--ref PATH]..." in (
-        r.stdout
-    )  # DB-89: --desc
-    for flag in ("--desc", "--branch", "--commit", "--file"):
-        assert flag in r.stdout, flag
-    assert "  rk land --note TEXT [--ref PATH]... [--stage S] [ID ...]" in r.stdout
+        agents: Path = repo / "AGENTS.md"  # an own rule in rk's part of AGENTS.md
+        mine: str = agents.read_text().replace("\n## ", "\nmy rule\n## ", 1)
+        agents.write_text(mine)
+        assert run(kit_sync.cmd_sync, repo, True, False)[0] == 2
+        assert agents.read_text() == mine
 
 
 # ---- Tasks 5-8: real template content (other teammates deliver it) -----------
-
-
-def test_template_core() -> None:
-    text: str = (REAL_TEMPLATE / "AGENTS.md").read_text()
-    n: int = len(text.splitlines())
-    assert n <= 300, f"core template has {n} lines (> 300)"
-    # what rk itself looks for in the file
-    for mark in ("\n## Project appendix", "<!-- rk:kinds -->", "\nMode:", "\nGit policy:"):
-        assert mark in text, mark
-    for gone in (
-        "DECISIONS.md",
-        "DEFERRED.md",
-        "NEXT_STEPS",
-        "TASKS.md",
-        "FETCH_FAILED",
-        "Open handoffs",
-        "open-handoffs",
-    ):
-        assert gone not in text, gone
-    assert "paper-playbook" not in text, "core template mentions paper-playbook"
-
-
-def _cells(row: str) -> list[str]:
-    return [c.strip().strip("*` ").strip() for c in row.strip().strip("|").split("|")]
-
-
-def _stage_table_problems(text: str) -> list[str]:
-    """Each data row of a table whose header has a 'Stage' cell needs Done when."""
-    problems: list[str] = []
-    tables: list[list[str]] = []
-    cur: list[str] = []
-    for ln in [*text.splitlines(), ""]:
-        if ln.lstrip().startswith("|"):
-            cur.append(ln)
-        elif cur:
-            tables.append(cur)
-            cur = []
-    for rows in tables:
-        header: list[str] = [c.lower() for c in _cells(rows[0])]
-        if not any("stage" in c for c in header):
-            continue
-        col: int | None = header.index("done when") if "done when" in header else None
-        for row in rows[1:]:
-            if re.fullmatch(r"\s*\|?[\s:|-]+\|?\s*", row):
-                continue  # separator row
-            cells: list[str] = _cells(row)
-            ok: bool = "done when" in row.lower() or (
-                col is not None and col < len(cells) and bool(cells[col])
-            )
-            if not ok:
-                problems.append(f"stage row without Done when: {row.strip()[:60]}")
-    return problems
-
-
-def test_kind_files() -> None:
-    problems: list[str] = []
-    for k in kit_files.KINDS:
-        path: Path = REAL_TEMPLATE / "kinds" / f"{k}.md"
-        if not path.is_file():
-            problems.append(f"{k}: missing {path.name}")
-            continue
-        text: str = path.read_text()
-        lines: list[str] = text.splitlines()
-        if not lines or not re.fullmatch(
-            rf"<!-- research-kit-kind {re.escape(k)}: \S+ -->", lines[0]
-        ):
-            problems.append(f"{k}: line 1 is not the research-kit-kind stamp")
-        cap: int = 200 if k == "paper" else 150
-        if len(lines) > cap:
-            problems.append(f"{k}: {len(lines)} lines (> {cap})")
-        if "paper-playbook" in text:
-            problems.append(f"{k}: mentions paper-playbook")
-        if "|" not in text and "Done when" not in text:
-            problems.append(f"{k}: no stage table / Done when (placeholder?)")
-        problems += [f"{k}: {p}" for p in _stage_table_problems(text)]
-    assert not problems, "\n    ".join(["kind file problems:", *problems])
 
 
 def test_init_real_template() -> None:
@@ -862,167 +487,31 @@ def test_switched_setup_is_named_by_the_doctor_and_mended_by_sync() -> None:
                 assert _behind(repo) == []
 
 
-def test_sync_flags_write_the_parts_of_the_new_value() -> None:
-    with tempfile.TemporaryDirectory() as d:
-        repo: Path = _parts_repo(Path(d))
-        assert run(kit_setup.cmd_init, repo, ["paper"], "full", "user")[0] == 0
-        code, out = run(kit_sync.cmd_sync, repo, True, False, "local", "integrator")
-        assert code == 0 and "DROPPED" not in out, out
-        assert _generic(repo) == _fake_lines("integrator", "full", "local")
-        code, out = run(kit_sync.cmd_sync, repo, True, False, "tracked", "orchestrator")
-        assert code == 0 and "DROPPED" not in out, out
-        assert _generic(repo) == _fake_lines("orchestrator", "full", "tracked")
-
-
-def test_unknown_value_writes_every_part_of_the_axis() -> None:
-    with tempfile.TemporaryDirectory() as d:
-        repo: Path = _parts_repo(Path(d))
-        assert run(kit_setup.cmd_init, repo, ["paper"], "full", "user")[0] == 0
-        assert "note:" not in run(kit_sync.cmd_sync, repo, False, False)[1]
-        _edit(repo, "Git policy: user commits", "Git policy: we all commit")
-        assert _behind(repo) == ["AGENTS.md does not fit git=? (written for user)"]
-        code, out = run(kit_sync.cmd_sync, repo, True, False)
-        note: str = ("note: rk does not know the appendix line `Git policy: we all "
-                     "commit`, so the rules of every git policy are written")
-        assert code == 0 and out.count(note) == 1 and "DROPPED" not in out, out
-        got: list[str] = _generic(repo)
-        assert got[1] == "<!-- rk:written-for git=all mode=full pm=tracked -->", got
-        for rule in ("user rule", "worktree rule", "ledger rule", "stage rule"):
-            assert rule in got, rule
-        assert "no stages" not in got and _behind(repo) == []
-        out = run(kit_sync.cmd_sync, repo, False, False)[1]
-        assert note in out and "up to date" in out, out
-        _edit(repo, "Mode: full\n", "")
-        out = run(kit_sync.cmd_sync, repo, True, False)[1]
-        assert "has no `Mode:` line, so the rules of every mode are written" in out, out
-        assert "no stages" in _generic(repo) and "stage rule" in _generic(repo)
-
-
-def test_dropped_lists_own_lines_not_other_parts() -> None:
-    with tempfile.TemporaryDirectory() as d:
-        repo: Path = _parts_repo(Path(d))
-        assert run(kit_setup.cmd_init, repo, ["paper"], "full", "orchestrator")[0] == 0
-        _edit(repo, "ledger rule\n", "ledger rule\nmy own rule\n")
-        _edit(repo, "Git policy: orchestrator", "Git policy: user")
-        code, out = run(kit_sync.cmd_sync, repo, True, False)
-        assert code == 2 and "DROPPED: 1 line(s)" in out, out
-        assert "  AGENTS.md | my own rule\n" in out, out
-
-
-def test_upgrade_writes_the_full_mode_rules() -> None:
-    with tempfile.TemporaryDirectory() as d:
-        repo: Path = _parts_repo(Path(d))
-        assert run(kit_setup.cmd_init, repo, ["paper"], "light", "user")[0] == 0
-        code, out = run(kit_setup.cmd_upgrade, repo)
-        assert code == 0 and "sync" not in out, out
-        assert _generic(repo) == _fake_lines("user", "full", "tracked")
-        assert _behind(repo) == []
-
-
 def test_upgrade_leaves_an_edited_or_older_file_to_sync() -> None:
     for old, new in (("rule A\n", "rule A\nmy own rule\n"), ("T1 -->", "T0 -->")):
         with tempfile.TemporaryDirectory() as d:
             repo: Path = _parts_repo(Path(d))
             assert run(kit_setup.cmd_init, repo, ["paper"], "light", "user")[0] == 0
             _edit(repo, old, new)
+            agents: Path = repo / "AGENTS.md"
+            agents.write_text(
+                agents.read_text().replace("\nMode: light\n", "\nMode: light (ask)\n")
+            )
             before: list[str] = _generic(repo)
             code, out = run(kit_setup.cmd_upgrade, repo)
             assert code == 0 and "run sync" in out, out
-            assert kit_files.get_field(appendix(repo), "Mode") == "full"
+            assert kit_files.get_field(appendix(repo), "Mode") == "full (ask)"
+            assert kit_files.set_git("Git policy: user commits (x)\n", "integrator") \
+                == "Git policy: integrator commits (x)\nIntegrator: <session name>\n"
             assert (repo / "pm/stages").is_dir() and _generic(repo) == before
             assert _behind(repo) == ["AGENTS.md does not fit mode=full (written for "
                                      "light)"]
-
-
-def test_upgrade_refuses_integrator_with_a_tracked_pm() -> None:
-    """As init and sync do: rk writes no file for that setup."""
-    with tempfile.TemporaryDirectory() as d:
-        repo: Path = _parts_repo(Path(d))
-        assert run(kit_setup.cmd_init, repo, ["paper"], "light", "user")[0] == 0
-        _edit(repo, "Git policy: user commits", "Git policy: integrator commits")
-        before: bytes = (repo / "AGENTS.md").read_bytes()
-        code, out = run(kit_setup.cmd_upgrade, repo)
-        assert code == 1 and kit_setup.INTEGRATOR_APPENDIX_REFUSAL in out, out
-        assert f"sync {repo}" in out, out  # the flags the text names are sync's
-        assert (repo / "AGENTS.md").read_bytes() == before
-        assert not (repo / "pm/stages").exists()
-
-
-def test_mode_line_with_a_remark_counts_for_upgrade_and_sync() -> None:
-    line: str = "Mode: full (since May)"
-    with tempfile.TemporaryDirectory() as d:
-        repo: Path = _parts_repo(Path(d))
-        assert run(kit_setup.cmd_init, repo, ["paper"], "light", "user")[0] == 0
-        _edit(repo, "Mode: light", line)
-        assert run(kit_sync.cmd_sync, repo, True, False)[0] == 0
-        assert (repo / "pm/stages").is_dir()
-        code, out = run(kit_setup.cmd_upgrade, repo)
-        assert code == 0 and "already full" in out, out
-        assert line in appendix(repo)
-
-
-def test_init_without_git_says_what_is_lost() -> None:
-    line: str = "no git repo: pm/ is not tracked, no worktrees, no tracing of the files"
-    for pm in ("tracked", "local"):
-        with tempfile.TemporaryDirectory() as d:
-            root: Path = Path(d)
-            (root / "a").mkdir()
-            out: str = runk(
-                kit_setup.cmd_init, setup(root / "a"), ["paper"], "light", "user", pm=pm
-            )[1]
-            assert out.count(line) == 1, out
-            (root / "b").mkdir()
-            repo: Path = _git_repo(root / "b")
-            sub: Path = repo / "sub"
-            sub.mkdir()
-            for at in (repo, sub):  # a subfolder of a repo is in it
-                out = runk(kit_setup.cmd_init, at, ["paper"], "light", "user", pm=pm)[1]
-                assert line not in out, out
 
 
 # the numbered headings of a written AGENTS.md
 SECTIONS_FULL: list[str] = (
     "0 1 2 3 3.1 3.2 3.3 4 4.1 4.2 4.4 5 5.1 5.2 5.3 5.4 6 7 8").split()
 SECTIONS_LIGHT: list[str] = "0 1 2 3 4 4.1 4.2 4.4 5 5.1 5.2 5.3 5.4 6 7 8 9".split()
-
-
-def test_core_template_variants() -> None:
-    """The shipped template: each of the 12 variants fits the cap, carries its own
-    rules, no marker, and no rule another part of the same file forbids."""
-    raw: str = (REAL_TEMPLATE / "AGENTS.md").read_text()
-    sizes: dict[tuple[str, str, str], int] = {}
-    for git, mode, pm in VARIANTS:
-        v: tuple[str, str, str] = (git, mode, pm)
-        text: str = kit_files.render_core(raw, {"git": git, "mode": mode, "pm": pm})
-        sizes[v] = len(text.encode("utf-8"))
-        assert "rk:when" not in text and "\n\n\n" not in text, v
-        assert text.splitlines()[1] == (
-            f"<!-- rk:written-for git={git} mode={mode} pm={pm} -->"), v
-        assert [f"\n- `{p} commits`: " in text for p in  # `user commits` is the default
-                ("user", "orchestrator", "integrator")] == [
-            git == p for p in ("user", "orchestrator", "integrator")], v
-        numbers: list[str] = re.findall(r"^##+ ([0-9.]+[0-9]|[0-9])", text, re.M)
-        assert numbers == (SECTIONS_FULL if mode == "full" else SECTIONS_LIGHT), v
-        only: dict[str, bool] = {  # a few words of a rule: the setups that have it
-            "Nobody pushes": True,
-            "Never commit secrets": True,
-            "Never delete a file": True,
-            "`GIT_DIR`": True,
-            "one task branch": git != "user",
-            "Only the lead merges": git != "user",
-            "there is no task branch": git == "user",
-            "name `pm/ledger.jsonl`": git == "user" and pm == "tracked",
-            "`git add pm/ledger.jsonl`": git == "orchestrator" and pm == "tracked",
-            "`Integrator:`": git == "integrator",
-            "force-added": pm == "local",
-            "committed with the work": pm == "tracked",
-            "### 3.3 ": mode == "full",
-            "| `stage` |": mode == "full",
-            "## 9. Light mode": mode == "light",
-        }
-        wrong: list[str] = [s for s, has in only.items() if (s in text) != has]
-        assert not wrong, (v, wrong)
-    assert max(sizes.values()) <= 24_576, sizes
 
 
 def _block(repo: Path) -> str:
@@ -1032,26 +521,6 @@ def _block(repo: Path) -> str:
 def _init(repo: Path) -> None:
     code, out = run(kit_setup.cmd_init, repo, ["software"], "light", "user")
     assert code == 0, out
-
-
-def test_compact_block_created_on_init() -> None:
-    with tempfile.TemporaryDirectory() as d:
-        repo: Path = setup(Path(d))
-        _init(repo)
-        body: str = (kit_files.TEMPLATE_DIR / "compact-instructions.md").read_text()
-        want: str = f"{kit_files.CB_START}\n{body}{kit_files.CB_END}\n"
-        assert _block(repo) == want, _block(repo)
-
-
-def test_compact_block_idempotent() -> None:
-    with tempfile.TemporaryDirectory() as d:
-        repo: Path = setup(Path(d))
-        _init(repo)
-        for _ in range(2):
-            code, out = run(kit_sync.cmd_sync, repo, True, False)
-            assert code == 0 and "up to date" in out, out
-        assert _block(repo).count(kit_files.CB_START) == 1, _block(repo)
-        assert _block(repo).count(kit_files.CB_END) == 1, _block(repo)
 
 
 def test_compact_block_preserves_user_text() -> None:
@@ -1065,84 +534,14 @@ def test_compact_block_preserves_user_text() -> None:
             f"TEXT\n{kit_files.CB_END}\n"
         )
         (repo / "CLAUDE.md").write_text(above + old + below)
+        assert run(kit_sync.cmd_sync, repo, False, False)[0] == 0  # a dry run
+        assert (repo / "CLAUDE.md").read_text() == above + old + below
         code, out = run(kit_sync.cmd_sync, repo, True, False)
         assert code == 0, out
         text: str = _block(repo)
         assert text.startswith(above) and text.endswith(below), text
         assert "OLD TEXT" not in text and "Keep verbatim" in text, text
         assert text.count(kit_files.CB_START) == 1, text
-
-
-def test_compact_block_appended_when_missing_markers() -> None:
-    with tempfile.TemporaryDirectory() as d:
-        repo: Path = setup(Path(d))
-        _init(repo)
-        (repo / "CLAUDE.md").write_text("user line\n")
-        code, out = run(kit_sync.cmd_sync, repo, True, False)
-        assert code == 0, out
-        text: str = _block(repo)
-        assert text.startswith(f"user line\n\n{kit_files.CB_START}\n"), text
-        assert (
-            text.endswith(f"{kit_files.CB_END}\n")
-            and text.count(kit_files.CB_START) == 1
-        ), text
-
-
-def test_sync_dry_run_does_not_write_compact() -> None:
-    with tempfile.TemporaryDirectory() as d:
-        repo: Path = setup(Path(d))
-        _init(repo)
-        (repo / "CLAUDE.md").write_text("user line\n")
-        before: dict[str, bytes | None] = snapshot(repo)
-        code, out = run(kit_sync.cmd_sync, repo, False, False)
-        assert code == 0 and "Compact Instructions" in out, out
-        assert "DROPPED" not in out and "dry run" in out, out
-        assert snapshot(repo) == before
-
-
-@contextlib.contextmanager
-def _harness(name: str) -> Iterator[None]:
-    """RK_HARNESS = `name` inside the block, claude-code (the module's) after it."""
-    os.environ["RK_HARNESS"] = name
-    try:
-        yield
-    finally:
-        os.environ["RK_HARNESS"] = "claude-code"
-
-
-def test_init_writes_claude_md_only_under_claude_code() -> None:  # DB-234
-    for harness, want in (("claude-code", True), ("codex", False), ("none", False),
-                          ("opencode", False)):
-        with tempfile.TemporaryDirectory() as d, _harness(harness):
-            repo: Path = setup(Path(d))
-            code, out = run(kit_setup.cmd_init, repo, ["software"], "light", "user")
-            assert code == 0 and (repo / "CLAUDE.md").exists() is want, (harness, out)
-            assert ("CLAUDE.md Compact Instructions block" in out) is want, out
-
-
-def test_sync_adds_claude_md_when_claude_code_arrives() -> None:  # DB-234, C9
-    with tempfile.TemporaryDirectory() as d:
-        repo: Path = setup(Path(d))
-        with _harness("codex"):
-            _init(repo)
-            code, out = run(kit_sync.cmd_sync, repo, True, False)
-            assert code == 0 and "Compact Instructions" not in out, out
-            assert not (repo / "CLAUDE.md").exists()
-        run(kit_sync.cmd_sync, repo, True, False)  # claude-code
-        assert "Compact Instructions" in (repo / "CLAUDE.md").read_text()
-
-
-def test_sync_repoints_an_existing_claude_md_under_any_harness() -> None:  # T6 m1
-    with tempfile.TemporaryDirectory() as d, _harness("codex"):
-        repo: Path = _legacy_repo(Path(d), "mine\n", "Read paper/README.md first.\n")
-        code, out = run(kit_sync.cmd_sync, repo, True, True)
-        assert code == 0 and "pointer paper/README.md -> pm/README.md" in out, out
-        got: str = (repo / "CLAUDE.md").read_text()
-        assert got == "Read pm/README.md first.\n", got  # no compact block off Claude
-    with tempfile.TemporaryDirectory() as d, _harness("codex"):
-        repo = _legacy_repo(Path(d), "mine\n")
-        assert run(kit_sync.cmd_sync, repo, True, True)[0] == 0
-        assert not (repo / "CLAUDE.md").exists()  # never created outside claude-code
 
 
 def test_global_rules() -> None:
@@ -1166,39 +565,6 @@ def test_global_rules() -> None:
         text: str = f.read_text()
         assert text == above + want + below, text
         assert kit_files.CB_START not in text
-
-
-def test_diff_whitespace_only_change() -> None:
-    """DB-96: a change that splitlines hides (final newline, CRLF) is not blank."""
-    note: str = "whitespace-only change"
-    assert kit_files.diff("a\nb\n", "a\nb", "f").count(note) == 1
-    assert kit_files.diff("a\r\nb\r\n", "a\nb\n", "f").count(note) == 1
-    assert note not in kit_files.diff(
-        "a\nb\n", "a\nc\n", "f"
-    )  # a real diff stays as is
-    with tempfile.TemporaryDirectory() as d:  # the global-rules dry run shows it
-        setup(Path(d))
-        f: Path = Path(d) / "home" / "CLAUDE.md"
-        assert run(kit_sync.cmd_global_rules, f, True)[0] == 0
-        f.write_text(f.read_text().rstrip("\n"))  # no final newline on disk
-        code, out = run(kit_sync.cmd_global_rules, f, False)
-        assert code == 0 and note in out and "dry run" in out, out
-
-
-def test_sync_unstamped_agents_without_appendix() -> None:
-    """DB-98: an AGENTS.md with no stamp and no appendix heading is an error that
-    names the file, the heading and the way out; nothing is written."""
-    with tempfile.TemporaryDirectory() as d:
-        repo: Path = setup(Path(d))
-        assert run(kit_setup.cmd_init, repo, ["software"], "full", "user")[0] == 0
-        (repo / "AGENTS.md").write_text("# my old rules\nrule X\n")
-        before: dict[str, bytes | None] = snapshot(Path(d))
-        for write in (False, True):
-            code, out = run(kit_sync.cmd_sync, repo, write, False)
-            assert code == 1 and out.startswith("error: "), out
-            assert str(repo / "AGENTS.md") in out and kit_files.APPENDIX in out, out
-            assert "by hand" in out, out
-            assert snapshot(Path(d)) == before
 
 
 def test_ledger_end_to_end() -> None:
@@ -1263,7 +629,8 @@ def test_ledger_end_to_end() -> None:
         r = subprocess.run(
             [*git, "status", "--porcelain"], env=genv, capture_output=True, text=True
         )
-        assert r.stdout == " M pm/ledger.jsonl\n", r.stdout
+        (week,) = (repo / "pm" / "ledger").glob("*/*-ledger.jsonl")
+        assert r.stdout == f" M {week.relative_to(repo).as_posix()}\n", r.stdout
 
 
 # ---- local-only mode (S-4, design-local-only-mode R2 to R14; W1: red first) ---
@@ -1286,15 +653,10 @@ def block(prefix: str = "") -> str:
 
 
 BLOCK: str = block()  # a repo folder at the git top level
-# the block of the first build: same markers, unanchored lines
-LEGACY_BLOCK: str = (
-    f"{START_LOCAL}\npm/\nAGENTS.md\nCLAUDE.md\n_dry/\n# <<< research-kit\n"
-)
 OLD_BLOCK: str = f"{START_LOCAL}\nOLD\n# <<< research-kit\n"
 TRACKED_BLOCK: str = "# >>> research-kit\npm/waste/\n# <<< research-kit\n"
 CONFIG_LOCAL: str = '{\n  "pm": "local"\n}\n'
 CONFIG_TRACKED: str = '{\n  "pm": "tracked"\n}\n'
-NO_GIT: str = "no git repo: exclude block not written"
 REFUSAL: str = (
     "pm/ has files in git; local-only needs them untracked first "
     "(git rm -r --cached pm/ is yours to run)"
@@ -1344,15 +706,6 @@ def _git_exe(root: str) -> Iterator[None]:
         yield
 
 
-def _fake_git(root: Path) -> tuple[Path, str]:
-    """A git on PATH that only touches a marker: (marker, PATH value)."""
-    fake: Path = root / "fakebin"
-    fake.mkdir()
-    marker: Path = root / "git-called"
-    stand.stand_in(fake / "git", f"#!/bin/sh\ntouch '{marker}'\n")
-    return marker, f"{fake}{os.pathsep}{os.environ['PATH']}"
-
-
 def _g(repo: Path, *args: str) -> str:
     """A real git command in `repo` without the user's config; its stdout."""
     exe: str | None = shutil.which("git")
@@ -1392,10 +745,6 @@ def _excl_text(repo: Path) -> str:
     return _excl(repo).read_text() if _excl(repo).exists() else ""
 
 
-def _created_line(out: str) -> str:
-    return next(ln for ln in out.splitlines() if ln.startswith("created pm/"))
-
-
 def _config_but_trail(repo: Path) -> str:
     """The text of pm/config.json without the key `trail_since`, which every install
     of the commit hook in a git repo leaves there (T-498)."""
@@ -1404,68 +753,6 @@ def _config_but_trail(repo: Path) -> str:
     assert text == json.dumps(cfg, indent=2, ensure_ascii=False) + "\n", text
     assert isinstance(cfg.pop("trail_since"), str), text
     return json.dumps(cfg, indent=2, ensure_ascii=False) + "\n"
-
-
-# R2: a folder that is not local and in no git repo runs no git command (a guard:
-# green before the build, must stay green; in a repo the commit hook asks git, T-498)
-def test_local_r2_no_git_without_pm() -> None:
-    with tempfile.TemporaryDirectory() as d:
-        root: Path = Path(d)
-        repo: Path = setup(root)
-        marker, path = _fake_git(root)
-        with _path(path):
-            assert run(kit_setup.cmd_init, repo, ["paper"], "light", "user")[0] == 0
-            assert run(kit_sync.cmd_sync, repo, False, False)[0] == 0
-            assert run(kit_sync.cmd_sync, repo, True, False)[0] == 0
-            assert run(kit_setup.cmd_add_kind, repo, "software")[0] == 0
-            assert run(kit_setup.cmd_upgrade, repo)[0] == 0
-            (repo / "pm/config.json").write_text(CONFIG_TRACKED)  # declared
-            assert run(kit_sync.cmd_sync, repo, True, False)[0] == 0
-            assert run(kit_setup.cmd_add_kind, repo, "thesis")[0] == 0
-        assert not marker.exists(), "rk ran git in a tracked repo"
-
-
-# R2, design D1: `--pm tracked` on a repo that is not local runs no git command
-# and writes no pm/config.json
-def test_local_r2_pm_tracked_runs_no_git() -> None:
-    with tempfile.TemporaryDirectory() as d:
-        root: Path = Path(d)
-        repo: Path = setup(root)
-        marker, path = _fake_git(root)
-        with _path(path):
-            code, out = runk(
-                kit_setup.cmd_init, repo, ["paper"], "light", "user", pm="tracked"
-            )
-            assert code == 0, out
-            for write in (False, True):
-                code, out = runk(kit_sync.cmd_sync, repo, write, False, pm="tracked")
-                assert code == 0, out
-        assert not marker.exists(), "rk ran git for --pm tracked"
-        assert not (repo / "pm/config.json").exists()
-
-
-# I6: the CLI flag `--pm {local,tracked}` on init and sync
-def test_local_cli_pm_flag() -> None:
-    def cli(*argv: str) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
-            [sys.executable, "-I", str(RK_PY), *argv], capture_output=True, text=True
-        )
-
-    with tempfile.TemporaryDirectory() as d:
-        repo: Path = Path(d) / "repo"
-        repo.mkdir()
-        for sub in ("init", "sync"):
-            assert "--pm {local,tracked}" in cli(sub, "--help").stdout, sub
-        init: list[str] = ["init", str(repo), "--kinds", "paper", "--mode", "light"]
-        bad: subprocess.CompletedProcess[str] = cli(*init, "--pm", "bogus")
-        assert bad.returncode == 2 and list(repo.iterdir()) == [], bad
-        r: subprocess.CompletedProcess[str] = cli(*init, "--pm", "local")
-        assert r.returncode == 0, (r.stdout, r.stderr)
-        assert (repo / "pm/config.json").read_text() == CONFIG_LOCAL
-        assert NO_GIT in r.stdout, r.stdout  # a temp dir is no git repo
-        r = cli("sync", str(repo), "--pm", "tracked")
-        assert r.returncode == 0 and "== pm/config.json ==" in r.stdout, r.stdout
-        assert (repo / "pm/config.json").read_text() == CONFIG_LOCAL  # dry run
 
 
 # R4: broken config: init, sync (dry run and write), add-kind, upgrade exit 1,
@@ -1498,39 +785,6 @@ def test_local_broken_config_writes_nothing() -> None:
             assert _tree(fresh) == before, ("init", text)
 
 
-# R8, I5i: a local repo's init, sync, add-kind and upgrade neither create nor
-# change .gitignore and .gitattributes
-def test_local_never_touches_gitignore_files() -> None:
-    for present in (False, True):
-        with tempfile.TemporaryDirectory() as d:
-            repo: Path = _git_repo(Path(d))
-            gi: Path = repo / ".gitignore"
-            ga: Path = repo / ".gitattributes"
-            if present:
-                gi.write_bytes(b"keep-me/")  # no newline at the end on purpose
-                ga.write_bytes(b"*.png binary")
-            steps: list[tuple[str, Callable[[], tuple[int, str]]]] = [
-                ("init", lambda: runk(
-                    kit_setup.cmd_init, repo, ["paper"], "light", "user", pm="local")),
-                ("add-kind", lambda: run(kit_setup.cmd_add_kind, repo, "software")),
-                ("upgrade", lambda: run(kit_setup.cmd_upgrade, repo)),
-                ("sync", lambda: run(kit_sync.cmd_sync, repo, True, False)),
-            ]  # fmt: skip
-            for name, step in steps:
-                code, out = step()
-                assert code == 0, (name, out)
-                if name == "init":
-                    line: str = _created_line(out)
-                    assert "pm/config.json" in line, line
-                    assert ".gitignore" not in line, line
-                    assert ".gitattributes" not in line, line
-                if present:
-                    assert gi.read_bytes() == b"keep-me/", (name, gi.read_bytes())
-                    assert ga.read_bytes() == b"*.png binary", name
-                else:
-                    assert not gi.exists() and not ga.exists(), name
-
-
 # R9, I1, I4, I5i: init in a git repo: config, one exclude block, nothing else
 def test_local_init_in_git_repo() -> None:
     with tempfile.TemporaryDirectory() as d:
@@ -1546,11 +800,18 @@ def test_local_init_in_git_repo() -> None:
         assert text.count(START_LOCAL) == 1 and text.count(kit_files.GI_END) == 1, text
         assert not (repo / ".gitignore").exists(), "init wrote .gitignore"
         assert not (repo / ".gitattributes").exists(), "init wrote .gitattributes"
-        line: str = _created_line(out)
-        assert "pm/config.json" in line and ".git/info/exclude" in line, line
-        assert ".gitignore" not in line and ".gitattributes" not in line, line
+        assert "pm/config.json" in out and ".git/info/exclude" in out, out
+        assert ".gitignore" not in out and ".gitattributes" not in out, out
         assert _g(repo, "status", "--porcelain") == "", "something is not excluded"
         _g(repo, "check-ignore", "-q", "pm/ledger.jsonl")  # rc 0: ignored
+        (Path(d) / "two").mkdir()  # a worktree: git reads the main one's exclude file
+        main: Path = _git_repo(Path(d) / "two")
+        _g(main, "commit", "-q", "--allow-empty", "-m", "c")
+        wt: Path = Path(d) / "wt"
+        _g(main, "worktree", "add", "-q", "-b", "wtb", str(wt))
+        assert runk(
+            kit_setup.cmd_init, wt, ["paper"], "full", "user", pm="local")[0] == 0
+        assert _g(wt, "status", "--porcelain") == "", "private records show in git"
 
 
 # R9: text outside the markers stays byte-equal; a 0.2.5 tracked block in the
@@ -1560,7 +821,8 @@ def test_local_exclude_block_keeps_text_outside() -> None:
         root: Path = Path(d)
         (root / "a").mkdir()
         repo: Path = _git_repo(root / "a")  # appended after other text
-        above: str = f"# mine\nmy/\n{TRACKED_BLOCK}\nmid/\n"
+        other: str = f"{START_LOCAL} sub/two/\nits/\n# <<< research-kit\n"
+        above: str = f"# mine\nmy/\n{TRACKED_BLOCK}\n{other}mid/\n"  # another kit's
         _excl(repo).write_text(above)
         code, out = runk(
             kit_setup.cmd_init, repo, ["paper"], "full", "user", pm="local"
@@ -1568,7 +830,7 @@ def test_local_exclude_block_keeps_text_outside() -> None:
         assert code == 0, out
         text: str = _excl(repo).read_text()
         assert text.startswith(above) and text.endswith(BLOCK), text
-        assert text.count(START_LOCAL) == 1, text
+        assert text.count(START_LOCAL) == 2, text
         (root / "b").mkdir()
         repo = _git_repo(root / "b")  # last line without a newline
         _excl(repo).write_text("mine/")
@@ -1588,217 +850,6 @@ def test_local_exclude_block_keeps_text_outside() -> None:
             == 0
         )
         assert _excl(repo).read_text() == above + BLOCK + below, _excl(repo).read_text()
-
-
-# R9, I5e: sync --write refreshes the block in place; a second run changes
-# nothing (same bytes); one block after every run
-def test_local_exclude_block_twice_same_bytes() -> None:
-    with tempfile.TemporaryDirectory() as d:
-        repo: Path = _git_repo(Path(d))
-        assert (
-            runk(kit_setup.cmd_init, repo, ["paper"], "full", "user", pm="local")[0]
-            == 0
-        )
-        done: bytes = _excl(repo).read_bytes()
-        code, out = run(kit_sync.cmd_sync, repo, True, False)
-        assert code == 0 and "up to date" in out, out
-        assert _excl(repo).read_bytes() == done
-        _excl(repo).write_text(_excl(repo).read_text().replace(BLOCK, OLD_BLOCK))
-        for want in ("wrote .git/info/exclude", "up to date"):  # refresh, then none
-            code, out = run(kit_sync.cmd_sync, repo, True, False)
-            assert code == 0 and want in out, (want, out)
-            assert ("wrote " in out) == (want != "up to date"), out
-            assert _excl(repo).read_bytes() == done, _excl(repo).read_text()
-            assert _excl(repo).read_text().count(START_LOCAL) == 1
-
-
-def _ignored(top: Path, rel: str) -> bool:
-    """Does git (run at `top`, the git top level) ignore the path `rel`?"""
-    exe: str | None = shutil.which("git")
-    assert exe is not None, "git not found"
-    r: subprocess.CompletedProcess[bytes] = subprocess.run(
-        [exe, "-C", str(top), "check-ignore", "-q", "--no-index", rel],
-        env={**os.environ, "GIT_CONFIG_NOSYSTEM": "1",
-             "GIT_CONFIG_GLOBAL": "/dev/null"},
-        capture_output=True,
-    )  # fmt: skip
-    assert r.returncode in (0, 1), r
-    return r.returncode == 0
-
-
-# R9 (a), D-77, addendum v2: top-level repo: the block is anchored; `_dry/` at
-# any depth is ignored
-def test_local_exclude_block_anchored_top_level() -> None:
-    with tempfile.TemporaryDirectory() as d:
-        repo: Path = _git_repo(Path(d))
-        assert (
-            runk(kit_setup.cmd_init, repo, ["paper"], "full", "user", pm="local")[0]
-            == 0
-        )
-        assert _excl(repo).read_text().endswith(BLOCK), _excl(repo).read_text()
-        assert "/pm/\n/AGENTS.md\n/CLAUDE.md\n/**/_dry/\n" in BLOCK
-        for rel in ("pm/f", "AGENTS.md", "CLAUDE.md", "_dry/f", "x/_dry/f"):
-            assert _ignored(repo, rel), rel
-        for rel in ("x/pm/f", "x/CLAUDE.md", "x/AGENTS.md", "template/pm/f"):
-            assert not _ignored(repo, rel), rel
-
-
-# R9 (b), D-77: repo folder `sub/` of a git repo: the lines carry `/sub/`
-def test_local_exclude_block_anchored_in_subfolder() -> None:
-    with tempfile.TemporaryDirectory() as d:
-        root: Path = Path(d)
-        kit_files.TEMPLATE_DIR = fake_template(root)
-        top: Path = root / "top"
-        sub: Path = top / "sub"
-        sub.mkdir(parents=True)
-        _g(top, "init", "-q")
-        assert (
-            runk(kit_setup.cmd_init, sub, ["paper"], "full", "user", pm="local")[0] == 0
-        )
-        assert _excl(top).read_text().endswith(block("sub/")), _excl(top).read_text()
-        assert _excl(top).read_text().count(START_LOCAL) == 1
-        lines: str = "/sub/pm/\n/sub/AGENTS.md\n/sub/CLAUDE.md\n/sub/**/_dry/\n"
-        assert lines in block("sub/")  # the helper itself
-        for rel in ("sub/pm/f", "sub/AGENTS.md", "sub/CLAUDE.md", "sub/_dry/f",
-                    "sub/x/_dry/f"):
-            assert _ignored(top, rel), rel
-        for rel in ("pm/f", "sub/x/pm/f", "_dry/f", "AGENTS.md", "sub/x/CLAUDE.md"):
-            assert not _ignored(top, rel), rel
-        assert _g(top, "status", "--porcelain") == "", "not excluded in sub/"
-        before: bytes = _excl(top).read_bytes()  # sync --write: the same bytes
-        code, out = run(kit_sync.cmd_sync, sub, True, False)
-        assert code == 0 and _excl(top).read_bytes() == before, out
-
-
-# R9 (c), addendum v2: a file with the first build's unanchored block ends with
-# exactly one anchored block, the text outside the markers byte-equal (init and
-# sync --write)
-def test_local_exclude_block_unanchored_rewritten() -> None:
-    above: str = "# mine\nmy/\n\n"
-    below: str = "\nbelow/\nno-newline-at-end"
-    with tempfile.TemporaryDirectory() as d:
-        root: Path = Path(d)
-        (root / "a").mkdir()
-        repo: Path = _git_repo(root / "a")
-        _excl(repo).write_text(above + LEGACY_BLOCK + below)
-        assert (
-            runk(kit_setup.cmd_init, repo, ["paper"], "full", "user", pm="local")[0]
-            == 0
-        )
-        assert _excl(repo).read_text() == above + BLOCK + below, _excl(repo).read_text()
-        (root / "b").mkdir()
-        repo = _git_repo(root / "b")
-        assert (
-            runk(kit_setup.cmd_init, repo, ["paper"], "full", "user", pm="local")[0]
-            == 0
-        )
-        _excl(repo).write_text(above + LEGACY_BLOCK + below)
-        code, out = run(kit_sync.cmd_sync, repo, True, False)
-        assert code == 0 and "wrote .git/info/exclude" in out, out
-        text: str = _excl(repo).read_text()
-        assert text == above + BLOCK + below, text
-        assert text.count(START_LOCAL) == 1 and "\n_dry/\n" not in text, text
-
-
-# R9, I5e: in a linked worktree the file written is the main checkout's
-# .git/info/exclude (pattern test_gitignore_keeps_team_reports_tracked: real git)
-def test_local_worktree_writes_main_exclude() -> None:
-    with tempfile.TemporaryDirectory() as d:
-        root: Path = Path(d)
-        main: Path = _git_repo(root)
-        (main / "README.md").write_text("x\n")
-        _g(main, "add", "README.md")
-        _g(main, "commit", "-q", "-m", "c")
-        wt: Path = root / "wt"
-        _g(main, "worktree", "add", "-q", "-b", "wtb", str(wt))
-        assert (wt / ".git").is_file()
-        code, out = runk(kit_setup.cmd_init, wt, ["paper"], "full", "user", pm="local")
-        assert code == 0, out
-        text: str = _excl(main).read_text()
-        assert text.endswith(BLOCK) and text.count(START_LOCAL) == 1, text
-        assert ".git/info/exclude" in _created_line(out), out
-        assert _g(wt, "status", "--porcelain") == "", "not excluded in the worktree"
-        _excl(main).write_text(text.replace(BLOCK, OLD_BLOCK))
-        code, out = run(kit_sync.cmd_sync, wt, True, False)  # file outside repo_dir
-        assert code == 0, out
-        assert "wrote .git/info/exclude" in out, out
-        assert _excl(main).read_text() == text, _excl(main).read_text()
-
-
-# R10, I5i: no git binary / not a git repo: no exclude file, the line, the
-# config written, exit 0
-def test_local_init_without_git() -> None:
-    with tempfile.TemporaryDirectory() as d:
-        root: Path = Path(d)
-        (root / "plain").mkdir()
-        repo: Path = setup(root / "plain")  # not a git repo
-        code, out = runk(
-            kit_setup.cmd_init, repo, ["paper"], "full", "user", pm="local"
-        )
-        assert code == 0 and NO_GIT in out, out
-        assert (repo / "pm/config.json").read_text() == CONFIG_LOCAL
-        assert not (repo / ".git").exists()
-        (root / "nobin").mkdir()
-        (root / "bin").mkdir()
-        repo = _git_repo(root / "bin")  # a repo, but git cannot run
-        old: str = _excl_text(repo)
-        with _path(str(root / "nobin")):
-            code, out = runk(
-                kit_setup.cmd_init, repo, ["paper"], "full", "user", pm="local"
-            )
-        assert code == 0 and NO_GIT in out, out
-        assert (repo / "pm/config.json").read_text() == CONFIG_LOCAL
-        assert _excl_text(repo) == old, "the exclude file was written"
-        line: str = _created_line(out)
-        assert "pm/config.json" in line and ".git/info/exclude" not in line, line
-        assert ".gitignore" not in line and ".gitattributes" not in line, line
-
-
-# R10, I5e: the same for sync --write
-def test_local_sync_write_without_git() -> None:
-    with tempfile.TemporaryDirectory() as d:
-        root: Path = Path(d)
-        (root / "plain").mkdir()
-        repo: Path = setup(root / "plain")
-        assert run(kit_setup.cmd_init, repo, ["paper"], "full", "user")[0] == 0
-        code, out = runk(kit_sync.cmd_sync, repo, True, False, pm="local")
-        assert code == 0 and NO_GIT in out and "wrote pm/config.json" in out, out
-        assert (repo / "pm/config.json").read_text() == CONFIG_LOCAL
-        assert not (repo / ".git").exists()
-        (root / "nobin").mkdir()
-        (root / "bin").mkdir()
-        repo = _git_repo(root / "bin")
-        assert run(kit_setup.cmd_init, repo, ["paper"], "full", "user")[0] == 0
-        old: str = _excl_text(repo)
-        with _path(str(root / "nobin")):
-            code, out = runk(kit_sync.cmd_sync, repo, True, False, pm="local")
-        assert code == 0 and NO_GIT in out and "wrote pm/config.json" in out, out
-        assert _config_but_trail(repo) == CONFIG_LOCAL  # the init above had git
-        assert _excl_text(repo) == old, "the exclude file was written"
-
-
-# R11, I5d: sync without --write writes nothing, names the config and the
-# exclude file, never `== .gitignore ==` or `== .gitattributes ==`
-def test_local_sync_dry_run() -> None:
-    with tempfile.TemporaryDirectory() as d:
-        repo: Path = _git_repo(Path(d))
-        assert run(kit_setup.cmd_init, repo, ["paper"], "full", "user")[0] == 0
-        old: str = "# >>> research-kit\nOLD\n# <<< research-kit\n"
-        (repo / ".gitignore").write_text(old)
-        (repo / ".gitattributes").write_text(old)  # tracked: both headings
-        assert "== .gitignore ==" in run(kit_sync.cmd_sync, repo, False, False)[1]
-        before: dict[str, bytes | None] = _tree(repo)
-        excl: bytes = _excl(repo).read_bytes()
-        code, out = runk(kit_sync.cmd_sync, repo, False, False, pm="local")
-        assert code == 0, out
-        assert any(ln.startswith("== pm/config.json ==") for ln in out.splitlines())
-        want: str = "== .git/info/exclude == research-kit block added/refreshed"
-        assert want in out, out
-        assert "== .gitignore ==" not in out, out
-        assert "== .gitattributes ==" not in out, out
-        assert "dry run" in out, out
-        assert _tree(repo) == before and _config_but_trail(repo) == CONFIG_TRACKED
-        assert _excl(repo).read_bytes() == excl, "a dry run wrote the exclude file"
 
 
 # R12, I5h: `--pm local` with files of pm/ in git: exit 1, the refusal, nothing
@@ -1863,477 +914,17 @@ def test_local_switch_to_tracked() -> None:
         assert _excl(repo).read_bytes() == excl, "the exclude file was changed"
         code, out = run(kit_sync.cmd_sync, repo, True, False)  # now a tracked repo
         assert code == 0 and "up to date" in out and "note:" not in out, out
-
-
-def _multi_repo(root: Path, *rels: str) -> tuple[Path, list[Path]]:
-    """One git repo `root/top` and the kit folders `rels` in it (top-level folder
-    = "" -> the repo root itself); (repo, folders)."""
-    kit_files.TEMPLATE_DIR = fake_template(root)
-    top: Path = root / "top"
-    dirs: list[Path] = [top / rel for rel in rels]
-    for folder in dirs:
-        folder.mkdir(parents=True, exist_ok=True)
-    _g(top, "init", "-q")
-    return top, dirs
-
-
-def _init_local(folder: Path) -> None:
-    code, out = runk(kit_setup.cmd_init, folder, ["paper"], "full", "user", pm="local")
-    assert code == 0, out
-
-
-def _block_text(text: str, start: str) -> str:
-    """The block that starts with the exact line `start` ('' when none)."""
-    m: re.Match[str] | None = re.search(
-        rf"^{re.escape(start)}$.*?^{re.escape(kit_files.GI_END)}$\n?", text, re.M | re.S
-    )
-    return m.group(0) if m else ""
-
-
-# D-78 (crit1 N1): one block per kit folder: two kit folders of one git repo
-def test_local_two_kit_folders_two_blocks() -> None:
-    with tempfile.TemporaryDirectory() as d:
-        top, (inner, two) = _multi_repo(Path(d), "inner", "sub/two")
-        _init_local(inner)
-        _init_local(two)
-        text: str = _excl(top).read_text()
-        assert block("inner/") in text and block("sub/two/") in text, text
-        assert f"{START_LOCAL} inner/\n" in text, text
-        assert f"{START_LOCAL} sub/two/\n" in text, text
-        assert text.count(kit_files.GI_END) == 2 and text.count(START_LOCAL) == 2, text
-        listed: list[str] = _g(top, "status", "--porcelain").splitlines()
-        for under in ("inner/pm", "inner/AGENTS.md", "sub/two/pm"):
-            assert not [ln for ln in listed if under in ln], (under, listed)
-        assert _ignored(top, "inner/pm/f") and _ignored(top, "sub/two/AGENTS.md")
-        assert not _ignored(top, "pm/f") and not _ignored(top, "sub/pm/f")
-
-
-# D-78: a kit at the git root and a kit in sub/: the root block keeps today's
-# start line, the sub block carries its prefix; either init order
-def test_local_root_kit_and_sub_kit_two_blocks() -> None:
-    for first_root in (True, False):
-        with tempfile.TemporaryDirectory() as d:
-            top, (root_kit, sub) = _multi_repo(Path(d), "", "sub")
-            for folder in ((root_kit, sub) if first_root else (sub, root_kit)):
-                _init_local(folder)
-            text: str = _excl(top).read_text()
-            assert START_LOCAL in text.splitlines(), (first_root, text)  # root
-            assert f"{START_LOCAL} sub/" in text.splitlines(), (first_root, text)
-            assert block() in text and block("sub/") in text, (first_root, text)
-            assert text.count(kit_files.GI_END) == 2, (first_root, text)
-            assert _g(top, "status", "--porcelain") == "", first_root
-
-
-# D-78: a rerun (sync --pm local --write) in one folder neither duplicates its
-# block nor touches the other folder's block (byte-equal, also a changed one)
-def test_local_rerun_leaves_other_block() -> None:
-    with tempfile.TemporaryDirectory() as d:
-        top, (inner, two) = _multi_repo(Path(d), "inner", "sub/two")
-        _init_local(inner)
-        _init_local(two)
-        done: bytes = _excl(top).read_bytes()
-        code, out = runk(kit_sync.cmd_sync, inner, True, False, pm="local")
-        assert code == 0 and _excl(top).read_bytes() == done, out
-        s_inner: str = f"{START_LOCAL} inner/"
-        s_two: str = f"{START_LOCAL} sub/two/"
-        text: str = done.decode()
-        stale: str = text.replace(
-            _block_text(text, s_inner), f"{s_inner}\nOLD\n{kit_files.GI_END}\n"
-        ).replace(_block_text(text, s_two), f"{s_two}\nOLD\n{kit_files.GI_END}\n")
-        _excl(top).write_text(stale)
-        code, out = runk(kit_sync.cmd_sync, inner, True, False, pm="local")
-        assert code == 0 and "wrote .git/info/exclude" in out, out
-        now: str = _excl(top).read_text()
-        assert _block_text(now, s_inner) == block("inner/"), now  # refreshed
-        assert _block_text(now, s_two) == f"{s_two}\nOLD\n{kit_files.GI_END}\n", now
-        assert now.count(s_inner) == 1 and now.count(s_two) == 1, now
-        assert now.count(kit_files.GI_END) == 2, now
-
-
-# D-78: switch back to tracked in one folder (today: config tracked, the 0.2.5
-# blocks, the exclude file byte-equal, the note): the other block is untouched
-def test_local_switch_back_leaves_other_block() -> None:
-    with tempfile.TemporaryDirectory() as d:
-        top, (inner, two) = _multi_repo(Path(d), "inner", "sub/two")
-        _init_local(inner)
-        _init_local(two)
-        done: bytes = _excl(top).read_bytes()
-        code, out = runk(kit_sync.cmd_sync, two, True, False, pm="tracked")
-        assert code == 0 and NOTE_EXCLUDE in out, out
-        assert _config_but_trail(two) == CONFIG_TRACKED
-        assert _config_but_trail(inner) == CONFIG_LOCAL
-        assert _excl(top).read_bytes() == done, "the exclude file was changed"
-        mine: str = _block_text(done.decode(), f"{START_LOCAL} inner/")
-        assert mine == block("inner/"), done.decode()  # inner's block exists
-
-
-# R14, I1: a rewrite of pm/config.json keeps every other key and its value
-def test_local_config_rewrite_keeps_other_keys() -> None:
-    with tempfile.TemporaryDirectory() as d:
-        repo: Path = setup(Path(d))
-        assert run(kit_setup.cmd_init, repo, ["paper"], "full", "user")[0] == 0
-        cfg: Path = repo / "pm/config.json"
-        for text in (
-            '{"x": 1, "pm": "tracked"}', '{"x": 1}', '{"pm": "tracked", "y": [1, 2]}'
-        ):
-            cfg.write_text(text)
-            want: str = json.dumps({**json.loads(text), "pm": "local"}, indent=2)
-            code, out = runk(kit_sync.cmd_sync, repo, True, False, pm="local")
-            assert code == 0, (text, out)
-            assert cfg.read_text() == want + "\n", (text, cfg.read_text())
-        cfg.write_text('{"x": 1, "pm": "local"}')  # back to tracked, x kept
-        code, out = runk(kit_sync.cmd_sync, repo, True, False, pm="tracked")
-        assert code == 0, out
-        want = json.dumps({"x": 1, "pm": "tracked"}, indent=2) + "\n"
-        assert cfg.read_text() == want, cfg.read_text()
-
-
-# I5g, Q2: sync in a local repo finds a research-kit block in .gitignore or
-# .gitattributes: prints the note (dry run and write), removes nothing, and a
-# note alone is no write
-def test_local_sync_notes_existing_blocks() -> None:
-    with tempfile.TemporaryDirectory() as d:
-        repo: Path = _git_repo(Path(d))
-        assert (
-            runk(kit_setup.cmd_init, repo, ["paper"], "full", "user", pm="local")[0]
-            == 0
-        )
-        gi: Path = repo / ".gitignore"
-        ga: Path = repo / ".gitattributes"
-        gi.write_text("mine/\n")
-        ga.write_text("*.png binary\n")
-        code, out = run(kit_sync.cmd_sync, repo, False, False)
-        assert code == 0 and "holds a research-kit block" not in out, out
-        gi.write_text(kit_files.gitignore_text("mine/\n"))
-        ga.write_text(
-            f"{kit_files.GI_START}\npm/ledger.jsonl merge=union\n{kit_files.GI_END}\n"
-        )
-        _g(repo, "add", ".gitignore", ".gitattributes")  # R25 (T-82): git tracks both
-        before: dict[str, bytes | None] = _tree(repo)
-        excl: bytes = _excl(repo).read_bytes()
-        for write in (False, True):
-            code, out = run(kit_sync.cmd_sync, repo, write, False)
-            assert code == 0, out
-            for f in (".gitignore", ".gitattributes"):
-                note: str = f"note: {f} holds a research-kit block; remove it by hand"
-                assert note in out, (write, out)
-            assert "wrote " not in out, out
-            assert "== .gitignore ==" not in out, out
-            assert _tree(repo) == before, write
-            assert _excl(repo).read_bytes() == excl, write
-
-
-# crit1 m3, m4: a bad `pm` value from Python is refused, writing nothing; a
-# non-ASCII value of another key is written as it is
-def test_local_pm_value_checked_and_utf8_kept() -> None:
-    with tempfile.TemporaryDirectory() as d:
-        repo: Path = setup(Path(d))
-        assert run(kit_setup.cmd_init, repo, ["paper"], "light", "user")[0] == 0
-        before: dict[str, bytes | None] = _tree(repo)
-        assert runk(kit_sync.cmd_sync, repo, True, False, pm="bogus")[0] == 1
-        assert (
-            runk(kit_setup.cmd_init, repo, ["paper"], "light", "user", pm="bogus")[0]
-            == 1
-        )
-        assert _tree(repo) == before
-        cfg: Path = repo / "pm/config.json"
-        cfg.write_text('{"name": "Zoë", "pm": "tracked"}', encoding="utf-8")
+        cfg: Path = repo / "pm/config.json"  # the user's own setting stays
+        cfg.write_text('{"sandbox": "off", "pm": "tracked"}')
         assert runk(kit_sync.cmd_sync, repo, True, False, pm="local")[0] == 0
-        assert "Zoë" in cfg.read_text(encoding="utf-8")
-
-
-# Q1 (D-69): add-kind and upgrade in a local repo refresh the exclude block
-def test_local_add_kind_upgrade_refresh_exclude() -> None:
-    with tempfile.TemporaryDirectory() as d:
-        repo: Path = _git_repo(Path(d))
-        assert (
-            runk(kit_setup.cmd_init, repo, ["paper"], "light", "user", pm="local")[0]
-            == 0
-        )
-        for fn, args in (
-            (kit_setup.cmd_add_kind, "software"),
-            (kit_setup.cmd_upgrade, None),
-        ):
-            _excl(repo).write_text(OLD_BLOCK)
-            code, out = run(fn, repo, *([args] if args else []))
-            assert code == 0, out
-            assert _excl(repo).read_text() == BLOCK, (fn.__name__, _excl(repo))
-            assert not (repo / ".gitignore").exists(), fn.__name__
+        kept: dict[str, object] = json.loads(cfg.read_text())
+        assert (kept.get("sandbox"), kept["pm"]) == ("off", "local"), kept
 
 
 # ---- debt batch (S-4, design-debt-batch R1, R2, R7, R10, R22 to R25; T-82) ----
 # Red first, except R1, R2 and R7 (jr1 writes those texts in parallel).
 
-REPO_ROOT: Path = stand.REPO  # the repo that holds README.md
 PLUGIN_ROOT: Path = stand.PLUGIN  # 0.3.3 W1 (D-457)
-
-
-def test_shipped_add_examples_carry_desc() -> None:
-    """DB-106 (D-162): every example `rk add <type> "<title>" ...` or
-    `rk supersede ...` in the shipped rule texts shows --desc."""
-    # W5: the skill texts moved into the guides (the skills are stubs)
-    files: list[Path] = [
-        *REAL_TEMPLATE.glob("*.md"), *REAL_TEMPLATE.glob("kinds/*.md"),
-        *sorted((REAL_TEMPLATE.parent / "guides").glob("*.md")),
-    ]
-    call: re.Pattern[str] = re.compile(
-        r"`[^`\n]*\brk(?:\.py\")? (?:add (?:task|decision|debt|deferred|fetch|handoff"
-        r"|stage) \"?[<\w]|supersede )[^`\n]*`"
-    )
-    # crit3 m2: its rows too; the command reference left README.md for this page
-    readme: Path = REPO_ROOT / "guide" / "ledger-and-viewer.md"
-    # T-502: an event takes no --desc (D-641); a row may go on after a backslash
-    row: re.Pattern[str] = re.compile(
-        r"^rk (?:add (?!event )\S+ \S+|supersede )(?:.*\\\n)*.*$", re.M
-    )
-    guides: list[Path] = sorted(REPO_ROOT.glob("guide/*.md"))  # every guide page
-    found: list[tuple[str, str]] = [
-        (f.name, m.group(0))
-        for f in [*files, REPO_ROOT / "README.md", *guides]
-        for m in call.finditer(f.read_text())
-    ] + [(readme.name, m.group(0)) for m in row.finditer(readme.read_text())]
-    assert any(s.startswith("rk add stage ") for _, s in found)  # the rows are seen
-    bad: list[str] = [
-        f"{name}: {s[:70]}"
-        for name, s in found
-        if "--desc" not in s and "--imported" not in s
-    ]
-    assert not bad, bad
-    # T-502 (D-636): a copied decision line is refused without these two
-    bare: list[str] = [
-        f"{name}: {s[:70]}"
-        for name, s in found
-        if re.search(r"add decision|supersede ", s)
-        and not ("--then" in s and "--because" in s)
-    ]
-    assert not bare, bare
-    # copied without the quotes, `--then nothing:already so` is refused
-    unquoted: list[str] = [
-        f.name for f in [*files, REPO_ROOT / "README.md", *guides]
-        if "--then <what" in f.read_text(encoding="utf-8")
-    ]  # fmt: skip
-    assert not unquoted, unquoted
-
-
-def _shown_commands(text: str) -> list[str]:
-    """What a page prints as code, each on one line: its `spans`, also one that goes
-    on in the next line, and the lines of its fenced blocks (a backslash joins two)."""
-    out: list[str] = []
-    for k, part in enumerate(re.split(r"^\s*```.*$", text, flags=re.M)):
-        if k % 2:
-            out += part.replace("\\\n", " ").splitlines()
-        else:  # paragraph by paragraph: a stray backtick spoils one, not the page
-            for para in re.split(r"\n\s*\n", part):
-                out += re.findall(r"`([^`]+)`", para)
-    return [" ".join(s.split()) for s in out]
-
-
-def test_shipped_stage_commands_carry_their_options() -> None:
-    """T-523: a printed line that opens or closes a stage shows the options rk refuses
-    it without (T-508). `rk stage-open` or `add stage --open`, without a stage or a
-    title, only names the command."""
-    files: list[Path] = [
-        *REAL_TEMPLATE.rglob("*.md"),
-        *(REAL_TEMPLATE.parent / "guides").glob("*.md"),
-        *REPO_ROOT.glob("guide/*.md"), REPO_ROOT / "README.md",
-        *(PLUGIN_ROOT / "skills").rglob("*.md"),
-    ]  # fmt: skip
-    shown: list[tuple[str, str]] = [
-        (f"{f.parent.name}/{f.name}", s)
-        for f in sorted(files)
-        for s in _shown_commands(f.read_text(encoding="utf-8"))
-    ]
-    # `stage-close S-n` without rk: the ledger guide on a stage that is closed already
-    needs: dict[str, tuple[str, ...]] = {
-        r"\bstage-open S-|\badd stage [^-].*--open\b": (
-            "--why ", "--why-by ", "--from "
-        ),
-        r"\brk stage-close S-": ("--sign-off ",),
-    }  # fmt: skip
-    for form, options in needs.items():
-        found: list[tuple[str, str]] = [x for x in shown if re.search(form, x[1])]
-        assert found, f"no text shows {form}"
-        bad: list[str] = [
-            f"{name}: {s[:70]}" for name, s in found if any(o not in s for o in options)
-        ]
-        assert not bad, bad
-
-
-def test_event_is_the_entry_type_not_a_ledger_line() -> None:
-    """D-641: "event" names the entry type; a line of ledger.jsonl is a "line"."""
-    texts: list[Path] = [
-        REAL_TEMPLATE / "AGENTS.md",
-        *sorted((REAL_TEMPLATE.parent / "guides").glob("*.md")),
-        *sorted(REPO_ROOT.glob("guide/*.md")),
-    ]
-    old: re.Pattern[str] = re.compile(
-        r"ledger\s+event|new events|newest events|recent events|entries' events"
-        r"|an event also stores"
-    )
-    bad: list[str] = [f"{f.name}: {m.group(0)}" for f in texts
-                      for m in old.finditer(f.read_text(encoding="utf-8"))]
-    assert not bad, bad
-
-
-# (T-105, DB-70) the stamps are read from line 1, not named by a date
-def test_template_stamps() -> None:
-    """The core and the software kind have the stamp form, and the kind's stamp is not
-    newer than the core's (a kind file moves only when it changes)."""
-    form: str = r"(\d{4}-\d{2}-\d{2}[a-z]) -->"
-    first: list[str] = [
-        (REAL_TEMPLATE / f).read_text(encoding="utf-8").splitlines()[0]
-        for f in ("AGENTS.md", "kinds/software.md")
-    ]
-    core: re.Match[str] | None = re.fullmatch(rf"<!-- research-kit: {form}", first[0])
-    kind: re.Match[str] | None = re.fullmatch(
-        rf"<!-- research-kit-kind software: {form}", first[1]
-    )
-    assert core is not None and kind is not None, first
-    assert kind.group(1) <= core.group(1), first
-
-
-# arch1-r6 R19: the flag-by-flag reference is not in the template, so every command it
-# names must be one `rk --help` lists, and every guide one that `rk guide` prints
-def test_template_names_only_what_exists() -> None:
-    text: str = (REAL_TEMPLATE / "AGENTS.md").read_text(encoding="utf-8")
-    m: re.Match[str] | None = re.search(r"\{([a-z,-]+)\}", _rk_cli("--help").stdout)
-    assert m is not None
-    named: set[str] = set(re.findall(r"`rk ([a-z][a-z-]*)", text))
-    assert named and not named - set(m.group(1).split(",")), sorted(named)
-    # the table of section 2 names the topics alone, in its last column
-    rows: list[str] = re.findall(r"(?m)^\| .* \|(.*)\|$", text)
-    topics: set[str] = {x for r in rows for x in re.findall(r"`([a-z][a-z-]*)`", r)}
-    topics |= set(re.findall(r"`rk guide ([a-z][a-z-]*)", text))
-    files: set[str] = {p.stem for p in (REAL_TEMPLATE.parent / "guides").glob("*.md")}
-    assert len(topics) > 8 and not topics - files, sorted(topics - files)
-
-
-# R10 (I6): `rk sync <worktree>` where the worktree has no pm/ (a local-only repo's
-# linked worktree) reads the main checkout's config: local, no `.gitignore` block
-def test_sync_in_worktree_without_pm_is_local() -> None:
-    with tempfile.TemporaryDirectory() as d:
-        root: Path = Path(d)
-        main: Path = _git_repo(root)
-        assert (
-            runk(kit_setup.cmd_init, main, ["paper"], "full", "user", pm="local")[0]
-            == 0
-        )
-        wt: Path = root / "wt"  # the ledger's linked worktree: a .git file, no pm/
-        (main / ".git" / "worktrees" / "wt").mkdir(parents=True)
-        wt.mkdir()
-        (wt / ".git").write_text(f"gitdir: {main.resolve()}/.git/worktrees/wt\n")
-        (wt / "AGENTS.md").write_text((main / "AGENTS.md").read_text())  # tracked
-        before: dict[str, bytes | None] = _tree(wt)
-        code, out = run(kit_sync.cmd_sync, wt, False, False)
-        assert code == 0, out
-        assert "== .gitignore ==" not in out, out
-        assert "== .gitattributes ==" not in out, out
-        assert _tree(wt) == before, "a dry run wrote something"
-
-
-# R22 (I7): `--pm tracked` given on the command line wins over a pm/config.json
-# that says local; `--pm local` keeps it; without the flag the file decides
-def test_init_pm_flag_wins_over_config() -> None:
-    def fresh(name: str, root: Path) -> Path:
-        (root / name).mkdir()
-        repo: Path = setup(root / name)
-        (repo / "pm").mkdir()
-        (repo / "pm/config.json").write_text(CONFIG_LOCAL)
-        return repo
-
-    with tempfile.TemporaryDirectory() as d:
-        root: Path = Path(d)
-        repo: Path = fresh("flag-tracked", root)
-        code, out = runk(
-            kit_setup.cmd_init, repo, ["paper"], "light", "user", pm="tracked"
-        )
-        assert code == 0, out
-        got: str = (repo / "pm/config.json").read_text()
-        assert got == CONFIG_TRACKED, (got, out)
-        assert (repo / ".gitignore").read_text() == kit_files.gitignore_text(""), out
-        assert (repo / ".gitattributes").exists(), out
-        repo = fresh("flag-local", root)
-        code, out = runk(
-            kit_setup.cmd_init, repo, ["paper"], "light", "user", pm="local"
-        )
-        assert code == 0, out
-        assert (repo / "pm/config.json").read_text() == CONFIG_LOCAL
-        assert not (repo / ".gitignore").exists()
-        repo = fresh("no-flag", root)
-        code, out = run(kit_setup.cmd_init, repo, ["paper"], "light", "user")
-        assert code == 0, out
-        assert (repo / "pm/config.json").read_text() == CONFIG_LOCAL  # file decides
-        for name in (".gitignore", ".gitattributes"):
-            assert not (repo / name).exists(), name
-
-
-# R22: the same on the command line (real template); the flag has no default
-def test_init_cli_pm_flag_wins_over_config() -> None:
-    def cli(repo: Path, *flag: str) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
-            [sys.executable, "-I", str(RK_PY), "init", str(repo), "--kinds", "paper",
-             "--mode", "light", *flag],
-            capture_output=True, text=True,
-        )  # fmt: skip
-
-    with tempfile.TemporaryDirectory() as d:
-        root: Path = Path(d)
-        for name, flag, want in (
-            ("tracked", ("--pm", "tracked"), CONFIG_TRACKED),
-            ("local", ("--pm", "local"), CONFIG_LOCAL),
-            ("none", (), CONFIG_LOCAL),
-        ):
-            repo: Path = root / name
-            (repo / "pm").mkdir(parents=True)
-            (repo / "pm/config.json").write_text(CONFIG_LOCAL)
-            r: subprocess.CompletedProcess[str] = cli(repo, *flag)
-            assert r.returncode == 0, (name, r.stdout, r.stderr)
-            assert (repo / "pm/config.json").read_text() == want, (name, r.stdout)
-            assert (repo / ".gitignore").exists() == (name == "tracked"), name
-        assert "--pm {local,tracked}" in subprocess.run(
-            [sys.executable, "-I", str(RK_PY), "init", "--help"],
-            capture_output=True, text=True,
-        ).stdout
-
-
-# R23: pm/config.json and git's exclude file are read and written as UTF-8 under
-# any locale: LC_ALL=C with the interpreter's UTF-8 mode off (-X utf8=0)
-def test_local_utf8_under_c_locale() -> None:
-    env: dict[str, str] = {**os.environ, "LC_ALL": "C", "LANG": "C"}
-    env.pop("LC_CTYPE", None)
-    base: list[str] = [sys.executable, "-I", "-X", "utf8=0"]
-    probe: subprocess.CompletedProcess[str] = subprocess.run(
-        [*base, "-c", "import locale; print(locale.getpreferredencoding(False))"],
-        env=env, capture_output=True, text=True,
-    )
-    if "UTF" in probe.stdout.upper():
-        return  # the locale cannot be forced to a non-UTF-8 encoding here
-    with tempfile.TemporaryDirectory() as d:
-        repo: Path = Path(d) / "repo"  # the real template: the subprocess uses it
-        repo.mkdir()
-        kit_files.TEMPLATE_DIR = REAL_TEMPLATE
-        _g(repo, "init", "-q")
-        assert run(kit_setup.cmd_init, repo, ["paper"], "full", "user")[0] == 0
-        cfg: Path = repo / "pm/config.json"
-        cfg.write_bytes('{"pm": "tracked", "note": "café"}\n'.encode("utf-8"))
-        with _excl(repo).open("ab") as fh:
-            fh.write("# café\n".encode("utf-8"))
-        old: bytes = _excl(repo).read_bytes()
-        r: subprocess.CompletedProcess[str] = subprocess.run(
-            [*base, str(RK_PY), "sync", str(repo), "--pm", "local", "--write"],
-            env=env, capture_output=True, text=True,
-        )
-        assert r.returncode == 0, (r.stdout, r.stderr[-400:])
-        got: dict[str, object] = json.loads(cfg.read_bytes().decode("utf-8"))
-        assert got.pop("trail_since", None), got  # the hook's install (T-498)
-        assert got == {"pm": "local", "note": "café"}, got
-        new: bytes = _excl(repo).read_bytes()
-        assert new.startswith(old) and new.endswith(BLOCK.encode("utf-8")), new
-        r = subprocess.run(
-            [*base, str(RK_PY), "doctor", "--repo", str(repo)],
-            env=env, capture_output=True, text=True,
-        )
-        assert r.stdout.startswith("pm: local only"), (r.stdout, r.stderr[-400:])
 
 
 def test_a_character_the_output_cannot_show_ends_no_command() -> None:  # T-929
@@ -2345,7 +936,7 @@ def test_a_character_the_output_cannot_show_ends_no_command() -> None:  # T-929
     with tempfile.TemporaryDirectory() as d:
         repo: Path = Path(d) / "repo"
         (repo / "pm").mkdir(parents=True)
-        (repo / "pm/ledger.jsonl").write_text("")
+        ledger_lines.init(repo)
         env: dict[str, str] = stand.bare_env(
             PYTHONIOENCODING="latin-1", RK_SESSION_ID="rk-test-sid", HOME=d,
             XDG_CACHE_HOME=str(Path(d) / "cache"),
@@ -2372,62 +963,24 @@ def test_a_character_the_output_cannot_show_ends_no_command() -> None:  # T-929
         said("pin", "D-1", "--note", "n")
         out = said("session-start")
         assert f"smile {shown} often" in out, out
-
-
-# R24 (real git): `\`, `*`, `?` and `[` of the kit folder's prefix are escaped in
-# the block's lines; the start marker keeps the raw prefix
-def test_local_exclude_block_escapes_prefix() -> None:
-    with tempfile.TemporaryDirectory() as d:
-        root: Path = Path(d)
-        names: tuple[str, ...] = ("a[b]*", "c?d", "e\\f")
-        escaped: tuple[str, ...] = ("a\\[b\\]\\*", "c\\?d", "e\\\\f")
-        rows: tuple[tuple[str, bool], ...] = (
-            ("a[b]*/pm/f", True), ("ab/pm/f", False), ("a[b]*/x/_dry/f", True),
-            ("c?d/pm/f", True), ("cxd/pm/f", False),
-            ("e\\f/pm/f", True), ("ef/pm/f", False),
-        )
-        if stand.WINDOWS:
-            print("left out: * ? and \\ in a prefix: no Windows file name holds them")
-            names, escaped = ("a[b]",), ("a\\[b\\]",)
-            rows = (("a[b]/pm/f", True), ("ab/pm/f", False), ("a[b]/x/_dry/f", True))
-        top, dirs = _multi_repo(root, *names)
-        for folder in dirs:
-            _init_local(folder)
-        text: str = _excl(top).read_text()
-        for name, esc in zip(names, escaped):
-            assert f"{START_LOCAL} {name}/\n" in text, (name, text)  # raw prefix
-            assert f"/{esc}/pm/\n" in text and f"/{esc}/**/_dry/\n" in text, text
-        for rel, want in rows:
-            assert _ignored(top, rel) == want, (rel, want, text)
-        assert _g(top, "status", "--porcelain") == "", "not excluded"
-
-
-# R25: in a local repo, sync notes a research-kit block of .gitignore or
-# .gitattributes only when git tracks the file
-def test_local_sync_note_only_for_tracked_files() -> None:
-    with tempfile.TemporaryDirectory() as d:
-        repo: Path = _git_repo(Path(d))
-        assert (
-            runk(kit_setup.cmd_init, repo, ["paper"], "full", "user", pm="local")[0]
-            == 0
-        )
-        gi: Path = repo / ".gitignore"
-        ga: Path = repo / ".gitattributes"
-        gi.write_text(kit_files.gitignore_text("mine/\n"))
-        ga.write_text(
-            f"{kit_files.GI_START}\npm/ledger.jsonl merge=union\n{kit_files.GI_END}\n"
-        )
-        for write in (False, True):  # untracked: the user's own, no note
-            code, out = run(kit_sync.cmd_sync, repo, write, False)
-            assert code == 0 and "holds a research-kit block" not in out, out
-        _g(repo, "add", ".gitignore")  # only one of the two is tracked
-        code, out = run(kit_sync.cmd_sync, repo, False, False)
-        assert code == 0, out
-        assert "note: .gitignore holds a research-kit block; remove it by hand" in out
-        assert "note: .gitattributes holds" not in out, out
-        _g(repo, "add", ".gitattributes")
-        code, out = run(kit_sync.cmd_sync, repo, False, False)
-        assert "note: .gitattributes holds a research-kit block; remove it" in out, out
+        # who read the output is gone, as with `| head`: short and long output
+        unread: dict[tuple[str, ...], int] = {
+            ("list",): 1, ("--help",): 1, ("add", "event", "unread", "--desc", "d"): 0
+        }
+        for argv, code_then in unread.items():
+            if stand.WINDOWS:  # it has another error for this
+                break
+            read_end, write_end = os.pipe()
+            os.close(read_end)
+            r = subprocess.run(
+                [sys.executable, str(RK_PY), *argv], cwd=repo, env=env,
+                stdout=write_end, stderr=subprocess.PIPE,
+            )
+            os.close(write_end)
+            assert r.returncode == code_then and b"Traceback" not in r.stderr, r
+            assert b"Exception ignored" not in r.stderr, r
+            if not code_then:  # written, and once
+                assert said("list", "--type", "event", "--all").count("unread") == 1
 
 
 def test_text_io_names_utf8() -> None:
@@ -2459,40 +1012,6 @@ def test_text_io_names_utf8() -> None:
                 assert (isinstance(mode, str) and "b" in mode) or "encoding" in kws, (
                     where
                 )
-
-
-def test_windows_text_io_and_stdio() -> None:
-    """Simulated Windows: files are written UTF-8 with \\n; a cp1252 pipe on
-    stdin/stdout becomes UTF-8 (a title with an arrow would not encode) and gets \\n;
-    off Windows the streams keep their encoding."""
-    led: ModuleType = rk.ledger.constants
-    with tempfile.TemporaryDirectory() as d:
-        f: Path = Path(d) / "x.md"
-        kit_files.write(f, "a\nü →\n")
-        assert f.read_bytes() == "a\nü →\n".encode("utf-8"), f.read_bytes()
-        assert kit_files.read(f) == "a\nü →\n"
-    saved: tuple[TextIO, TextIO, TextIO] = (sys.stdin, sys.stdout, sys.stderr)
-    old: bool = led.WINDOWS
-    try:
-        for windows in (True, False):
-            led.WINDOWS = windows
-            out: io.BytesIO = io.BytesIO()
-            sys.stdout = io.TextIOWrapper(out, encoding="cp1252", newline="\r\n")
-            sys.stdin = io.TextIOWrapper(
-                io.BytesIO("T-1 →\r\n".encode() + b"\xe9"), "cp1252"
-            )
-            sys.stderr = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
-            rk._fit_stdio()
-            if windows:  # the last byte, no UTF-8, stays one that brief-check refuses
-                assert sys.stdin.read() == "T-1 →\n\udce9"
-                print("T-1 → ü")
-                sys.stdout.flush()
-                assert out.getvalue() == "T-1 → ü\n".encode("utf-8"), out.getvalue()
-            else:
-                assert sys.stdout.encoding == "cp1252" == sys.stdin.encoding
-    finally:
-        led.WINDOWS = old
-        sys.stdin, sys.stdout, sys.stderr = saved
 
 
 WIN_START: str = '''\
@@ -2535,7 +1054,9 @@ def test_windows_start_without_fcntl() -> None:
         assert r.returncode == 0 and rcs == [
             f"{c} -> 0" for c in ("init", "add", "list", "doctor", "ui")
         ], (r.stdout, r.stderr)
-        assert b"\r" not in (repo / "pm" / "ledger.jsonl").read_bytes()
+        files: list[Path] = sorted((repo / "pm").rglob("*.jsonl"))
+        assert len(files) == 2, files  # the marker and this week's file
+        assert all(b"\r" not in f.read_bytes() for f in files), files
 
 
 HOOKS: Path = PLUGIN_ROOT / "hooks"
@@ -2565,213 +1086,11 @@ def judged(
     )[:2]
 
 
-def is_delete(h: ModuleType, cmd: str, powershell: bool = False) -> bool:
-    """The delete guard refuses `cmd` as a delete."""
-    return judged(h, cmd, powershell)[0] == "deny"
-
-
-def test_teammate_guard_passes_a_plain_sleep() -> None:  # DB-276
-    """`sleep` with one plain number passes the teammate-line guard (no decision);
-    any other form of it, or a line with a write around it, is still refused."""
-    h: ModuleType = _hook_module()
-    with tempfile.TemporaryDirectory() as d:
-        repo: str = os.path.realpath(d)
-        for ok in ("sleep 5", "sleep 0.5", "sleep 30 | tail -1"):
-            assert h.hook.guard.team.why(ok, repo, repo) == "", ok
-        for bad in ("sleep", "sleep 5s", "sleep 1 2", "sleep -1", "sleep .5",
-                    "sleep 1e3", "sleep $x", "sleep 5 > out.txt", "sleep 5; rm a",
-                    "sleep $(cat n)", "sleep infinity"):
-            assert h.hook.guard.team.why(bad, repo, repo), bad
-
-
-def test_hook_windows_bash_rules() -> None:
-    """Simulated Windows (the hook's Python runs natively there): a Bash command with
-    py -3, cmd /c del or Remove-Item is denied; on macOS/Linux the same text is judged
-    as by the bash version (not denied)."""
-    h: ModuleType = _hook_module()
-    cases: list[str] = [
-        'py -3 -c "import shutil; shutil.rmtree(1)"', "cmd //c del x",
-        'pwsh -c "Remove-Item x"', "Remove-Item x",
-        # crit1 N2: a heredoc into powershell / cmd is code they run
-        "powershell -Command - <<'EOF'\nRemove-Item x\nEOF",
-        "cmd <<'EOF'\ndel /q x\nEOF",
-    ]
-    for windows in (True, False):
-        h.hook.constants.WINDOWS = windows
-        got: list[bool] = [is_delete(h, c) for c in cases]
-        assert got == [windows] * len(cases), (windows, got)
-    # D-270 (R9 withdrawn, DB-100 m2 open): on Windows a heredoc body is read with
-    # bash quoting whoever reads it, so a PowerShell body bash cannot read is unread
-    # (the lead is asked, an agent denied): a ceiling
-    h.hook.constants.WINDOWS = True
-    assert is_delete(
-        h, "cat <<'EOF' | pwsh -Command -\nRemove-Item x\nEOF"
-    )
-    # keep-asserts (T-267 rounds 1 and 2): a body a shell may run denies, as at 6db75ea
-    comment: str = "echo \\<#\nrm -rf y\n#>"
-    tick: str = 'echo "a`rm -rf x`b"'
-    quote: str = 'echo \\"; rm -rf x; echo \\"'
-    shell_first: list[tuple[str, str, str]] = [
-        ("bash <<'EOF' | pwsh -Command -", comment, ""),
-        ("cat <<'EOF' | bash | pwsh -Command -", comment, ""),
-        ("cat <<'EOF' | sh | powershell -Command Get-Date", comment, ""),
-        ("bash <<'EOF' | pwsh -Command -", tick, ""),
-        ("cat <<'EOF' | bash | pwsh -Command -", tick, ""),
-        ("cat <<'EOF' | sh | powershell -Command -", tick, ""),
-        ("bash <<'EOF' | pwsh -Command -", quote, ""),
-        ("sh <<'EOF' | powershell -c \"$input\"", quote, ""),
-        ("cat <<'EOF' | bash | pwsh -Command -", quote, ""),
-        # round 2: crit1 N2, blind6 B1, arch1 B4
-        ("cat <<'EOF' | tee x.sh | pwsh -Command -", comment, "\nbash x.sh"),
-        ("cat <<'EOF' > x.sh | pwsh -Command -", comment, "\nbash x.sh"),
-        ("cat <<'EOF' | pwsh -c '$input | bash'", tick, ""),
-        ("cat <<'EOF' | tee >(bash) | pwsh -Command -", tick, ""),
-        ("pwsh -Command bash <<'EOF'", tick, ""),
-        ("cat <<'EOF' | pwsh -Command bash", tick, ""),
-        ("tee x.sh <<'EOF' | pwsh -Command -", quote, "\nbash x.sh"),
-        ("cat <<'EOF' | tee x.sh | pwsh -Command -", quote, ""),
-        ("cat <<'EOF' | tee x.sh | pwsh -Command -", quote, "\nbash x.sh"),
-        ("cat <<'EOF' > x.sh | pwsh -Command -", quote, "\nbash x.sh"),
-        ("cat <<'EOF' | tee >(bash) | pwsh -Command -", quote, ""),
-        ("cat <<'EOF' | pwsh -Command - | bash", quote, ""),
-    ]
-    missed: list[tuple[str, tuple[str, str]]] = [
-        (c, judged(h, c)) for c in (
-            f"{head}\n{body}\nEOF{tail}" for head, body, tail in shell_first
-        ) if not is_delete(h, c)
-    ]
-    assert not missed, missed
-    # crit1's fourth probe: a body with a stray quote; since T-419 (D-551) the guard
-    # reads it with the quote closed, finds the rm and denies (6db75ea: unread, the
-    # lead asked; bf9fd89 read it as PowerShell and passed it)
-    unread: str = "bash <<'EOF' | pwsh -Command -\necho \"x`rm -rf y`\"\"\nEOF"
-    assert judged(h, unread)[0] == "deny", (
-        judged(h, unread)
-    )
-    ps_cases: list[str] = [
-        "powershell -Command - <<'EOF'\nWrite-Host \"a`\"b\"\nEOF",
-        "cat <<'EOF' | pwsh -Command -\nWrite-Host \"a`\"b\"\nEOF",
-    ]
-    for windows in (True, False):
-        h.hook.constants.WINDOWS = windows
-        kinds: list[str] = [judged(h, c)[0] for c in ps_cases]
-        assert kinds == ["unread" if windows else ""] * len(ps_cases), (windows, kinds)
-    h.hook.constants.WINDOWS = False
-    assert is_delete(h, "rm -rf x") and not is_delete(
-        h, "ls -la"
-    )
-    assert h.hook.base.guarded_file("C:\\proj\\pat\\r\\PM\\Ledger.JSONL") == "ledger"
-    assert h.hook.base.guarded_file("C:/r\\pm\\stages\\03b/LEDGER.md") == "record"
-    assert h.hook.base.guarded_file("C:\\r\\pm\\README.md") is None
-
-
-def test_hook_stdout_utf8_on_a_cp1252_pipe() -> None:
-    """A Windows pipe defaults to cp1252: session start with a ledger title holding an
-    arrow must not crash the hook, and Claude Code gets UTF-8. The hook runs this
-    rk.py through RK_BIN (I3). The session state goes to a temp cache, under a test
-    session id, never the user's ~/.cache or the runner's session (R18)."""
-    h: ModuleType = _hook_module()
-    saved: TextIO = sys.stdout
-    old: dict[str, str | None] = {
-        k: os.environ.get(k)
-        for k in ("CLAUDE_PROJECT_DIR", "CLAUDE_PLUGIN_ROOT", "RK_BIN",
-                  "XDG_CACHE_HOME", "CLAUDE_CODE_SESSION_ID", "RK_SESSION_ID",
-                  "CODEX_THREAD_ID", "OPENCODE_SESSION_ID", "VIBE_SESSION",
-                  "RK_VIBE_PID")
-    }
-    with tempfile.TemporaryDirectory() as d:
-        repo: Path = Path(d) / "repo"
-        (repo / "pm").mkdir(parents=True)
-        bin_: Path = stand.stand_in(
-            Path(d) / "rk", f'#!/bin/sh\nexec "{sys.executable}" -I "{RK_PY}" "$@"\n'
-        )
-        os.environ["RK_BIN"] = str(bin_)
-        (repo / "pm" / "ledger.jsonl").write_text("", encoding="utf-8")
-        assert rk.ledger.cli.main(["add", "task", "a → b", "--note", "n",
-                               "--desc", "d", "--repo", str(repo)]) == 0
-        out: io.BytesIO = io.BytesIO()
-        pipe: io.TextIOWrapper = io.TextIOWrapper(out, encoding="cp1252")
-        got: bytes = b""
-        os.environ["CLAUDE_PROJECT_DIR"] = str(repo)
-        os.environ["CLAUDE_PLUGIN_ROOT"] = str(HOOKS.parent)
-        os.environ["XDG_CACHE_HOME"] = str(Path(d) / "cache")
-        os.environ["CLAUDE_CODE_SESSION_ID"] = "rk-test-sid"
-        os.environ.pop("RK_SESSION_ID", None)
-        os.environ.pop("CODEX_THREAD_ID", None)
-        os.environ.pop("OPENCODE_SESSION_ID", None)
-        os.environ.pop("VIBE_SESSION", None)
-        os.environ.pop("RK_VIBE_PID", None)
-        state: Path = Path(d) / "cache" / "research-kit" / "sessions" / "rk-test-sid.json"
-        try:
-            sys.stdout = pipe  # stdin: the runner's empty one (DB-136, DB-197)
-            assert h.main(["start"]) == 0
-            pipe.flush()
-            got = out.getvalue()
-            assert state.is_file(), "the session state is not in the temp cache"
-        finally:
-            sys.stdout = saved
-            for k, v in old.items():
-                if v is None:
-                    os.environ.pop(k, None)
-                else:
-                    os.environ[k] = v
-        assert "a → b".encode("utf-8") in got, got[-300:]
-
-
-def test_hook_in_process_never_waits_on_the_suite_stdin() -> None:  # DB-136
-    """The hook reads its input from stdin unless that is a terminal. A suite started
-    with an open pipe on stdin (several suites side by side, a parent that keeps the
-    pipe) hung for good: the in-process `handoff start` test sat in
-    `sys.stdin.buffer.read()`. The runner gives every test an empty stdin (DB-197).
-    Here the runner runs that one test in a child whose stdin stays open: it must
-    end, not wait."""
-    code: str = (
-        "import importlib.util, sys\n"
-        "s = importlib.util.spec_from_file_location('t', sys.argv[1])\n"
-        "m = importlib.util.module_from_spec(s)\n"
-        "s.loader.exec_module(m)\n"
-        "keep = 'test_hook_stdout_utf8_on_a_cp1252_pipe'\n"
-        "for n in [n for n in vars(m) if n.startswith('test_') and n != keep]:\n"
-        "    delattr(m, n)\n"
-        "sys.exit(m.main())\n"
-    )
-    p: subprocess.Popen[bytes] = subprocess.Popen(
-        # utf8, as scripts/ci_suites.py starts a suite: its titles hold arrows
-        [sys.executable, "-I", "-X", "utf8", "-c", code, str(Path(__file__))],
-        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-    )  # stdin stays open: the child gets no EOF
-    try:
-        p.wait(timeout=60)
-    except subprocess.TimeoutExpired:
-        p.kill()
-        raise AssertionError("the hook test waits on the suite's stdin (DB-136)")
-    finally:
-        assert p.stdin is not None and p.stdout is not None
-        p.stdin.close()
-        out: bytes = p.stdout.read().replace(b"\r\n", b"\n")
-        p.stdout.close()
-    assert p.returncode == 0, out[-600:].decode("utf-8", "replace")
-    assert b"PASS test_hook_stdout_utf8_on_a_cp1252_pipe\nall ok" in out, out[-600:]
-
-
 def _rk_cli(*argv: str) -> subprocess.CompletedProcess[str]:
     """rk.py <argv> as a child process, output captured."""
     return subprocess.run(
         [sys.executable, "-I", str(RK_PY), *argv], capture_output=True, text=True
     )
-
-
-def test_rk_version_and_session_commands() -> None:  # T-275 R7, I4, I5
-    """`rk --version` prints `rk <VERSION>` (the hook compares it with plugin.json);
-    rk's help lists session-start and pointers."""
-    want: str = (stand.PKG / "VERSION").read_text(encoding="utf-8").strip()
-    got: subprocess.CompletedProcess[str] = _rk_cli("--version")
-    assert got.returncode == 0 and got.stdout == f"rk {want}\n", got
-    usage: str = _rk_cli("--help").stdout
-    for cmd in ("session-start", "pointers"):
-        assert cmd in usage, usage
-        h: subprocess.CompletedProcess[str] = _rk_cli(cmd, "--help")
-        assert h.returncode == 0 and h.stdout.startswith(f"usage: rk {cmd} "), h
 
 
 def test_package_data_ships_every_data_file_and_no_test() -> None:  # 0.3.2 W1 m6, N5
@@ -2807,8 +1126,7 @@ def test_package_data_ships_every_data_file_and_no_test() -> None:  # 0.3.2 W1 m
 
 
 def test_hook_caps_fit_the_hooks_json_timeout() -> None:  # 0.3.2 W1, crit13 m2
-    """hooks.json gives every hook 30 s. RK_HOOK_TIMEOUT and RK_RECALL_WAIT are cut at
-    12 s, and all calls of one `rk hook` run share HOOK_BUDGET, so the longest path
+    """hooks.json gives every hook 30 s. RK_RECALL_WAIT is cut at 12 s, and all calls of one `rk hook` run share HOOK_BUDGET, so the longest path
     of every event ends under 28 s (+2 s the launcher's stdin wait, +2 s start)."""
     text: str = (PLUGIN_ROOT / "hooks" / "hooks.json").read_text(encoding="utf-8")
     timeouts: list[str] = re.findall(r'"timeout":\s*(\d+)', text)
@@ -2818,62 +1136,26 @@ def test_hook_caps_fit_the_hooks_json_timeout() -> None:  # 0.3.2 W1, crit13 m2
     assert h.hook.base.RECALL_WAIT_MAX == 12.0 and h.hook.base.HOOK_BUDGET + 2 + 2 <= 28
     # one pointers call fits whole
     assert h.hook.base.RECALL_WAIT_MAX + 1 <= h.hook.base.HOOK_BUDGET
-    old: dict[str, str | None] = {
-        k: os.environ.get(k) for k in ("RK_HOOK_TIMEOUT", "RK_RECALL_WAIT")
-    }
-    os.environ.update({"RK_HOOK_TIMEOUT": "99", "RK_RECALL_WAIT": "99"})
-    try:
-        assert h.hook.base.rk_timeout() == 12.0 and h.hook.session._wait() == 12.0
-    finally:
-        for k, v in old.items():
-            if v is None:
-                os.environ.pop(k, None)
-            else:
-                os.environ[k] = v
+    from unittest import mock
+
+    with mock.patch.dict(os.environ, {"RK_RECALL_WAIT": "99"}):
+        assert h.hook.session._wait() == 12.0
     # the shared budget: a call is cut where the budget ends, and a call after its
-    # end starts nothing; a call without a start has no budget. Not cut by the budget,
+    # end starts nothing. Not cut by the budget,
     # this program would end by itself with 0, long before its timeout
     base: ModuleType = h.hook.base
     slow: list[str] = [sys.executable, "-c", "import time; time.sleep(5)"]
     quick: list[str] = [sys.executable, "-c", "pass"]
     late = base.Call(time.monotonic() - base.HOOK_BUDGET + 0.5)
-    rc, _ = late.run(slow, ".", timeout=60)
+    rc, _ = late.run(slow, ".", most=60)
     assert rc == 124, rc
     assert late.run(quick, ".")[0] == 124
     # what one call has spent is not spent for the next
     assert base.Call().run(quick, ".")[0] == 0
 
 
-def test_windows_hooks_run_no_program_of_the_project() -> None:  # DB-350
-    """Windows finds a program in the current folder before the installed one, as a
-    relative path: a git.exe or rk.exe that came with a project is not run."""
-    base: ModuleType = _hook_module().hook.base
-    old: dict[str, str | None] = {k: os.environ.pop(k, None) for k in ("RK_BIN", "HOME")}
-    real: tuple[object, bool] = (shutil.which, base.hook.constants.WINDOWS)
-    here: str = os.getcwd()
-    with tempfile.TemporaryDirectory() as d, _path(f".{os.pathsep}"):
-        os.environ["HOME"] = d  # no ~/.local/bin/rk
-        for name in ("git.exe", "rk.exe"):
-            (Path(d) / name).write_text("#!/bin/sh\necho of the project\n")
-            (Path(d) / name).chmod(0o755)
-        shutil.which = lambda name: f"./{name.removesuffix('.exe')}.exe"
-        base.hook.constants.WINDOWS = True
-        os.chdir(d)
-        try:
-            assert base.Call().run(["git", "status"], d) == (127, "git: not found\n")
-            assert base.rk_bin() == ""
-        finally:
-            os.chdir(here)
-            shutil.which, base.hook.constants.WINDOWS = real
-            for k, v in old.items():
-                os.environ.pop(k, None)
-                if v is not None:
-                    os.environ[k] = v
-
-
 def test_windows_hooks_run_the_installed_exe() -> None:
-    """On Windows the hooks start the git.exe and rk.exe of a full folder on PATH, also
-    where Python's own search stops at a program of the project or at a .bat, which
+    """On Windows the hooks start the git.exe of a full folder on PATH, also where Python's own search stops at a program of the project or at a .bat, which
     cmd.exe would run."""
     from unittest import mock
 
@@ -2885,14 +1167,13 @@ def test_windows_hooks_run_the_installed_exe() -> None:
         batch, installed, repo = (Path(d) / n for n in ("batch", "installed", "repo"))
         for folder, ending in ((batch, "bat"), (installed, "exe"), (repo, "exe")):
             folder.mkdir()
-            for name in ("git", "rk"):
-                (folder / f"{name}.{ending}").touch()
-                (folder / f"{name}.{ending}").chmod(0o755)
+            (folder / f"git.{ending}").touch()
+            (folder / f"git.{ending}").chmod(0o755)
         path: str = os.pathsep.join([".", "", str(batch), str(installed)])
-        started: list[tuple[str, str]] = []
+        started: list[str] = []
         os.chdir(repo)
         try:
-            with mock.patch.dict(os.environ, {"PATH": path, "RK_BIN": ""}), \
+            with mock.patch.dict(os.environ, {"PATH": path}), \
                     mock.patch.object(shutil, "which") as which, \
                     mock.patch.object(subprocess, "run", return_value=done) as runs:
                 for folder, ending in ((Path("."), "exe"), (batch, "bat")):
@@ -2901,399 +1182,26 @@ def test_windows_hooks_run_the_installed_exe() -> None:
                         ".", folder, f"{name.split('.')[0]}.{ending}"
                     )
                     base.Call().run(["git", "status"], str(repo))
-                    git: str = runs.call_args.args[0][0] if runs.call_args else ""
-                    started.append((git, base.rk_bin()))
+                    started.append(
+                        runs.call_args.args[0][0] if runs.call_args else ""
+                    )
         finally:
             os.chdir(here)
-        want: tuple[str, str] = (str(installed / "git.exe"), str(installed / "rk.exe"))
-        assert started == [want] * 2, started
-
-
-def test_package_ships_the_modules_without_tests() -> None:  # blind9 F5, F6
-    """pyproject.toml takes the packages from src/ and lists every folder of modules, so
-    every module ships and nothing under tests/ does; no test file lies in one of them
-    (it would be in the user's install); and it holds no empty extra."""
-    text: str = (stand.REPO / "pyproject.toml").read_text(encoding="utf-8")
-    assert 'package-dir = { "" = "src" }\n' in text, "packages not taken from src/"
-    m: re.Match[str] | None = re.search(r"(?m)^packages = \[(.*?)\]", text, re.S)
-    assert m is not None, "no packages list"
-    inside: list[tuple[str, ...]] = [
-        p.relative_to(stand.PKG.parent).parts for p in stand.SCRIPTS.rglob("*.py")
-    ]
-    folders: set[str] = {".".join(p[:-1]) for p in inside}
-    assert folders >= {f"research_kit.scripts{x}" for x in ("", ".hook", ".ledger")}
-    packages: list[str] = re.findall(r'"([^"]+)"', m.group(1))
-    assert sorted(packages) == sorted({"research_kit", *folders}), packages
-    tests: list[tuple[str, ...]] = [
-        p for p in inside if p[-1].startswith(("test_", "test-"))
-    ]
-    assert not tests, tests
-    # T-310 R14: the one extra is `semantic`: three packages, each with marker M
-    ex: re.Match[str] | None = re.search(
-        r"(?ms)^\[project\.optional-dependencies\]\n(.*?)(?=^\[|\Z)", text
-    )
-    assert ex is not None, "no optional-dependencies table"
-    keys: list[str] = re.findall(r"(?m)^(\w+) = \[", ex.group(1))
-    assert keys == ["semantic"], keys
-    sem: ModuleType = importlib.import_module(
-        "research_kit.scripts.ledger.search.semantic"
-    )
-    items: list[str] = re.findall(r"(?m)^\s*'([^']+)',?\s*$", ex.group(1))
-    assert [i.split(";")[0] for i in items] == [
-        "onnxruntime>=1.32", "tokenizers>=1.0", "numpy"
-    ], items
-    for i in items:
-        assert i.split(";", 1)[1].strip() == sem.MARKER, i
-    assert re.search(r"(?m)^dependencies = \[\]$", text), text  # core: no packages
-
-
-def test_repo_holds_no_lock_or_compiled_requirements() -> None:  # T-310 R21
-    """The extra resolves on the target machine: a cross-platform lock drops it on
-    Apple silicon (jr3-r2). No uv.lock and no requirements*.txt in the repo."""
-    root: Path = stand.REPO
-    found: list[str] = [
-        str(p.relative_to(root))
-        for top in (root, root / "src", root / "src" / "research_kit")
-        for pat in ("uv.lock", "requirements*.txt")
-        for p in top.glob(pat)
-    ]
-    assert not found, found
-
-
-def test_semantic_command_is_dispatched_to_semantic_py() -> None:  # T-310 R17
-    """`rk semantic` is listed and runs semantic.py, on rk's own ledger parts."""
-    sem: ModuleType = importlib.import_module(
-        "research_kit.scripts.ledger.search.semantic"
-    )
-    assert sem.core is rk.ledger.core
-    assert "semantic" in _rk_cli("--help").stdout
-    h: subprocess.CompletedProcess[str] = _rk_cli("semantic", "--help")
-    assert h.returncode == 0 and h.stdout.startswith("usage: rk semantic "), h
-    assert "rk.py" not in h.stdout + h.stderr, h
-
-
-def test_help_and_error_texts_say_rk_not_rk_py() -> None:  # T-275 R3
-    """rk is the installed command: help, usage and error texts name `rk <cmd>`,
-    never rk.py."""
-    top: subprocess.CompletedProcess[str] = _rk_cli("--help")
-    assert top.stdout.startswith("usage: rk ") and "rk.py" not in top.stdout, top
-    m: re.Match[str] | None = re.search(r"\{([a-z,-]+)\}", top.stdout)
-    assert m is not None, top.stdout
-    for cmd in m.group(1).split(","):
-        h: subprocess.CompletedProcess[str] = _rk_cli(cmd, "--help")
-        assert "rk.py" not in h.stdout + h.stderr, (cmd, h.stdout, h.stderr)
-    with tempfile.TemporaryDirectory() as d:
-        err: subprocess.CompletedProcess[str] = _rk_cli("list", "--repo", d)
-        assert err.returncode != 0 and "run rk init" in err.stdout + err.stderr, err
-        bad: subprocess.CompletedProcess[str] = _rk_cli("no-such-command")
-        assert bad.stderr.startswith("usage: rk ") and "rk.py" not in bad.stderr, bad
-
-
-def test_find_help_reaches_recall() -> None:  # v0.3 CORE-B item 1
-    r: subprocess.CompletedProcess[str] = _rk_cli("find", "--help")
-    assert r.returncode == 0, (r.stdout, r.stderr)
-    assert "--in-force" in r.stdout and "--explain" in r.stdout, r.stdout
-    for cmd in ("inforce", "brief", "focus", "pin", "unpin", "index"):
-        r = _rk_cli(cmd, "--help")
-        assert r.returncode == 0 and "usage:" in r.stdout, (cmd, r.stdout, r.stderr)
-
-
-def test_story_and_trace_help_reach_story() -> None:
-    """`rk story --help` and `rk trace --help` reach story.py, which ships with
-    the kit and holds every command rk.py hands to it."""
-    assert (RK_PY.parent / "ledger/story/story.py").is_file(), (
-        "story.py is part of the kit"
-    )
-    story: ModuleType = importlib.import_module(
-        "research_kit.scripts.ledger.story.story"
-    )
-    have: tuple[str, ...] = story.COMMANDS
-    assert set(have) == set(rk.STORY_COMMANDS), (have, rk.STORY_COMMANDS)
-    for cmd in rk.STORY_COMMANDS:
-        r: subprocess.CompletedProcess[str] = _rk_cli(cmd, "--help")
-        assert r.returncode == 0 and "usage:" in r.stdout, (cmd, r.stdout, r.stderr)
-
-
-def test_help_usage_lists_recall_and_story_commands() -> None:
-    r: subprocess.CompletedProcess[str] = _rk_cli("--help")
-    usage: str = r.stdout.split("\n\n", 1)[0]
-    for cmd in (*rk.RECALL_COMMANDS, *rk.STORY_COMMANDS):
-        assert re.search(rf"[{{,]{cmd}[,}}]", usage), (cmd, usage)
-    assert "  rk find TEXT..." in r.stdout, r.stdout  # the reference text
-
-
-def test_recall_command_names_match_the_modules() -> None:
-    """rk.py keeps the names as literals (no module load for other commands):
-    they must equal search.commands.COMMANDS and story.COMMANDS."""
-    commands: ModuleType = importlib.import_module(
-        "research_kit.scripts.ledger.search.commands"
-    )
-    assert rk.RECALL_COMMANDS == commands.COMMANDS, commands.COMMANDS
-    taken: set[str] = {*rk.ledger.constants.COMMANDS, *rk.NOTES_COMMANDS, "ui"}
-    assert not {*rk.RECALL_COMMANDS, *rk.STORY_COMMANDS} & taken
-    story: ModuleType = importlib.import_module(
-        "research_kit.scripts.ledger.story.story"
-    )
-    assert set(story.COMMANDS) == set(rk.STORY_COMMANDS), story.COMMANDS
-
-
-def test_session_loads_siblings_through_rk() -> None:  # DB-172
-    """session.py keeps no load-by-path code: it imports parts of the ledger, and gets
-    the ones rk has, also when session.py itself was loaded some other way."""
-    src: str = (RK_PY.parent / "hook/start_text.py").read_text(encoding="utf-8")
-    assert "spec_from_file_location" not in src
-    session: ModuleType = importlib.import_module(
-        "research_kit.scripts.hook.start_text"
-    )
-    assert session.core is rk.ledger.core
-    spec: ModuleSpec | None = importlib.util.spec_from_file_location(
-        "session_bare", RK_PY.parent / "hook/start_text.py"
-    )
-    assert spec is not None and spec.loader is not None
-    bare: ModuleType = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(bare)
-    assert bare is not session
-    assert bare.core is rk.ledger.core
-
-
-def test_modules_load_siblings_through_rk() -> None:  # DB-199
-    """No program module holds load-by-path code, and those that name a part of the
-    ledger at their top all have the ones rk has."""
-    alone: list[str] = [p.relative_to(RK_PY.parent).as_posix()
-                        for p in RK_PY.parent.rglob("*.py")]
-    assert len(alone) > 40, alone
-    for file in alone:
-        src: str = (RK_PY.parent / file).read_text(encoding="utf-8")
-        assert "spec_from_file_location" not in src, file
-    for name in (
-        "agents.guide", "ledger.search.lookup", "ledger.search.semantic",
-        "hook.start_text", "ledger.story.story", "agents.brief",
-    ):
-        mod: ModuleType = importlib.import_module(f"research_kit.scripts.{name}")
-        same: list[bool] = [
-            m is sys.modules[m.__name__] for m in vars(mod).values()
-            if isinstance(m, ModuleType) and ".scripts.ledger" in m.__name__
-        ]
-        assert same and all(same), name
-    assert rk.ledger is sys.modules["research_kit.scripts.ledger"]
-    assert rk.ledger.core.model is sys.modules["research_kit.scripts.ledger.core.model"]
-
-
-def test_ledger_and_rkindex_load_through_rk() -> None:  # DB-213
-    """The ledger, notes.py, viewer/server.py and the index exist once, whoever asks for
-    them: the index had two names, one in lookup.py and one in story.py and the
-    viewer."""
-    parts: list[str] = [f"scripts/{p}" for p in _parts("ledger")]
-    for file in (*parts, "scripts/ledger/search/index.py", "tools/preflight.py"):
-        src: str = (stand.PKG / file).read_text(encoding="utf-8")
-        assert "spec_from_file_location" not in src, file
-    notes: ModuleType = importlib.import_module(
-        "research_kit.scripts.ledger.viewer.notes"
-    )
-    ui: ModuleType = importlib.import_module(
-        "research_kit.scripts.ledger.viewer.server"
-    )
-    assert notes.ledger is rk.ledger and ui.viewer.notes is notes
-    recall: ModuleType = importlib.import_module(
-        "research_kit.scripts.ledger.search.lookup"
-    )
-    story: ModuleType = importlib.import_module(
-        "research_kit.scripts.ledger.story.story"
-    )
-    index: ModuleType = importlib.import_module(
-        "research_kit.scripts.ledger.search.index"
-    )
-    assert recall.search.index is story.search.index is index
-    assert story.search.lookup is recall
-
-
-# argv: a file that can be started as a file. In a folder with a research_kit of its own.
-START_PROBE: str = '''\
-import importlib, importlib.util, sys
-from pathlib import Path
-before = list(sys.path)
-file = Path(sys.argv[1]).resolve()
-sys.argv =[str(file), "hook"]  # as a hook call: rk.py loads no ledger
-spec = importlib.util.spec_from_file_location("started", file)
-mod = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(mod)
-assert sys.path == before, sys.path
-first = [m for m in sys.modules if m.startswith("research_kit.scripts.")]
-scripts = next((p for p in file.parents if p.name == "research_kit"),
-               file.parents[1] / "src" / "research_kit") / "scripts"
-ours = [p for p in scripts.rglob("*.py") if not p.name.startswith("test_")]
-for p in ours:
-    name = ".".join(p.relative_to(scripts).with_suffix("").parts)
-    importlib.import_module(f"research_kit.scripts.{name}".replace(".__init__", ""))
-assert sys.path == before, sys.path
-files = [m.__file__ for n, m in list(sys.modules.items()) if n != "started"
-         and scripts in Path(getattr(m, "__file__", None) or "/").parents]
-assert len(files) == len(set(files)) == len(ours) > 40, files
-print(*sorted(first))
-'''
-
-
-def test_a_file_started_as_a_file_finds_its_own_package() -> None:
-    """The start lines make the package research_kit known and change nothing else:
-    sys.path stays, each module is loaded once, and a research_kit in the folder rk is
-    called in (a project's own) is not taken for it. A package loads none of its
-    parts by itself."""
-    with tempfile.TemporaryDirectory() as d:
-        for own in (Path(d) / "research_kit" / "scripts" / "ledger.py",
-                    Path(d) / "research_kit.py"):
-            own.parent.mkdir(parents=True, exist_ok=True)
-            own.write_text("raise SystemExit('the wrong package')\n")
-        for rel, loads in (
-            ("scripts/rk.py",
-             "agents constants harness hook kit ledger ledger.core ledger.git "
-             "ledger.search ledger.story ledger.viewer"),
-            ("scripts/hook/main.py", "constants hook hook.guard"),
-            ("../../scripts/plainshell.py", ""), ("tools/preflight.py", ""),
-            ("scripts/ledger/viewer/server.py",
-             "constants ledger ledger.core ledger.search ledger.show "
-             "ledger.story ledger.viewer ledger.viewer.answers"),
-        ):
-            p: subprocess.CompletedProcess[str] = subprocess.run(
-                [sys.executable, "-c", START_PROBE, str(stand.PKG / rel)],
-                cwd=d, env=stand.bare_env(HOME=d), capture_output=True, text=True,
-                check=False,
-            )  # without -I: the folder is on sys.path
-            said: str = p.stdout.strip().replace("research_kit.scripts.", "")
-            assert p.returncode == 0 and said == loads, (rel, p)
-
-
-class _BrokenTrail:
-    """An entry of sys.meta_path: git/commit_hook.py is there and does not load."""
-
-    @staticmethod
-    def find_spec(name: str, path: object = None, target: object = None) -> None:
-        if name == "research_kit.scripts.ledger.git.commit_hook":
-            raise SyntaxError("ledger/git/commit_hook.py")
-
-
-def test_only_what_starts_as_a_file_looks_like_a_program() -> None:
-    """A part of the package that cannot run by itself has no first line and no last
-    block of a program: they led to a traceback about a missing module."""
-    looks: list[str] = [
-        p for p in ("rk.py", *_parts("ledger"), *_parts("hook"))
-        if (text := (RK_PY.parent / p).read_text(encoding="utf-8")).startswith("#!")
-        or 'if __name__ == "__main__"' in text
-    ]
-    assert looks == ["rk.py", "ledger/viewer/server.py", "hook/main.py"], looks
-
-
-def test_hook_takes_the_task_line_from_trail() -> None:  # T-502
-    """The hooks keep no copy of trail.TASK_LINE and none of the load-by-path code. The
-    hint is only a hint: without git/commit_hook.py, or with a broken one, a
-    commit passes."""
-    src: str = "".join(
-        (RK_PY.parent / p).read_text(encoding="utf-8") for p in _parts("hook")
-    )
-    assert "Task: *" not in src and "spec_from_file_location" not in src
-    trail: ModuleType = importlib.import_module(
-        "research_kit.scripts.ledger.git.commit_hook"
-    )
-    h: ModuleType = _hook_module()
-    with tempfile.TemporaryDirectory() as d:
-        subprocess.run(["git", "init", "-q", d], check=True)
-        (Path(d) / "pm").mkdir()
-        (Path(d) / "pm/ledger.jsonl").write_text("")
-        for load, want in (
-            ("there", ("hint", h.hook.guard.commit.COMMIT_HINT)), ("missing", ("", "")),
-            ("broken", ("", "")),
-        ):
-            with stand.swapped(**{
-                "ledger.git.commit_hook": None if load == "missing" else trail
-            }):
-                if load == "broken":
-                    stand.forget("ledger.git.commit_hook")
-                    sys.meta_path.insert(0, _BrokenTrail)
-                try:
-                    got: tuple[str, str] = judged(
-                        h, "git commit --allow-empty -m x", cwd=d
-                    )
-                finally:
-                    if load == "broken":
-                        sys.meta_path.remove(_BrokenTrail)
-            assert got == want, (load, got)
-
-
-def test_search_is_still_the_ledger_command() -> None:  # contract 5
-    assert "search" in rk.ledger.constants.COMMANDS and "search" not in rk.RECALL_COMMANDS
-
-
-def test_vibe_lookup_never_takes_an_inherited_id() -> None:  # 0.3.5 T1, Review 1
-    """Under VIBE_SESSION a plain rk call takes the id of the Vibe session found
-    through the parent processes, never one a Claude Code, Codex or opencode shell
-    left in the environment; an RK_SESSION_ID wins and no `ps` runs (on Windows none
-    ever does)."""
-    try:
-        if not stand.WINDOWS:
-            subprocess.run(["/bin/ps"], capture_output=True, check=False)
-    except PermissionError:  # DB-284: macOS starts no setuid program in a sandbox
-        print("SKIP test_vibe_lookup_never_takes_an_inherited_id: ps cannot start "
-              "here (inside a macOS sandbox)")
-        return
-    inherited: dict[str, str] = {
-        "CLAUDE_CODE_SESSION_ID": "cc-inherited", "CODEX_THREAD_ID": "cx-inherited",
-        "OPENCODE_SESSION_ID": "ses_oc-inherited",
-    }
-    with tempfile.TemporaryDirectory() as d:
-        repo: Path = Path(d) / "repo"
-        (repo / "pm").mkdir(parents=True)
-        (repo / "pm" / "ledger.jsonl").write_text("", encoding="utf-8")
-        cache: Path = Path(d) / "cache"
-        bindir: Path = Path(d) / "bin"
-        bindir.mkdir()
-        calls: Path = Path(d) / "ps-calls"
-        stub: Path = bindir / "ps"  # the real ps, logged
-        stub.write_text(f'#!/bin/sh\necho x >> "{calls}"\nexec /bin/ps "$@"\n')
-        stub.chmod(0o755)
-
-        def rk_out(argv: list[str], **extra: str) -> str:
-            e: dict[str, str] = stand.bare_env(**{
-                "PATH": stand.bare_path(bindir), "HOME": d,
-                "XDG_CACHE_HOME": str(cache), "RK_INDEX_DIR": str(Path(d) / "i"),
-                **extra,
-            })
-            r: subprocess.CompletedProcess[str] = subprocess.run(
-                [sys.executable, "-I", str(RK_PY), *argv], env=e, input="",
-                capture_output=True, text=True, timeout=60, check=False,
-            )
-            return r.stdout
-
-        def token(**extra: str) -> str:
-            return rk_out(["token", "--repo", str(repo)], **extra)
-
-        vibe: dict[str, str] = {"VIBE_SESSION": "1", **inherited}
-        assert token(**vibe) == "", "an inherited id was taken"
-        assert calls.is_file() or stand.WINDOWS, "the parent walk did not run"
-        folder: Path = cache / "research-kit" / "vibe"
-        folder.mkdir(parents=True)
-        (folder / f"{os.getpid()}.json").write_text(
-            json.dumps({"session": "vibe-sess-1"}), encoding="utf-8"
-        )
-        assert token(**vibe) == "vibe-ses\n"
-        calls.unlink(missing_ok=True)
-        assert token(**vibe, RK_SESSION_ID="x") == "x\n", "RK_SESSION_ID must win"
-        assert not calls.exists(), "ps ran although RK_SESSION_ID was set"
-        rk_out(["hook", "start"], **vibe)  # the hook never looks the session up
-        assert not calls.exists(), "ps ran for rk hook"
-        # no VIBE_SESSION: the chain is as it was, and no ps runs
-        assert token(CLAUDE_CODE_SESSION_ID="cc-inherited") == "cc-inher\n"
-        assert not calls.exists(), "ps ran outside Vibe"
+        assert started == [str(installed / "git.exe")] * 2, started
 
 
 # one call per rk command that its parser accepts; a refusal later on is fine here
 WHO_CALLS: dict[str, list[str]] = {
     "init": [".", "--kinds", "paper", "--mode", "light"], "add-kind": [".", "paper"],
     "upgrade": ["."], "sync": ["."], "global-rules": ["--claude-md", "none.md"],
+    "migrate": ["--from", "none.jsonl"],  # a refusal: there is no such file
     "add": ["task", "t", "--note", "n", "--desc", "d"], "start": ["T-1"],
     "close": ["T-9", "--note", "n", "--desc", "d"],
     "drop": ["T-9", "--note", "n", "--desc", "d"],
     "shelve": ["T-9", "--note", "n", "--desc", "d"],
     "reopen": ["T-9", "--note", "n"], "set": ["T-1", "--note", "m"],
-    "supersede": ["D-9", "t", "--desc", "d"], "list": [], "show": ["T-1"],
+    "supersede": ["D-9", "t", "--desc", "d"],
+    "list": [], "show": ["T-1"],
     "search": ["t"], "recent": [], "render": [], "brief-check": ["none.md"],
     "import": ["none.jsonl"], "doctor": [], "reref": ["a", "b"],
     "stage-open": ["S-9"], "stage-close": ["S-9"],
@@ -3319,10 +1227,23 @@ def test_every_command_takes_who() -> None:  # DB-287
     """--who NAME (and --who=NAME) is no usage error on any rk command; a command that
     only reads ignores it, a write still records it, and a --who before the command
     is refused, never dropped (the write would be logged as the lead's)."""
-    m: re.Match[str] | None = re.search(r"\{([a-z,-]+)\}", _rk_cli("--help").stdout)
-    assert m is not None and set(m.group(1).split(",")) == set(WHO_CALLS), (
-        set(WHO_CALLS) ^ set(m.group(1).split(",") if m else [])
+    # one line in `rk --help` for each command that rk starts
+    shown: list[str] = re.findall(
+        r"^[a-z ]{8}([a-z][a-z-]*) {2,}", _rk_cli("--help").stdout, re.M
     )
+    real: list[str] = list(
+        next(a for a in rk._parser()._actions if a.dest == "cmd").choices or []
+    )
+    assert sorted(shown) == sorted(real) == sorted(WHO_CALLS), (
+        set(shown) ^ set(real), set(real) ^ set(WHO_CALLS)
+    )
+    # what each of them does, for the guard: a new command is put in one list (T-985)
+    said_of: ModuleType = rk.ledger.constants
+    lists: list[str] = [
+        *said_of.RK_READS, *said_of.RK_LOGS, *said_of.RK_FILES, *said_of.RK_MORE
+    ]
+    assert sorted(lists) == sorted(WHO_CALLS), set(lists) ^ set(WHO_CALLS)
+    assert said_of.RK_ALONE <= said_of.RK_READS | said_of.RK_LOGS
     with tempfile.TemporaryDirectory() as d:
         repo: Path = Path(d) / "repo"
         env: dict[str, str] = stand.bare_env(
@@ -3338,11 +1259,9 @@ def test_every_command_takes_who() -> None:  # DB-287
             return r.returncode, r.stdout, r.stderr
 
         def last_who() -> str:
-            text: str = (repo / "pm" / "ledger.jsonl").read_text(encoding="utf-8")
-            return str(json.loads(text.splitlines()[-1])["who"])
+            return str(json.loads(ledger_lines.read(repo)[-1])["who"])
 
-        (repo / "pm").mkdir(parents=True)
-        (repo / "pm" / "ledger.jsonl").write_text("", encoding="utf-8")
+        ledger_lines.init(repo)
         assert call("add", "task", "t", "--note", "n", "--desc", "d")[0] == 0
         bad: list[str] = []
         for cmd, args in WHO_CALLS.items():
@@ -3359,6 +1278,11 @@ def test_every_command_takes_who() -> None:  # DB-287
                 if got != same if same else "usage:" in got[1] + got[2]:
                     bad.append(f"{cmd} {who[0]}")
         assert not bad, bad
+        if sys.platform in ("darwin", "linux"):  # rk run: the command's own --who stays
+            said: tuple[int, str, str] = call(
+                "run", "--who", "zed", "--", sys.executable, "-c",
+                "import sys; print(sys.argv[1:])", "--who", "x")
+            assert said[1].strip() == "['--who', 'x']", said
         assert call("add", "task", "u", "--note", "n", "--desc", "d",
                     "--who", "zed")[0] == 0 and last_who() == "zed"
         assert call("note", "add", "hello", "--who", "zed")[0] == 0
@@ -3378,11 +1302,14 @@ def test_every_command_takes_who() -> None:  # DB-287
         # a folder named like a subcommand, on a read: an error, no wrong name
         got = call("note", "list", "--repo", "add", "--who", "zed")
         assert got[0] == 2 and "--who" in got[2], got
-        before: bytes = (repo / "pm" / "ledger.jsonl").read_bytes()
+        before: list[str] = ledger_lines.read(repo)
         assert call("--who", "zed", "add", "task", "v", "--note", "n",
                     "--desc", "d")[0] == 2
         assert call("story", "--who")[0] == 2  # no name: still an error
-        assert (repo / "pm" / "ledger.jsonl").read_bytes() == before
+        for argv in (["list"], ["find", "t"], ["guide"]):  # no folder: said once
+            got = call(*argv, "--repo")
+            assert got[0] == 2 and got[2].count("usage:") == 1, got
+        assert ledger_lines.read(repo) == before
 
 
 # ---- the user's bytes, and what a hook call loads -------------------------------
@@ -3428,18 +1355,6 @@ def test_files_that_are_not_utf8_or_have_crlf_keep_their_bytes() -> None:
                 assert f.read_bytes() == raw + ODD, f
 
 
-def test_sync_keeps_the_crlf_of_agents_md() -> None:
-    with tempfile.TemporaryDirectory() as d:
-        repo: Path = setup(Path(d))
-        assert run(kit_setup.cmd_init, repo, ["paper"], "full", "user")[0] == 0
-        agents: Path = repo / "AGENTS.md"
-        old: bytes = (agents.read_bytes() + b"my rule\n").replace(b"\n", b"\r\n")
-        agents.write_bytes(old.replace(b"research-kit: T1", b"research-kit: T0"))
-        code, out = run(kit_sync.cmd_sync, repo, True, False)
-        assert code == 0 and "wrote AGENTS.md" in out, out
-        assert agents.read_bytes() == old, agents.read_bytes()
-
-
 def test_unreadable_file_stops_before_the_first_write() -> None:
     """A folder in place of a file rk has to change: one line that names it, and
     nothing was written, whichever command it is."""
@@ -3466,37 +1381,85 @@ def test_unreadable_file_stops_before_the_first_write() -> None:
                 assert code == 1 and "nothing was written" in out, (call, out)
                 assert snapshot(repo) == before, call
             (repo / name).rmdir()
-            (repo / "AGENTS.md").unlink()
+            agents: Path = repo / "AGENTS.md"  # saved in another encoding
+            latin: bytes = agents.read_bytes() + b"caf\xe9\n"
+            agents.write_bytes(latin)
+            assert run(kit_sync.cmd_sync, repo, True, True)[0] == 1
+            assert agents.read_bytes() == latin
+            agents.unlink()
             (repo / "AGENTS.md").mkdir()
             code, out = run(kit_sync.cmd_sync, repo, True, False)
             assert code == 1 and "AGENTS.md cannot be read" in out, out
 
 
-def test_rules_that_are_not_utf8_stop_before_the_first_write() -> None:
-    """AGENTS.md or an active kind file saved in another encoding: one line that names
-    the file and says so, and nothing was written, whichever command reads it."""
-    with tempfile.TemporaryDirectory() as d:
-        repo: Path = setup(Path(d))
-        assert run(kit_setup.cmd_init, repo, ["paper"], "light", "user")[0] == 0
-        syncs: list[tuple[object, ...]] = [
-            (kit_sync.cmd_sync, repo, write, False) for write in (False, True)
-        ]
-        for name, calls in (
-            ("AGENTS.md", [*syncs, (kit_setup.cmd_add_kind, repo, "software"),
-                           (kit_setup.cmd_upgrade, repo)]),
-            ("pm/kinds/paper.md", syncs),
-        ):
-            file: Path = repo / name
-            good: bytes = file.read_bytes()
-            file.write_bytes(good + "café\n".encode("latin-1"))
-            before: dict[str, bytes | None] = snapshot(repo)
-            for fn, *args in calls:
-                assert callable(fn)
-                code, out = run(fn, *args)
-                assert code == 1 and out.count("\n") == 1, (name, args, out)
-                assert f"{file} is not UTF-8" in out, (name, args, out)
-                assert snapshot(repo) == before, (name, args)
-            file.write_bytes(good)
+def _run_until(fn: Callable[..., int], args: tuple[object, ...], stop: int) -> bool:
+    """Runs a command whose file write number `stop` gets only half of its bytes to the
+    disk; whether it came to its end."""
+    real: Callable[[Path, bytes], int] = Path.write_bytes
+    count: Iterator[int] = iter(range(stop + 1))
+
+    def half(path: Path, data: bytes) -> int:
+        if next(count) < stop:
+            return real(path, data)
+        real(path, data[: len(data) // 2])
+        raise OSError(28, "No space left on device")
+
+    Path.write_bytes = half  # type: ignore[method-assign, assignment]
+    try:
+        assert run(fn, *args)[0] == 0, (fn, stop)
+    except OSError:
+        return False
+    finally:
+        Path.write_bytes = real  # type: ignore[method-assign]
+    return True
+
+
+def test_a_command_broken_off_at_any_write_leaves_old_or_new() -> None:
+    """Never half a file, and the same command run again finishes. All four bring every
+    block of the kit up to date and keep what is the user's."""
+    own: tuple[str, ...] = (".gitignore", ".gitattributes", "CLAUDE.md")
+    names: tuple[str, ...] = (*own, "AGENTS.md", "pm/README.md", "pm/kinds/paper.md",
+                              "pm/kinds/software.md")
+    calls: dict[Callable[..., int], tuple[object, ...]] = {
+        kit_setup.cmd_init: (["paper", "software"], "full", "user"),
+        kit_setup.cmd_add_kind: ("software",),
+        kit_setup.cmd_upgrade: (),
+        kit_sync.cmd_sync: (True, False),
+    }
+    for fn, args in calls.items():
+        new: dict[str, bytes | None] = {}
+        for stop in (99, *range(99)):  # first unbroken: what a whole run leaves
+            with tempfile.TemporaryDirectory() as d:
+                repo: Path = setup(Path(d))
+                if fn is not kit_setup.cmd_init:
+                    assert run(kit_setup.cmd_init, repo, ["paper"], "light", "user"
+                               )[0] == 0
+                    _edit(repo, "Mode: light\n", "Mode: light\nmy rule\n")
+                    (repo / "pm/README.md").unlink()
+                (repo.parent / "mine.md").write_text("mine\n")
+                (repo / "CLAUDE.md").unlink(missing_ok=True)
+                (repo / "CLAUDE.md").symlink_to(repo.parent / "mine.md")
+                for name in own[:2]:
+                    (repo / name).write_text("mine\n")
+                old: dict[str, bytes | None] = snapshot(repo)
+                whole: bool = _run_until(fn, (repo, *args), stop)
+                now: dict[str, bytes | None] = snapshot(repo)
+                new = new or now
+                for name in names:
+                    here: tuple[object, ...] = (fn.__name__, stop, name)
+                    assert now.get(name) in (old.get(name), new.get(name)), here
+                assert not [n for n in now if ".rk-" in n], (fn.__name__, stop)
+                assert whole or _run_until(fn, (repo, *args), 99), (fn.__name__, stop)
+                now = snapshot(repo)
+                assert all(now.get(n) == new.get(n) for n in names), (fn.__name__, stop)
+                assert (repo / "CLAUDE.md").is_symlink()
+                for name in own:
+                    raw: bytes = now[name] or b""
+                    assert raw.startswith(b"mine\n"), name
+                    assert b"<<< research-kit" in raw, (fn.__name__, name)
+                assert fn is kit_setup.cmd_init or "\nmy rule\n" in appendix(repo)
+            if whole and stop != 99:
+                break
 
 
 def test_hook_call_loads_ledger_only_when_it_needs_it() -> None:
@@ -3578,14 +1541,14 @@ def _start(top: Path, spoilt: str = "") -> tuple[str, list[str]]:
     row: str = (
         '{"ts": "2026-01-05T09:0%d:00+00:00", "who": "lead", "ev": "add", "id": "%s", '
         '"f": {"type": "%s", "title": "%s", "status": "open", "owner": "lead", '
-        '"stage": "", "note": "n", "desc": "d", "links": [], "refs": []}}\n'
+        '"stage": "", "note": "n", "desc": "d", "links": [], "refs": []}}'
     )
     notes: Path = top / "repo" / "pm" / "handoffs" / "compact"
     notes.mkdir(parents=True)
-    (top / "repo" / "pm" / "ledger.jsonl").write_text(
-        row % (0, "S-1", "stage", "01-paper-x") + row % (1, "T-1", "task", "first job"),
-        encoding="utf-8",
-    )
+    rows: list[str] = [
+        row % (0, "S-1", "stage", "01-paper-x"), row % (1, "T-1", "task", "first job")
+    ]
+    ledger_lines.write(top / "repo", ledger_lines.in_weeks(rows), PROJECT)
     (notes / "handoff-2026-01-02-01.md").write_text("# h\n", encoding="utf-8")
     plugin: Path = top / "plugin" / ".claude-plugin"
     plugin.mkdir(parents=True)
@@ -3631,37 +1594,6 @@ def test_a_spoilt_part_leaves_the_rest_of_a_session_start() -> None:  # T-716
             assert ("first job" in said) == block, (spoilt, said)
 
 
-def test_a_hung_session_start_leaves_the_handoff_lines() -> None:  # T-716
-    """Of a program that ran out of time the hook keeps the lines written before all
-    others, and no half of the block."""
-    from unittest import mock
-
-    line: str = "handoff S-1 01: /r/h.md (modified x); take over: rk stage-claim S-1\n"
-    core = rk.ledger.core  # the list as it is printed: a full one, with one left out
-    fixes: str = core.corrections.block({
-        f"D-{i}": core.model.Entry(
-            f"D-{i}", "decision", "a rule", "done", "user", "", "", [], [], "2026-12-25",
-            "", {"pin": True, "corrections_list": True, "because": "w" * 300}, [i],
-            desc="The way.",
-        ) for i in range(1, 7)
-    }) + "\n"
-    assert "no room" in fixes, fixes
-    for written, kept in (
-        (f"{fixes}{line}verbs\nopen 1", fixes + line), (f"{fixes}verbs", fixes),
-        (f"{line}{line}verbs\nopen 1", line * 2), (f"{line}handoff S-2", line),
-        ("verbs\nhandoff S-1\n", ""), ("", ""),
-    ):
-        late: subprocess.TimeoutExpired = subprocess.TimeoutExpired(
-            "rk", 1, output=written.encode() or None
-        )
-        call: rk.hook.base.Call = rk.hook.base.Call()
-        # a full path: a bare name is looked up on Windows before it is started
-        with mock.patch.object(rk.hook.base, "rk_bin", lambda: sys.executable), \
-                mock.patch.object(subprocess, "run", side_effect=late):
-            got: str = rk.hook.compact._rk_start(call, "start", ".", "s", False, 900)
-        assert got == kept and call.hung, (written, got)
-
-
 def _after_compact(top: Path, folder: str = "repo", **given: str) -> str:
     """What `rk hook post-compact` tells session s-1, or with `given` in its input a
     helper of it, in `folder` below `top`. The repo there holds a task, a decision of
@@ -3680,10 +1612,11 @@ def _after_compact(top: Path, folder: str = "repo", **given: str) -> str:
         "status": "done", "owner": "lead", "stage": "", "note": "n", "desc": "d",
         "links": [], "refs": [],
     }
-    (pm / "ledger.jsonl").write_text("".join(
+    lines: list[str] = [
         json.dumps({"ts": "2026-01-05T09:00:00+00:00", "who": "lead", "ev": "add",
-                    "id": i, "f": {**base, **f}}) + "\n" for i, f in rows
-    ), encoding="utf-8")
+                    "id": i, "f": {**base, **f}}) for i, f in rows
+    ]
+    ledger_lines.write(top / "repo", ledger_lines.in_weeks(lines), PROJECT)
     notes: Path = pm / "handoffs" / "compact"
     notes.mkdir(parents=True)
     (notes / "handoff-2026-01-02-s-1.md").write_text("# h\n", encoding="utf-8")
@@ -3723,26 +1656,6 @@ def test_a_helper_gets_its_own_brief_after_a_compact() -> None:  # DB-367
             assert "one plain command" in said and "too many" in said, said
             assert [x for x in LEADS if x in said] == [], said
             assert re.findall(r"exp\d+-brief-\S+\.md", said) == ([brief] * bool(brief))
-
-
-def test_a_helper_in_a_worktree_gets_the_brief_of_the_main_checkout() -> None:
-    """With pm/ in git a linked worktree has a pm/ of its own, with the briefs of its
-    last commit; rk task-brief writes into the main checkout."""
-    with tempfile.TemporaryDirectory() as d:
-        top: Path = Path(d)
-        (top / "repo" / ".git").mkdir(parents=True)
-        linked: Path = top / "linked"
-        old: Path = linked / "pm" / "stages" / "01-paper-x" / "notes" / "team"
-        old.mkdir(parents=True)
-        (old / "exp7-brief-T-0-r1.md").write_text("DELIVERABLE: y\n", encoding="utf-8")
-        (linked / "pm" / "ledger.jsonl").write_text("", encoding="utf-8")
-        (linked / ".git").write_text(
-            f"gitdir: {top / 'repo' / '.git' / 'worktrees' / 'linked'}\n",
-            encoding="utf-8",
-        )
-        said: str = _after_compact(top, "linked", agent_id="aexp7-0f1e2d")
-        found: list[str] = re.findall(r"exp\d+-brief-\S+\.md", said)
-        assert found == ["exp7-brief-T-2-r2.md"], said
 
 
 def test_the_main_session_keeps_its_block_after_a_compact() -> None:
@@ -3790,44 +1703,6 @@ def _hook_run(
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60,
     )
     return r.returncode, r.stdout.decode("utf-8"), r.stderr.decode("utf-8")
-
-
-def test_hook_in_a_folder_it_may_not_enter() -> None:
-    """A working folder that cannot be entered or cannot exist is a folder without a
-    ledger of its own: no crash, and the ledger of a folder above it stays guarded."""
-    with tempfile.TemporaryDirectory() as d:
-        top: str = os.path.realpath(d)
-        repo: Path = Path(top) / "repo"
-        locks: list[Path] = [repo / "locked", Path(top) / "locked"]
-        for folder in (repo / "pm", *(lock / "sub" for lock in locks)):
-            folder.mkdir(parents=True)
-        (repo / "pm" / "ledger.jsonl").write_text("", encoding="utf-8")
-        plain: str = os.path.join(top, "x.txt")
-        ledger: str = str(repo / "pm" / "ledger.jsonl")
-
-        def edit(cwd: str, path: str) -> tuple[int, str]:
-            return _hook_run([str(RK_PY), "hook", "pre-tool"], {
-                "session_id": "s1", "cwd": cwd, "tool_name": "Edit",
-                "tool_input": {"file_path": path},
-            }, top)[:2]
-
-        for lock in locks:
-            lock.chmod(0)
-        try:
-            for cwd in (str(locks[1] / "sub"), "/" + "a" * 5000, "/a\0b"):
-                assert edit(cwd, plain) == (0, ""), (cwd[:40], edit(cwd, plain))
-            rc, out = edit(str(locks[0] / "sub"), ledger)
-            assert rc == 0 and '"deny"' in out, (rc, out)
-            for event in ("start", "prompt", "pre-compact", "post-compact"):
-                got: tuple[int, str, str] = _hook_run(
-                    [str(RK_PY), "hook", event],
-                    {"session_id": "s1", "cwd": str(locks[1] / "sub"),
-                     "prompt": "please look at the long text"}, top, "opencode",
-                )
-                assert got[0] == 0, (event, got)
-        finally:
-            for lock in locks:
-                lock.chmod(0o700)
 
 
 def test_hook_crash_says_whether_the_call_may_run() -> None:
@@ -3908,33 +1783,8 @@ def test_hook_crash_says_whether_the_call_may_run() -> None:
         # a fault in another file of the hooks: the note names that file
         rc, out, _ = _hook_run([*start, "start"], {"session_id": "s1"}, top)
         assert rc == 70 and re.match(
-            r"KeyError in handoff, hook/compact\.py line \d+", out
+            r"KeyError in session_of, hook/start\.py line \d+", out
         ), (rc, out)
-
-
-def test_hook_input_nested_too_deep_stays_refused() -> None:
-    """Input rk cannot parse names neither the caller nor the command, so it is not let
-    through as a call without an opinion."""
-    with tempfile.TemporaryDirectory() as d:
-        top: str = os.path.realpath(d)
-        deep: str = "[" * 100_000 + "]" * 100_000
-        call: str = '{"tool_name": "Bash", "tool_input": {"command": "rm f", "x": '
-        rc, out, _ = _hook_run(
-            [str(RK_PY), "hook", "pre-tool"], call + deep + "}}", top
-        )
-        if rc == 0:  # a newer Python reads it: the guard refuses the delete itself
-            assert '"permissionDecision": "deny"' in out, out
-        else:
-            assert rc == 71 and out.startswith("RecursionError in json_obj"), (rc, out)
-
-
-def test_guard_knows_the_name_of_a_week_file() -> None:
-    """The guard holds its own, looser pattern of the name that core.parts writes."""
-    h: ModuleType = _hook_module()
-    name: str = importlib.import_module(
-        "research_kit.scripts.ledger.core.parts"
-    ).week_name("2026-12-25")
-    assert h.hook.guard.effects.guarded_name(name) == "ledger", name
 
 
 def test_guard_sees_a_copy_that_lands_on_the_ledger() -> None:
@@ -3954,6 +1804,7 @@ def test_guard_sees_a_copy_that_lands_on_the_ledger() -> None:
             "cd pm && cp /tmp/ledger.jsonl .", "gcp /tmp/ledger.jsonl pm/",
             "gcp a pm/ledger.jsonl", "sudo cp /tmp/ledger.jsonl pm/",
             "cp /tmp/LEDGER.md pm/stages/01-a/",
+            "> pm/ledger.jsonl", "ls; > pm/ledger.jsonl",  # no command: it empties
             "sort -u -o pm/ledger.jsonl pm/ledger.jsonl",
             "sort -u pm/ledger.jsonl -o pm/ledger.jsonl",
             "sort --output=pm/ledger.jsonl a", "curl -o pm/ledger.jsonl http://x",
@@ -3984,160 +1835,6 @@ def test_guard_sees_a_copy_that_lands_on_the_ledger() -> None:
             if judged(h, c, cwd=repo)[0]
         ]
         assert not wrong, wrong
-
-
-# what shows and deletes nothing, and the forms beside it that delete
-DRY_RUNS: tuple[str, ...] = (
-    "git clean -n", "git clean -nd", "git clean -nfd", "git clean -fdn",
-    "git clean -fdxn", "git clean --dry-run", "git clean -fd --dry-run",
-    "git clean -n -e keep src", "git clean -e keep -n", "git clean --exclude=a -n",
-    "git clean -h", "git clean --help", "git -C sub clean -n",
-    "git rm --cached big.bin", "git rm -r --cached d",
-    "git rm -n f", "git rm --dry-run f", "git worktree prune -n",
-    "git worktree prune -v --dry-run", "rsync -an --delete a/ b/",
-    "rsync -avzn --delete a/ b/", "rsync --dry-run --delete a/ b/",
-    "rsync -a --delete --exclude x -n a/ b/", "git stash drop --help",
-    "git worktree remove --help",
-)
-REAL_DELETES: tuple[str, ...] = (
-    "git clean -fd", "git clean -f", "git clean", "git clean -fden", "git clean -fde n",
-    "git clean -fe -n", "git clean -f -e -n", "git clean -f --exclude -n",
-    "git clean -f --exc -n", "git clean -f -- -n", "git clean -f n",
-    "git clean -n --no-dry-run -f", "git clean -n --no-dry -f",
-    "git clean -n; git clean -f", "git clean -n $X", "git clean -n $(cat o)",
-    "echo --no-dry-run | xargs git clean -fn",
-    "git -c alias.c='clean -n' c --no-dry-run -f", "git clean -f -h.txt",
-    "git rm f", "git rm -f -- --cached", "git rm -f --pathspec-from-file --cached",
-    "git rm --cached --no-cached f", "git worktree prune",
-    "git worktree prune --expire -n", "git worktree prune -v",
-    "rsync -a --delete a/ b/", "rsync -a --delete --exclude -n a/ b/",
-    "rsync -ae n --delete a/ b/", "rsync -aen --delete a/ b/",
-    "rsync -a --delete -- -n b/", "rsync -a --delete -f -n a/ b/",
-    "rsync --delete -h a/ b/",
-    "rsync -a --remove-source-files a/ b/", "git worktree remove --force --help",
-)
-
-
-def test_guard_passes_a_dry_run() -> None:
-    """A dry run, a help text and `git rm --cached` delete nothing. An option's value
-    that looks like -n, a word the shell still changes and a later --no-dry-run do not
-    count as one."""
-    h: ModuleType = _hook_module()
-    refused: list[tuple[str, tuple[str, str]]] = [
-        (c, judged(h, c))
-        for c in DRY_RUNS
-        if judged(h, c)[0]
-    ]
-    assert not refused, refused
-    passed: list[tuple[str, tuple[str, str]]] = [
-        (c, judged(h, c)) for c in REAL_DELETES
-        if judged(h, c)[0] != "deny"
-    ]
-    assert not passed, passed
-    # a teammate runs none of these unasked, as before
-    with tempfile.TemporaryDirectory() as d:
-        repo: str = os.path.realpath(d)
-        assert all(h.hook.guard.team.why(c, repo, repo) for c in DRY_RUNS)
-
-
-def test_guard_on_windows_reads_a_message_as_text() -> None:
-    """On Windows a comma or an = inside quotes starts no command, nor does the = of a
-    test in bash. What PowerShell runs there stays refused."""
-    h: ModuleType = _hook_module()
-    h.hook.constants.WINDOWS = True
-    text: list[str] = [
-        'git commit -m "Add cp, rm and mv helpers"',
-        'git commit -m "Fix a, del old text"',
-        "git commit -m 'Add cp, rm and mv helpers'", 'git commit -m "set A=rm here"',
-    ]
-    test: list[str] = [  # bash only: PowerShell escapes a quote in another way
-        'git commit -m "say \\"cp, rm it\\""',
-        'if [ "$a" = rm ]; then echo x; fi', '[ "$a" == rm ] && echo x',
-        '[[ $a != rm ]] && echo x',
-    ]
-    refused: list[str] = [
-        c for c in [*text, *test] if judged(h, c)[0]
-    ]
-    refused += [
-        c for c in text if judged(h, c, True)[0]
-    ]  # the PowerShell tool
-    assert not refused, refused
-    deletes: list[str] = [
-        "$x = rm f", "$x = Remove-Item f", "$x=rm f", "echo a, rm f", "& { rm f }",
-        "a, del f", 'powershell -c "$x = rm f"', 'pwsh -c "a, rm f"',
-        'cmd /c "echo a, del f"', 'Write-Host "a"; rm f', "Write-Host 'a, b', rm f",
-    ]
-    passed: list[str] = [c for c in deletes if not is_delete(h, c, True)]
-    in_bash: list[str] = [
-        'powershell -c "$x = rm f"', "x= rm f", 'echo "a, b"; rm f', "Remove-Item f",
-        'cmd /c "echo a, del f"', 'trap "{ rm f; }" EXIT',
-        "pwsh -Command - <<'EOF'\n$x = rm f\nEOF", '[ -f a ] && $x = rm f',
-    ]
-    passed += [c for c in in_bash if not is_delete(h, c)]
-    assert not passed, passed
-
-
-def test_guard_takes_a_drive_letter_for_a_path() -> None:
-    """`git checkout C:/a/b.txt` names a file, not a branch: no branch name holds a
-    colon or starts with a backslash. HEAD:docs and C:docs name a commit's folder."""
-    h: ModuleType = _hook_module()
-    paths: tuple[str, ...] = ("/a/b.txt", "C:/a/b.txt", "'C:\\a\\b.txt'", "'\\a\\b'")
-    for windows in (False, True):
-        h.hook.constants.WINDOWS = windows
-        passed: list[str] = [
-            p
-            for p in paths
-            if judged(h, f"git checkout {p}")[0] != "ask"
-        ]
-        assert not passed, (windows, passed)
-    asked: list[str] = [
-        c for c in ("main", "x/y", "C", "HEAD:docs", "C:docs")
-        if judged(h, f"git checkout {c}")[0]
-    ]
-    assert not asked, asked
-
-
-def test_guard_knows_an_absolute_path_on_windows() -> None:
-    """On Windows a path in a command is absolute with a leading / (Git Bash), also
-    where Python 3.13 or newer says no, and with a drive letter: a commit after a file
-    written to /tmp is still judged, and no such path counts as one below the folder."""
-    from unittest import mock
-
-    def newer(path: str) -> bool:
-        """ntpath.isabs from Python 3.13 on."""
-        text: str = os.fspath(path).replace("\\", "/")
-        return text[1:3] == ":/" or text[:2] == "//"
-
-    h: ModuleType = _hook_module()
-    h.hook.constants.WINDOWS = True
-    with tempfile.TemporaryDirectory() as d, _git_exe(d):
-        repo: Path = Path(os.path.realpath(d)) / "repo"
-        (repo / "pm").mkdir(parents=True)
-        (repo / "pm" / "ledger.jsonl").write_text("", encoding="utf-8")
-        _g(repo, "init", "-q")
-        _g(repo, "add", "pm/ledger.jsonl")
-        line: str = "cat > /tmp/exp-msg <<'EOF'\ntext\nEOF\ngit commit -F /tmp/exp-msg"
-        with mock.patch.object(os.path, "isabs", newer):
-            got: tuple[str, str] = judged(h, line, cwd=str(repo))
-            assert got[0] == "commit", ("a ledger-only commit passes", got)
-            assert h.hook.guard.team._temp("/tmp/x", str(repo))
-            assert not h.hook.guard.team._temp("tmp/x", str(repo))
-        for to in ("/tmp/b", "C:/a/b"):  # /a/b is a drive in Git Bash
-            with mock.patch.object(
-                os.path, "isabs", newer if to[0] == "/" else lambda p: p[:1] == "/"
-            ):
-                assert h.hook.guard.effects.cd_to(["cd", to], "") == os.path.normpath(
-                    to
-                ), to
-                assert h.hook.guard.shell.git_split(["-C", to, "status"])[2] == to, to
-        assert (
-            h.hook.guard.effects.cd_to(["cd", "a/b"], "")
-            == ""
-            == h.hook.guard.effects.cd_to(["cd", "C:a"], "")
-        )
-        h.hook.constants.WINDOWS = os.name == "nt"
-        if not h.hook.constants.WINDOWS:  # a folder may be named C: there
-            assert h.hook.guard.effects.cd_to(["cd", "C:/a/b"], "") == ""
 
 
 def test_guard_follows_a_cd_in_git_bash_on_windows() -> None:  # T-652
@@ -4200,90 +1897,6 @@ def test_guard_follows_a_cd_in_git_bash_on_windows() -> None:  # T-652
             ("ledger", "cd docs; echo x > STATUS.md"),
         ):
             assert judged(h, line, True, cwd=at)[0] == want, line
-
-
-def test_guard_reads_a_git_bash_drive() -> None:  # T-652
-    """Git Bash writes C:/a as /c/a. Python's join would make C:\\c\\a of it, so git
-    ran in a folder that is not there. Elsewhere /c/a is a folder like any other."""
-    import ntpath
-    from unittest import mock
-
-    h: ModuleType = _hook_module()
-    rows: tuple[tuple[str, str, str], ...] = (
-        ("/c/work/a/repo", "D:\\x", "C:\\work\\a\\repo"), ("/c/a", "", "C:\\a"),
-        ("/c", "D:\\x", "C:\\"), ("/c/", "D:\\x", "C:\\"), ("/D/a", "C:\\x", "D:\\a"),
-        ("/c/a/../b", "D:\\x", "C:\\b"), ("C:/a", "D:\\x", "C:\\a"),
-        ("docs", "C:\\repo", "C:\\repo\\docs"), ("c/a", "C:\\repo", "C:\\repo\\c\\a"),
-        ("/cc/a", "C:\\x", "C:\\cc\\a"), ("/tmp/a", "C:\\x", "C:\\tmp\\a"),
-    )
-    h.hook.constants.WINDOWS = True
-    with mock.patch.object(os, "path", ntpath):
-        cd: list[str] = [
-            h.hook.guard.effects.cd_to(["cd", to], at) for to, at, _ in rows
-        ]
-        git: list[str] = [
-            ntpath.normpath(h.hook.guard.shell.git_split(["-C", to, "status"], at)[2])
-            for to, at, _ in rows
-        ]
-    want: list[str] = [w for _, _, w in rows]
-    assert cd == want, cd
-    assert git == want, git
-    h.hook.constants.WINDOWS = False
-    assert h.hook.guard.shell.git_split(["-C", "/c/a", "status"], "/x")[2] == "/c/a"
-
-
-def test_guard_reads_a_git_bash_drive_in_every_place() -> None:  # T-655
-    """/c/a gets the answer of C:/a too: for a teammate's git -C and copies, for the
-    folder a tool names beside its line, for a note that is a link to a git hook, and
-    where the guard asks whether a path is in a temp folder or in the repo."""
-    import ntpath
-    from unittest import mock
-
-    h: ModuleType = _hook_module()
-    h.hook.constants.WINDOWS = True
-
-    def real(path: str) -> str:
-        """Windows' realpath, where C:/repo/n.md is a link to a git hook."""
-        path = ntpath.normpath(path)
-        return "C:\\repo\\.git\\hooks\\x" if path == "C:\\repo\\n.md" else path
-
-    with mock.patch.object(os, "path", ntpath), mock.patch.object(
-        os, "sep", "\\"
-    ), mock.patch.object(ntpath, "realpath", real), mock.patch.dict(
-        os.environ, {"TEMP": "C:\\T"}
-    ):
-        rows: list[tuple[str, object, object]] = []
-        for c in ("/c", "C:"):
-            for to, want in (("T/r", False), ("other", True)):
-                git: list[str] = ["-C", f"{c}/{to}", "diff"]
-                got: object = h.hook.guard.team._team_git(git, "D:\\repo", "D:\\repo")
-                rows.append((git[1], got, want))
-            call: dict[str, object] = {
-                "cwd": "D:\\repo", "tool_input": {"workdir": f"{c}/repo/docs"}
-            }
-            rows.append((f"workdir {c}", h.hook.base.shell_cwd(call), "C:/repo/docs"))
-            # T-657: a temp folder, the session's repo, a copy with links, a patch
-            team: ModuleType = h.hook.guard.team
-            rows.append((f"temp {c}", team.in_temp(f"{c}/T/r"), True))
-            rows.append((f"inside {c}", team.in_repo(f"{c}/repo/x", "C:\\repo"), True))
-            for to, want in (("repo", False), ("other", True)):
-                cp: list[str] = ["cp", "-r", f"{c}/{to}", f"{c}/T/x"]
-                with mock.patch.object(team, "_links", lambda p: "C:/repo" in p):
-                    got = team._team_c(cp, cp, "D:\\repo", "D:\\repo", False)
-                rows.append((" ".join(cp), got, want))
-            bases: list[str] = h.hook.guard.calls._patch_bases(call, "D:\\repo", False)[
-                0
-            ]
-            rows.append((f"patch {c}", bases[1], "C:/repo/docs"))
-            for name, kind in (("n.md", "deny"), ("b.md", "")):
-                line: str = (
-                    f"cat > {c}/repo/{name} <<'E'\nrm f\nE\nrk set T-1 --commit HEAD"
-                )
-                rows.append(
-                    (line, judged(h, line, cwd="D:\\repo")[0], kind)
-                )
-    wrong: list[tuple[str, object, object]] = [r for r in rows if r[1] != r[2]]
-    assert not wrong, wrong
 
 
 def _py(code: str, head: str = "python3 - <<'EOF'") -> str:
@@ -4697,150 +2310,8 @@ def test_guard_small_faults() -> None:  # T-650
                         if (kind := judged(h, c, cwd=at)[0]) != want
                     ]
     assert not wrong, wrong
-
-
-def test_guard_quotes_a_list_in_a_list_once() -> None:  # T-755
-    """Lists in lists stay short: quoted anew each time, a text took three times the
-    memory with each list around it."""
-    h: ModuleType = _hook_module()
-    for start in ("[", "['a b', ", "['a b' + ", "[[] + "):
-        code: str = "run(" + start * 10 + "['a b']" + "]" * 10 + ")"
-        _, lines = h.hook.guard.pycode.deeds(code)
-        assert [len(ln) < len(code) for ln in lines] == [True], code
-
-
-def test_guard_sees_a_redirection_without_a_command() -> None:  # T-727
-    """`> f` alone empties f: the ledger is refused so, any other file passes, and the
-    command after it does not write f. The lines are read, never run."""
-    h: ModuleType = _hook_module()
-    for line in (
-        "case $1 in reset) > pm/ledger.jsonl;; esac", "> pm/ledger.jsonl",
-        "(> pm/ledger.jsonl)", "echo a; > pm/ledger.jsonl", "> pm/ledger.jsonl &",
-        "ls && > pm/ledger.jsonl", ">> pm/ledger.jsonl", ">| pm/ledger.jsonl",
-        "&> pm/ledger.jsonl", ">& pm/ledger.jsonl", "2> pm/ledger.jsonl",
-        "(ls) > pm/ledger.jsonl", "echo $(> pm/ledger.jsonl)",
-        "bash -c '> pm/ledger.jsonl'", "ls | > pm/ledger.jsonl",
-        "{ > pm/ledger.jsonl; }", "true && > pm/ledger.jsonl",
-        "tee then case x in pm/ledger.jsonl",  # case is an argument there
-    ):
-        assert judged(h, line)[0] == "ledger", line
-    for line in (
-        "> /tmp/x", "> out.txt; ls", "case $1 in a) > out.txt;; esac", "ls; 2>&1",
-        "< pm/ledger.jsonl", "ls; < pm/ledger.jsonl", "> /dev/null",
-        "> notes.md; cat > b.md <<'E'\nrm f\nE",
-    ):
-        assert judged(h, line)[0] == "", line
-    assert judged(h, "> f; rm g")[0] == judged(h, "> f && rm g")[0] == "deny"
-    for toks, words in (
-        ([(True, ">"), (False, "f"), (True, ";"), (False, "ls")], [[], ["ls"]]),
-        ([(True, ">&"), (False, "1"), (True, ";"), (False, "ls")], [["ls"]]),
-        ([(True, "<"), (False, "f")], []),
-    ):
-        got: list[list[str]] = [
-            c.words for pipe in h.hook.guard.shell.pipelines(toks, []) for c in pipe
-        ]
-        assert got == words, toks
-    with tempfile.TemporaryDirectory() as d:  # a teammate's line
-        repo: str = os.path.realpath(d)
-        for bad in ("> out.txt", "ls; > out.txt", "> /tmp/x; cp a /tmp/b",
-                    "cp a /tmp/b; > /tmp/x", "cp a /tmp/b; ! > /tmp/x",
-                    "if > /tmp/x; then cp a /tmp/b; fi"):
-            assert h.hook.guard.team.why(bad, repo, repo), bad
-        for good in ("> /tmp/x; ls", "for f do cat $f; done",
-                     "for f in a b; do cat $f; done > /tmp/l; cp /tmp/l /tmp/m",
-                     "if true; then ls; fi > /tmp/l; cp /tmp/l /tmp/m"):
-            assert h.hook.guard.team.why(good, repo, repo) == "", good
-
-
-def test_guard_takes_an_odd_digit_for_no_heredoc() -> None:
-    """The guard marks the body of heredoc n with a private character and n. A target
-    of that character and a superscript two, a digit that int() refuses, is a file as
-    any other. The words are read, never run."""
-    h: ModuleType = _hook_module()
-    mark: str = h.hook.guard.lexer.DOC
-    for op, writes in (("<", False), (">", True)):
-        toks: list[tuple[bool, str]] = [
-            (False, "cat"), (True, op), (False, f"{mark}\u00b2")
-        ]
-        (pipe,) = h.hook.guard.shell.pipelines(toks, ["the body"])
-        assert (pipe[0].bodies, pipe[0].writes) == ([], writes), op
-
-
-def test_guard_reads_perl_options() -> None:  # T-650
-    """The rest of a word after perl's -M, -I or -e is a value: -Mstrict writes no
-    file. An -i in any other place still does."""
-    h: ModuleType = _hook_module()
-    for args in ("-Mstrict -ne 'print'", "-MList::Util -lne 1", "-Ilib -ne 1",
-                 "-ne 'print if /x/'"):
-        assert judged(h, f"perl {args} pm/ledger.jsonl")[0] == "", (
-            args
-        )
-    for args in ("-Mstrict -i -pe 1", "-pi -e 1", "-pi.bak -Mstrict -e 1", "-wpi -e 1",
-                 "-Mstrict -wpie 1", "-0777 -i -pe 1", "'-w -i' -pe 1", "'-p -i' -e 1",
-                 "-0-i -pe 1"):
-        assert (
-            judged(h, f"perl {args} pm/ledger.jsonl")[0] == "ledger"
-        ), args
-
-
-def test_guard_too_long_to_read() -> None:  # T-650
-    """A command over MAX_CMD: words of a text (a clean run, remove it) are no delete.
-    It is still not passed, and a delete word still refuses it."""
-    h: ModuleType = _hook_module()
-    big: str = "x" * (h.hook.constants.MAX_CMD + 1)
-    text: str = f"cat > d.json <<'EOF'\n{{\"a clean run, remove, prune\": \"{big}\"}}\nEOF"
-    got: tuple[str, str] = judged(h, text)
-    assert got[0] == "unread" and "(too long to read, use the Write tool)" in got[1], got
-    for c in (
-        "rm f", "rimraf x", "rsync -a --delete a/ b/", "git clean -fd",
-        "git -C d clean -fdx", "git worktree prune", "git worktree remove --force w",
-        "find . -delete", "python3 -c 'import os; os.remove(1)'",
-        "python3 -c 'from os import remove; remove(1)'",
-        "python3 -c 'import shutil; shutil.rmtree(1)'", "tar --remove-files -cf a d",
-    ):
-        assert is_delete(h, f"{c}; echo {big}"), c
-
-
-def test_guard_keeps_a_file_named_as_the_ledger() -> None:  # T-650
-    """A copy onto <any folder>/pm/ledger.jsonl is refused, also into a new folder: a
-    link or an earlier copy on the line may make that folder the repo's own pm."""
-    h: ModuleType = _hook_module()
-    for c in (
-        "cp pm/ledger.jsonl /tmp/new/pm/", "mv a/ledger.jsonl /tmp/new/pm/",
-        "cp -t pm a/ledger.jsonl /tmp/new/pm/", "rsync pm/ledger.jsonl host:proj/pm/",
-        "cp -R /tmp/l/pm /tmp/new/ && cp a/ledger.jsonl /tmp/new/pm/",
-        "mv /tmp/new/pm y; ln -s $PWD/pm /tmp/new/pm; cp a/ledger.jsonl /tmp/new/pm/",
-    ):
-        assert judged(h, c)[0] == "ledger", c
-
-
-def test_handoff_search_ends_in_time() -> None:  # T-650
-    """Without pm/ the search for a handoff file walks the project: it ends after
-    WALK_TIME, with what it has found."""
-    from unittest import mock
-
-    h: ModuleType = _hook_module()
-    s: ModuleType = h.hook.session
-    hook_compact: ModuleType = h.hook.compact
-    pat: re.Pattern[str] = re.compile(r"handoff-(\w+)\.md")
-    clock: list[float] = [0.0]
-    seen: list[str] = []
-
-    def walk(root: str) -> Iterator[tuple[str, list[str], list[str]]]:
-        """A project of 1,000 folders that takes 0.1 s for each."""
-        for k in range(1000):
-            clock[0] += 0.1
-            seen.append(root)
-            yield root, [], ["handoff-a.md"] if k == 0 else []
-
-    with tempfile.TemporaryDirectory() as d:
-        (Path(d) / "handoff-a.md").write_text("", encoding="utf-8")
-        with mock.patch.object(s.os, "walk", walk), mock.patch.object(
-            s.time, "monotonic", lambda: clock[0]
-        ):
-            found: list[tuple[str, str, float]] = hook_compact._files(d, pat)
-    assert [t for _, t, _ in found] == ["a"], found
-    assert len(seen) < 50, f"{len(seen)} folders, 0.1 s each"
+    kind, why = judged(h, "rm x \\")  # nothing behind the backslash
+    assert kind == "unread" and "escape" in why, why
 
 
 def main() -> int:

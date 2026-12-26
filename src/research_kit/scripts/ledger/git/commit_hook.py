@@ -13,13 +13,14 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 from typing import Literal, NamedTuple
 
-from research_kit.scripts.ledger import core, git
+from research_kit.scripts.ledger import project
 
 MARK: str = "# research-kit: adds the Task: line (rk trail)"
 # a line that names the task, anywhere in the message; the same for grep -E and re (with
@@ -27,7 +28,7 @@ MARK: str = "# research-kit: adds the Task: line (rk trail)"
 TASK_LINE: str = r"^Task: *(none|T-[1-9][0-9]*(, *T-[1-9][0-9]*)*) *$"
 # a line that names an entry by its lasting id, which no renumbering changes
 ENTRY_LINE: str = r"^Rk-Entry: [TS]-[1-9][0-9]* [0-9a-f]{16} *$"
-# scripts/githooks/commit-msg of the kit's own repo is this text (test_trail.py)
+# scripts/githooks/commit-msg of the kit's own repo is this text (test_commit_hook.py)
 HOOK: str = f"#!/bin/sh\n{MARK}\n" + r"""# No way out of it stops a commit.
 # What was typed stays byte for byte.
 LC_ALL=C; export LC_ALL  # a message in any encoding: sed, grep and awk read bytes
@@ -45,6 +46,31 @@ t=$(git config --type=path commit.template) && [ -f "$t" ] &&
 case "$text" in "$t"*) own=${text#"$t"} ;; *) own=$text ;; esac
 printf '%s\n' "$own" |
   grep -qvE '^(Signed-off-by: .*|[[:space:]]*)$' || exit 0
+# Each week rk begins a file that git does not know: `git commit -a` leaves it out, and a
+# pull may ask to move it away. A word on stdout, which git shows (the line that calls this
+# hook drops stderr), where git has the project's ledger; none for a file that git ignores.
+# The index of git, not that of `git commit FILE`, which lacks what was added before.
+set --
+for pm in pm */pm */*/pm; do
+  [ -f "$pm/ledger.jsonl" ] && [ -d "$pm/ledger" ] &&
+    set -- "$@" ":(top,literal)$pm/ledger.jsonl" ":(top,literal)$pm/ledger"
+done
+[ $# = 0 ] || (
+  unset GIT_INDEX_FILE
+  git -c core.quotePath=false ls-files -t -co --exclude-standard -- "$@"
+) | awk '
+  { at = pm = substr($0, 3) }
+  !/^[?]/ && sub("ledger[.]jsonl$", "ledger", pm) { known[pm] = 1 }
+  /^[?]/ && sub("/[0-9]+/[0-9]+-W[0-9]+-ledger[.]jsonl$", "", pm) {
+    if (!n[pm]++) new[pm] = at
+  }
+  END {
+    for (pm in new) if (pm in known) {
+      s = n[pm] > 1 ? " and " n[pm] - 1 " more are" : " is"
+      print "rk: " new[pm] s " not in git, so this commit leaves " \
+        (n[pm] > 1 ? "them" : "it") " out. Run: git add \":/" pm "\""
+    }
+  }'
 # the Task: lines, and the numbers in them
 tasks() { grep -E '""" + TASK_LINE + r"""'; }
 numbers() { grep -oE 'T-[1-9][0-9]*' | sort -u; }
@@ -306,6 +332,13 @@ class Hook(NamedTuple):
         return {"missing": missing, "old": old}.get(self.state, "")
 
 
+def task_of(branch: str) -> str:
+    """The number that a branch is of by its name, as `number` in HOOK has it: T-5 for
+    t/T-5 and t/T-5-fix, "" for t/T-5x and any other."""
+    m: re.Match[str] | None = re.match(r"t/(T-[1-9][0-9]*)(?![A-Za-z0-9])", branch)
+    return m[1] if m else ""
+
+
 def _text(path: Path) -> str | None:
     """The text of the file, None when it cannot be read."""
     try:
@@ -316,7 +349,7 @@ def _text(path: Path) -> str | None:
 
 def rev_parse(at: Path, *args: str) -> list[str]:
     """The lines git rev-parse answers, [] when it refuses or git cannot run."""
-    r: subprocess.CompletedProcess[bytes] | None = git.reading.run_git(
+    r: subprocess.CompletedProcess[bytes] | None = project.git_call.run_git(
         at, ["rev-parse", *args]
     )
     return os.fsdecode(r.stdout).splitlines() if r and r.returncode == 0 else []
@@ -393,7 +426,7 @@ def install_hook(repo: Path) -> list[str]:
     if found is None:
         return []
     hook, copy, own = found
-    write: Callable[[Path, str], None] = core.model.write_utf8
+    write: Callable[[Path, str], None] = project.place.write_utf8
     before: State = hook_state(repo).state
     try:
         if _text(copy) != HOOK:
@@ -419,13 +452,13 @@ def _start(repo: Path) -> list[str]:
     """`trail_since` in pm/config.json, set once: rk trail judges no older commit. A
     linked worktree without the file: its own when pm/ is in git (it arrives with the
     merge, T-566), the main checkout's when pm/ is local only."""
-    cfg: dict[str, object] = core.config.read_config(repo)
+    cfg: dict[str, object] = project.config.read_config(repo)
     if "trail_since" in cfg:
         return []
     now: str = datetime.now().astimezone().isoformat(timespec="seconds")
     own: bool = cfg["pm"] == "tracked" or (repo / CONFIG).exists()
-    at: Path = repo if own else core.model.main_checkout(repo)
+    at: Path = repo if own else project.place.main_checkout(repo)
     (at / CONFIG).parent.mkdir(exist_ok=True)
     text: str = json.dumps({**cfg, "trail_since": now}, indent=2, ensure_ascii=False)
-    core.model.write_utf8(at / CONFIG, text + "\n")
+    project.place.write_utf8(at / CONFIG, text + "\n")
     return [f"trail: starts now ({CONFIG}, trail_since {now})"]

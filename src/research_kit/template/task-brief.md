@@ -4,6 +4,9 @@ TASK: [[task]]
 Its desc and linked decisions: `rk show [[task]]`.
 NOT IN SCOPE: [[scope]]
 CHECK: [[check]]
+<!-- rk:role critic -->
+[[questions]]
+<!-- /rk:role -->
 Report (required; overrides any "no report files" rule) -> [[reports]]/[[name]]-r[[round]].md: paths produced, how verified, open points, each claim tagged CONFIRMED / LIKELY / GUESS with its cite, and `Ready to commit: <repo-relative paths>` when files changed.
 <!-- rk:for claude-code -->
 Never name a file an agent writes REPORT*, SUMMARY*, FINDINGS* or ANALYSIS*.md (any case): Claude Code refuses a subagent's Write of those names; the ledger-guard hook denies such a brief.

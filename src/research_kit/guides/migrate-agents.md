@@ -94,7 +94,8 @@ The numbers stay; events leave the searches and the list of decisions in force.
    Put their answers into `events.txt`. More than two of the ten wrong: sort the parts they come from
    again. An order that is not carried out yet becomes a task first.
 6. **Write**, after their yes: `xargs rk set --type event < <dir>/events.txt`. It is one write: if rk
-   refuses some (a sign-off, a spec, one that replaced another, one still `to do`), nothing was written.
+   refuses some (a sign-off, a spec, one that replaced another, one that others rest on, one still
+   `to do`), nothing was written.
    Take those out and run it again.
 
 Done: decisions in force = the number before, less the events.

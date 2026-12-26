@@ -237,6 +237,11 @@ dec deny "brief, ledger from the cwd field" "$(brief Agent | jq --arg c "$R" '. 
 M="$(mktemp -d)"; WT="$(mktemp -d)"; mkdir -p "$M/pm" "$M/.git/worktrees/wt"; : > "$M/pm/ledger.jsonl"
 printf 'gitdir: %s/.git/worktrees/wt\n' "$M" > "$WT/.git"
 CLAUDE_PROJECT_DIR="$WT" dec deny "brief in a linked worktree" "$(brief Agent)"
+# weekly files that lost pm/ledger.jsonl are a ledger all the same
+rm "$M/pm/ledger.jsonl"; mkdir -p "$M/pm/ledger/2026"; : > "$M/pm/ledger/2026/12-W52-ledger.jsonl"
+for d in "$M" "$WT"; do
+  CLAUDE_PROJECT_DIR="$d" dec deny "brief, pm/ledger.jsonl lost, $d" "$(brief Agent)"
+done
 r="$(CLAUDE_PROJECT_DIR="$R" "$BASH" "$L" pre-tool <<<"$(brief Agent)" | jq -r .hookSpecificOutput.permissionDecisionReason)"
 is brief-reason "A team brief is checked by rk brief-check. $I7" "$r"
 # read tools and any other tool: no output, whatever their input holds

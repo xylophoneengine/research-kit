@@ -250,6 +250,38 @@ MOVED: dict[str, str] = {
     "ledger/show/doctor": "ledger/checks",
     "ledger/core/stage": "stage",
     "ledger/story/trace": "trace",
+    "ledger/core/entry_types/basis": "ledger/core/basis",
+    "ledger/core/entry_types/stage": "stage",
+    "ledger/project/config": "ledger/rules",
+    "ledger/core/entry_types/corrections": "ledger/core/corrections",
+    "ledger/core/entry_types/status": "ledger/status",
+    "ledger/persistence/sqlite/book": "ledger/core/book",
+    "ledger/operations/entries/decisions": "ledger/decisions",
+    "ledger/trace/way": "trace",
+    "ledger/operations/entries/changes": "ledger/changes",
+    "ledger/operations/entries/steps": "ledger/entry_ops/steps",
+    "ledger/operations/entries/add": "ledger/add",
+    "ledger/operations/entries/importing": "ledger/importing",
+    "ledger/operations/entries/pins": "ledger/entry_ops/pins",
+    "ledger/operations/entries/repairs": "ledger/entry_ops/repairs",
+    "ledger/operations/entries/setting": "ledger/entry_ops/setting",
+    "ledger/reports/doctor": "ledger/checks",
+    "ledger/reports/views": "ledger/views",
+    "ledger/operations/stages/closing": "ledger/stage_close",
+    "ledger/operations/stages/opening": "ledger/stages",
+    "ledger/operations/stages/record": "ledger/record",
+    "ledger/operations/stages/sessions": "ledger/sessions",
+    "ledger/trace/data": "ledger/story/data",
+    "ledger/trace/overview": "ledger/story/overview",
+    "ledger/trace/page": "ledger/story/page",
+    "ledger/trace/shapes": "ledger/story/shapes",
+    "ledger/trace/story": "story",
+    "ledger/trace/text": "ledger/story/text",
+    "ledger/trace/thread": "ledger/story/thread",
+    "ledger/arguments/checks": "ledger/inputs",
+    "ledger/arguments/options": "ledger/options",
+    "ledger/arguments/request": "ledger/request",
+    "ledger/persistence/sqlite/vectors": "vectors",
     "kit/sync": "sync",
 }
 
@@ -555,11 +587,20 @@ def choices(text: str) -> list[str]:
     return m[1].split(",") if m else []
 
 
+# one line of `rk --help`: the group or blanks, the command, what it does
+NAMED: re.Pattern[str] = re.compile(r"^[a-z ]{8}([a-z][a-z-]*) {2,}", re.M)
+
+
+def commands(top: str) -> list[str]:
+    """The commands that `rk --help` shows; an older rk has them in braces."""
+    return choices(top) or NAMED.findall(top)
+
+
 def help_texts(side: Side) -> Results:
     """--help of rk, of each command and of each of their subcommands."""
     top: str = side.rk(["--help"], {})
     out: Results = [("rk --help", top)]
-    for name in choices(top):
+    for name in commands(top):
         text: str = side.rk([name, "--help"], {})
         out.append((f"rk {name} --help", text))
         for sub in choices(text):
@@ -644,7 +685,7 @@ def missing_commands(
     have: set[str] = set()
     for which in ("old", "new"):
         side: Side = Side(base, codes[which], "file")
-        have |= set(choices(side.rk(["--help"], {})))
+        have |= set(commands(side.rk(["--help"], {})))
         shutil.rmtree(side.dir)
     assert have, "`rk --help` shows no command table"
     return [
@@ -831,6 +872,10 @@ def _made_calls() -> list[Call]:
             out.append(Call(f"{harness} {event} made", harness, event, stdin))
         for tool, inp in (
             ("Edit", {"file_path": "{cwd}/pm/ledger.jsonl", "old_string": "a"}),
+            ("Edit", {
+                "file_path": "{cwd}/pm/ledger/2026/12-W52-ledger.jsonl",
+                "old_string": "a",
+            }),
             ("Write", {"file_path": "{cwd}/pm/STATUS.md", "content": "x"}),
             ("Write", {"file_path": "{cwd}/a.txt", "content": "x"}),
             ("Agent", {"prompt": "do it", "name": "jr1"}),

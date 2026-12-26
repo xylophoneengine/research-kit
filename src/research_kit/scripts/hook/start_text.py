@@ -21,14 +21,21 @@ import threading
 from collections.abc import Callable
 from pathlib import Path
 
-from research_kit.scripts import constants, harness, hook
-from research_kit.scripts.ledger import core, search
+from research_kit.scripts import constants, harness, hook, ledger
+from research_kit.scripts.ledger import git, persistence, project, search
+from research_kit.scripts.ledger.persistence import importing, jsonl, sqlite
 
 COMMANDS: tuple[str, ...] = ("session-start", "pointers")  # rk.py dispatches them
 POINTER_KINDS: tuple[str, ...] = ("prompt", "ask", "file")
 
 BUILD_MAX: int = 50_000_000  # bytes of weekly files that a session start may index
 NOT_BUILT: str = "[rk] the ledger's index is not built yet: run rk list"
+BROKEN: str = "[rk] the ledger cannot be read: rk list says what to do"
+MOVE: str = (  # behind the refusal of a ledger of an older form
+    " (the user decides on the move: ask before you run it; until then every rk "
+    "command that needs the ledger stops)"
+)
+BEHIND: str = "[rk] no time to take in the ledger's new lines: run rk list"
 RUN_ROW_RE: re.Pattern[str] = re.compile(r"(?!S-)([A-Z]+-\d+)\s+running\s")  # rk list
 EVENT_ROW_RE: re.Pattern[str] = re.compile(  # rk recent
     r"\d{4}-\d\d-\d\dT\d\d:\d\d \S+ \S+ ([A-Z]+-\d+) running: "
@@ -129,6 +136,12 @@ def _recall(func: str, budget: int, *args: object) -> tuple[str, Confirm | None]
     return text, call.shown.mark if whole and call.shown is not None else None
 
 
+def _gave_up() -> bool:
+    """A call of recall took longer than the wait and still runs, maybe inside an
+    import."""
+    return any(isinstance(t, Lookup) for t in threading.enumerate())
+
+
 def _confirm(confirm: Confirm | None) -> None:
     """Runs `confirm` when there is one; that it fails is no fault of the hook."""
     if confirm is not None:
@@ -215,7 +228,7 @@ def _prefix_types(repo: Path) -> dict[str, str]:
     """{id prefix: type} of the repo (rk's own table, pm/kinds included); {} when it
     cannot be read."""
     try:
-        types: dict[str, str] = core.model.known_types(repo)
+        types: dict[str, str] = project.config.known_types(repo)
     except Exception:  # noqa: BLE001 - the header then keeps rk's own counts
         return {}
     return {p: t for t, p in types.items()}
@@ -308,13 +321,12 @@ def _rules_line(repo: Path) -> str:
     worktree lacks, when pm/ is local only: AGENTS.md and pm/kinds/ are not in git
     then. '' elsewhere, when it lacks none, and when it cannot be told."""
     try:
-        here: Path = Path.cwd().resolve()
-        top: Path = next(
-            d for d in (here, *here.parents) if os.path.lexists(d / ".git")
-        )
-        main: Path = core.model.main_checkout(top)
+        top: Path | None = project.place.checkout(Path.cwd().resolve())
+        if top is None:
+            return ""
+        main: Path = project.place.main_checkout(top)
         if (main == top or main != repo.resolve()
-                or core.config.read_config(main)["pm"] != "local"):
+                or project.config.read_config(main)["pm"] != "local"):
             return ""
         files: list[Path] = [
             main / "AGENTS.md", *sorted((main / "pm" / "kinds").glob("*.md"))
@@ -328,6 +340,21 @@ def _rules_line(repo: Path) -> str:
     return f"rules (not in this worktree, read them there): {names}" if names else ""
 
 
+def _hook_line(repo: Path) -> str:
+    """That this clone lacks the commit hook (git brings it into none) and what installs
+    it; '' when it is there, when the hook is the user's own, and when it cannot be
+    told."""
+    try:
+        if git.commit_hook.hook_state(repo).state != "missing":
+            return ""
+    except Exception:  # noqa: BLE001 - no line rather than no start block
+        return ""
+    return (
+        "commit hook missing in this clone, so commits do not name their task: rk sync "
+        "--write"
+    )
+
+
 # ---- the commands -------------------------------------------------------------------
 
 
@@ -335,15 +362,15 @@ def _moved(repo: Path, budget: int) -> tuple[str, Confirm]:
     """(the lines on entries whose number changed (T-501) that this computer's user was
     not told yet, as many as fit in `budget` characters; the call that counts them
     told)."""
-    said: dict[str, str] = core.merge.untold(repo)
+    said: dict[str, str] = importing.notices.untold(repo)
     text: str = _fit("\n".join(said), budget)
     keys: list[str] = [said[x] for x in text.split("\n")] if text else []
-    return text and text + "\n", lambda: core.merge.told(repo, keys)
+    return text and text + "\n", lambda: importing.notices.told(repo, keys)
 
 
 def _sid() -> str:
     """The id of the calling session, '' for none (the one lookup)."""
-    return str(core.model.session_id())
+    return str(project.session.session_id())
 
 
 def _repo(given: str | None) -> Path | None:
@@ -353,10 +380,10 @@ def _repo(given: str | None) -> Path | None:
         repo: Path = Path(given)
     else:
         try:
-            repo = core.model.find_repo(Path.cwd())
+            repo = project.place.find_repo(Path.cwd())
         except Exception:  # noqa: BLE001 - no ledger: nothing to say
             return None
-    return repo if (repo / "pm" / "ledger.jsonl").is_file() else None
+    return repo if project.place.has_ledger(repo) else None
 
 
 def _parser(cmd: str) -> argparse.ArgumentParser:
@@ -400,7 +427,8 @@ def _session_start(
     a: argparse.Namespace, repo: Path, run: Run
 ) -> tuple[str, list[Confirm | None]]:
     """What rk session-start prints, and what marks it as shown."""
-    head: str = "".join(f"{x}\n" for x in (_verb_line(), _rules_line(repo)) if x)
+    lines: tuple[str, ...] = (_verb_line(), _rules_line(repo), _hook_line(repo))
+    head: str = "".join(f"{x}\n" for x in lines if x)
     room: int = a.budget - len(head)
     if room <= 0:  # a budget the lines do not fit in: none, the block as ever
         head, room = "", a.budget
@@ -426,7 +454,7 @@ def _corrections(repo: Path, budget: int) -> str:
     compact. While the index is held or not built yet they come from the lines, less
     than a second later. '' when the list is empty, one line when it cannot be read.
     """
-    text: str = core.corrections.read(repo, budget - 1)
+    text: str = persistence.reading.read(repo, budget - 1)
     return text and text + "\n"
 
 
@@ -440,7 +468,7 @@ def _handoffs(a: argparse.Namespace, run: Run) -> str:
     try:
         rc, stages = run(["token", "--stages", *(["--repo", a.repo] * bool(a.repo))],
                          False)
-        lines: list[str] = hook.compact.stage_handoffs(
+        lines: list[str] = hook.handoff_files.stage_handoffs(
             stages if rc == 0 else "", root, _sid()
         )
     except Exception:  # noqa: BLE001 - no line rather than no start block
@@ -450,8 +478,6 @@ def _handoffs(a: argparse.Namespace, run: Run) -> str:
 
 def _pointers(a: argparse.Namespace, repo: Path) -> tuple[str, list[Confirm | None]]:
     """What rk pointers prints, and what marks it as shown."""
-    if _in_weeks(repo):  # a repair may wait for the index longer than a hook may take
-        core.store.REPAIRS.stop()
     if a.kind == "ask":
         found, confirm = _recall("ask_first", a.budget, repo, _sid())
     elif a.kind == "file":  # the hook sends the path on stdin (DB-173)
@@ -462,38 +488,65 @@ def _pointers(a: argparse.Namespace, repo: Path) -> tuple[str, list[Confirm | No
     found = found and found + "\n"
     if a.kind != "prompt":
         return found, [confirm]
+    if not found and sqlite.current.is_behind(repo) and (why := _not_read(repo)):
+        return (why + "\n") * (len(why) < a.budget), []
     news, told = _moved(repo, a.budget)
     if len(news) + len(found) > a.budget:  # the pointers wait for the next one
         found, confirm = "", None
     return news + found, [confirm, told]
 
 
-def _in_weeks(repo: Path) -> bool:
-    """The ledger is kept in weekly files; False too when that cannot be told, what
-    reads the ledger says it."""
+def _not_read(repo: Path) -> str:
+    """The line on why the index still lacks lines after a prompt has looked, "" when
+    another session is just taking them in."""
+    if _gave_up():  # what was read is lost, and the next prompt would begin anew
+        return BEHIND
     try:
-        return core.store.weekly(repo) is not None
-    except core.model.LedgerError:
-        return False
+        jsonl.weekly.form_of(repo)
+    except ledger.errors.LedgerError:
+        return BROKEN
+    return ""
 
 
-def _too_early(repo: Path, cmd: str) -> bool:
-    """The ledger is kept in weekly files and has no index yet, and to build it takes
-    longer than this hook may: a prompt or an edit never does it, a session start up
-    to BUILD_MAX bytes."""
+def _in_the_way(repo: Path, cmd: str) -> str:
+    """The line on what keeps this hook from the ledger, "" for nothing. It is kept in
+    weekly files and has no index yet, and to build it takes longer than the hook may: a
+    prompt or an edit never does it, a session start up to BUILD_MAX bytes. Or the
+    ledger is refused: a session start says that with all the rest. `Unmoved` for one of
+    an older form."""
     try:
-        project: str | None = core.store.weekly(repo)
-        if project is None or search.index.is_built(repo, project):
-            return False
-        sizes: list[int] = [size for size, _ in core.store.week_files(repo).values()]
-    except core.model.LedgerError:  # what reads the ledger says it
-        return False
-    return cmd == "pointers" or sum(sizes) > BUILD_MAX
+        if sqlite.current.is_built(repo, jsonl.weekly.weekly(repo)):
+            return ""
+        sizes: list[int] = [size for size, _ in jsonl.weekly.week_files(repo).values()]
+    except jsonl.weekly.Unmoved:
+        raise
+    except ledger.errors.LedgerError:
+        return BROKEN if cmd == "pointers" else ""
+    return NOT_BUILT if cmd == "pointers" or sum(sizes) > BUILD_MAX else ""
 
 
 def _stdin() -> str:
     """Stdin to its end, as UTF-8 text."""
     return sys.stdin.buffer.read().decode("utf-8", "replace")
+
+
+def _answer(
+    a: argparse.Namespace, cmd: str, repo: Path, run: Run
+) -> tuple[str, list[Confirm | None]]:
+    """What the ledger of `repo` has for the hook, and what marks it as shown. `Unmoved`
+    for a ledger of an older form."""
+    if why := _in_the_way(repo, cmd):
+        # not for a question to the user, which any text would stop, nor at each edit
+        tells: bool = cmd == "session-start" or a.kind == "prompt"
+        return why + "\n" if tells and _fit(why + "\n", a.budget) else "", []
+    if cmd != "session-start":
+        return _pointers(a, repo)
+    a.budget -= _at_once(_corrections(repo, a.budget))
+    if a.mode == "helper":  # its brief can cite the rule files
+        rules: str = _rules_line(repo)
+        return rules + "\n" if 0 < len(rules) < a.budget else "", []
+    a.budget -= _at_once(_handoffs(a, run))
+    return _session_start(a, repo, run)
 
 
 def main(argv: list[str], run: Run) -> int:
@@ -503,27 +556,19 @@ def main(argv: list[str], run: Run) -> int:
     repo: Path | None = _repo(a.repo)
     found: str = ""
     marks: list[Confirm | None] = []
-    if repo is not None and _too_early(repo, argv[0]):
-        # not for a question to the user, which any text would stop, nor at each edit
-        if argv[0] == "session-start" or a.kind == "prompt":
-            found = _fit(NOT_BUILT + "\n", a.budget) and NOT_BUILT + "\n"
-    elif repo is not None and argv[0] == "session-start":
-        a.budget -= _at_once(_corrections(repo, a.budget))
-        if a.mode == "helper":  # its brief can cite the rule files
-            rules: str = _rules_line(repo)
-            found = rules + "\n" if 0 < len(rules) < a.budget else ""
-        else:
-            a.budget -= _at_once(_handoffs(a, run))
-            found, marks = _session_start(a, repo, run)
-    elif repo is not None:
-        found, marks = _pointers(a, repo)
+    try:
+        if repo is not None:
+            found, marks = _answer(a, argv[0], repo, run)
+    except jsonl.weekly.Unmoved as err:  # the start says it once, a prompt nothing
+        if argv[0] == "session-start":
+            found = _fit(f"[rk] {err}{MOVE}", a.budget)
+            found = found and found + "\n"
     if found:
         sys.stdout.write(found)
         sys.stdout.flush()
     for mark in marks:  # R9 (DB-131): it counts as shown once it is written out
         _confirm(mark)
-    # a recall call still runs (maybe inside an import): do not wait
-    if any(isinstance(t, Lookup) for t in threading.enumerate()):
+    if _gave_up():  # do not wait for it
         sys.stdout.flush()
         sys.stderr.flush()
         os._exit(0)

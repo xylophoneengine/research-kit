@@ -214,7 +214,8 @@ def render(harness: str, note: str = "") -> str:
 
 def main(argv: list[str], off: bool = False) -> int:
     """`rk caps`: exit 0 always; with an argument it says what it takes. `off`: the
-    user switched rk's sandbox off here (rk.py asks core.config.sandbox_off, D-692)."""
+    user switched rk's sandbox off here (rk.py asks project.config.sandbox_off,
+    D-692)."""
     if argv:
         print("usage: rk caps  (RK_HARNESS names the tool; else it is detected)")
         return 0

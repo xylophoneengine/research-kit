@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Tests for a ledger kept as one file per week: how it is read and written
-(search/partsindex.py, core/book.py). The judge is the old form, with the same lines.
+(persistence/sqlite/update.py, persistence/sqlite/book.py).
 Run: python3 -I test_weeks.py (PASS/FAIL per test)."""
 
 from __future__ import annotations
@@ -8,12 +8,17 @@ from __future__ import annotations
 import concurrent.futures
 import contextlib
 import io
+import itertools
 import json
 import os
 import random
+import shlex
+import shutil
 import sqlite3
+import subprocess
 import sys
 import tempfile
+import threading
 import time
 import traceback
 from collections.abc import Callable, Iterator
@@ -25,19 +30,25 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # -I drops it
 import ledger_lines  # noqa: E402
 import test_story  # noqa: E402
-from research_kit.scripts import rk as rk_cli  # noqa: E402
-from research_kit.scripts.agents import brief  # noqa: E402
-from research_kit.scripts.hook import start_text  # noqa: E402
-from research_kit.scripts.ledger import cli  # noqa: E402
-from research_kit.scripts.ledger.core import (  # noqa: E402
-    book, clashes, merge, model, parts, store,
+
+from research_kit.scripts import agents, hook, ledger
+from research_kit.scripts import rk as rk_pkg
+from research_kit.scripts.ledger import (
+    core,
+    git,
+    persistence,
+    reports,
+    search,
+    trace,
+    viewer,
 )
-from research_kit.scripts.ledger.search import index, partsindex, query  # noqa: E402
-from research_kit.scripts.ledger.stage_ops import record  # noqa: E402
-from research_kit.scripts.ledger.story import data  # noqa: E402
-from research_kit.scripts.ledger.viewer import (  # noqa: E402
-    answers, entries as viewer_entries, notes,
+from research_kit.scripts.ledger import (
+    project as project_pkg,
 )
+from research_kit.scripts.ledger.core import entry_types
+from research_kit.scripts.ledger.operations import stages
+from research_kit.scripts.ledger.persistence import importing, jsonl, sqlite
+from research_kit.scripts.migrations import v0_3_9_to_v0_3_10
 
 _NET: tempfile.TemporaryDirectory[str] = tempfile.TemporaryDirectory()
 os.environ["XDG_CACHE_HOME"] = str(Path(_NET.name) / "cache")
@@ -49,7 +60,6 @@ START: datetime = datetime.fromisoformat("2026-12-26T09:00:00+01:00")
 WORDS: tuple[str, ...] = ("alpha", "beta", "gamma", "delta")
 Rows = dict[str, list[tuple[object, ...]]]
 Line = dict[str, object]
-SHARED: tuple[str, ...] = ("entries", "events", "links", "files")  # both forms fill them
 # the rows of the weekly tables, a file by its name: its number goes by its arrival
 BY_NAME: dict[str, str] = {
     "parts": "SELECT name, size, indexed, guard, lines, why, counts FROM parts",
@@ -73,10 +83,15 @@ def project(lines: list[str] | None = None) -> Iterator[Path]:
 def fold_old(raw: bytes) -> dict[str, Line]:
     """The entries of a ledger in one file, by the reader of that form, without the
     numbers of their lines."""
-    return {i: plain(e) for i, e in model.fold(store.parse(raw)).items()}
+    return {
+        i: plain(e)
+        for i, e in entry_types.fold.fold(
+            v0_3_9_to_v0_3_10.old_ledger.parse(raw)
+        ).items()
+    }
 
 
-def plain(e: model.Entry) -> Line:
+def plain(e: core.entry.Entry) -> Line:
     """An entry without the numbers of its lines."""
     return {k: v for k, v in vars(e).items() if k != "lines"}
 
@@ -84,20 +99,20 @@ def plain(e: model.Entry) -> Line:
 def in_index(con: sqlite3.Connection) -> dict[str, Line]:
     """The entries that an index holds, as `fold_old` gives them."""
     return {
-        r["id"]: plain(model.Entry(**json.loads(r["json"])))
+        r["id"]: plain(core.entry.Entry(**json.loads(r["json"])))
         for r in con.execute("SELECT id, json FROM entries")
     }
 
 
 def entries(repo: Path) -> dict[str, Line]:
     """The entries of `repo` as a command gets them."""
-    with contextlib.closing(index.exact(repo)) as con:
+    with contextlib.closing(persistence.reading.exact(repo)) as con:
         return in_index(con)
 
 
 def words(con: sqlite3.Connection) -> list[tuple[object, ...]]:
     """Every word of the full-text table with its place."""
-    if index.backend(con) != "fts5":
+    if sqlite.database.backend(con) != "fts5":
         return []
     con.execute(
         "CREATE VIRTUAL TABLE IF NOT EXISTS temp.words "
@@ -109,7 +124,7 @@ def words(con: sqlite3.Connection) -> list[tuple[object, ...]]:
 def rows(con: sqlite3.Connection) -> Rows:
     """All that an index says of the ledger, but for the lines that are gone."""
     tables: dict[str, str] = {
-        **{t: f"SELECT * FROM {t}" for t in index.DERIVED}, **BY_NAME,
+        **{t: f"SELECT * FROM {t}" for t in sqlite.database.DERIVED}, **BY_NAME,
     }
     out: Rows = {
         t: sorted(tuple(r) for r in con.execute(q)) for t, q in tables.items()
@@ -121,71 +136,22 @@ def anew(repo: Path) -> Rows:
     """The rows of an index that is built from the files as they are."""
     with tempfile.TemporaryDirectory() as d:
         with mock.patch.dict(os.environ, {"RK_INDEX_DIR": d}):
-            with contextlib.closing(index.open_index(repo)) as con:
+            with contextlib.closing(persistence.reading.open_index(repo)) as con:
                 return rows(con)
 
 
-def of_old_form(repo: Path) -> Rows:
-    """The shared rows that today's filler makes of the same lines in one file, each
-    line under the number that it has in the weekly index."""
-    numbered, _ = book.old_form(repo)
-    line: dict[object, int] = dict(enumerate((n for n, _ in numbered), 1))
-    with tempfile.TemporaryDirectory() as d:
-        old: Path = Path(d).resolve() / "repo"
-        ledger_lines.write(old, [text.decode("ascii") for _, text in numbered])
-        with contextlib.closing(index.open_index(old)) as con:
-            files: dict[int, int] = index.places(con)
-            for n in line:
-                assert files.get(int(str(n)), n) == n, "the text is not in order"
-            rid: dict[object, int] = {
-                r["rid"]: line[r["first_line"]]
-                for r in con.execute("SELECT rid, first_line FROM entries")
-            }
-            got: Rows = rows(con)
-            for name, at in (("entries", ("first_line", "last_line")), ("events", ())):
-                got[name] = [
-                    _numbered(dict(zip(_columns(con, name), r)), name, at, line, rid)
-                    for r in got[name]
-                ]
-    got["words"] = sorted(
-        (term, rid[doc], *more) for term, doc, *more in got["words"]
-    )
-    return {k: sorted(got[k]) for k in (*SHARED, "words")}
-
-
-def _columns(con: sqlite3.Connection, table: str) -> list[str]:
-    """The names of the columns of `table`."""
-    return [r["name"] for r in con.execute(f"PRAGMA table_info({table})")]
-
-
-def _numbered(
-    row: Line, table: str, at: tuple[str, ...], line: dict[object, int],
-    rid: dict[object, int],
-) -> tuple[object, ...]:
-    """A row of `of_old_form` with the numbers of the weekly index."""
-    if table == "events":
-        return (line[row["line"]], *list(row.values())[1:])
-    e: Line = json.loads(str(row["json"]))
-    own: object = e["lines"]
-    assert isinstance(own, list)
-    e["lines"] = [line[n] for n in own]
-    new: Line = {k: line[row[k]] for k in at}
-    text: str = json.dumps(e, ensure_ascii=False)
-    return tuple({**row, **new, "rid": rid[row["rid"]], "json": text}.values())
-
-
 def same(repo: Path, con: sqlite3.Connection, where: object) -> None:
-    """The index `con`, which grew, holds what one built anew holds (R6), and that is
-    what the reader of the old form makes of the same lines."""
-    grown, new, old = rows(con), anew(repo), of_old_form(repo)
-    grown["entries"], new["entries"], old["entries"] = (
+    """The index `con`, which grew, holds what one built anew holds (R6), and its
+    entries are what all lines give that are read at once."""
+    grown, new = rows(con), anew(repo)
+    grown["entries"], new["entries"] = (
         [(*x[:-5], json.loads(str(x[-5])), *x[-4:]) for x in rows_["entries"]]
-        for rows_ in (grown, new, old)
+        for rows_ in (grown, new)
     )
     for table in new:
         assert grown[table] == new[table], (where, table, "grown is not as anew")
-    for table in old:
-        assert new[table] == old[table], (where, table, new[table], old[table])
+    lines: core.entry.State = entry_types.fold.fold(sqlite.lines.all_lines(con, repo))
+    assert in_index(con) == {i: plain(e) for i, e in lines.items()}, where
 
 
 # ---- any order of arrival -----------------------------------------------------------
@@ -217,7 +183,7 @@ class World:
     ) -> str:
         """A line about the entry `uid` as rk writes it."""
         eid: str = self.uids[uid]
-        return parts.summed({
+        return jsonl.line.summed({
             "ts": self.ts(), "who": "lead", "ev": ev, "id": eid, "f": f,
             "kit": "0.3.10", **more, "ids": {**(ids or {}), eid: uid},
         }).decode("ascii")
@@ -278,7 +244,7 @@ class Files:
 
     def __init__(self, repo: Path, rng: random.Random) -> None:
         """No file yet."""
-        self.folder: Path = repo / parts.DIR_REL
+        self.folder: Path = repo / ledger.constants.DIR_REL
         self.repo: Path = repo
         self.rng: random.Random = rng
         self.world: World = World(rng)
@@ -299,13 +265,13 @@ class Files:
 
     def write(self, line: str) -> None:
         """As rk writes, without a lock."""
-        name: str = parts.week_name(str(json.loads(line)["ts"]))
+        name: str = jsonl.weekly.week_name(str(json.loads(line)["ts"]))
         path: Path = self.folder / name
         data: bytes = path.read_bytes() if path.exists() else b""
         if data and not data.endswith(b"\n"):
             data += b"\n"
-        if PROJECT not in parts.projects(data):
-            data += parts.head(PROJECT, name)
+        if PROJECT not in jsonl.weekly.projects(data):
+            data += jsonl.weekly.head(PROJECT, name)
         self.put(path, data + line.encode("ascii") + b"\n")
 
     def one(self) -> str:
@@ -324,7 +290,8 @@ class Files:
             other: str = f"{path.stem} (copy {self.rng.randint(1, 3)}).jsonl"
             self.put(path.with_name(other), self._merged(path, data))
         elif what == "goes":
-            self.put(path, None)
+            if len(found) > 1:  # a marker without a file is refused (test_moving.py)
+                self.put(path, None)
         elif what == "older":
             self.put(*self.rng.choice(self.past or [(path, data)]))
         else:
@@ -338,7 +305,7 @@ class Files:
         at: int = self.rng.randint(1, max(1, len(own) - 1))
         return b"\n".join([*own[:at], *(
             x.encode("ascii") for x in new
-            if parts.week_name(str(json.loads(x)["ts"]))[:-6] in path.as_posix()
+            if jsonl.weekly.week_name(str(json.loads(x)["ts"]))[:-6] in path.as_posix()
         ), *own[at:]])
 
     def repair(self, twice: dict[str, list[str]]) -> None:
@@ -365,7 +332,7 @@ SPOILED: dict[str, Callable[[random.Random, bytes], bytes]] = {
     "twice": lambda rng, x: x + b"\n" + rng.choice(x.split(b"\n")) + b"\n",
     "by hand": lambda rng, x: x.replace(b"alpha", b"beta ", rng.randint(1, 3)),
     "first line": lambda rng, x: b"x" + x,
-    "bom": lambda rng, x: parts.BOM + x,
+    "bom": lambda rng, x: jsonl.weekly.BOM + x,
 }
 
 
@@ -376,7 +343,7 @@ def life(seed: int, steps: int) -> None:
     raw, meant = joined(rng) if seed % 2 else (b"", {})
     with project(with_ids(with_on(raw, meant), meant)) as repo:
         files: Files = Files(repo, rng)
-        with contextlib.closing(index.open_index(repo)) as con:
+        with contextlib.closing(persistence.reading.open_index(repo)) as con:
             for r in con.execute("SELECT uid, id, prefix, num FROM entries"):
                 files.world.uids[r["uid"]] = r["id"]
                 top: dict[str, int] = files.world.top
@@ -385,9 +352,9 @@ def life(seed: int, steps: int) -> None:
                 did: str = files.one()
                 for _ in range(20):
                     try:
-                        index.sync(con, repo)
+                        persistence.reading.sync(con, repo)
                         break
-                    except partsindex.Doubles as err:
+                    except sqlite.update.Doubles as err:
                         files.repair(err.twice)
                 else:
                     raise AssertionError((seed, n, did, "the repair never ends"))
@@ -423,8 +390,8 @@ class Computer:
     def write(self, ev: str, eid: str, f: Line, meant: dict[tuple[str, str], str],
               says_on: bool) -> None:
         """One more line; `meant` learns which entry each number in it means."""
-        read: list[model.Line] = model.numbered_lines(self.raw)
-        now: list[model.Line] = clashes.renumbered(read)
+        read: list[core.change.Line] = jsonl.line.numbered_lines(self.raw)
+        now: list[core.change.Line] = git.old_numbers.renumbered(read)
         adds: dict[str, Line] = {
             str(x["id"]): raw for (_, raw), (_, x) in zip(read, now) if x["ev"] == "add"
         }
@@ -437,23 +404,25 @@ class Computer:
             adds[eid] = line
         if says_on:
             on: dict[str, str] = {
-                x: model.entry_key(adds[x]) for x in clashes.named_ids(line)
+                x: core.change.entry_key(adds[x]) for x in core.numbers.named_ids(line)
                 if (ev, eid) != ("add", x)
             }
             line = {**line, "on": on} if on else line
-        for x in clashes.named_ids(line):
-            meant[model.line_key(line), x] = model.line_key(adds[x])
+        for x in core.numbers.named_ids(line):
+            meant[core.change.line_key(line), x] = core.change.line_key(adds[x])
         self.raw += json.dumps(line).encode("ascii") + b"\n"
 
     def work(self, meant: dict[tuple[str, str], str], says_on: bool) -> None:
         """A new entry, or a change of one with links to others."""
-        state: model.State = model.fold(store.parse(self.raw))
+        state: core.entry.State = entry_types.fold.fold(
+            v0_3_9_to_v0_3_10.old_ledger.parse(self.raw)
+        )
         rng: random.Random = self.rng
         said: str = f"{self.name} {' '.join(rng.choices(WORDS, k=3))}"
         if not state or rng.random() < 0.45:
             p, kind = rng.choice((("T", "task"), ("T", "task"), ("S", "stage")))
             new: Line = {"type": kind, "title": said, "status": "open"}
-            self.write("add", model.next_id(state, p), new, meant, says_on)
+            self.write("add", entry_types.naming.next_id(state, p), new, meant, says_on)
             return
         eid: str = rng.choice(list(state))
         if state[eid].type == "stage" and rng.random() < 0.5:
@@ -473,7 +442,9 @@ class Computer:
 
     def repair(self) -> None:
         """Gives each entry a number of its own, as rk does before a command."""
-        while new := clashes.repair_lines(model.numbered_lines(self.raw), "rk")[0]:
+        while new := v0_3_9_to_v0_3_10.old_ledger.repair_lines(
+            jsonl.line.numbered_lines(self.raw), "rk"
+        )[0]:
             self.tick(new, (1,))
             self.raw += b"".join(json.dumps(x).encode("ascii") + b"\n" for x in new)
 
@@ -509,8 +480,9 @@ def with_on(raw: bytes, meant: dict[tuple[str, str], str]) -> bytes:
     for line in raw.split(b"\n")[:-1]:
         ev: Line = json.loads(line)
         on: dict[str, str] = {
-            x: meant[model.line_key(ev), x][:8]
-            for x in clashes.named_ids(ev) if (model.line_key(ev), x) in meant
+            x: meant[core.change.line_key(ev), x][:8]
+            for x in core.numbers.named_ids(ev)
+            if (core.change.line_key(ev), x) in meant
         }
         out.append(json.dumps({**ev, "on": on}).encode("ascii") + b"\n")
     return b"".join(out)
@@ -522,44 +494,60 @@ def with_ids(raw: bytes, meant: dict[tuple[str, str], str]) -> list[str]:
     for line in raw.split(b"\n")[:-1]:
         ev: Line = json.loads(line)
         ids: dict[str, str] = {
-            x: meant.get((model.line_key(ev), x), "") for x in clashes.named_ids(ev)
+            x: meant.get((core.change.line_key(ev), x), "")
+            for x in core.numbers.named_ids(ev)
         }
         if ev["ev"] == "renumber":
-            ids = {str(ev["id"]): clashes.move_of(0, ev)[2][0]}
-        out.append(parts.with_ids(line, ids).decode("ascii"))
+            ids = {str(ev["id"]): git.old_numbers.move_of(0, ev)[2][0]}
+        out.append(v0_3_9_to_v0_3_10.old_ledger.with_ids(line, ids).decode("ascii"))
     return out
 
 
 def test_numbers_used_twice() -> None:
-    """R4: the entries and their numbers are those of the old reader, in whatever order
-    the lines arrive, a few at a time, with and without `on` in them."""
+    """R4: the entries and their numbers are those that rk migrate reads, in whatever
+    order the lines arrive, a few at a time, with and without `on` in them."""
     twice: int = 0
     for seed in range(1, 41):
         rng: random.Random = random.Random(seed)
         raw, meant = joined(rng)
         lines: list[str] = with_ids(raw, meant)
-        says_on: bool = b'"on"' in raw
         left: list[str] = rng.sample(lines, k=len(lines))
-        with project() as repo, contextlib.closing(index.open_index(repo)) as con:
+        with (
+            project() as repo,
+            contextlib.closing(persistence.reading.open_index(repo)) as con,
+        ):
             while left:
                 ledger_lines.append(repo, *left[:5])
                 left = left[5:]
                 try:
-                    index.sync(con, repo)
-                except partsindex.Doubles:  # the line that settles it is on its way
+                    persistence.reading.sync(con, repo)
+                except sqlite.update.Doubles:  # the line that settles it is on its way
                     twice += 1
             got: dict[str, Line] = in_index(con)
             assert got == fold_old(with_on(raw, meant)), seed
-            if says_on:
-                assert sorted(store.read_file(repo)[0].split(b"\n")) == sorted(
-                    raw.split(b"\n")
-                ), seed
-            moved: partsindex.Moves = partsindex.moved(con)
+            moved: sqlite.lines.Moves = sqlite.lines.moved(con)
             assert len(moved) == len({
-                clashes.move_of(0, ev)[2][0] for x in raw.split(b"\n")[:-1]
+                git.old_numbers.move_of(0, ev)[2][0] for x in raw.split(b"\n")[:-1]
                 if (ev := json.loads(x))["ev"] == "renumber"
             }), seed
     assert twice > 20, twice
+    both: list[str] = [
+        jsonl.line.summed({
+            "ts": f"2026-12-22T10:00:0{k}+01:00", "who": "lead", "ev": ev, "f": f,
+            "id": "T-1", "ids": {x: uid * 16 for x in ("T-1", f.get("to", "T-1"))},
+        }).decode("ascii")
+        for k, (ev, uid, f) in enumerate((
+            ("add", "a", {"type": "task", "title": "a", "status": "open"}),
+            ("add", "b", {"type": "task", "title": "b", "status": "open"}),
+            ("renumber", "b", {"to": "T-2"}),
+            ("renumber", "b", {"to": "T-3"}),
+            ("set", "b", {"note": "work"}),
+        ))
+    ]
+    with project(both) as repo:
+        state: dict[str, Line] = entries(repo)
+        assert {i: e["title"] for i, e in state.items()} == {"T-1": "a", "T-2": "b"}
+        assert state["T-2"]["note"] == "work" and not state["T-1"].get("note"), state
 
 
 # ---- single rules -------------------------------------------------------------------
@@ -568,12 +556,12 @@ def test_numbers_used_twice() -> None:
 def old_lines(*made: str) -> list[str]:
     """Lines of the old form with their ids, where no number was used twice."""
     adds: dict[str, str] = {
-        str(ev["id"]): model.line_key(ev)
+        str(ev["id"]): core.change.line_key(ev)
         for x in made if (ev := json.loads(x))["ev"] == "add"
     }
     return [
-        parts.with_ids(x.encode("utf-8"), {
-            i: adds[i] for i in clashes.named_ids(json.loads(x)) if i in adds
+        v0_3_9_to_v0_3_10.old_ledger.with_ids(x.encode("utf-8"), {
+            i: adds[i] for i in core.numbers.named_ids(json.loads(x)) if i in adds
         }).decode("utf-8") for x in made
     ]
 
@@ -581,50 +569,6 @@ def old_lines(*made: str) -> list[str]:
 def sample() -> list[str]:
     """The made-up project of test_story in weekly files."""
     return old_lines(*test_story.ledger_lines())
-
-
-def test_same_answers_as_the_old_form() -> None:
-    """A project that moved: text for text the old ledger, and the same index. Without
-    its index it is the same once more (R1)."""
-    old: list[str] = test_story.ledger_lines()
-    with project(sample()) as repo:
-        text: bytes = store.read_file(repo)[0]
-        assert sorted(text.decode().splitlines()) == sorted(old)
-        with contextlib.closing(index.open_index(repo)) as con:
-            same(repo, con, "moved")
-            before: Rows = rows(con)
-        (index.index_dir(repo) / index.INDEX_FILE).unlink()
-        with contextlib.closing(index.open_index(repo)) as con:
-            assert rows(con) == before
-        assert {i: plain(e) for i, e in store.load(repo).items()} == fold_old(text)
-
-
-def test_a_clock_that_is_behind_and_a_claim_that_ended() -> None:
-    """A change older than its entry's add counts right after it, also from an earlier
-    week. A session has one stage: its claim on another one ends, also when that other
-    stage is closed later."""
-    day: str = "2026-12-21T"
-    lines: list[str] = old_lines(
-        test_story.add(f"{day}10:00", "T-1", "task", "t", "open", ""),
-        test_story.ev("2026-12-14T09:00", "set", "T-1", note="a clock that is behind"),
-        test_story.add(f"{day}10:00", "S-1", "stage", "one", "open", ""),
-        test_story.add(f"{day}10:01", "S-2", "stage", "two", "open", ""),
-        test_story.ev(f"{day}10:02", "claim", "S-1", session="s"),
-        test_story.ev(f"{day}10:03", "claim", "S-2", session="s"),
-        test_story.ev(f"{day}10:04", "set", "S-2", status="done"),
-        test_story.ev(f"{day}10:05", "claim", "S-2", session="s"),
-    )
-    with project(lines) as repo, contextlib.closing(index.open_index(repo)) as con:
-        same(repo, con, "rules")
-        got: dict[str, Line] = in_index(con)
-        assert got["T-1"]["note"] == "a clock that is behind"
-        assert got["S-1"]["claim"] == got["S-2"]["claim"] == ""
-        ledger_lines.append(repo, *old_lines(*(
-            json.dumps({k: v for k, v in json.loads(x).items() if k != "ids"})
-            for x in lines
-        ), test_story.ev(f"{day}10:06", "set", "S-1", note="x"))[-1:])
-        index.sync(con, repo)
-        assert in_index(con)["S-1"]["claim"] == ""
 
 
 def test_lines_before_the_add_of_their_entry() -> None:
@@ -635,35 +579,99 @@ def test_lines_before_the_add_of_their_entry() -> None:
         test_story.ev("2026-12-28T10:00", "set", "T-1", note="n"),
     )
     again: Line = {**json.loads(first), "ts": "2026-12-30T10:00:00+01:00"}
-    with project([change]) as repo, contextlib.closing(index.open_index(repo)) as con:
-        assert in_index(con) == {} and store.read_file(repo)[0] == b""
+    with (
+        project([change]) as repo,
+        contextlib.closing(persistence.reading.open_index(repo)) as con,
+    ):
+        assert in_index(con) == {} and not sqlite.lines.all_lines(con, repo)
         ledger_lines.append(repo, first, json.dumps(again))
-        assert index.sync(con, repo) == "part"
+        assert persistence.reading.sync(con, repo) == "part"
         assert in_index(con)["T-1"]["note"] == "n"
         same(repo, con, "late add")
 
 
-def test_lines_from_a_later_rk() -> None:
-    """R15, R16: a field that this rk does not know is kept, a kind of line that it does
-    not know is named and stops nothing, `less` and `more` count."""
-    add, link, note, new = old_lines(
-        test_story.add("2026-12-21T10:00", "T-1", "task", "t", "open", "", links=["a"]),
-        test_story.ev("2026-12-21T10:01", "set", "T-1", colour="blue"),
-        test_story.ev("2026-12-21T10:02", "set", "T-1", note="one"),
-        test_story.ev("2026-12-21T10:03", "vote", "T-1", yes="3"),
+def test_a_line_that_only_a_newer_rk_reads() -> None:
+    """This computer has an older rk than the one that wrote the line: a command and
+    rk doctor say so, with its place, and call nothing damaged. After the update the
+    line counts, though its file is the same. An older rk's line is damaged."""
+    add, change = old_lines(  # by kit 0.2.10
+        test_story.add("2026-12-21T10:00", "T-1", "task", "t", "open", ""),
+        test_story.ev("2026-12-21T10:01", "set", "T-1", note="since"),
     )
-    ev: Line = json.loads(note)
-    more: Line = {
-        **ev, "ts": "2026-12-21T10:04:00+01:00", "f": {}, "more": {"note": " two"},
-        "less": {"links": ["a"]},
-    }
-    with project([add, link, note, new, json.dumps(more)]) as repo:
-        with contextlib.closing(index.open_index(repo)) as con:
-            e: Line = in_index(con)["T-1"]
-            assert (e["note"], e["links"], e["extra"]) == ("one two", [], {"colour": "blue"})
-            (said,) = partsindex.trouble(con)
-            assert "2026/12-W52-ledger.jsonl:5" in said and "'vote'" in said, said
-            same(repo, con, "later rk")
+    place: str = "2026/12-W52-ledger.jsonl:3"
+    shape: Line = {**json.loads(change), "f": {"files": "x"}}  # no list
+    for line, old in ((change, {"EVENTS": ("add",)}), (json.dumps(shape), {})):
+        with project([add, line]) as repo:
+            with mock.patch.object(
+                ledger.errors, "kit_version", lambda: "0.2.9"
+            ), mock.patch.multiple(
+                core.change, **{"EVENTS": core.change.EVENTS, **old}
+            ):
+                for command in ("list", "doctor"):
+                    (said,) = [
+                        x for x in rk_said(repo, command).split("\n") if place in x
+                    ]
+                    assert "update research-kit" in said and "0.2.10" in said, said
+                assert entries(repo)["T-1"]["note"] == "n"
+            after: str = "\n".join(importing.notices.untold(repo))
+            assert "update research-kit" not in after, after
+            assert (place in after) != bool(old), after
+            assert entries(repo)["T-1"]["note"] == ("since" if old else "n")
+    for kit, word in (("99.0.0", "update research-kit"), ("0.2.10", "by hand")):
+        claim: str = json.dumps({
+            **json.loads(change), "ev": "claim", "f": {}, "kit": kit,
+        })
+        with tempfile.TemporaryDirectory() as d:
+            ledger_lines.write(Path(d), [add, claim])
+            said = rk_said(Path(d), "migrate")
+            assert word in said, (kit, said)
+
+
+def test_a_file_that_may_not_be_read() -> None:
+    """Every command that needs the file ends in one line with its name and the reason,
+    never in a traceback, and does not send the user to look for a new entry."""
+    if os.name == "nt" or os.geteuid() == 0:
+        print("left out: a file its owner may not read: not on Windows, not as root")
+        return
+    for indexed, which in ((True, max), (True, min), (False, max), (False, min)):
+        with project(three_tasks()) as repo:
+            path: Path = (
+                repo / ledger.constants.DIR_REL / which(jsonl.weekly.stats(repo))
+            )
+            if indexed:
+                rk_said(repo, "list")
+                path.write_bytes(path.read_bytes() + b"\n")  # so that it is read anew
+            path.chmod(0)
+            try:
+                for argv in (
+                    ("list",), ("show", "T-1"), ("search", "work"), ("recent",),
+                    ("find", "work"), ("inforce",), ("brief",), ("story",),
+                    ("trace", "T-1"), ("trail",),
+                ):
+                    code, out = rk_pkg._inproc([*argv, "--repo", str(repo)], True)
+                    assert code == 1 and out.count("\n") == 1, (indexed, argv, out)
+                    assert f"{path.name}: Permission denied" in out, (argv, out)
+                    assert "rk recent" not in out, (argv, out)
+                code, out = rk_pkg._inproc(
+                    ["set", "T-1", "--note", "x", "--repo", str(repo)], True
+                )
+                assert code == 1 and "nothing was written" in out, (indexed, out)
+            finally:
+                path.chmod(0o644)
+    with project(old_lines(*(
+        test_story.add(ts, eid, "task", "t", "open", "")
+        for ts, eid in (("2026-12-21T10:00", "T-1"), ("2027-01-05T10:00", "T-2"))
+    ))) as repo:
+        year: Path = repo / ledger.constants.DIR_REL / "2027"
+        was: dict[str, bytes] = weeks(repo)
+        year.chmod(0)
+        try:  # its entries are not gone without a word, nor is a number given again
+            for argv in (("list",), ("add", "task", "x", "--desc", "d", "--note", "n")):
+                code, out = rk_pkg._inproc([*argv, "--repo", str(repo)], True)
+                assert code == 1, (argv, out)
+        finally:
+            year.chmod(0o755)
+        assert weeks(repo) == was
 
 
 def test_a_bad_line_stops_nothing_else() -> None:
@@ -675,69 +683,53 @@ def test_a_bad_line_stops_nothing_else() -> None:
         for n, day in ((1, 21), (2, 28), (3, 29))
     ))
     with project(lines) as repo:
-        folder: Path = repo / parts.DIR_REL
-        assert merge.untold(repo) == {}
+        folder: Path = repo / ledger.constants.DIR_REL
+        assert importing.notices.untold(repo) == {}
         good: bytes = (folder / names[0]).read_bytes()
         spoiled: dict[str, tuple[bytes, str]] = {
             "damaged": (good + b'{"ts": 7}\n', f"{names[0]}:3"),
             "unfinished": (good + b'{"ts": "2026-12-2', "not finished"),
-            "lost": (parts.head(PROJECT, names[0]), "gone (T-1)"),
-            "foreign": (parts.head("0" * 16, names[0]) + b"{}\n", "another project"),
+            "lost": (jsonl.weekly.head(PROJECT, names[0]), "gone (T-1)"),
+            "foreign": (
+                jsonl.weekly.head("0" * 16, names[0]) + b"{}\n",
+                "another project",
+            ),
             "first line": (good[1:], "first line is damaged"),
         }
         for what, (data, word) in spoiled.items():
             (folder / names[0]).write_bytes(data)
-            said: dict[str, str] = merge.untold(repo)
+            said: dict[str, str] = importing.notices.untold(repo)
             assert any(word in x for x in said), (what, said)
             assert {"T-2", "T-3"} <= set(entries(repo)), what
-            merge.told(repo, list(said.values()))
-            assert merge.untold(repo) == {}, what
+            assert "T-1" in entries(repo) or what in ("lost", "foreign"), what
+            importing.notices.told(repo, list(said.values()))
+            assert importing.notices.untold(repo) == {}, what
             (folder / names[0]).write_bytes(good)
             assert set(entries(repo)) == {"T-1", "T-2", "T-3"}, what
-        line: bytes = parts.summed({**json.loads(lines[0]), "id": "T-1"})
+        line: bytes = jsonl.line.summed({**json.loads(lines[0]), "id": "T-1"})
         (folder / names[0]).write_bytes(
-            parts.head(PROJECT, names[0]) + line.replace(b'"t1"', b'"by hand"') + b"\n"
+            jsonl.weekly.head(PROJECT, names[0])
+            + line.replace(b'"t1"', b'"by hand"')
+            + b"\n"
         )
         assert entries(repo)["T-1"]["title"] == "by hand"
-        assert any("somebody changed" in x for x in merge.untold(repo))
-
-
-def test_another_version_of_rk_builds_nothing() -> None:
-    """R21: over weekly files the number of the form counts, not the version."""
-    with project(sample()) as repo:
-        index.open_index(repo).close()
-        with mock.patch.object(index, "_kit", lambda: "9.9.9"):
-            with contextlib.closing(index.open_index(repo)) as con:
-                assert index.sync(con, repo) == "fresh"
-                (kit,) = con.execute("SELECT value FROM meta WHERE key = 'kit'").fetchone()
-                assert kit != "9.9.9"
-
-
-def test_the_viewer_sees_every_file() -> None:
-    """R23: a line in last week's file changes /api/head; the lines of an entry come from
-    where they stand, under numbers that a page can hold."""
-    with project(sample()) as repo:
-        before: str = answers.head(repo)["ledger"]
-        names: list[str] = sorted(parts.stats(repo))
-        path: Path = repo / parts.DIR_REL / names[0]
-        path.write_bytes(path.read_bytes() + b"\n")
-        assert answers.head(repo)["ledger"] != before
-        text: list[model.Line] = store.read_events(repo)
-        state: model.State = store.load(repo)
-        lines: dict[str, list[model.Line]] = book.lines_of(repo, iter(state))
-        for eid, e in state.items():
-            own: list[model.Line] = lines[eid]
-            assert [(n, ev["ts"], ev["f"]) for n, ev in own] == [
-                (n, ev["ts"], ev["f"]) for n, ev in text if ev["id"] == eid
-            ], eid
-            assert [n for n, _ in own] == e.lines and e.lines[-1] < 2**53, eid
-            code, body = answers.entry_data(repo, f"id={eid}")
-            assert code == 200, (eid, body)
-            uid: str = book.uid_of(repo, store.load(repo), eid)
-            at, _ = notes._entries(repo)
-            assert at[uid] == at[uid[:8]] == eid
-        with contextlib.closing(index.open_index(repo)) as con:
-            assert query.search(con, "traceability") is not None
+        assert any("somebody changed" in x for x in importing.notices.untold(repo))
+    with project(old_lines(*(
+        test_story.add(f"2026-03-0{n}T10:00", f"T-{n}", "task", f"t{n}", "open", "")
+        for n in (3, 4)
+    ))) as repo:  # a sync that keeps size and time swaps two lines of an old week
+        rk_said(repo, "list")
+        (name,) = weeks(repo)
+        path: Path = repo / ledger.constants.DIR_REL / name
+        st: os.stat_result = path.stat()
+        head, *rows = path.read_bytes().splitlines(keepends=True)
+        path.write_bytes(b"".join([head, *rows[::-1]]))
+        os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
+        for argv in (("set", "T-3", "--note", "n"), ("list",)):
+            rk_said(repo, *argv)
+        assert {i: e["title"] for i, e in entries(repo).items()} == {
+            "T-3": "t3", "T-4": "t4",
+        }
 
 
 def test_no_record_of_a_stage_is_stale() -> None:
@@ -752,18 +744,20 @@ def test_no_record_of_a_stage_is_stale() -> None:
         test_story.ev(f"{day}2:00", "set", "S-2", status="open", reason="more"),
         test_story.ev("2026-12-28T10:00", "set", "S-2", status="done"),
     ]
-    old: list[model.Line] = store.parse("\n".join(made).encode("utf-8"))
+    old: list[core.change.Line] = v0_3_9_to_v0_3_10.old_ledger.parse(
+        "\n".join(made).encode("utf-8")
+    )
     with project(old_lines(*made)) as repo:
-        events: list[model.Line] = store.read_events(repo)
+        events: list[core.change.Line] = persistence.reading.read_events(repo)
         for sid in ("S-1", "S-2"):
-            before: str = record.render_stage_record(old, sid)
-            assert record.is_current(before, events, sid), before
-            since: str = record.render_stage_record(events, sid, repo)
-            assert record.is_current(since, events, sid), since
+            before: str = stages.record.render_stage_record(old, sid)
+            assert stages.record.is_current(before, events, sid), before
+            since: str = stages.record.render_stage_record(events, sid, repo)
+            assert stages.record.is_current(since, events, sid), since
             assert "2026/12-W52-ledger.jsonl:" in since, since
             assert not any(str(n) in since for n, _ in events), since
-        assert not record.is_current(
-            record.render_stage_record(old[:4], "S-2"), events, "S-2"
+        assert not stages.record.is_current(
+            stages.record.render_stage_record(old[:4], "S-2"), events, "S-2"
         )
 
 
@@ -774,7 +768,7 @@ def rk(repo: Path, *argv: str) -> str:
     """What a ledger command prints; it must succeed."""
     out: io.StringIO = io.StringIO()
     with contextlib.redirect_stdout(out):
-        code: int = cli.main([*argv, "--repo", str(repo)])
+        code: int = ledger.cli.main([*argv, "--repo", str(repo)])
     assert code == 0, (argv, out.getvalue())
     return out.getvalue()
 
@@ -783,49 +777,51 @@ def log(repo: Path, title: str, ts: str = "") -> str:
     """Logs a task, dated `ts` when that is given; the number it got."""
     made: list[str] = []
 
-    def build(state: model.State) -> list[model.Event]:
+    def build(state: core.entry.State) -> list[core.change.Event]:
         """The line of the new task."""
-        made.append(model.next_id(state, "T"))
-        ev: model.Event = model.make_event("lead", "add", made[0], {
+        made.append(entry_types.naming.next_id(state, "T"))
+        ev: core.change.Event = project_pkg.session.make_event("lead", "add", made[0], {
             "type": "task", "title": title, "status": "open",
         })
         return [{**ev, "ts": ts or ev["ts"]}]
 
-    assert store.append(repo, build)[made[0]].title == title
+    assert persistence.writing.append(repo, build)[made[0]].title == title
     return made[0]
 
 
 def titles(repo: Path) -> list[str]:
     """The titles of all entries, as a command reads them."""
-    return [e.title for e in store.load(repo).values()]
+    return [e.title for e in persistence.reading.load(repo).values()]
 
 
 def weeks(repo: Path) -> dict[str, bytes]:
     """The weekly files with what is in them."""
-    folder: Path = repo / parts.DIR_REL
-    return {name: (folder / name).read_bytes() for name in sorted(parts.stats(repo))}
+    folder: Path = repo / ledger.constants.DIR_REL
+    return {
+        name: (folder / name).read_bytes() for name in sorted(jsonl.weekly.stats(repo))
+    }
 
 
 def now_file(repo: Path) -> Path:
     """The file of the week of now."""
-    ts: str = str(model.make_event("lead", "set", "T-1", {})["ts"])
-    return repo / parts.DIR_REL / parts.week_name(ts)
+    ts: str = str(project_pkg.session.make_event("lead", "set", "T-1", {})["ts"])
+    return repo / ledger.constants.DIR_REL / jsonl.weekly.week_name(ts)
 
 
 @contextlib.contextmanager
 def repairing() -> Iterator[None]:
     """As under rk, which repairs numbers that are used twice."""
-    store.REPAIRS.start()
+    persistence.repair.REPAIRS.start()
     try:
         yield
     finally:
-        store.REPAIRS.stop()
+        persistence.repair.REPAIRS.stop()
 
 
-def test_commands_write_the_same_entries_as_into_one_file() -> None:
-    """R2, R5: the same commands on both forms give the same entries; each new line
-    stands in the week of its own date, has the id of every number and a sum that fits,
-    and pm/ledger.jsonl stays the marker."""
+def test_what_commands_write() -> None:
+    """R2, R5: a few commands give the entries that they should; each new line stands in
+    the week of its own date, has the id of every number and a sum that fits, and
+    pm/ledger.jsonl stays the marker."""
     made: list[str] = [
         test_story.add("2026-12-21T10:00", "S-1", "stage", "one", "open", ""),
         test_story.add("2026-12-21T10:01", "S-2", "stage", "two", "open", ""),
@@ -842,87 +838,41 @@ def test_commands_write_the_same_entries_as_into_one_file() -> None:
         ("close", "T-2", "--note", "done", "--checked", "seen"),
         ("reopen", "T-2", "--note", "again"),
     )
-    with project(old_lines(*made)) as repo, tempfile.TemporaryDirectory() as d:
-        one: Path = Path(d).resolve() / "repo"
-        ledger_lines.write(one, made)
+    want: dict[str, Line] = {
+        "S-1": {"title": "one", "status": "open", "claim": ""},
+        "S-2": {"title": "two", "status": "open", "claim": "one-session"},
+        "T-1": {"title": "first", "stage": "S-1", "note": "n\nn", "links": ["D-1"]},
+        "T-2": {
+            "title": "second", "stage": "S-1", "status": "open", "links": ["T-1"],
+            "note": "n\ndone\nagain", "desc": "d",
+            "extra": {"reason": "again", "checked": "seen"},
+        },
+        "D-1": {
+            "title": "third", "stage": "", "status": "done", "links": ["T-2"],
+            "desc": "d", "extra": {"because": "y", "then": "T-2"},
+        },
+    }
+    with project(old_lines(*made)) as repo:
         before: dict[str, bytes] = weeks(repo)
         with mock.patch.dict(os.environ, {"RK_SESSION_ID": "one-session"}):
             for argv in commands:
-                assert rk(repo, *argv) == rk(one, *argv), argv
-        got, want = (
-            [{**plain(e), "created": "", "updated": "", "started": ""}
-             for e in store.load(x).values()]
-            for x in (repo, one)
-        )
-        assert got == want, (got, want)
-        assert (repo / "pm/ledger.jsonl").read_bytes() == parts.marker(PROJECT)
+                rk(repo, *argv)
+        assert {
+            i: {k: e[k] for k in want.get(i, {})} for i, e in entries(repo).items()
+        } == want
+        assert (repo / "pm/ledger.jsonl").read_bytes() == jsonl.weekly.marker(PROJECT)
         for name, data in weeks(repo).items():
             for line in data[len(before.get(name, b"")):].split(b"\n")[:-1]:
                 ev: Line = json.loads(line)
                 if "ledger" in ev:
                     continue
-                assert parts.week_name(str(ev["ts"])) == name, line
-                assert set(clashes.named_ids(ev)) == set(parts.line_ids(ev)), line
-                assert parts.sum_fits(line), line
-        with contextlib.closing(index.open_index(repo)) as con:
+                assert jsonl.weekly.week_name(str(ev["ts"])) == name, line
+                assert set(core.numbers.named_ids(ev)) == set(
+                    core.change.line_ids(ev)
+                ), line
+                assert jsonl.line.sum_fits(line), line
+        with contextlib.closing(persistence.reading.open_index(repo)) as con:
             same(repo, con, "commands")
-
-
-def test_a_line_goes_by_its_own_date() -> None:
-    """R2: also when the clock is behind the entry's last change, whose time it gets."""
-    with project() as repo:
-        eid: str = log(repo, "dated", "2027-01-05T10:00:00+01:00")
-        store.append(repo, lambda _: [{
-            **model.make_event("lead", "set", eid, {"note": "clock behind"}),
-            "ts": "2026-12-22T10:00:00+01:00",
-        }])
-        assert list(weeks(repo)) == ["2027/01-W01-ledger.jsonl"], weeks(repo)
-        assert store.load(repo)[eid].note == "clock behind"
-
-
-def test_twenty_writers_at_once() -> None:
-    """R8: each gets a number of its own."""
-    with project() as repo:
-        with concurrent.futures.ThreadPoolExecutor(20) as pool:
-            got: list[str] = list(pool.map(
-                lambda n: log(repo, f"at once {n}"), range(20)
-            ))
-        assert len(set(got)) == len(store.load(repo)) == 20, got
-
-
-def test_a_writer_and_a_busy_index() -> None:
-    """R8: another program holds the index, which lacks the newest line. The writer
-    waits for it, and when that takes too long it reads the files itself: the number is
-    right both times."""
-    with project() as repo:
-        log(repo, "first")
-        path: Path = index.index_dir(repo) / index.INDEX_FILE
-        for limit, frees in ((10.0, True), (0.3, False)):
-            other: sqlite3.Connection = sqlite3.connect(path, isolation_level=None)
-            state: model.State = store.load(repo)
-            theirs: str = model.next_id(state, "T")
-            other.execute("BEGIN IMMEDIATE")
-            ev: model.Event = model.make_event("lead", "add", theirs, {
-                "type": "task", "title": "from elsewhere", "status": "open",
-            })
-            book.write_lines(repo, [parts.summed(
-                {**ev, "ids": {theirs: f"{model.num(theirs):016x}"}}
-            )])
-            real: Callable[[Exception], bool] = index._is_busy
-
-            def busy(err: Exception) -> bool:
-                """The other program ends once somebody has met its lock."""
-                if frees and other.in_transaction:
-                    other.execute("ROLLBACK")
-                return real(err)
-
-            with mock.patch.object(index, "WAIT_MAX_S", limit), mock.patch.object(
-                index, "_is_busy", busy
-            ):
-                got: str = log(repo, "while the index is busy")
-            assert model.num(got) == model.num(theirs) + 1, (limit, got, theirs)
-            other.close()
-            assert got in store.load(repo)
 
 
 def test_a_write_beside_damage() -> None:
@@ -938,20 +888,41 @@ def test_a_write_beside_damage() -> None:
         week.write_bytes(b"#" + good)
         log(repo, "after a damaged first line")
         assert len(titles(repo)) == 3
-        assert parts.projects(week.read_bytes()) == [PROJECT]
-        foreign: bytes = parts.head("0" * 16, week.relative_to(
-            repo / parts.DIR_REL).as_posix()) + b"{}\n"
+        assert jsonl.weekly.projects(week.read_bytes()) == [PROJECT]
+        foreign: bytes = jsonl.weekly.head("0" * 16, week.relative_to(
+            repo / ledger.constants.DIR_REL).as_posix()) + b"{}\n"
         week.write_bytes(foreign)
         undone: list[bool] = []
         try:
-            store.append(repo, lambda _: [model.make_event("lead", "add", "T-9", {
-                "type": "task", "title": "x", "status": "open",
-            })], lambda: undone.append(True))
-        except model.LedgerError as err:
+            persistence.writing.append(
+                repo,
+                lambda _: [
+                    project_pkg.session.make_event(
+                        "lead",
+                        "add",
+                        "T-9",
+                        {
+                            "type": "task",
+                            "title": "x",
+                            "status": "open",
+                        },
+                    )
+                ],
+                lambda: undone.append(True),
+            )
+        except ledger.errors.LedgerError as err:
             assert "another project" in str(err) and "nothing was written" in str(err)
         else:
             raise AssertionError("written into another project's file")
         assert undone and week.read_bytes() == foreign
+    first, second, change = old_lines(
+        test_story.add("2026-12-21T10:00", "T-1", "task", "t1", "open", ""),
+        test_story.add("2026-12-21T10:01", "T-2", "task", "t2", "open", ""),
+        test_story.ev("2026-12-21T10:02", "set", "T-2", note="n"),
+    )
+    for rest in ([second[:-9]], [change]):  # its number is not given again
+        with project([first, *rest]) as repo:
+            assert log(repo, "after the damage") == "T-3", rest
 
 
 def test_all_lines_of_a_write_or_none() -> None:
@@ -959,7 +930,7 @@ def test_all_lines_of_a_write_or_none() -> None:
     with project() as repo:
         log(repo, "first", "2026-12-22T10:00:00+01:00")
         before: dict[str, bytes] = {k: v for k, v in weeks(repo).items() if v}
-        real: Callable[[BinaryIO, bytes], None] = store.write_whole
+        real: Callable[[BinaryIO, bytes], None] = jsonl.lock.write_whole
         calls: list[int] = []
 
         def full(fh: BinaryIO, data: bytes) -> None:
@@ -969,16 +940,16 @@ def test_all_lines_of_a_write_or_none() -> None:
                 raise OSError(28, "No space left on device")
             real(fh, data)
 
-        new: list[model.Event] = [
-            {**model.make_event("lead", "add", f"T-{n}", {
+        new: list[core.change.Event] = [
+            {**project_pkg.session.make_event("lead", "add", f"T-{n}", {
                 "type": "task", "title": "x", "status": "open",
             }), "ts": f"2026-12-{day}T10:00:00+01:00"}
             for n, day in ((2, 23), (3, 30))
         ]
-        with mock.patch.object(store, "write_whole", full):
+        with mock.patch.object(jsonl.lock, "write_whole", full):
             try:
-                store.append(repo, lambda _: new)
-            except model.LedgerError as err:
+                persistence.writing.append(repo, lambda _: new)
+            except ledger.errors.LedgerError as err:
                 assert "nothing was written" in str(err)
             else:
                 raise AssertionError("no error")
@@ -987,82 +958,52 @@ def test_all_lines_of_a_write_or_none() -> None:
         assert titles(repo) == ["first"]
 
 
-def test_a_file_replaced_during_the_write() -> None:
-    """R9: a sync service puts another file in the place of the one rk writes into; and
-    git does it when the write is over."""
-    with project() as repo:
-        log(repo, "first")
-        week: Path = now_file(repo)
-        before: bytes = week.read_bytes()
-        real: Callable[[BinaryIO, bytes], None] = store.write_whole
-
-        def replaced(fh: BinaryIO, data: bytes) -> None:
-            """The other file comes right after the first write."""
-            real(fh, data)
-            done.append(1)
-            if len(done) == 1 and os.name != "nt":  # there nobody replaces an open file
-                side: Path = week.with_name(".tmp")
-                side.write_bytes(before)
-                os.replace(side, week)
-
-        done: list[int] = []
-        with mock.patch.object(store, "write_whole", replaced):
-            log(repo, "in a replaced file")
-        assert len(done) == (1 if os.name == "nt" else 2)
-        assert titles(repo) == ["first", "in a replaced file"]
-        whole: bytes = week.read_bytes()
-        week.write_bytes(before)
-        store._make_sure(repo, whole[len(before):], time.monotonic() + 5)
-        assert week.read_bytes() == whole
-
-
-def test_an_error_after_the_write() -> None:
-    """R8: the command does not fail, says that the change is in the ledger, and the
-    next one reads it."""
-    with project() as repo:
-        log(repo, "first")
-        real: Callable[[Path], sqlite3.Connection] = index.awaited
-        calls: list[int] = []
-
-        def fails(at: Path) -> sqlite3.Connection:
-            """The index can be read before the write, not after it."""
-            calls.append(1)
-            if len(calls) == 2:
-                raise sqlite3.OperationalError("disk I/O error")
-            return real(at)
-
-        said: io.StringIO = io.StringIO()
-        with mock.patch.object(index, "awaited", fails):
-            with contextlib.redirect_stderr(said):
-                assert log(repo, "index cannot be written") == "T-2"
-        assert "the change is in the ledger" in said.getvalue(), said.getvalue()
-        assert titles(repo) == ["first", "index cannot be written"]
-
-
 def test_a_command_ends_a_number_used_twice() -> None:
     """The entry added later gets the next free number, by a reader and by a writer; the
     receipt names it once. Without rk around it the double number is an error."""
     for n, use in enumerate((titles, lambda repo: log(repo, "new"))):
         with project() as repo:
             for k, uid in enumerate(("a" * 16, "b" * 16)):
-                book.write_lines(repo, [parts.summed({
+                jsonl.append.write_lines(repo, [jsonl.line.summed({
                     "ts": f"2026-12-22T10:00:0{k}+01:00", "who": "lead", "ev": "add",
                     "id": "T-4", "ids": {"T-4": uid},
                     "f": {"type": "task", "title": f"of {uid[0]}", "status": "open"},
                 })])
             try:
-                store.load(repo)
-            except model.DuplicateId:
+                persistence.reading.load(repo)
+            except ledger.errors.DuplicateId:
                 pass
             else:
                 raise AssertionError("two entries have one number")
             with repairing():
                 use(repo)
-                said: list[str] = store.REPAIRS.take()
+                said: list[str] = persistence.repair.REPAIRS.take()
             assert len(said) == 1 and '"of b"' in said[0] and "T-5" in said[0], said
-            state: model.State = store.load(repo)
+            state: core.entry.State = dict(persistence.reading.load(repo))
             assert [state[x].title for x in ("T-4", "T-5")] == ["of a", "of b"]
             assert len(state) == 2 + n, list(state)
+            older: bytes = jsonl.line.summed({
+                "ts": "2026-12-22T10:00:05+01:00", "who": "rk", "ev": "renumber",
+                "id": "T-4", "f": {"to": "T-7"}, "ids": {"T-4": "b" * 16},
+            })
+            jsonl.append.write_lines(repo, [older])
+            persistence.repair.REPAIRS.keep(said)
+            told: str = " ".join(importing.notices.untold(repo))
+            assert "is now T-7" in told and "is now T-5" not in told, told
+            jsonl.append.write_lines(repo, [jsonl.line.summed({
+                "ts": f"2026-12-22T11:00:0{k}+01:00", "who": "lead", "ev": "add",
+                "id": eid, "ids": {eid: uid * 16},
+                "f": {"type": kind, "title": uid, "status": "open"},
+            }) for k, (uid, eid, kind) in enumerate((
+                ("c", "T-8", "task"), ("d", "T-8", "task"), ("e", "T-8", "task"),
+                ("f", "S-1", "stage"), ("9", "S-1", "stage"),
+            ))])
+            with repairing():
+                got: dict[str, str] = {
+                    e.title: e.id for e in persistence.reading.load(repo).values()
+                }
+            persistence.repair.REPAIRS.take()
+            assert [got[x] for x in "cdef9"] == ["T-8", "T-9", "T-10", "S-1", "S-2"]
 
 
 def hook_says(repo: Path, *argv: str) -> str:
@@ -1070,7 +1011,7 @@ def hook_says(repo: Path, *argv: str) -> str:
     out: io.StringIO = io.StringIO()
     typed: mock.Mock = mock.Mock(buffer=io.BytesIO(b"what did we decide on gamma"))
     with mock.patch.object(sys, "stdin", typed), contextlib.redirect_stdout(out):
-        assert start_text.main(
+        assert hook.start_text.main(
             [*argv, "--repo", str(repo)], lambda words, _: (0, rk(repo, *words))
         ) == 0
     return out.getvalue()
@@ -1078,35 +1019,49 @@ def hook_says(repo: Path, *argv: str) -> str:
 
 def test_hooks_do_not_build_the_index() -> None:
     """R7: without an index a prompt gets one line, a question to the user and an edit
-    get none, and none of them builds one; a session start does, up to a size. None of
-    them ends a double number, which would write into the ledger."""
+    get none, and none of them builds one; a session start does, up to a size. With an
+    index each of them ends a double number, and the next prompt tells it, once, with
+    the entries whose texts still have it."""
     with project(sample()) as repo, mock.patch.dict(
         os.environ, {"RK_SESSION_ID": "one-session"}
     ):
-        for kind, want in (("prompt", start_text.NOT_BUILT + "\n"), ("ask", ""),
+        for kind, want in (("prompt", hook.start_text.NOT_BUILT + "\n"), ("ask", ""),
                            ("file", "")):
             assert hook_says(repo, "pointers", "--kind", kind) == want, kind
-            assert not index.is_built(repo, PROJECT), kind
-        with mock.patch.object(start_text, "BUILD_MAX", 10):
-            assert hook_says(repo, "session-start") == start_text.NOT_BUILT + "\n"
-        assert not index.is_built(repo, PROJECT)
-        assert start_text.NOT_BUILT not in hook_says(repo, "session-start")
-        assert index.is_built(repo, PROJECT)
-        assert start_text.NOT_BUILT not in hook_says(
+            assert not sqlite.current.is_built(repo, PROJECT), kind
+        with mock.patch.object(hook.start_text, "BUILD_MAX", 10):
+            assert hook_says(repo, "session-start") == hook.start_text.NOT_BUILT + "\n"
+        assert not sqlite.current.is_built(repo, PROJECT)
+        assert hook.start_text.NOT_BUILT not in hook_says(repo, "session-start")
+        assert sqlite.current.is_built(repo, PROJECT)
+        assert hook.start_text.NOT_BUILT not in hook_says(
             repo, "pointers", "--kind", "prompt"
         )
         for uid in ("a" * 16, "b" * 16):
-            book.write_lines(repo, [parts.summed({
+            jsonl.append.write_lines(repo, [jsonl.line.summed({
                 "ts": f"2027-01-02T10:00:0{'ab'.index(uid[0])}+01:00", "who": "lead",
                 "ev": "add", "id": "T-900", "ids": {"T-900": uid},
-                "f": {"type": "task", "title": uid[0], "status": "open"},
+                "f": {"type": "task", "title": uid[0], "status": "open",
+                      "desc": "after T-900" if uid[0] == "b" else "T-9001"},
             })])
-        before: dict[str, bytes] = weeks(repo)
         with repairing():
-            for kind in ("prompt", "ask", "file"):
-                store.REPAIRS.start()  # as rk does before each command
-                hook_says(repo, "pointers", "--kind", kind)
-                assert weeks(repo) == before, kind
+            for kind, times in (("ask", 0), ("file", 0), ("prompt", 1), ("prompt", 0)):
+                said: str = hook_says(repo, "pointers", "--kind", kind)
+                assert said.count('two entries were T-900: "b"') == times, (kind, said)
+                assert said.count("texts of T-901:") == times, (kind, said)
+        assert {"a", "b"} <= {e.title for e in persistence.reading.load(repo).values()}
+        jsonl.append.write_lines(repo, [jsonl.line.summed({
+            "ts": "2027-01-02T11:00:00+01:00", "who": "lead", "ev": "add",
+            "id": "T-950", "ids": {"T-950": "c" * 16},
+            "f": {"type": "task", "title": "c", "status": "open"},
+        })])
+        with mock.patch.object(
+            hook.start_text, "_recall", return_value=("", None)
+        ), mock.patch.object(
+            hook.start_text, "_gave_up", return_value=True
+        ), mock.patch.object(os, "_exit"):
+            said = hook_says(repo, "pointers", "--kind", "prompt")
+        assert said == hook.start_text.BEHIND + "\n", said
 
 
 def rk_said(repo: Path, *command: str) -> str:
@@ -1115,171 +1070,349 @@ def rk_said(repo: Path, *command: str) -> str:
     argv: list[str] = ["rk", *command, "--repo", str(repo)]
     with mock.patch.object(sys, "argv", argv), contextlib.redirect_stdout(out):
         with contextlib.redirect_stderr(out):
-            rk_cli.main()
+            rk_pkg.main()
     return out.getvalue()
-
-
-def test_show_an_entry_twice_and_a_number_it_lost() -> None:
-    """An id that is asked for twice stops nothing, and rk show names the entry that had
-    the number before."""
-    day: str = "2026-12-21T10:0"
-    one, two = "1" * 16, "2" * 16
-    made: list[tuple[str, str, Line, dict[str, str]]] = [
-        ("add", "T-1", {"type": "task", "title": "first", "status": "open"}, {}),
-        ("add", "T-1", {"type": "task", "title": "second", "status": "open"}, {}),
-        ("renumber", "T-1", {"to": "T-2"}, {"T-2": two}),
-    ]
-    lines: list[str] = [
-        parts.summed({
-            "ts": f"{day}{n}:00+01:00", "who": "lead", "ev": ev, "id": eid, "f": f,
-            "ids": {**ids, eid: one if n == 0 else two},
-        }).decode("ascii") for n, (ev, eid, f, ids) in enumerate(made)
-    ]
-    with project(lines) as repo:
-        said: str = rk_said(repo, "show", "T-1", "T-1")
-        assert "duplicate" not in said and "title: first" in said, said
-        assert "also T-1 until" in said and "T-2 second" in said, said
-
-
-def late_lines() -> list[str]:
-    """A task and a stage with several changes that are older than their add; those of one
-    entry stand the later one first."""
-    return [
-        test_story.ev("2026-12-15T09:00", "set", "T-1", status="done"),
-        test_story.ev("2026-12-14T09:00", "set", "T-1", status="running"),
-        test_story.add("2026-12-21T10:00", "T-1", "task", "t", "open", ""),
-        test_story.add("2026-12-21T10:01", "S-1", "stage", "s", "open", ""),
-        test_story.ev("2026-12-17T09:00", "set", "S-1", status="open", note="later"),
-        test_story.ev("2026-12-16T09:00", "set", "S-1", status="done", note="before"),
-        test_story.ev("2026-12-22T09:00", "set", "T-1", note="n"),
-    ]
-
-
-def test_changes_older_than_their_add_count_by_their_time() -> None:
-    """In both forms alike, wherever they stand in the file."""
-    made: list[str] = late_lines()
-    with project(old_lines(*made)) as repo:
-        got: dict[str, Line] = entries(repo)
-        assert (got["T-1"]["status"], got["S-1"]["note"]) == ("done", "later"), got
-        for lines in (made, made[::-1]):
-            assert got == fold_old("\n".join(lines).encode("utf-8"))
-
-
-def test_the_log_of_changes_older_than_their_add() -> None:
-    """Each line of the viewer's log stands under its own day, and the status of an entry
-    has the time of the line that gave it."""
-    with project(old_lines(*late_lines())) as repo:
-        with contextlib.closing(index.exact(repo)) as con:
-            told: list[Line] = viewer_entries.log(
-                con, repo, viewer_entries.Piece(frozenset(), 0, 99, True)
-            )["events"]
-            assert len(told) == 7 and all(
-                str(x["ts"])[:10] == x["day"] for x in told
-            ), told
-            led: data.Ledger = data.Ledger(con)
-            assert led.ended["T-1"]["ts"].startswith("2026-12-15"), led.ended
-            assert [v["ev"] for v in led.of["S-1"]] == ["add", "set", "set"]
-
-
-def test_the_release_that_a_late_change_marked() -> None:
-    """A release is of the moment when its entry was done, also when the mark is older
-    than the add; what was finished later by its own late line came after it."""
-    made: list[str] = [
-        test_story.ev("2026-12-14T09:00", "set", "T-1", milestone="0.1"),
-        test_story.add("2026-12-21T10:00", "T-1", "task", "t", "done", ""),
-        test_story.ev("2026-12-15T09:00", "set", "T-2", status="done"),
-        test_story.add("2026-12-22T10:00", "T-2", "task", "u", "open", ""),
-    ]
-    with project(old_lines(*made)) as repo:
-        with contextlib.closing(index.exact(repo)) as con:
-            story: data.story.shapes.Story = data.build(con)
-            assert story["releases"][0]["date"] == "2026-12-21", story["releases"]
-            assert story["since_release"]["done"] == 1, story["since_release"]
-
-
-def test_the_day_a_stage_ended_by_a_late_change() -> None:
-    """rk trace names the day of the change that gave the stage its status, also when it
-    is older than the add, which had ended the stage already."""
-    with project(old_lines(
-        test_story.add("2026-12-21T10:00", "S-1", "stage", "s", "done", ""),
-        test_story.ev("2026-12-15T09:00", "set", "S-1", status="dropped"),
-        test_story.add("2026-12-21T10:01", "T-1", "task", "t", "open", "S-1"),
-    )) as repo:
-        head: Line = json.loads(rk_said(repo, "trace", "T-1", "--json"))["head"]
-        assert head["stage"] == {
-            "id": "S-1", "status": "dropped", "closed": "2026-12-15"}, head
-
-
-def test_damage_that_comes_back_is_told_again() -> None:
-    """Damage is told once, and once more when it was gone in between; rk doctor lists it
-    as long as it lasts."""
-    with project(old_lines(
-        test_story.add("2026-12-21T10:00", "T-1", "task", "t", "open", ""),
-        test_story.add("2026-12-28T10:00", "T-2", "task", "u", "open", ""),
-    )) as repo:
-        path: Path = repo / parts.DIR_REL / "2026/12-W52-ledger.jsonl"
-        good: bytes = path.read_bytes()
-        for _ in range(2):
-            assert "gone" not in rk_said(repo, "list")
-            path.unlink()
-            assert "gone (T-1)" in rk_said(repo, "list")
-            assert "gone" not in rk_said(repo, "list")
-            for _ in range(2):
-                assert "gone (T-1)" in rk_said(repo, "doctor")
-            path.write_bytes(good)
-        assert "gone" not in rk_said(repo, "doctor")
-
-
-def test_doctor_does_not_blame_the_index_of_weekly_files() -> None:
-    """Two computers gave one entry two numbers in one second: the text and the index may
-    show another one of the two (core/book.py), and no index built anew ends that."""
-    differ: int = 0
-    for n in range(8):
-        uid: str = f"{n:016x}"
-        lines: list[str] = [parts.summed({
-            "ts": f"2026-12-21T10:0{at}:00+01:00", "who": who, "ev": ev, "id": "T-1",
-            "f": f, "ids": {**({str(f["to"]): uid} if at else {}), "T-1": uid},
-        }).decode("ascii") for at, who, ev, f in (
-            (0, "lead", "add", {"type": "task", "title": "t", "status": "open"}),
-            (1, "a", "renumber", {"to": "T-2"}), (1, "b", "renumber", {"to": "T-3"}),
-        )]
-        with project(lines) as repo:
-            differ += list(entries(repo)) != list(model.fold(store.read_events(repo)))
-            assert "the index says" not in rk_said(repo, "doctor"), n
-    assert differ, "no such case among them"
-
-
-def test_the_place_of_a_line_that_moved_meanwhile() -> None:
-    """A line whose number is another one by now has no place, and stops nothing."""
-    with project(sample()) as repo, contextlib.closing(index.exact(repo)) as con:
-        (line,) = con.execute("SELECT max(line) FROM lines").fetchone()
-        assert list(partsindex.places_of(con, [line, line + 1])) == [line]
 
 
 def without(repo: Path, table: str) -> None:
     """Takes `table` out of the index of `repo`, which is up to the ledger."""
-    with contextlib.closing(index.open_index(repo)) as con:
+    with contextlib.closing(persistence.reading.open_index(repo)) as con:
         con.execute(f"DROP TABLE {table}")
 
 
-def test_a_broken_index_ends_in_no_traceback() -> None:
-    """The look for news after a command says nothing of it, whether the command had its
-    answer or named the index itself; rk story, rk trace and a brief name the reason."""
-    with project(sample()) as repo:
-        without(repo, "bad")
-        assert "T-1" in rk_said(repo, "list", "--all", "--limit", "0")
-        for table, *command in (
-            ("links", "show", "T-1"), ("events", "story"), ("files", "trace", "T-1"),
+# ---- the project, and rk doctor -----------------------------------------------------
+
+
+def found(repo: Path, group: str) -> list[str]:
+    """The lines of one group of rk doctor."""
+    events: list[core.change.Line] = persistence.reading.read_events(repo)
+    return [
+        line
+        for _, g, line in reports.doctor.findings(
+            repo,
+            events,
+            entry_types.fold.fold(events),
+            None,
+            True,
+        )[0]
+        if g == group
+    ]
+
+
+def three_tasks() -> list[str]:
+    """Three old lines, one of them in another week."""
+    return old_lines(*(
+        test_story.add(f"2026-12-{day}T10:00", f"T-{n}", "task", f"t{n}", "open", "")
+        for n, day in ((1, 21), (2, 22), (3, 28))
+    ))
+
+
+def commit_all(repo: Path) -> None:
+    """A commit of everything."""
+    test_story.git(repo, "add", "-A")
+    test_story.commit(repo, "all")
+
+
+@contextlib.contextmanager
+def committed(lines: list[str]) -> Iterator[Path]:
+    """As `project`, with everything in git."""
+    with project(lines) as repo:
+        test_story.git(repo, "init", "-q")
+        (repo / ".gitignore").write_text("pm/.index/\n")
+        commit_all(repo)
+        yield repo
+
+
+def test_a_project_without_its_marker_is_found() -> None:
+    """Weekly files alone are a project: the one around it is not taken, and a worktree
+    leads to them."""
+    with project() as outer:
+        main: Path = outer / "inner"
+        ledger_lines.write(main, three_tasks(), PROJECT)
+        (main / ledger_lines.LEDGER).unlink()
+        (outer / "bare" / ledger.constants.DIR_REL).mkdir(parents=True)
+        for name, want in (("inner", main), ("bare", outer)):
+            below: Path = outer / name / "src/deep"
+            below.mkdir(parents=True)
+            assert project_pkg.place.find_repo(below) == want, name
+        (main / ".git/worktrees/wt").mkdir(parents=True)
+        tree: Path = outer.parent / "wt"
+        tree.mkdir()
+        (tree / ".git").write_text(f"gitdir: {main}/.git/worktrees/wt\n")
+        assert project_pkg.place.find_repo(tree) == main
+
+
+def test_doctor_names_lines_that_head_has() -> None:
+    """A line of HEAD that no file has any more is damage; one that stands elsewhere,
+    in another order or behind a Windows line end is none."""
+    with committed(three_tasks()) as repo:
+        folder: Path = repo / ledger.constants.DIR_REL
+        first, second = sorted(jsonl.weekly.stats(repo))
+        assert found(repo, reports.doctor.G_HEAD) == []
+        head, *rows = (folder / first).read_bytes().splitlines(keepends=True)
+        for data in (
+            head + rows[1] + rows[0], b"".join([head, *rows]).replace(b"\n", b"\r\n"),
         ):
-            without(repo, table)
-            said: str = rk_said(repo, *command)
-            assert said.count("error: the index: no such table") == 1, (command, said)
-        try:
-            brief._show(repo, "T-1")
-        except model.LedgerError as err:
-            assert "no such table" in str(err), err
-        else:
-            raise AssertionError("rk show did not fail")
+            (folder / first).write_bytes(data)
+            assert found(repo, reports.doctor.G_HEAD) == [], data
+        (folder / first).write_bytes(head + rows[1])
+        (said,) = found(repo, reports.doctor.G_HEAD)
+        assert first in said and "T-1" in said and "T-2" not in said, said
+        with (folder / second).open("ab") as fh:  # not changed otherwise
+            fh.write(rows[0])
+        assert found(repo, reports.doctor.G_HEAD) == []
+        commit_all(repo)
+        (folder / first).unlink()
+        (said,) = found(repo, reports.doctor.G_HEAD)
+        assert "T-2" in said and "T-1" not in said, said
+
+
+def test_doctor_counts_the_lines_of_a_closed_stage() -> None:
+    """The lines up to the close that no commit has, also right after the move, when the
+    last commit has them in one file."""
+    old: list[str] = [
+        test_story.add("2026-12-21T10:00", "S-1", "stage", "01-one", "open", ""),
+        test_story.ev("2026-12-22T10:00", "set", "S-1", note="n"),
+    ]
+    close: str = test_story.ev("2026-12-28T10:00", "set", "S-1", status="done")
+    later: str = test_story.ev("2026-12-29T10:00", "set", "S-1", note="m")
+    lines: list[str] = old_lines(*old, close, later)
+    with committed(lines[:2]) as repo:
+        ledger_lines.append(repo, *lines[2:])
+        (said,) = found(repo, reports.doctor.G_UNCOMMITTED)
+        assert ": 1 ledger lines" in said, said
+        commit_all(repo)
+        assert found(repo, reports.doctor.G_UNCOMMITTED) == []
+    with project(lines) as repo:
+        marker: bytes = (repo / ledger_lines.LEDGER).read_bytes()
+        (repo / ledger_lines.LEDGER).write_text("\n".join([*old, close]) + "\n")
+        test_story.git(repo, "init", "-q")
+        test_story.git(repo, "add", ledger_lines.LEDGER)
+        test_story.git(repo, "commit", "-q", "-m", "before the move")
+        (repo / ledger_lines.LEDGER).write_bytes(marker)
+        assert found(repo, reports.doctor.G_UNCOMMITTED) == []
+
+
+def test_weeks_that_git_does_not_have() -> None:
+    """R20: rk doctor and the session start name them, before the rule files; nothing
+    when pm/ is local only."""
+    with committed(three_tasks()) as repo:
+        behind: list[str] = ["AGENTS.md old", "pm/kinds/paper.md old"]
+        before: list[str] = reports.doctor._kit_lines(repo, behind)
+        assert found(repo, reports.doctor.G_UNTRACKED) == []
+        ledger_lines.append(repo, *old_lines(
+            test_story.add("2027-01-05T10:00", "T-4", "task", "t4", "open", "")
+        ))
+        (said,) = found(repo, reports.doctor.G_UNTRACKED)
+        assert "2027/01-W01-ledger.jsonl" in said, said
+        first, *others = reports.doctor._kit_lines(repo, behind)
+        assert "2027/01-W01-ledger.jsonl" in first and len(others) == 1, first
+        for text in (said, first):  # what they print works from any folder
+            assert "git add " in text, text
+            test_story.git(repo, "reset", "-q")
+            test_story.git(repo / "pm", *shlex.split(text[text.index("git add "):])[1:])
+        assert reports.doctor._kit_lines(repo, behind) == before
+        test_story.git(repo, "rm", "-q", "-r", "--cached", "pm/ledger")
+        (repo / "pm/config.json").write_text('{"pm": "local"}\n')
+        assert not any("git add" in x for x in reports.doctor._kit_lines(repo, []))
+
+
+def test_doctor_names_a_line_that_stands_for_two_entries() -> None:
+    """R20: two computers moved the ledger, each by itself, and an old line got the ids
+    of two entries. The same line in two files is none of that."""
+    add, change = old_lines(
+        test_story.add("2026-12-21T10:00", "T-1", "task", "t", "open", ""),
+        test_story.ev("2026-12-22T10:00", "set", "T-1", note="n"),
+    )
+    with project([add, change, change]) as repo:
+        assert found(repo, reports.doctor.G_TWICE) == []
+        plain_line: bytes = jsonl.line.without_ids(change.encode())
+        ledger_lines.append(
+            repo,
+            v0_3_9_to_v0_3_10.old_ledger.with_ids(
+                plain_line, {"T-1": "0" * 16}
+            ).decode(),
+        )
+        (said,) = found(repo, reports.doctor.G_TWICE)
+        assert "T-1" in said and "2026/12-W52-ledger.jsonl:5" in said, said
+        ledger_lines.append(repo, *old_lines(
+            test_story.add("2026-12-22T11:00", "S-1", "stage", "s", "done", ""),
+            test_story.ev("2026-12-22T11:01", "claim", "S-1", session="x"),
+        ))
+        (said,) = found(repo, reports.doctor.G_CLAIM_IGNORED)
+        assert "S-1" in said and "2026/12-W52-ledger.jsonl:7" in said, said
+    # tied to another entry only in a link: it counts once
+    one, two, link = old_lines(
+        test_story.add("2026-12-21T10:00", "T-1", "task", "t", "open", ""),
+        test_story.add("2026-12-21T11:00", "T-2", "task", "u", "open", ""),
+        test_story.ev("2026-12-22T10:00", "set", "T-1", links=["T-2"]),
+    )
+    ids: dict[str, str] = {**json.loads(link)["ids"], "T-2": "0" * 16}
+    twin: str = v0_3_9_to_v0_3_10.old_ledger.with_ids(
+        jsonl.line.without_ids(link.encode()), ids
+    ).decode()
+    with project([one, two, link, twin]) as repo:
+        with contextlib.closing(persistence.reading.exact(repo)) as con:
+            assert len(sqlite.lines.lines_of(con, repo, ["T-1"])["T-1"]) == 2
+        assert len(persistence.reading.read_events(repo)) == 3
+
+
+# ---- what comes while a command writes ----------------------------------------------
+
+
+@contextlib.contextmanager
+def meanwhile(what: Callable[[], object]) -> Iterator[None]:
+    """`what` happens when the lines are written and the index is not opened again."""
+    real: Callable[..., sqlite3.Connection] = sqlite.current.awaited
+    calls: list[int] = []
+
+    def late(repo: Path, **wait: bool) -> sqlite3.Connection:
+        """The second look into the index is the one after the write."""
+        calls.append(1)
+        if len(calls) == 2:
+            what()
+        return real(repo, **wait)
+
+    with mock.patch.object(sqlite.current, "awaited", late):
+        yield
+    assert len(calls) > 1, "nothing was written"
+
+
+def test_an_older_file_right_after_the_write() -> None:
+    """A sync service puts the file of before over the new line: the command has its
+    entry all the same, and the line is there again, once."""
+    with project() as repo:
+        log(repo, "first")
+        week: Path = now_file(repo)
+        older: bytes = week.read_bytes()
+        with meanwhile(lambda: week.write_bytes(older)):
+            said: str = rk_said(
+                repo, "add", "task", "second", "--desc", "d", "--note", "n"
+            )
+        assert "logged T-2" in said and "error" not in said, said
+        assert titles(repo) == ["first", "second"]
+        assert week.read_bytes().count(b'"title": "second"') == 1
+        assert "second" in (repo / "pm/STATUS.md").read_text(encoding="utf-8")
+        with mock.patch.object(
+            jsonl.lock, "git_at_work", return_value=True
+        ), mock.patch.object(jsonl.lock, "let_git_finish", return_value=False):
+            said = rk_said(repo, "add", "task", "third", "--desc", "d", "--note", "n")
+        assert "cannot make sure" in said and "T-3" in said, said
+
+
+def test_a_lock_that_a_killed_git_left() -> None:
+    """One command waits for it, not each; all say that rk cannot make sure. Another
+    lock is waited for, and so is the known one while git changes its folder."""
+    slept: list[float] = []
+    clock: Callable[[], float] = time.monotonic
+
+    def waited(title: str) -> bool:
+        """Logs a task; whether rk waited as long as it does for git."""
+        slept.clear()
+        said: str = rk_said(repo, "add", "task", title, "--desc", "d", "--note", "n")
+        assert "logged T-" in said and "cannot make sure" in said, said
+        return sum(slept) >= jsonl.lock.GIT_MAX_S - 1
+
+    with project() as repo, mock.patch.object(
+        time, "sleep", slept.append
+    ), mock.patch.object(time, "monotonic", lambda: clock() + sum(slept)):
+        test_story.git(repo, "init", "-q")
+        lock: Path = repo / ".git/index.lock"
+        for name in ("first", "another"):
+            lock.write_text(name)
+            os.utime(lock.parent, (1, 1))  # nothing else happens there
+            assert waited(name), name
+            assert not waited(f"{name} again"), name
+        with mock.patch.object(jsonl.lock, "GIT_QUIET_S", time.time() * 2):
+            assert waited("git is at work")
+        assert len(titles(repo)) == 5
+
+
+def test_the_text_of_a_line_that_an_older_copy_took() -> None:
+    """The message names a file with the text of what this computer wrote, and rk migrate
+    --from takes it in, also when no line of it is left in the ledger."""
+    with project() as repo:
+        week: Path = now_file(repo)
+        rk_said(repo, "add", "event", "lost", "--desc", "d")
+        week.write_bytes(jsonl.weekly.head(PROJECT, jsonl.weekly.week_name(
+            str(json.loads(week.read_bytes().split(b"\n")[1])["ts"])
+        )))
+        kept: Path | None = jsonl.written.wrote_file(repo, jsonl.weekly.marker(PROJECT))
+        said: str = rk_said(repo, "list")
+        assert f"--from FILE takes in what FILE has more, for example {kept}" in said
+        assert titles(repo) == []
+        assert "1 line joined (E-1)" in rk_said(repo, "migrate", "--from", str(kept))
+        assert titles(repo) == ["lost"]
+        assert "gone" not in rk_said(repo, "doctor")
+        whole: bytes = week.read_bytes()
+        for data, told in ((whole.replace(b'"lost"', b'"found"'), 1), (whole, 0)):
+            week.write_bytes(data)  # a word corrected by hand, and back again
+            for command, times in (("list", told), ("list", 0), ("doctor", told)):
+                said = rk_said(repo, command)
+                assert said.count("somebody changed") == times, (command, said)
+                assert "gone" not in said, (command, said)
+            rk_said(repo, "index", "drop")
+            assert "gone" not in rk_said(repo, "doctor")
+
+
+def test_a_lost_line_that_the_index_never_saw() -> None:
+    """An older copy takes a line of this computer, and the index is dropped or was held
+    by another program during the write: a command says it once, rk doctor each time,
+    until the line is back, or the user puts the file with its text away."""
+    for held in (False, True):
+        with project() as repo:
+            log(repo, "first")
+            week: Path = now_file(repo)
+            older: bytes = week.read_bytes()
+            path: Path = sqlite.database.index_dir(repo) / sqlite.database.INDEX_FILE
+            with contextlib.closing(sqlite3.connect(path, isolation_level=None)) as con:
+                if held:
+                    con.execute("BEGIN IMMEDIATE")
+                with mock.patch.object(sqlite.current, "WAIT_MAX_S", 0.3):
+                    rk_said(repo, "add", "event", "lost", "--desc", "d")
+            whole: bytes = week.read_bytes()
+            week.write_bytes(older)
+            if not held:
+                for x in sorted(path.parent.glob(f"{path.name}*")):
+                    x.unlink()
+            assert "gone (E-1)" in (said := rk_said(repo, "list")), (held, said)
+            assert "gone" not in rk_said(repo, "list"), held
+            for _ in range(2):
+                assert "gone (E-1)" in rk_said(repo, "doctor"), held
+                rk_said(repo, "index", "drop")
+            week.write_bytes(whole)
+            assert "gone" not in rk_said(repo, "doctor"), held
+            week.write_bytes(older)
+            kept: Path | None = jsonl.written.wrote_file(
+                repo, jsonl.weekly.marker(PROJECT)
+            )
+            assert kept is not None and "gone (E-1)" in rk_said(repo, "doctor")
+            rk_said(repo, "add", "event", "next", "--desc", "d")
+            now: dict[str, Line] = entries(repo)  # E-1 is not given a second time
+            assert "E-1" not in now and now["E-2"]["title"] == "next", (held, now)
+            kept.rename(kept.with_suffix(".aside"))  # as rk doctor advises
+            rk_said(repo, "index", "drop")
+            assert "gone" not in rk_said(repo, "doctor"), held
+    with committed([]) as repo:
+        log(repo, "first")
+        commit_all(repo)
+        test_story.git(repo, "checkout", "-q", "-b", "side")
+        log(repo, "on a branch")
+        commit_all(repo)
+        test_story.git(repo, "checkout", "-q", "-")
+        said = rk_said(repo, "list")  # rk doctor names them all the same
+        assert "gone" not in said, said
+        log(repo, "a mistake")
+        commit_all(repo)
+        week = now_file(repo)
+        week.write_bytes(b"".join(
+            x for x in week.read_bytes().splitlines(keepends=True) if b"mistake" not in x
+        ))
+        commit_all(repo)
+        assert "1 line that" in (said := rk_said(repo, "list")), said
+        for _ in range(4):  # there and back, twice
+            test_story.git(repo, "checkout", "-q", "-")
+            assert "gone" not in (said := rk_said(repo, "list")), said
 
 
 # ---- runner -------------------------------------------------------------------------

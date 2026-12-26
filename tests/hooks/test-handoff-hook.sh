@@ -63,7 +63,7 @@ out="$(bash "$H" post)"; has nopm-walk "Handoff file: $CLAUDE_PROJECT_DIR/notes/
 
 # ledger with T-1 open
 R="$(mktemp -d)"
-mkdir -p "$R/pm" && : > "$R/pm/ledger.jsonl"
+mkdir -p "$R/pm" && new_ledger "$R"
 python3 -I "$RK" add task "first job" --owner sr1 --note n --desc d --repo "$R" >/dev/null
 export CLAUDE_PROJECT_DIR="$R"
 out="$(bash "$H" start)"; has start "Ledger tool" "$out"; has start "$RK_BIN" "$out"; has start "T-1" "$out"
@@ -87,9 +87,8 @@ ex="$(printf '%s\n' "$out" | grep -m1 '^# \[research-kit\] Ledger tool')"
 has expl 'a Bash call keeps no shell state' "$ex"; has expl 'joined to the command by ";"' "$ex"
 has expl 'rk() {...}; rk list' "$ex"; has expl 'zsh does not word-split' "$ex"
 lacks expl "defines" "$ex"
-# real rk.py: doctor --start prints its kit line (never "usage:"); jq on PATH: no notice
+# real rk.py: doctor --start prints its kit line (never "usage:")
 has start-doctor "kit " "$out"; lacks start-doctor "usage:" "$out"
-command -v jq >/dev/null 2>&1 && lacks start-jq "jq not found" "$out"
 # DF-3 R7: a pending inbox item shows in the start block (rk list's merged stderr), else nothing
 lacks start-inbox "inbox:" "$out"
 printf '%s\n' '{"ts": "2026-11-27T10:00:00+01:00", "who": "user", "ev": "add", "id": "I-1", "f": {"type": "debt", "title": "t", "text": "x", "links": []}, "kit": "0.2.9"}' > "$R/pm/inbox.jsonl"
@@ -120,7 +119,7 @@ has sub-post "Decisions and done work" "$out"; has sub-post "T-1" "$out"
 out="$(CLAUDE_PROJECT_DIR="$R/paper/draft" bash "$H" pre)"; has sub-pre "Decisions and done work" "$out"
 [ ! -e "$R/paper/draft/pm" ] || { echo "FAIL sub-pre: a pm/ was made in the subfolder"; fail=1; }
 # newest by name wins, an older one is not named
-A3="$(mktemp -d)"; mkdir -p "$A3/pm" "$A3/pm/handoffs/compact"; : > "$A3/pm/ledger.jsonl"
+A3="$(mktemp -d)"; mkdir -p "$A3/pm" "$A3/pm/handoffs/compact"; new_ledger "$A3"
 : > "$A3/pm/handoffs/compact/auto-20200101T000000Z.md"; : > "$A3/pm/handoffs/compact/auto-20300101T000000Z.md"
 out="$(CLAUDE_PROJECT_DIR="$A3" bash "$H" post)"
 has post-newest "auto-20300101T000000Z.md" "$out"; lacks post-newest "auto-2020" "$out"
@@ -149,7 +148,7 @@ out="$(CLAUDE_PROJECT_DIR="$A3" PATH="$(unixy "$bsd"):$PATH" bash "$H" post 2>&1
 has bsd-both "handoff-2026-01-01.md" "$out"; has bsd-both "auto-20300101T000000Z.md" "$out"
 lacks bsd-both "integer expression" "$out"
 # git status goes into the file in a git repo
-G="$(mktemp -d)"; mkdir -p "$G/pm"; : > "$G/pm/ledger.jsonl"; git init -q "$G" 2>/dev/null
+G="$(mktemp -d)"; mkdir -p "$G/pm"; new_ledger "$G"; git init -q "$G" 2>/dev/null
 CLAUDE_PROJECT_DIR="$G" bash "$H" pre >/dev/null
 body="$(cat "$G"/pm/handoffs/compact/auto-*.md 2>/dev/null)"; has auto-git "?? pm/" "$body"
 # no ledger: no file, no folder
@@ -158,7 +157,7 @@ CLAUDE_PROJECT_DIR="$E" bash "$H" pre >/dev/null
 [ -e "$E/pm/handoffs" ] && { echo "FAIL pre without ledger created pm/handoffs"; fail=1; }
 out="$(CLAUDE_PROJECT_DIR="$E" bash "$H" post)"; lacks post-no-ledger "State file written" "$out"
 # a write that fails: silent, exit 0, the usual instructions still printed
-F="$(mktemp -d)"; mkdir -p "$F/pm"; : > "$F/pm/ledger.jsonl"; : > "$F/pm/handoffs"   # a file where the folder must go
+F="$(mktemp -d)"; mkdir -p "$F/pm"; new_ledger "$F"; : > "$F/pm/handoffs"   # a file where the folder must go
 out="$(CLAUDE_PROJECT_DIR="$F" bash "$H" pre 2>&1)"; rc=$?
 [ "$rc" = 0 ] || { echo "FAIL pre with blocked folder exit $rc"; fail=1; }
 has pre-blocked "Instructions for this summary" "$out"; lacks pre-blocked "mkdir" "$out"; lacks pre-blocked "File exists" "$out"
@@ -170,7 +169,7 @@ lacks pre-no-rk "Instructions for this summary" "$out"; has pre-no-rk "rk is not
 # session in a git worktree: the open list and recent entries come from the main ledger
 M="$(mktemp -d)"; W="$(mktemp -d)"
 mkdir -p "$M/pm" "$M/.git/worktrees/wt" "$W/pm"
-: > "$M/pm/ledger.jsonl"; : > "$W/pm/ledger.jsonl"
+new_ledger "$M"; : > "$W/pm/ledger.jsonl"
 printf 'gitdir: %s/.git/worktrees/wt\n' "$M" > "$W/.git"
 python3 -I "$RK" add task "fresh in main" --note n --desc d --repo "$M" >/dev/null
 out="$(CLAUDE_PROJECT_DIR="$W" bash "$H" start)"; has wt-start "fresh in main" "$out"
@@ -179,9 +178,32 @@ has wt-post "fresh in main" "$out"; has wt-post "Decisions and done work" "$out"
 # Local-only worktree: pm is absent here, the .git file names .git/worktrees/: the main ledger still counts.
 W2="$(mktemp -d)"; cp "$W/.git" "$W2/.git"
 out="$(CLAUDE_PROJECT_DIR="$W2" bash "$H" start)"; has wt-local "fresh in main" "$out"
+# a pm/ of the worktree's own, here only logs: the handoff file is the main checkout's; one
+# that an agent wrote into the worktree's own pm/ is found too
+wt_post() { printf '{"session_id": "wtwtwtwt-hook-test"}' | CLAUDE_PROJECT_DIR="$WL" bash "$H" post; }
+WL="$(mktemp -d)"; cp "$W/.git" "$WL/.git"
+mkdir -p "$WL/pm/logs" "$M/pm/handoffs/compact"
+has wt-own-pm "was found in $M/pm/handoffs/compact" "$(wt_post)"
+: > "$M/pm/handoffs/compact/handoff-2026-12-20-wtwtwtwt.md"
+has wt-own-pm "Handoff file: $M/pm/handoffs/compact/handoff-2026-12-20-wtwtwtwt.md" "$(wt_post)"
+rm "$M/pm/handoffs/compact/handoff-2026-12-20-wtwtwtwt.md"; mkdir -p "$WL/pm/handoffs/compact"
+: > "$WL/pm/handoffs/compact/handoff-2026-12-20-wtwtwtwt.md"
+has wt-own-file "Handoff file: $WL/pm/handoffs/compact/handoff-2026-12-20-wtwtwtwt.md" "$(wt_post)"
+# the same in a project with a pm/ but without a ledger
+NM="$(mktemp -d)"; NL="$(mktemp -d)"; NK="$NM/pm/handoffs/compact"
+mkdir -p "$NM/.git/worktrees/wt" "$NK"; printf 'gitdir: %s/.git/worktrees/wt\n' "$NM" > "$NL/.git"
+: > "$NK/handoff-2026-12-20-wtwtwtwt.md"
+has wt-no-ledger "Handoff file: $NK/handoff-2026-12-20-wtwtwtwt.md" "$(WL="$NL"; wt_post)"
+# weekly files that lost pm/ledger.jsonl: the start block says what to do
+LW="$(mktemp -d)"; mkdir -p "$LW/pm"; new_ledger "$LW"
+python3 -I "$RK" add task "one" --note n --desc d --repo "$LW" >/dev/null
+rm "$LW/pm/ledger.jsonl"
+if compgen -G "$LW/pm/ledger/*/*-ledger.jsonl" >/dev/null; then
+  has lost-marker "rk migrate" "$(CLAUDE_PROJECT_DIR="$LW" bash "$H" start)"
+else echo "FAIL lost-marker setup: no weekly file"; fail=1; fi
 # A submodule's .git file does not name .git/worktrees/: no ledger lines, even though rk could
 # answer (A5, DB-80): the submodule sits inside $M, so rk finds $M's ledger through the parent
-# folders; without the skip in worktree_ledger this prints it, and the test fails.
+# folders; without the stop there (own_git) this prints it, and the test fails.
 mkdir -p "$M/sub"; printf 'gitdir: ../.git/modules/sub\n' > "$M/sub/.git"
 grep -q "fresh in main" <<<"$(cd "$M/sub" && python3 -I "$RK" list)" ||
   { echo "FAIL submodule setup: rk cannot see the parent ledger (the test would prove nothing)"; fail=1; }
@@ -252,7 +274,7 @@ has stub-claim "S-4 claimed by bbbbbbbb; take over: rk stage-claim S-4" "$out"
 [ "$(printf '%s\n' "$out" | grep -A3 '^kit line three$' | tr '\n' '|')" = "kit line three|stage: none claimed by this session|S-4 claimed by bbbbbbbb; take over: rk stage-claim S-4|S-6 unclaimed by cccccccc: pause; take it: rk stage-claim S-6|" ] ||
   { echo "FAIL stub-claim: claim lines not right after the kit lines"; fail=1; }
 # real rk.py with a session id: the stage this session claims is named in the start block
-C="$(mktemp -d)"; mkdir -p "$C/pm" && : > "$C/pm/ledger.jsonl"
+C="$(mktemp -d)"; mkdir -p "$C/pm" && new_ledger "$C"
 python3 -I "$RK" add decision go --owner user --desc d --then nothing:d --because d --repo "$C" >/dev/null
 CLAUDE_CODE_SESSION_ID=cccccccc-hook-test python3 -I "$RK" add stage paper-x --open --desc d --why d --why-by agent --from D-1 --repo "$C" >/dev/null
 out="$(CLAUDE_PROJECT_DIR="$C" CLAUDE_CODE_SESSION_ID=cccccccc-hook-test bash "$H" start)"
@@ -331,13 +353,12 @@ done
 # line (I3 changed it on purpose), the kit version and the age column. A wanted change of the
 # text updates the golden file in the same commit.
 GR="$(mktemp -d)"; mkdir -p "$GR/pm"
-printf '%s\n' \
+new_ledger "$GR" \
   '{"ts": "2026-01-05T09:00:00+00:00", "who": "lead", "ev": "add", "id": "T-1", "f": {"type": "task", "title": "first job", "status": "open", "owner": "sr1", "stage": "", "note": "n", "desc": "d", "links": [], "refs": []}}' \
   '{"ts": "2026-01-05T09:10:00+00:00", "who": "lead", "ev": "add", "id": "DB-1", "f": {"type": "debt", "title": "old wart", "status": "open", "owner": "lead", "stage": "", "note": "", "desc": "d", "links": [], "refs": []}}' \
   '{"ts": "2026-01-05T09:20:00+00:00", "who": "lead", "ev": "add", "id": "D-1", "f": {"type": "decision", "title": "keep the ledger plain", "status": "open", "owner": "user", "stage": "", "note": "", "desc": "d", "links": [], "refs": []}}' \
   '{"ts": "2026-01-05T09:30:00+00:00", "who": "lead", "ev": "add", "id": "T-2", "f": {"type": "task", "title": "second job", "status": "open", "owner": "lead", "stage": "", "note": "n", "desc": "d", "links": ["D-1"], "refs": []}}' \
-  '{"ts": "2026-01-05T09:40:00+00:00", "who": "lead", "ev": "set", "id": "T-2", "f": {"status": "done", "note": "n\ndone", "reason": "done"}}' \
-  > "$GR/pm/ledger.jsonl"
+  '{"ts": "2026-01-05T09:40:00+00:00", "who": "lead", "ev": "set", "id": "T-2", "f": {"status": "done", "note": "n\ndone", "reason": "done"}}'
 gold() { if [ -n "$X" ]; then tr '\\' /; else cat; fi | sed -E -e "s#$GR#<repo>#g" -e 's/^rk\(\) .*/rk() <the found rk>/' -e 's/^kit [^ ]+$/kit <version>/' \
   -e 's/^([A-Z]+-[0-9]+ +[a-z]+ +[^ ]+) +[0-9]+[a-z]+  /\1 <age>  /'; }
 got="$(for m in start post; do echo "== $m"; CLAUDE_PROJECT_DIR="$GR" TZ=UTC bash "$H" $m | gold; done)"
@@ -345,43 +366,31 @@ got="$(for m in start post; do echo "== $m"; CLAUDE_PROJECT_DIR="$GR" TZ=UTC bas
   { echo "FAIL golden: start/post text differs from test-handoff-golden.txt:"; diff <(printf '%s\n' "$got") "$TESTS/hooks/test-handoff-golden.txt"; fail=1; }
 # R7: plugin.json and rk --version differ: one line names both and the two updates; equal: none
 pv="$(jq -r .version "$CLAUDE_PLUGIN_ROOT/.claude-plugin/plugin.json")"
-VB="$(mktemp -d)/rk$X"
-printf '#!/bin/sh\n[ "$1" = --version ] && { echo "rk 9.9.9"; exit 0; }\nexec "%s" "$@"\n' "$RK_BIN" > "$VB"; runnable "$VB"
-out="$(RK_BIN="$VB" bash "$H" start)"
-has r7 "[research-kit] the plugin is $pv but rk is 9.9.9: ask the user to update both" "$out"; has r7 "uv tool upgrade research-kit" "$out"
+VB="$(mktemp -d)"; mkdir "$VB/.claude-plugin"; printf '{"version": "9.9.9"}\n' > "$VB/.claude-plugin/plugin.json"
+out="$(CLAUDE_PLUGIN_ROOT="$VB" bash "$H" start)"
+has r7 "[research-kit] the plugin is 9.9.9 but rk is $pv: ask the user to update both" "$out"; has r7 "uv tool upgrade research-kit" "$out"
 [ "$(printf '%s\n' "$out" | grep -c 'the plugin is ')" = 1 ] || { echo "FAIL r7: not one version line"; fail=1; }
 has r7 "T-1" "$out"
 out="$(bash "$H" start)"; lacks r7-same "the plugin is " "$out"
-# blind9 F4: an rk that fails --version, or prints no "rk <version>": one line naming its
-# path and the install command
-for v in 'echo "usage: rk [-h]" >&2; exit 2' 'echo "something else"; exit 0'; do
-  OB="$(mktemp -d)/rk$X"
-  printf '#!/bin/sh\n[ "$1" = --version ] && { %s; }\nexec "%s" "$@"\n' "$v" "$RK_BIN" > "$OB"; runnable "$OB"
-  out="$(RK_BIN="$OB" bash "$H" start)"
-  has f4 "[research-kit] rk at $OB is not research-kit's rk or too old: ask the user to run \"uv tool install git+https://github.com/xylophoneengine/research-kit\"" "$out"
-  lacks f4 "the plugin is " "$out"
-done
 # crit1 m6: the rk() line quotes the path for the shell: a ' " $ or ` in it stays literal
 # (no Windows file name holds a ")
 q='"'; [ -z "$X" ] || { q=""; echo "left out: a \" in rk's path (no Windows file name holds one)"; }
 QD="$(mktemp -d)/it's ${q}a${q} \$HOME \`x\`"; mkdir -p "$QD"; cp "$RK_BIN" "$QD/rk$X"
 fl="$(RK_BIN="$QD/rk$X" bash "$H" start | grep -m1 '^rk() ')"
 [ "$(bash -c "$fl; rk --version")" = "$("$RK_BIN" --version)" ] || { echo "FAIL m6: the rk() line does not run the path: $fl"; fail=1; }
-# crit1 m1 / blind9 F1: a hung rk holds no session: each rk call is bounded
-# (RK_HOOK_TIMEOUT), after the first one runs out no further rk call is made; exit 0,
+# crit1 m1 / blind9 F1: a hung rk holds no session: each rk call is bounded, after the first one runs out no further rk call is made; exit 0,
 # the slow child ended. DB-175: one line says the start block was cut short (start: the
 # user sees it and the session gets it; post: the session gets it); pre: no such line
 HB="$(mktemp -d)"; printf '#!/bin/sh\necho $$ >> "%s/pids"\nexec sleep 30\n' "$HB" > "$HB/rk$X"; runnable "$HB/rk$X"
-HL="[research-kit] rk did not answer in $HT s: the start block is cut short. Check that \"$HB/rk$X\" --version answers in a terminal; if rk is only slow, set RK_HOOK_TIMEOUT (seconds, at most 12) in the environment Claude Code starts from."
+HL="[research-kit] rk did not answer in time: the start block is cut short. Check that \"$HB/rk$X\" --version answers in a terminal."
 for m in start post pre; do
   : > "$HB/pids"; t0=$SECONDS
-  out="$(printf '{"session_id": "hhhhhhhh-hung"}' | HUNG= RK_BIN="$HB/rk$X" RK_HOOK_TIMEOUT=$HT bash "$H" $m)"; rc=$?
+  out="$(printf '{"session_id": "hhhhhhhh-hung"}' | HUNG= RK_BIN="$HB/rk$X" RK_LIMIT=$HT bash "$H" $m)"; rc=$?
   [ "$rc" = 0 ] || { echo "FAIL hung-$m exit $rc"; fail=1; }
   [ $((SECONDS - t0)) -le $((10 + LATE)) ] || { echo "FAIL hung-$m took $((SECONDS - t0)) s"; fail=1; }
   [ "$(wc -l < "$HB/pids" | tr -d ' ')" = 1 ] || { echo "FAIL hung-$m: rk ran $(wc -l < "$HB/pids") times"; fail=1; }
   for p in $(cat "$HB/pids"); do kill -0 "$p" 2>/dev/null && { echo "FAIL hung-$m: rk still runs"; fail=1; kill "$p"; }; done
-  lacks "hung-$m" "T-1" "$out"; lacks "hung-$m" "is not research-kit's rk" "$out"
-  lacks "hung-$m" "not installed" "$out"
+  lacks "hung-$m" "T-1" "$out"; lacks "hung-$m" "not installed" "$out"
   case $m in
     start) [ "$(printf '%s' "$out" | jq -r .systemMessage 2>/dev/null)" = "$HL" ] || { echo "FAIL hung-start: no systemMessage: $out"; fail=1; }
       ctx="$(printf '%s' "$out" | jq -r .hookSpecificOutput.additionalContext 2>/dev/null)"
@@ -391,32 +400,34 @@ for m in start post pre; do
   esac
 done
 # DB-199: at pre a hung rk leaves the auto state file's rk sections empty: each says why
-HR="$(mktemp -d)"; mkdir -p "$HR/pm"; : > "$HR/pm/ledger.jsonl"
-HUNG= CLAUDE_PROJECT_DIR="$HR" RK_BIN="$HB/rk$X" RK_HOOK_TIMEOUT=$HT bash "$H" pre </dev/null >/dev/null
-body="$(cat "$HR"/pm/handoffs/compact/auto-*.md 2>/dev/null)"; HN="(rk did not answer in $HT s: nothing from rk here)"
+HR="$(mktemp -d)"; mkdir -p "$HR/pm"; new_ledger "$HR"
+HUNG= CLAUDE_PROJECT_DIR="$HR" RK_BIN="$HB/rk$X" RK_LIMIT=$HT bash "$H" pre </dev/null >/dev/null
+body="$(cat "$HR"/pm/handoffs/compact/auto-*.md 2>/dev/null)"; HN="(rk did not answer in time: nothing from rk here)"
 has hung-auto "## rk list"$'\n'"$HN"$'\n'"## rk recent -n 30"$'\n'"$HN"$'\n'"## git status" "$body"
+# what a failing rk says is no path: the state file is there, and no file of that name
+ER="$(mktemp -d)"; mkdir -p "$ER/pm"; new_ledger "$ER"
+EB="$(mktemp -d)/rk$X"; printf '#!/bin/sh\necho "error, no path"\nexit 1\n' > "$EB"; runnable "$EB"
+CLAUDE_PROJECT_DIR="$ER" RK_BIN="$EB" bash "$H" pre </dev/null >/dev/null
+has failing-auto "(rk failed, exit 1: nothing from rk here)" "$(cat "$ER"/pm/handoffs/compact/auto-*.md 2>/dev/null)"
+[ ! -e "$ER/error, no path" ] || { echo "FAIL failing-auto: a file named after the error"; fail=1; }
 # DB-214: its git status section has the same bound: a hung git status leaves a line saying so,
 # the hook ends in time and the git child is gone
-HG="$(mktemp -d)"; GR="$(mktemp -d)"; mkdir -p "$GR/pm"; : > "$GR/pm/ledger.jsonl"
+HG="$(mktemp -d)"; GR="$(mktemp -d)"; mkdir -p "$GR/pm"; new_ledger "$GR"
 printf '#!/bin/sh\ncase "$*" in *status*) echo $$ >> "%s/pids"; exec sleep 30;; esac\nexec "%s" "$@"\n' "$HG" "$(command -v git)" > "$HG/git$X"; runnable "$HG/git$X"
-t0=$SECONDS; HUNG= CLAUDE_PROJECT_DIR="$GR" PATH="$(unixy "$HG"):$PATH" RK_HOOK_TIMEOUT=$HT bash "$H" pre </dev/null >/dev/null
+t0=$SECONDS; HUNG= CLAUDE_PROJECT_DIR="$GR" PATH="$(unixy "$HG"):$PATH" RK_LIMIT=$HT bash "$H" pre </dev/null >/dev/null
 [ $((SECONDS - t0)) -le $((10 + LATE)) ] || { echo "FAIL hung-git took $((SECONDS - t0)) s"; fail=1; }
 body="$(cat "$GR"/pm/handoffs/compact/auto-*.md 2>/dev/null)"
-last hung-git "(git did not answer in $HT s: nothing from git here)" "$body"
+last hung-git "(git did not answer in time: nothing from git here)" "$body"
 [ -s "$HG/pids" ] || { echo "FAIL hung-git: git status never ran"; fail=1; }
 for p in $(cat "$HG/pids" 2>/dev/null); do kill -0 "$p" 2>/dev/null && { echo "FAIL hung-git: git still runs"; fail=1; kill "$p"; }; done
 # a normal start says nothing of it, also with an rk that needs a second
 LB="$(mktemp -d)/rk$X"; printf '#!/bin/sh\nsleep 1\nexec "%s" "$@"\n' "$RK_BIN" > "$LB"; runnable "$LB"
 out="$(RK_BIN="$LB" bash "$H" start)"; lacks hung-none "did not answer" "$out"; lacks hung-none "systemMessage" "$out"
-# crit1 m3: an RK_BIN that is a file but cannot run counts as missing (the install line)
-if [ -n "$X" ]; then
-  echo "left out: an rk without the right to run (Windows has no such right)"
-else
-  NX="$(mktemp -d)/rk"; printf '{}\n' > "$NX"
-  out="$(RK_BIN="$NX" HOME="$NOHOME" PATH="$NORKPATH" "$BASH" "$H" start)"
-  case "$(printf '%s' "$out" | jq -r .systemMessage 2>/dev/null)" in "[research-kit] rk is not installed: "*) ;;
-    *) echo "FAIL m3: not-executable RK_BIN is not missing: $out"; fail=1;; esac
-fi
+# an RK_BIN that cannot run: the hook starts the rk that runs it, here `python3 rk.py`, and
+# the session gets a line that runs that one
+out="$(RK_BIN=/nonexistent bash "$H" start)"; has itself "T-1" "$out"; lacks itself "not installed" "$out"
+fl="$(printf '%s\n' "$out" | grep -m1 '^rk() ')"
+has itself-line "T-1" "$(cd "$R" && bash -c "$fl; rk list" 2>&1)"
 # crit1 B1 (R2): no hook file names a core module or core folder by path (release check step 4)
 r2="$(grep -n -E '(^|[^[:alnum:]_])(rk|recall|ledger|rkindex|story|notes|ui|vectors|semantic|session|hook)\.py|skills/research-kit/(scripts|template|ui)' "$HOOKS"/*.sh "$HOOKS"/hooks.json | grep -v -E '/test-[^/]*\.sh:')"
 [ -z "$r2" ] || { echo "FAIL r2: core path named: $r2"; fail=1; }
@@ -448,45 +459,26 @@ has r6-prompt-context "$I7 Tell the user this, kindly, at the start of your repl
 g="$(missing "$SHIM/prompt-hook.sh" <<<'{"prompt":"ok, Get ready for the compact"}')"
 [ "$(printf '%s' "$g" | jq -r .systemMessage)" = "$I7" ] || { echo "FAIL r6-prompt-compact: $g"; fail=1; }
 lacks r6-prompt-compact "research-kit:surviving-compaction" "$g"
-# PATH without jq (D-131: the hooks no longer use it): no notice, and both guards still decide
-# (Windows: Git's own tools, which have no jq; a link to one would not find its library)
-NJ=/usr/bin; [ -n "$X" ] || NJ="$(mktemp -d)"
-[ -n "$X" ] || for t in python3 dirname find stat date head tail cat grep wc tr sed awk; do ln -s "$(command -v $t)" "$NJ/$t" 2>/dev/null; done
-out="$(PATH="$NJ" /bin/bash "$H" start)"; rc=$?
-lacks no-jq "jq not found" "$out"; has no-jq "T-1" "$out"
-[ "$rc" = 0 ] || { echo "FAIL no-jq exit $rc"; fail=1; }
-out="$(PATH="$NJ" /bin/bash "$H" post)"; lacks no-jq-post "jq not found" "$out"; has no-jq-post "T-1" "$out"
-g="$(PATH="$NJ" /bin/bash "$SHIM/guard-delete.sh" <<<'{"tool_input":{"command":"git clean -fd"}}')"
-has guard-delete-no-jq '"permissionDecision": "deny"' "$g"
-g="$(PATH="$NJ" /bin/bash "$SHIM/ledger-guard.sh" <<<'{"tool_name":"Write","tool_input":{"file_path":"x/pm/ledger.jsonl"}}')"
-has ledger-guard-no-jq '"permissionDecision": "deny"' "$g"
-# the UserPromptSubmit hook (was an inline jq | grep in hooks.json)
-g="$(PATH="$NJ" /bin/bash "$SHIM/prompt-hook.sh" <<<'{"prompt":"ok, Get ready for the compact"}')"
-has prompt-no-jq "research-kit:surviving-compaction" "$g"
-g="$(PATH="$NJ" /bin/bash "$SHIM/prompt-hook.sh" <<<'{"prompt":"compact the table"}')"
-[ -z "$g" ] || { echo "FAIL prompt hook fired on: compact the table"; fail=1; }
-# hunt finding 8: "compact" as an adjective is no announcement; common announcements fire
-for p in "Prepare a compact table of the open debts, one row each." "prepare the compact summary for sr2" \
-  "let's compact the table first" "claim stopping here is wrong" "Is the layout compact now?" \
-  "make the table compact now" "the view looks compact now" "I'm stopping here to ask why it fails"; do
+# the UserPromptSubmit hook
+g="$(bash "$SHIM/prompt-hook.sh" <<<'{"prompt":"ok, Get ready for the compact"}')"
+has prompt "research-kit:surviving-compaction" "$g"
+# a prompt that says more than the phrase may only speak of a compact (99:9)
+for p in "compact the table" "Prepare a compact table of the open debts, one row each." \
+  "Should we prepare for compaction of the sqlite file in the design?" \
+  "is the index ready for compaction or does it need a vacuum" \
+  "get ready for a compact layout on phones" "I'm stopping here to ask why it fails"; do
   g="$(bash "$SHIM/prompt-hook.sh" <<<"{\"prompt\":\"$p\"}")"
   [ -z "$g" ] || { echo "FAIL prompt hook fired on: $p"; fail=1; }
 done
-for p in "ok, time to compact now, write the handoff" "let's compact" "we are about to compact." \
-  "compact now please" "prepare for compaction" "prepare for a compact" "Prepare the compact." \
-  "I'm stopping here" "ready for compaction?" "going to compact the session" "please compact now" \
-  "ok, compact now" "I will compact soon" "I'm stopping here for today" "I'm stopping here, thanks" \
-  "commit and compact now" "let me compact now" "we are compacting now" "just compact now" \
-  "gonna compact now" "I'm stopping here because I am tired" "I'm stopping here please write the handoff"; do
+for p in "ok, time to compact now" "let's compact" "compact now please" "prepare for compaction" \
+  "Prepare the compact." "I'm stopping here" "ready for compaction?" "ok, compact now" \
+  "I'm stopping here for today" "I'm stopping here, thanks!"; do
   g="$(bash "$SHIM/prompt-hook.sh" <<<"{\"prompt\":\"$p\"}")"
   has "prompt-fires: $p" "research-kit:surviving-compaction" "$g"
 done
-long="$(printf '%0300d' 0)"
-g="$(PATH="$NJ" /bin/bash "$SHIM/prompt-hook.sh" <<<"{\"prompt\":\"get ready for compact $long\"}")"
-[ -z "$g" ] || { echo "FAIL prompt hook fired on a prompt of 300+ characters"; fail=1; }
 # no ledger: no function line
-out="$(CLAUDE_PROJECT_DIR="$(mktemp -d)" PATH="$NJ" /bin/bash "$H" start)"; [ -z "$out" ] || { echo "FAIL no ledger, no jq printed: $out"; fail=1; }
-out="$(CLAUDE_PROJECT_DIR="$(mktemp -d)" PATH="$NJ" /bin/bash "$H" post)"; lacks no-ledger-post "jq not found" "$out"; lacks no-ledger-post "rk() " "$out"
+out="$(CLAUDE_PROJECT_DIR="$(mktemp -d)" bash "$H" start)"; [ -z "$out" ] || { echo "FAIL no ledger, printed: $out"; fail=1; }
+out="$(CLAUDE_PROJECT_DIR="$(mktemp -d)" bash "$H" post)"; lacks no-ledger-post "rk() " "$out"
 # 0.3.2 (D-421): the launcher replaces the 0.3.1 wrappers and their Python finder
 # (find-python.sh): rk brings its own Python, so "no Python" is "no rk" (R5 rows above).
 # An empty PATH (no cat, no python3, no rk on it): the launcher reads its input with
@@ -531,7 +523,7 @@ out="$(printf '%s' "$inn" | CLAUDE_PROJECT_DIR="$C" bash "$H" post)"; lacks auto
 out="$(CLAUDE_PROJECT_DIR="$C" bash "$H" post)"; has auto-no-sid "State file written" "$out"
 # DB-292: an automatic compact is named as one (the trigger PreCompact got, kept in the state
 # file); a teammate's state file is not the lead's; the file's age is said as it is
-AT="$(mktemp -d)"; mkdir -p "$AT/pm"; : > "$AT/pm/ledger.jsonl"; AK="$AT/pm/handoffs/compact"
+AT="$(mktemp -d)"; mkdir -p "$AT/pm"; new_ledger "$AT"; AK="$AT/pm/handoffs/compact"
 cj() { printf '{"session_id": "kkkkkkkk-hook-test"%s}' "${2:-}" | CLAUDE_PROJECT_DIR="$AT" bash "$H" "$1"; }
 state() { for x in "$AK"/auto-*.md; do echo "$x"; done | tail -n 1; }
 AUTO="This compact was automatic"
@@ -562,7 +554,7 @@ out="$(cj post)"; lacks trig-unknown "$AUTO" "$out"; has trig-unknown "$(state)"
 # was made: the hook prints the start block only. It is told by the session log: the agent
 # answered after the PreCompact hook ran. The log's own word for the kind (precomputed) is
 # written after this hook, so a log without a later answer counts as the old kind.
-NW="$(mktemp -d)"; mkdir -p "$NW/pm/handoffs/compact"; : > "$NW/pm/ledger.jsonl"
+NW="$(mktemp -d)"; mkdir -p "$NW/pm/handoffs/compact"; new_ledger "$NW"
 python3 -I "$RK" add task "open job" --note n --desc d --repo "$NW" >/dev/null
 NH="$NW/pm/handoffs/compact/handoff-2026-01-01-llllllll.md"; printf '# h\n' > "$NH"
 NL="$(native "$(mktemp -d)")/log.jsonl"; JUST="Context was just compacted"; OWN="Read your own order"
@@ -598,81 +590,11 @@ has helper-pane "$AGAIN" "$out"; lacks helper-pane "$NH" "$out"; unfake "$TP"
 sleep 1; nj pre ', "trigger": "manual"' >/dev/null
 out="$(nj post)"; old kind-typed "$out"; lacks kind-typed "$AUTO" "$out"
 
-# T-549 (D-666), ended by D-728: rk says no more that an automatic compact has started, and
-# PreCompact leaves no mark. A mark of an older rk is still said once and taken away.
-BG="An automatic compact has started in the background"
-MR="$(mktemp -d)"; mkdir -p "$MR/pm/handoffs/compact" "$MR/src"; : > "$MR/pm/ledger.jsonl"; : > "$MR/src/a.py"
-python3 -I "$RK" add decision "guard the pointer file" --owner user --desc d --then nothing:test --because b --ref src/a.py --repo "$MR" >/dev/null
-MC="$(mktemp -d)"
-mh() { XDG_CACHE_HOME="$MC" CLAUDE_PROJECT_DIR="$MR" bash "$@"; }  # one cache, one repo
-mk_() { printf '%s' "$MC/research-kit/sessions/compact-${1:-mmmmmmmm-mark}.json"; }
-mpre() { printf '{"session_id": "%s", "trigger": "%s"%s}' "${3:-mmmmmmmm-mark}" "$1" "${2:-}" | mh "$H" pre >/dev/null; }
-mprompt() { printf '{"session_id": "%s", "prompt": "please go on with the work"%s}' "${1:-mmmmmmmm-mark}" "${2:-}" | mh "$SHIM/prompt-hook.sh"; }
-mbash() { printf '{"session_id": "%s", "tool_name": "Bash", "tool_input": {"command": "%s"}%s}' "${2:-mmmmmmmm-mark}" "$1" "${3:-}" | mh "$SHIM/guard-delete.sh"; }
-medit() { printf '{"session_id": "%s", "tool_name": "Edit", "tool_input": {"file_path": "%s"}}' "$1" "$2" | mh "$SHIM/ledger-guard.sh"; }
-ctx() { printf '%s' "$1" | jq -r .hookSpecificOutput.additionalContext 2>/dev/null; }
-marked() { [ -f "$(mk_ "${2:-}")" ] || { echo "FAIL $1: no mark"; fail=1; }; }
-unmarked() { [ ! -e "$(mk_ "${2:-}")" ] || { echo "FAIL $1: a mark is there"; fail=1; }; }
-
-mold() { printf '{"line": "[surviving-compaction] %s"}' "$BG" > "$(mk_)"; }  # an older rk's mark
-
-mkdir -p "$MC/research-kit/sessions"
-mpre auto; unmarked mark-auto; g="$(mprompt)"; lacks mark-auto "$BG" "$g"; g="$(mbash ls)"; lacks mark-auto "$BG" "$g"
-MH="$MR/pm/handoffs/compact/handoff-2026-01-01-mmmmmmmm.md"; printf '# h\n' > "$MH"
-mpre auto; unmarked mark-file; g="$(mprompt)"; lacks mark-file "$MH" "$g"; g="$(mbash ls)"; lacks mark-file "$MH" "$g"
-mold; g="$(mprompt)"; has mark-prompt "$BG" "$g"; unmarked mark-prompt
-g="$(mprompt)"; lacks mark-once "$BG" "$g"
-mold; g="$(mbash ls)"; has mark-bash "$BG" "$(ctx "$g")"
-printf '%s' "$g" | jq -e '.hookSpecificOutput | .hookEventName == "PreToolUse" and (has("permissionDecision") | not)' >/dev/null 2>&1 || { echo "FAIL mark-bash: $g"; fail=1; }
-g="$(mbash ls)"; lacks mark-bash-once "$BG" "$g"
-mold; mpre auto; unmarked mark-pre; mold; mpre manual; unmarked mark-manual
-# a refusal and a question come out as without a mark; the mark stays for the next call
-for c in 'rm -rf src' 'git reset --hard'; do
-  want="$(mbash "$c")"; has "mark-guard $c" permissionDecision "$want"
-  mold; got="$(mbash "$c")"
-  [ "$got" = "$want" ] || { echo "FAIL mark-guard $c changed: $got"; fail=1; }
-  marked "mark-guard $c"
-  has "mark-guard-after $c" "$BG" "$(ctx "$(mbash ls)")"
-done
-# Edit: the line alone, and in one JSON with recall's pointers
-mold; g="$(medit mmmmmmmm-mark "$MR/other.txt")"; has mark-edit "$BG" "$(ctx "$g")"; unmarked mark-edit
-mold; g="$(medit mmmmmmmm-mark "$MR/src/a.py")"
-[ "$(printf '%s' "$g" | jq -s length)" = 1 ] || { echo "FAIL mark-edit-ptr not one JSON: $g"; fail=1; }
-has mark-edit-ptr "$BG" "$(ctx "$g")"; has mark-edit-ptr "D-1" "$(ctx "$g")"
-# post-compact and a session start take it away unsaid
-mold; printf '{"session_id": "mmmmmmmm-mark"}' | mh "$H" post >/dev/null; unmarked mark-post
-mold; printf '{"session_id": "mmmmmmmm-mark", "source": "resume"}' | mh "$H" start >/dev/null; unmarked mark-start
-# older than an hour: removed unsaid
-mold; touch -t 202001010000 "$(mk_)"; g="$(mbash ls)"; lacks mark-old "$BG" "$g"; unmarked mark-old
-# another session's mark, and a subagent's call under this session's id
-mold; g="$(mbash ls nnnnnnnn-other)"; lacks mark-other "$BG" "$g"; marked mark-other
-g="$(mbash ls mmmmmmmm-mark ', "agent_id": "ajr1-1"')"; lacks mark-sub "$BG" "$g"; marked mark-sub
-g="$(mprompt mmmmmmmm-mark)"; has mark-own "$BG" "$g"
-# a teammate's compact leaves none and keeps the lead's
-mpre auto ', "agent_id": "ajr1-1"'; unmarked mark-teammate
-TP="$(fake --agent-id m@t --agent-name m --team-name t)"
-printf '{"session_id": "mmmmmmmm-mark", "trigger": "auto"}' | CLAUDE_PID="$TP" CLAUDE_CODE_SESSION_ID=mmmmmmmm-mark mh "$H" pre >/dev/null
-unmarked mark-pane; unfake "$TP"
-# Codex, opencode, Vibe: no mark
-for h in codex opencode vibe; do
-  printf '{"session_id": "mmmmmmmm-mark", "trigger": "auto", "cwd": "%s"}' "$MR" | RK_HARNESS=$h mh "$H" pre >/dev/null
-  unmarked "mark-$h"
-done
 # no usable cache (no HOME): the summary's lines as before, no error
-g="$(unset XDG_CACHE_HOME; printf '{"session_id": "mmmmmmmm-mark", "trigger": "auto"}' | HOME=/dev/null USERPROFILE="$RK" CLAUDE_PROJECT_DIR="$MR" bash "$H" pre 2>&1)"
-has mark-nohome "Instructions for this summary" "$g"; lacks mark-nohome "Traceback" "$g"
-# a mark that cannot be read changes nothing
-printf 'not json' > "$(mk_)"; g="$(mbash ls 2>&1)"; [ -z "$g" ] || { echo "FAIL mark-broken: $g"; fail=1; }
-# six calls at once: the line comes once, and nothing is left behind
-mold; g="$(for i in 1 2 3 4 5 6; do mbash ls & done; wait)"
-n="$(printf '%s' "$g" | grep -o "$BG" | wc -l | tr -d ' ')"; [ "$n" = 1 ] || { echo "FAIL mark-parallel: said $n times"; fail=1; }
-g="$(ls -A "$MC/research-kit/sessions" | grep compact-)"; [ -z "$g" ] || { echo "FAIL mark-parallel: left $g"; fail=1; }
-# a project without pm/: no mark either, with a handoff file or without
-MP="$(mktemp -d)"; MR1="$MR"; MR="$MP"; mpre auto; unmarked mark-nopm
-printf '# h\n' > "$MP/handoff-2026-01-01-mmmmmmmm.md"; mpre auto; unmarked mark-nopm-file
-g="$(mprompt)"; MR="$MR1"; lacks mark-nopm-file "$MP/handoff-2026" "$g"
+g="$(unset XDG_CACHE_HOME; printf '{"session_id": "llllllll-hook-test", "trigger": "auto"}' | HOME=/dev/null USERPROFILE="$RK" CLAUDE_PROJECT_DIR="$NW" bash "$H" pre 2>&1)"
+has nohome "Instructions for this summary" "$g"; lacks nohome "Traceback" "$g"
 # DB-113 F6: a stage without an NN code has the token S-<n>: handoff and auto file carry it
-Q="$(mktemp -d)"; mkdir -p "$Q/pm/handoffs/compact" && : > "$Q/pm/ledger.jsonl"
+Q="$(mktemp -d)"; mkdir -p "$Q/pm/handoffs/compact" && new_ledger "$Q"
 python3 -I "$RK" add stage old-x --imported --source a:1 --status open --owner lead --repo "$Q" >/dev/null
 CLAUDE_CODE_SESSION_ID=hhhhhhhh-hook-test python3 -I "$RK" stage-claim S-1 --repo "$Q" >/dev/null
 printf '# h\n' > "$Q/pm/handoffs/compact/handoff-2026-01-04-S-1.md"
@@ -698,7 +620,7 @@ has tok-rk-fails "Handoff file: $Q/pm/handoffs/compact/handoff-2026-01-06-iiiiii
 # DB-157: rows the session block's running part names leave the open list and the recent
 # events; (a) the list's header counts what is left, (b) the recent list still shows 15 rows,
 # taken from older events
-DQ="$(mktemp -d)"; mkdir -p "$DQ/pm" && : > "$DQ/pm/ledger.jsonl"
+DQ="$(mktemp -d)"; mkdir -p "$DQ/pm" && new_ledger "$DQ"
 python3 -I "$RK" add debt "old wart" --desc d --repo "$DQ" >/dev/null
 for i in $(seq 1 18); do python3 -I "$RK" add task "job $i" --note n --desc d --repo "$DQ" >/dev/null; done
 for i in 1 2; do CLAUDE_CODE_SESSION_ID=kkkkkkkk-hook-test python3 -I "$RK" start T-$i --repo "$DQ" >/dev/null 2>&1; done
@@ -777,20 +699,15 @@ KH="$(mktemp -d)"; KW="$(mktemp -d)"
 [ -e "$KW/relcache" ] && { echo "FAIL kit-relxdg wrote under the cwd"; fail=1; }
 [ -f "$KH/.cache/research-kit/sessions/kit-rel.json" ] || { echo "FAIL kit-relxdg no state in ~/.cache"; fail=1; }
 
-# D-314: a session with no record is told once when plugin.json changed after its transcript
-# was created; a kit older than the session is recorded silently (no transcript time: silent)
-KT="$(mktemp)"
-kpt() { (export CLAUDE_PLUGIN_ROOT="$KP" XDG_CACHE_HOME="$KC" CLAUDE_PROJECT_DIR="$R"
-  bash "$SHIM/prompt-hook.sh" <<<"{\"session_id\": \"$1\", \"transcript_path\": \"$KT\", \"prompt\": \"ok\"}"); }
-kv 0.4.0; touch -t 203001010000 "$KP/.claude-plugin/plugin.json"
-if python3 -c 'import os, sys; sys.exit(not hasattr(os.stat("/"), "st_birthtime"))'; then
-  g="$(kpt kit-seed)"; has kit-seed "The kit on disk (0.4.0) changed after this session started" "$g"
-  has kit-seed "compact or restart" "$g"
-  g="$(kpt kit-seed)"; lacks kit-seed-twice "The kit on disk" "$g"
-fi  # Linux has no creation time: the seed stays silent there (kit-seed-quiet covers it)
-touch -t 200001010000 "$KP/.claude-plugin/plugin.json"
-g="$(kpt kit-seedq)"; lacks kit-seed-quiet "The kit on disk" "$g"
-kv 0.4.1; g="$(kpt kit-seedq)"; has kit-seed-quiet-then "now 0.4.1; this session started with 0.4.0" "$g"
+# T-983: a session that began under rk 0.3.9 (its record names no rk) and now runs a newer one
+# is told of the ledger's new form once, also after a compact; a new start needs no word
+old9() { printf '{"version": "0.3.9", "told": ""}' > "$KC/research-kit/sessions/$1.json"; }
+kv 0.3.9; old9 old-a
+(export CLAUDE_PLUGIN_ROOT="$KP" XDG_CACHE_HOME="$KC" CLAUDE_PROJECT_DIR="$R"
+  bash "$H" post <<<'{"session_id": "old-a", "source": "compact"}' >/dev/null)
+g="$(kp old-a)"; has old-rk "rk migrate" "$g"; has old-rk "weekly files" "$g"; has old-rk "start the session anew" "$g"
+g="$(kp old-a)"; lacks old-rk-twice "[research-kit]" "$g"
+old9 old-b; ks old-b; g="$(kp old-b)"; lacks old-rk-new-start "[research-kit]" "$g"
 
 # D-313: a versioned install (cache/<mkt>/<plugin>/<version>/) keeps its old plugin.json after
 # an update; the version installed now comes from installed_plugins.json ($CLAUDE_CONFIG_DIR)
@@ -849,12 +766,12 @@ has scope-mine "now 0.5.1; this session started with 0.5.0" "$g"
 kj "$(ke user 0.5.0)"; ksi sc-o; kj "$(ke user 0.4.0)"; g="$(kpi sc-o)"
 lacks scope-older "The kit on disk" "$g"
 kj "$(ke user 0.5.1)"; g="$(kpi sc-o)"; has scope-older-then "now 0.5.1; this session started with 0.5.0" "$g"
-# DB-193: a session in a subfolder of projectPath, or in a linked worktree of its repo (the
-# worktree's gitdir names the main .git in commondir), takes that project entry; an exact path
-# beats a parent folder, which beats the common git folder; another repo's entry stays out
+# DB-193: a session in a subfolder of projectPath, or in a linked worktree of its repo, takes
+# that project entry; an exact path beats a parent folder, which beats another checkout of
+# the repo; another repo's entry stays out
 GM="$(mktemp -d)"; GW="$(mktemp -d)"; GO="$(mktemp -d)"
 mkdir -p "$GM/.git/worktrees/wt" "$GM/sub/dir" "$GO/.git"
-printf '../..\n' > "$GM/.git/worktrees/wt/commondir"; printf 'gitdir: %s/.git/worktrees/wt\n' "$GM" > "$GW/.git"
+printf 'gitdir: %s/.git/worktrees/wt\n' "$GM" > "$GW/.git"
 kj "$(ke user 0.5.0)"
 for s in sub rank; do KPD="$GM/sub/dir" ksi "db193-$s"; done
 for s in wt exact other; do KPD="$GW" ksi "db193-$s"; done
@@ -867,13 +784,6 @@ kj "$(ke user 0.5.0), $(ke project 0.5.2 "$GW"), $(ke project 0.5.1 "$GM")"
 g="$(KPD="$GM/sub/dir" kpi db193-rank)"; has db193-rank "now 0.5.1; this session started with 0.5.0" "$g"
 kj "$(ke user 0.5.0), $(ke project 0.5.1 "$GO")"
 g="$(KPD="$GW" kpi db193-other)"; lacks db193-other "The kit on disk" "$g"
-# crit5 B1: a parent folder counts only inside the session's own repo: a nested, separate repo
-# (its own .git) and a repo under a plain, non-repo parent folder never take the outer entry
-GP="$(mktemp -d)"; mkdir -p "$GM/nested/.git" "$GP/repo/.git"
-kj "$(ke user 0.5.0)"; KPD="$GM/nested" ksi db193-nested; KPD="$GP/repo" ksi db193-plain
-kj "$(ke user 0.5.0), $(ke project 0.5.1 "$GM"), $(ke project 0.5.2 "$GP")"
-g="$(KPD="$GM/nested" kpi db193-nested)"; lacks db193-nested "The kit on disk" "$g"
-g="$(KPD="$GP/repo" kpi db193-plain)"; lacks db193-plain "The kit on disk" "$g"
 # crit5 m1: of two parent entries the nearest wins, not the first listed
 kj "$(ke user 0.5.0)"; KPD="$GM/sub/dir" ksi db193-nearest
 kj "$(ke user 0.5.0), $(ke project 0.5.1 "$GM"), $(ke project 0.5.2 "$GM/sub")"

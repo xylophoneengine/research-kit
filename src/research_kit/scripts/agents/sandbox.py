@@ -187,15 +187,14 @@ def task_worktree(cwd: str, what: str = "the current folder") -> Path:
     refusal), read from its `.git` pointer file and the back link in the main repo's
     git folder; its HEAD must be a task branch t/<T-id> (D-563: not the lead's dev
     worktree, not a detached HEAD)."""
-    here: Path = Path(os.path.realpath(cwd))
-    dot: Path | None = next(  # the nearest one decides, whatever it is
-        (d / ".git" for d in (here, *here.parents) if os.path.lexists(d / ".git")), None
-    )
-    gd: Path | None = None if dot is None else _worktree_git(dot)
-    if dot is None or gd is None:
+    from research_kit.scripts.ledger import project  # only here: as windows below
+
+    # the nearest one decides, whatever it is
+    top: Path | None = project.place.checkout(Path(os.path.realpath(cwd)))
+    gd: Path | None = None if top is None else project.place.git_folder(top)
+    if top is None or gd is None or not _links_back(gd, top / ".git"):
         raise Refused(f"{what} is not inside a linked git worktree (name the task "
                       "worktree: rk run -C <task worktree> -- <command>)")
-    top: Path = dot.parent
     common: Path = Path(os.path.realpath(gd.parent.parent))
     if top == common or top in common.parents:
         raise Refused("the worktree holds the main repository")
@@ -210,20 +209,16 @@ def task_worktree(cwd: str, what: str = "the current folder") -> Path:
     return top
 
 
-def _worktree_git(dot: Path) -> Path | None:
-    """The folder that git keeps for the linked worktree whose pointer file is `dot`;
-    None when `dot` is no such file or that folder does not link back to it."""
-    if dot.is_symlink() or not dot.is_file():
-        return None
-    text: str = dot.read_text(encoding="utf-8", errors="replace").strip()
-    if not text.startswith("gitdir:"):
-        return None
-    gd: Path = Path(os.path.realpath(dot.parent / text[len("gitdir:"):].strip()))
+def _links_back(gd: Path, dot: Path) -> bool:
+    """Whether `gd` is the folder that git keeps for the linked worktree whose pointer
+    file is `dot`: it links back to it."""
     back: Path = gd / "gitdir"
-    if gd.parent.name != "worktrees" or not back.is_file():
-        return None
-    link: str = back.read_text(encoding="utf-8", errors="replace").strip()
-    return gd if os.path.realpath(gd / link) == str(dot) else None
+    if (
+        dot.is_symlink() or dot.is_dir() or gd.parent.name != "worktrees"
+        or not back.is_file()
+    ):
+        return False
+    return os.path.realpath(gd / os.fsdecode(back.read_bytes()).strip()) == str(dot)
 
 
 def _home() -> str:
@@ -503,12 +498,14 @@ def _check_system() -> None:
 def _environment(scratch: Path, temp_only: bool) -> dict[str, str]:
     """The environment of the run: its temp folder and the caches in it, whose folders
     are made here. rk's cache in there has a link to what rk told this computer's user
-    (core.merge.untold), so that the run does not tell it again; the sandbox lets it
+    (persistence.importing.notices.untold), so that the run does not tell it again; the
+    sandbox lets it
     read there and not write."""
-    from research_kit.scripts.ledger import core  # only here: this file runs alone too
+    # only here: this file runs alone too
+    from research_kit.scripts.ledger import project
 
     env: dict[str, str] = dict(os.environ, TMPDIR=str(scratch))
-    cache: Path | None = core.model.cache_folder()
+    cache: Path | None = project.place.cache_folder()
     for var, _ in TEMP_ONLY_VARS:  # an exported one may name a folder outside
         env.pop(var, None)
     for var, sub in CACHE_VARS + (TEMP_ONLY_VARS if temp_only else ()):
@@ -612,7 +609,7 @@ def _worktree_here() -> Path | None:
 
 
 def main(argv: list[str], off: Callable[[Path], bool] | None = None) -> int:
-    """`rk run <argv>`; `off` (rk.py's core.config.sandbox_off) says whether the user
+    """`rk run <argv>`; `off` (rk.py's project.config.sandbox_off) says whether the user
     switched it off for the repo around a folder."""
     if argv[:1] in (["-h"], ["--help"]):
         print(f"{USAGE}\n\n{__doc__}")

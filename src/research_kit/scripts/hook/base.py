@@ -18,7 +18,7 @@ import sys
 import time
 from pathlib import Path, PureWindowsPath
 
-from research_kit.scripts import constants, hook
+from research_kit.scripts import constants, hook, ledger
 
 # ---- the harness --------------------------------------------------------------------
 # the harness detection order of a CLI verb (`harness_name(cli=True)`): its own copy of
@@ -119,19 +119,18 @@ def _which(name: str) -> str:
     return shutil.which(name) or ""
 
 
-def rk_bin() -> str:
-    """I3: the installed rk the hooks run, the first that is an executable file of
-    $RK_BIN, rk on PATH, ~/.local/bin/rk (rk.exe on Windows); '' when none is (rk
-    missing; a file that cannot run counts as missing, crit1 m3). The hooks never run
-    or import a core file by path (D-288)."""
-    exe: str = "rk.exe" if hook.constants.WINDOWS else "rk"
-    for c in (
-        os.environ.get("RK_BIN", ""), _which("rk"),
-        str(Path.home() / ".local" / "bin" / exe),
-    ):
-        if c and os.path.isfile(c) and os.access(c, os.X_OK):
-            return c
-    return ""
+def rk_words() -> list[str]:
+    """I3: the words that start the rk of the hooks: $RK_BIN when that is a file that
+    can run, else the running rk, by the file it was started as (on PATH, uvx, a venv)
+    or, for `python3 rk.py`, by this Python."""
+    me: str = os.path.abspath(sys.argv[0])
+    # a console script cuts .exe off
+    if hook.constants.WINDOWS and os.path.isfile(me + ".exe"):
+        me += ".exe"
+    for file in (os.environ.get("RK_BIN", ""), "" if me.endswith(".py") else me):
+        if os.path.isfile(file) and os.access(file, os.X_OK):
+            return [file]
+    return [sys.executable, str(Path(__file__).resolve().parents[1] / "rk.py")]
 
 
 def on_path(rk: str) -> bool:
@@ -143,16 +142,10 @@ def on_path(rk: str) -> bool:
 
 
 def _rk_cmd() -> str:
-    """The rk command words agents paste in a deny text: `rk` when that runs the
-    installed rk (or none is found: the text then names the install line), else its
-    quoted path."""
-    rk: str = rk_bin()
-    return f'"{rk}"' if rk and not on_path(rk) else "rk"
-
-
-def _with_install(text: str) -> str:
-    """`text`, and the install line when rk is missing (a refusal it causes, R6)."""
-    return f"{text} {hook.constants.INSTALL}" if not rk_bin() else text
+    """The rk command words agents paste in a deny text: `rk` when that runs the rk of
+    the hooks, else its quoted path."""
+    words: list[str] = rk_words()
+    return "rk" if on_path(words[-1]) else " ".join(f'"{w}"' for w in words)
 
 
 # ---- the input ----------------------------------------------------------------------
@@ -241,7 +234,7 @@ def shell_cwd(data: dict[str, object]) -> str:
 
 def env_sid() -> str:
     """The first non-blank variable of SID_CHAIN, else '' (a copy of
-    core.model.session_id)."""
+    project.session.session_id)."""
     sids: list[str] = [os.environ.get(v, "").strip() for v in constants.SID_CHAIN]
     return next((sid for sid in sids if sid), "")
 
@@ -253,7 +246,7 @@ def hook_sid(data: dict[str, object]) -> str:
 
 
 def sid_token(sid: str) -> str:
-    """core.model.sid_token's copy (D-288, D-497; test_ledger compares the two): an
+    """core.entry.sid_token's copy (D-288, D-497; test_ledger compares the two): an
     opencode id's last 8 characters (its random tail), any other id's first 8."""
     return sid[-8:] if re.fullmatch(r"ses_[0-9A-Za-z]{8,}", sid) else sid[:8]
 
@@ -285,22 +278,13 @@ def add_context(text: str) -> int:
 
 
 # ---- the programs a hook starts, and their time -------------------------------------
-# RK_RECALL_WAIT and RK_HOOK_TIMEOUT are cut here (rk session-start cuts
-# RK_RECALL_WAIT the same). hooks.json gives each launcher call 30 s (N1; Claude Code's
-# default would be 600 s), and the calls of one run share HOOK_BUDGET: the longest
-# path of every event (pre-compact: four bounded calls, start: two) ends within
-# HOOK_BUDGET plus Python's start plus the launcher's 2 s stdin wait, under 28 s at
-# any setting (crit13 m2)
+# RK_RECALL_WAIT is cut here (rk session-start cuts it the same). hooks.json gives each
+# launcher call 30 s (N1; Claude Code's default would be 600 s), and the calls of one
+# run share HOOK_BUDGET: every event ends within it plus Python's start plus the
+# launcher's 2 s stdin wait, under 28 s (crit13 m2)
 RECALL_WAIT_MAX: float = 12.0
 HOOK_BUDGET: float = 24.0  # seconds all rk, git and ps calls of one `rk hook` run share
-RK_TIMEOUT: float = 10.0  # seconds any other rk call may take (RK_HOOK_TIMEOUT)
-# what a harness's hooks take their environment from, for the RK_HOOK_TIMEOUT hint
-STARTED_FROM: dict[str, str] = {
-    "opencode": "environment opencode's background service starts from, then run "
-                "opencode service restart",
-    "codex": "environment Codex starts from",
-    "vibe": "environment Vibe starts from",
-}
+RK_TIMEOUT: float = 10.0  # seconds a program may take that is given no other limit
 
 
 def seconds(name: str, default: float) -> float:
@@ -313,21 +297,9 @@ def seconds(name: str, default: float) -> float:
     return min(wait, RECALL_WAIT_MAX) if 0 < wait < float("inf") else default
 
 
-def rk_timeout() -> float:
-    """RK_TIMEOUT, or RK_HOOK_TIMEOUT (`seconds`): the bound of an rk call other
-    than the pointers."""
-    return seconds("RK_HOOK_TIMEOUT", RK_TIMEOUT)
-
-
 def slow_rk() -> str:
-    """What to do when rk is installed but ran out of time (DB-174, DB-175); it names
-    the tool that runs (DB-255)."""
-    where: str = STARTED_FROM.get(harness_name(), "environment Claude Code starts from")
-    return (
-        f"Check that {_rk_cmd()} --version answers in a terminal; if rk is only "
-        f"slow, set RK_HOOK_TIMEOUT (seconds, at most {RECALL_WAIT_MAX:g}) in the "
-        f"{where}."
-    )
+    """What to do when rk ran out of time (DB-174, DB-175)."""
+    return f"Check that {_rk_cmd()} --version answers in a terminal."
 
 
 # ---- one hook call ------------------------------------------------------------------
@@ -338,15 +310,15 @@ class Call:
     whatever reads the input, answers, or starts a program."""
 
     def __init__(self, start: float | None = None) -> None:
-        """`start` (a time.monotonic()): HOOK_BUDGET counts from there; None: the
-        programs of this call share no budget (rk handoff snapshot, a test)."""
-        self.start: float | None = start
+        """HOOK_BUDGET counts from `start` (a time.monotonic()), None: from now."""
+        self.deadline: float = (
+            time.monotonic() if start is None else start
+        ) + HOOK_BUDGET
         self.input: dict[str, object] | None = None  # as read, for _stays_refused
         self.given: dict[str, object] | None = None  # translated, set by _vibe_main
         self.no_prompt: bool = False  # set by _pre_tool: an opencode Code Mode call
         self.answered: bool = False  # `deny` has answered, for _stays_refused
         self.hung: bool = False  # an rk call ran out of time: no further rk call
-        self.spent: bool = False  # HOOK_BUDGET, not a call's timeout, ran out (DB-229)
 
     def hook_input(self) -> dict[str, object]:
         """The hook input (stdin JSON); {} for none. A terminal on stdin is not read."""
@@ -392,25 +364,22 @@ class Call:
 
     def run(
         self, args: list[str], cwd: str, stdin: str = "", merge: bool = True,
-        env: dict[str, str] | None = None, timeout: float | None = None,
+        env: dict[str, str] | None = None, most: float | None = None,
     ) -> tuple[int, str]:
         """(exit code, stdout[+stderr]) of a command; (127, message) if it cannot start;
-        (124, what it had written) when it outlives `timeout` seconds (it is killed) or
-        the budget."""
+        (124, what it had written) when it outlives `most` seconds (RK_TIMEOUT) or the
+        deadline of the hook call: it is killed."""
         # imported here: a call that starts nothing never pays for it. `teammate` starts
         # ps on every lead Bash, Edit, Write and prompt call: +8 ms with the PATH
         # python, +15-17 ms with /usr/bin/python3 (crit12; a per-session cache could
         # save it)
         import subprocess
 
-        cut: bool = False  # the budget, not `timeout`, bounds this program (DB-229)
-        if self.start is not None:
-            left: float = HOOK_BUDGET - (time.monotonic() - self.start)
-            if left <= 0:
-                self.hung = self.spent = True
-                return 124, ""
-            cut = timeout is None or left < timeout
-            timeout = left if cut else timeout
+        limit: float = min(
+            RK_TIMEOUT if most is None else most, self.deadline - time.monotonic()
+        )
+        if limit <= 0:
+            return 124, ""
         # a bare name; the other systems look on PATH only, and by themselves
         bare: bool = hook.constants.WINDOWS and not os.path.dirname(args[0])
         exe: str = _which(args[0]) if bare else args[0]
@@ -423,11 +392,9 @@ class Call:
                 input=stdin.encode("utf-8", "replace"),
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT if merge else subprocess.DEVNULL,
-                timeout=timeout,
+                timeout=limit,
             )
         except subprocess.TimeoutExpired as e:
-            self.hung = True
-            self.spent = self.spent or cut
             return 124, (e.stdout or b"").decode("utf-8", "replace")
         except OSError as e:
             return 127, f"{args[0]}: {e.strerror}\n"
@@ -435,43 +402,29 @@ class Call:
 
     def rk(
         self, args: list[str], cwd: str, merge: bool = True, sid: str = "",
-        stdin: str = "", timeout: float | None = None,
+        stdin: str = "", most: float | None = None,
     ) -> tuple[int, str]:
-        """`rk <args>` through I3, in `cwd`, the session id `sid` (when there is one) in
-        RK_SESSION_ID and CLAUDE_CODE_SESSION_ID; (127, '') when rk is missing. Each
-        run is bounded (`timeout`, default `rk_timeout()`, crit1 m1): once one ran out,
-        the hook runs rk no more, (124, '') (a hung rk never holds a session for long).
+        """`rk <args>` (`rk_words`), in `cwd`, the session id `sid` (when there is one)
+        in RK_SESSION_ID and CLAUDE_CODE_SESSION_ID. Once one ran out of time, the hook
+        runs rk no more, (124, '') (a hung rk never holds a session for long).
         RK_HOOK_CALL, the folder `cwd` as the hook names it: rk does not take what it
         says on stderr for read (rk.py's `_tell`), and rk session-start leads with the
         handoff files (start_text.py)."""
-        rk: str = rk_bin()
-        if not rk:
-            return 127, ""
         if self.hung:
             return 124, ""
         env: dict[str, str] = {**os.environ, "RK_HOOK_CALL": cwd}
         if sid:
             env.update(RK_SESSION_ID=sid, CLAUDE_CODE_SESSION_ID=sid)
-        limit: float = rk_timeout() if timeout is None else timeout
-        return self.run([rk, *args], cwd, stdin, merge, env, limit)
-
-    def look(self, args: list[str], timeout: float) -> tuple[int, str]:
-        """`run` of a git or ps command that only looks something up, without its
-        stderr. That it was slow does not count as a hung rk."""
-        hung: bool = self.hung
-        got: tuple[int, str] = self.run(args, "/", merge=False, timeout=timeout)
-        self.hung = hung
+        got: tuple[int, str] = self.run(
+            [*rk_words(), *args], cwd, stdin, merge, env, most
+        )
+        self.hung = got[0] == 124
         return got
 
-    def late(self, what: str = "rk") -> str:
-        """Why `what` gave nothing: it did not answer in its own timeout, or the run's
-        shared HOOK_BUDGET ran out first (DB-229)."""
-        if self.spent:
-            return (
-                f"this hook run's {HOOK_BUDGET:g} s budget ran out before {what} "
-                "answered"
-            )
-        return f"{what} did not answer in {rk_timeout():g} s"
+    def look(self, args: list[str], most: float) -> tuple[int, str]:
+        """`run` of a git or ps command that only looks something up, without its
+        stderr."""
+        return self.run(args, "/", merge=False, most=most)
 
     def teammate(self, data: dict[str, object]) -> bool:
         """True for a call from a subagent (its input carries agent_id) or from a pane
@@ -482,8 +435,12 @@ class Call:
         CLAUDE_CODE_SESSION_ID is the input's session_id (Claude Code sets both for its
         hooks; a test run from inside a session inherits them, without that id). No
         command line or no match: False, the lead's rules."""
-        if field(data, "agent_id"):
-            return True
+        return bool(field(data, "agent_id")) or self.pane(data) is not None
+
+    def pane(self, data: dict[str, object]) -> tuple[str, str, str] | None:
+        """(name, team, lead's session id) from the command line of a pane teammate, ''
+        for what it does not say; None for every other call. The team is named
+        session-<first 8 of an id>, the lead's id is --parent-session-id."""
         sid: str = field(data, "session_id")
         pid: str = os.environ.get("CLAUDE_PID", "")
         if (
@@ -491,12 +448,18 @@ class Call:
             or sid != os.environ.get("CLAUDE_CODE_SESSION_ID")
             or not pid.isdecimal()  # what int() reads
         ):
-            return False
+            return None
         line: str = self._command_line(pid)
         # both flags (they go together), the second with its value <name>@<team>: a
         # lead's opening prompt that only mentions them makes no teammate
-        named: re.Match[str] | None = re.search(r" --agent-id [^\s@]+@", line)
-        return " --team-name " in line and named is not None
+        named: re.Match[str] | None = re.search(r" --agent-id ([^\s@]+)@", line)
+        if " --team-name " not in line or named is None:
+            return None
+        team, lead = (
+            m[1] if (m := re.search(rf" --{flag} ([\w-]+)", line)) else ""
+            for flag in ("team-name", "parent-session-id")
+        )
+        return named[1], team, lead
 
     def teammate_name(self, data: dict[str, object]) -> str:
         """The name of the Claude Code teammate that `teammate` found, '' for a subagent
@@ -527,108 +490,22 @@ class Call:
 # ---- the repo and its ledger --------------------------------------------------------
 
 
-def has_ledger(folder: str | Path) -> bool:
-    """`folder` holds pm/ledger.jsonl. False too for a folder that may not be entered or
-    cannot exist, where Path.is_file raises on Python 3.9 (has_pm the same)."""
-    return os.path.isfile(os.path.join(folder, "pm", "ledger.jsonl"))
-
-
-def has_pm(folder: str | Path) -> bool:
-    """`folder` holds a pm/ folder."""
-    return os.path.isdir(os.path.join(folder, "pm"))
-
-
-def _main_checkout(root: str) -> Path | None:
-    """The main checkout of linked worktree `root`; None for any other folder, a
-    submodule too. Read from the .git file (`gitdir: <main>/.git/worktrees/<name>`), so
-    it holds while rk is missing (R5)."""
-    try:
-        text: str = (Path(root) / ".git").read_text(encoding="utf-8", errors="replace")
-    except (OSError, ValueError):  # a .git folder, none, or no possible path
-        return None
-    m: re.Match[str] | None = re.search(
-        r"^gitdir: (.*[/\\]worktrees[/\\][^/\\\r\n]+)[ \t]*$", text, re.M
-    )
-    if m is None:
-        return None
-    git: Path = Path(root, m[1]).parent.parent  # an absolute gitdir wins over root
-    return git.parent if git.name == ".git" else None
-
-
-def ledger_main(root: str) -> str:
-    """The main checkout of linked worktree `root` when it holds pm/ledger.jsonl, the
-    ledger rk uses then (core.model.find_repo), also over a pm/ of the worktree's own;
-    else ''."""
-    main: Path | None = _main_checkout(root)
-    return str(main) if main is not None and has_ledger(main) else ""
-
-
-def worktree_ledger(root: str) -> bool:
-    """`root` is a linked worktree whose main checkout holds pm/ledger.jsonl (pm/
-    local-only: the worktree has none of its own)."""
-    return bool(ledger_main(root))
-
-
-def pm_root(root: str) -> str:
-    """The folder whose pm/ holds this session's files: `root` when it has a pm/;
-    a linked worktree without one (pm/ local-only: its ledger is the main
-    checkout's) takes the main checkout's (DB-113 F3); else `root`."""
-    if has_pm(root):
-        return root
-    main: Path | None = _main_checkout(root)
-    return str(main) if main is not None and has_pm(main) else root
-
-
-def kit_root(root: str) -> str:
-    """The session's repo folder: `root` or the nearest parent holding
-    pm/ledger.jsonl (a session started in a subfolder, hunt finding 3; rk finds the
-    ledger the same way). The walk stops at the nearest git top level (a .git file or
-    folder): a submodule or nested repo is not the kit repo. Else `root`."""
-    start: Path = Path(os.path.abspath(root))
-    for d in (start, *start.parents):
-        if has_ledger(d):
-            return root if d == start else str(d)
-        if os.path.lexists(d / ".git"):
-            break
-    return root
+def repo_of(root: str) -> Path | None:
+    """The project whose ledger rk uses in the session's folder `root`: in a linked
+    worktree the main checkout. None without one. A submodule or nested repo is not
+    the project around it (`own_git`)."""
+    return ledger.project.place.nearest_repo(Path(os.path.abspath(root)), own_git=True)
 
 
 def ledger_root(root: str) -> str | None:
-    """The session's repo folder (kit_root) when it has a ledger or is a linked
-    worktree whose rk finds one; else None: the ledger rules are off."""
-    root = kit_root(root)
-    return root if has_ledger(root) or worktree_ledger(root) else None
-
-
-def git_common(d: Path) -> Path | None:
-    """The git common folder of the checkout holding `d` (DB-193): the nearest .git
-    folder, or what a .git file (a linked worktree) leads to; None outside git or when
-    it cannot be read. Read from the files, git is not run (a prompt may call this)."""
-    for f in (d, *d.parents):
-        g: Path = f / ".git"
-        if g.is_dir():
-            return g.resolve()
-        if g.is_file():
-            return _common_of(g)
-    return None
-
-
-def _common_of(dotgit: Path) -> Path | None:
-    """The folder that the commondir of the .git file's gitdir names, else the gitdir;
-    None when one of them cannot be read."""
-    try:
-        m: re.Match[str] | None = re.match(
-            r"gitdir: (.+)", dotgit.read_text(encoding="utf-8", errors="replace")
-        )
-        if m is None:
-            return None
-        gitdir: Path = (dotgit.parent / m[1].strip()).resolve()  # an absolute one wins
-        named: Path = gitdir / "commondir"
-        if not named.is_file():
-            return gitdir
-        return (gitdir / named.read_text(encoding="utf-8").strip()).resolve()
-    except OSError:
+    """The project's folder in the session's own checkout: `repo_of`, or the linked
+    worktree that leads to it; None without a ledger: the ledger rules are off."""
+    repo: Path | None = repo_of(root)
+    if repo is None:
         return None
+    top: Path | None = ledger.project.place.checkout(Path(os.path.abspath(root)))
+    linked: bool = top is not None and ledger.project.place.linked_main(top) == repo
+    return str(top if linked else repo)
 
 
 # ---- the files only rk writes -------------------------------------------------------
@@ -745,15 +622,9 @@ def _spelled_out(file_path: str) -> list[str]:
 
 
 def guarded_reason(what: str) -> str:
-    """The deny text for a write to a file guarded_file names `what`; while rk is
-    missing it ends with the install line (R6)."""
-    return _with_install(_guarded_text(what, _rk_cmd()))
-
-
-def _guarded_text(what: str, rk: str) -> str:
-    """The refusal for the kind of file `what`, with `rk` as the way to call rk."""
+    """The deny text for a write to a file guarded_file names `what`."""
     return GUARDED[what].format(
-        rk=rk, fix=HAND_FIX.get(harness_name(), HAND_FIX_CLAUDE)
+        rk=_rk_cmd(), fix=HAND_FIX.get(harness_name(), HAND_FIX_CLAUDE)
     )
 
 

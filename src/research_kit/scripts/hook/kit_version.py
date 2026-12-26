@@ -12,24 +12,34 @@ import re
 from collections.abc import Iterator
 from pathlib import Path
 
-from research_kit.scripts import hook
+from research_kit.scripts import hook, ledger
 
 # ---- kit version seen at session start (R18, T-262) ---------------------------------
+
+# what a session is told that began under rk 0.3.9 or older and now runs a newer one
+OLD_RK: str = (
+    "[research-kit] rk was updated while this session ran; it began under rk 0.3.9 or "
+    "older. New since 0.3.10: rk migrate moves the ledger into weekly files below "
+    "pm/ledger/, so read and write it only through rk. At your next stop, tell the "
+    "user to start the session anew."
+)
 
 
 def _kit_state(sid: str) -> Path | None:
     """<cache>/research-kit/sessions/<sid>.json (`cache_file`): {"version": the
     plugin's version at session start, "told": the version the notice named, '' for
-    none}; None for no
+    none, "rk": rk's version then, not in a file of rk 0.3.9 or older}; None for no
     usable id or no home. Outside every repo, JSON (no pickle); one small file per
     session, pruned after 30 days at session start (DB-180, `prune_kit_states`)."""
     return hook.base.cache_file("sessions", "", sid)
 
 
-def _write_kit_state(path: Path, version: str, told: str) -> bool:
+def _write_kit_state(path: Path, version: str, told: str, old_rk: bool = False) -> bool:
     """Write the state file (`write_json`). `told`: the version the notice named, ''
-    for none (DB-194)."""
-    return hook.base.write_json(path, {"version": version, "told": told})
+    for none (DB-194). `old_rk`: the session began under an rk that wrote no "rk", and
+    was not told so yet (`OLD_RK`)."""
+    rk: dict[str, str] = {} if old_rk else {"rk": ledger.errors.kit_version()}
+    return hook.base.write_json(path, {"version": version, "told": told, **rk})
 
 
 def _plugin_json(folder: str) -> Path:
@@ -51,30 +61,37 @@ def _kit_now() -> tuple[str, Path]:
 
 def _installed_kit() -> tuple[str, Path] | None:
     """The installed kit that this session's project uses. DB-182: one entry per scope;
-    the project/local entry whose projectPath is this session's project wins, else the
-    nearest one (`_nearness`), else the user entry (or one without a scope, an older
-    file); another project's entry is never taken."""
-    entries: Iterator[dict[str, object]] = _kit_entries()
+    the entry whose projectPath is the project or its nearest parent, else one of
+    another checkout of its repo (DB-193), else the user's (or one without a scope, an
+    older file)."""
     project: Path = Path(
         os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
     ).resolve()
     user: tuple[str, Path] | None = None
-    near: tuple[tuple[int, int], tuple[str, Path]] | None = None  # (rank, kit)
-    for e in entries:
+    kits: dict[Path, tuple[str, Path]] = {}
+    for e in _kit_entries():
         kit: tuple[str, Path] = str(e["version"]), _plugin_json(str(e["installPath"]))
         where: object = e.get("projectPath")
         if e.get("scope") in (None, "user"):
             user = user or kit
-            continue
-        if not isinstance(where, str) or not where:
-            continue
-        at: Path = Path(where).resolve()
-        if at == project:
-            return kit
-        rank: tuple[int, int] | None = _nearness(at, project)
-        if rank and (near is None or rank < near[0]):
-            near = rank, kit
-    return near[1] if near else user
+        elif isinstance(where, str) and where:
+            kits.setdefault(Path(where).resolve(), kit)
+    for d in (project, *project.parents):
+        if d in kits:
+            return kits[d]
+    main: Path | None = _main_checkout(project)
+    return next(
+        (k for d, k in kits.items() if main and _main_checkout(d) == main), user
+    )
+
+
+def _main_checkout(d: Path) -> Path | None:
+    """The main checkout of the repo that `d` is in, with a ledger or without; None
+    outside git."""
+    git: Path | None = ledger.project.place.git_folder(d)
+    if git is None:
+        return None
+    return (git.parents[2] if git.parent.name == "worktrees" else git.parent).resolve()
 
 
 def _kit_entries() -> Iterator[dict[str, object]]:
@@ -102,42 +119,12 @@ def _kit_entries() -> Iterator[dict[str, object]]:
                 yield e
 
 
-def _nearness(at: Path, project: Path) -> tuple[int, int] | None:
-    """How near the project folder `at` of an entry is to `project`, the lowest is the
-    nearest; None for another project. DB-193: a session in a subfolder of `at`, or in
-    another checkout of its repo (a linked worktree), takes that entry too, both only
-    with the same git common folder (none for both counts as the same for a subfolder;
-    crit5 B1: a nested repo or a plain folder above the repo is another project); the
-    nearest parent folder (m1) beats the common folder."""
-    common: Path | None = hook.base.git_common(project)
-    if hook.base.git_common(at) != common:
-        return None
-    if at in project.parents:
-        return 1, -len(at.parts)
-    return (2, 0) if common is not None else None
-
-
-def _changed_after_start(plugin_json: Path, transcript: str) -> bool:
-    """D-314: plugin.json changed after the session began (the creation time of its
-    transcript); False when either time cannot be read (Linux has no creation time,
-    and its ctime moves with every transcript write)."""
-    if not transcript:
-        return False
-    try:
-        st: os.stat_result = os.stat(transcript)
-        born: float | None = getattr(st, "st_birthtime", None)
-        if born is None and os.name == "nt":
-            born = st.st_ctime  # creation time on Windows
-        return born is not None and os.stat(plugin_json).st_mtime > born
-    except (OSError, ValueError):
-        return False
-
-
-def note_kit_start(sid: str) -> None:
-    """SessionStart (start, resume, clear, fork, after a compact): this session now
+def note_kit_start(sid: str, compacted: bool) -> None:
+    """SessionStart (start, resume, clear, fork, `compacted`): this session now
     runs the kit of plugin.json on disk; a later prompt compares against it. The
     same version as recorded keeps what it was told (DB-183: a compact in a
-    versioned-cache folder still runs the old kit, the notice is not given again).
+    versioned-cache folder still runs the old kit, the notice is not given again);
+    a compact does not end what a session is to be told of its older rk either.
     A /clear starts a new session id (DB-194): the new conversation has no record
     and is told once, as it never saw the notice. Not under Codex, opencode or Vibe:
     this reads Claude Code's plugin state."""
@@ -149,7 +136,8 @@ def note_kit_start(sid: str) -> None:
         return
     state: dict[str, object] = hook.base.cached(path)
     told: object = state.get("told") if state.get("version") == version else ""
-    if _write_kit_state(path, version, told if isinstance(told, str) else ""):
+    old_rk: bool = compacted and bool(state) and "rk" not in state
+    if _write_kit_state(path, version, told if isinstance(told, str) else "", old_rk):
         hook.base.prune_kit_states(path.parent)
 
 
@@ -165,13 +153,12 @@ def _older(a: str, b: str) -> bool:
         return False
 
 
-def kit_notice(sid: str, transcript: str) -> str:
+def kit_notice(sid: str) -> str:
     """R18: once per session and installed version (DB-194: told about 0.5.1, a later
     0.5.2 is named too), a line when the kit installed now (`_kit_now`, D-313)
     names another version than the session saw at its start; '' otherwise. A session
-    with no record yet (started before this kit) takes its own plugin root's version
-    as its start; when that equals the installed one, it is told only if plugin.json
-    changed after its transcript was created (D-314), else recorded silently. Quiet
+    with no record yet takes its own plugin root's version as its start. One that began
+    under an older rk is told that first, once (`OLD_RK`). Quiet
     when nothing can be read or the state cannot be written (no notice rather than
     one per prompt), and when the installed kit is older than the start (DB-182).
     Not under Codex, opencode or Vibe: this reads Claude Code's plugin state."""
@@ -191,12 +178,10 @@ def kit_notice(sid: str, transcript: str) -> str:
     if not isinstance(old, str) or not old:
         old = hook.base.plugin_version() or now
         if old == now:
-            changed: bool = _changed_after_start(src, transcript)
-            if not _write_kit_state(path, now, now if changed else "") or not changed:
-                return ""
-            return _new_kit_line(
-                f"The kit on disk ({now}) changed after this session started", src
-            )
+            _write_kit_state(path, now, "")
+            return ""
+    elif "rk" not in state:
+        return OLD_RK if _write_kit_state(path, old, now) else ""
     # told about this version or a newer one: quiet; a later one is named (DB-194)
     elif old == now or (isinstance(told, str) and told and not _older(told, now)):
         return ""

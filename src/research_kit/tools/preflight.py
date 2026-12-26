@@ -92,9 +92,9 @@ def mcp_env_blocks() -> list[tuple[str, dict[str, str]]]:
 
 def harness() -> str:
     """The agent tool this runs in, as rk detects it (scripts/harness.py)."""
-    from research_kit.scripts import harness
+    from research_kit.scripts import harness as harness_pkg
 
-    return harness.detect()
+    return harness_pkg.detect()
 
 
 def zotero_running() -> bool | None:

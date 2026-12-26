@@ -1,7 +1,8 @@
 # Migrate: bring a ledger that an older rk (0.2.x) wrote up to date
 
-An old ledger works. It only lacks what the newer search and status page use. This guide shows the user
-what is missing, then fills in what the records hold, one part at a time and each only with the user's yes.
+`rk list` says `Run: rk migrate`? First do `rk guide migrate-weeks`: until then no command reads the
+ledger. After it an old ledger works, it only lacks what search and the status page use now. Show the user what is
+missing, then fill in what the records hold, part by part, each only with the user's yes.
 Nothing is guessed: what nobody wrote down stays `not recorded then`. `rk` = the installed command
 (not on PATH: the line the session start block prints).
 <!-- rk:for claude-code -->
@@ -25,8 +26,7 @@ part 6, "After". Task title: "bring the ledger up to rk, part 6". From 0.2.x: al
 ## Before
 
 1. `rk --version` says 0.3.9 or later here and on every computer that uses this project (ask), else
-   the user runs `uv tool upgrade research-kit` there and updates the plugin. An older rk may refuse
-   the ledger afterwards.
+   the user runs `uv tool upgrade research-kit` there and updates the plugin.
 2. Begun on another day? `rk search "bring the ledger up to rk"` then prints a task that is not done.
    If `git worktree list` shows a branch `rk-migrate` (way A), ask with `--repo <that folder>`.
    `rk show` the task the same way: its note says which parts are done. Go on with the next one.
@@ -51,7 +51,7 @@ part 6, "After". Task title: "bring the ledger up to rk, part 6". From 0.2.x: al
 | `rk semantic status` | whether search by meaning is on and can run |
 
 `rk story --full | grep -e '^S-' -e 'not recorded then'` lists every stage with what it lacks (why,
-result), then all again with their number of entries.
+result).
 
 Do not count a "missing ref" that `git ls-files <path>` prints: it is only not checked out here.
 
@@ -73,9 +73,8 @@ many again for its check.
 - Part 3: `rk list --type decision --status done --limit 0 | grep -oE '^D-[0-9]+' | xargs rk show | wc -c`
 - Part 4, for each stage: `rk list --stage S-<n> --all --limit 0 | grep -oE '^[A-Z]+-[0-9]+' | xargs rk show | wc -c`
 
-More than three: ask that too: a team (recommended), or single helpers, one part after the other. In a
-team several agents read at once, and this session keeps its room. Only on a yes: `rk guide team` and
-`rk guide brief`. Here seniors sort (part 3), draft (part 4) and look up (part 6), and a critic of the
+More than three: ask that too: a team (recommended), or single helpers, one part after the other.
+Only on a yes: `rk guide team` and `rk guide brief`. Here seniors sort (part 3), draft (part 4) and look up (part 6), and a critic of the
 strongest tier takes the second looks. Parts 2, 3 and 4 may run at once, part 6 after
 part 2, which closes debts: the agents only write files into `<dir>`, this session alone writes the ledger.
 <!-- /rk:for -->
@@ -84,8 +83,8 @@ part 2, which closes debts: the agents only write files into `<dir>`, this sessi
 
 **A.** `<wt>` = `../<project folder>-rk-migrate`, as a full path.
 
-Uncommitted lines in `pm/ledger.jsonl`, and an uncommitted `pm/config.json`, `AGENTS.md`, `CLAUDE.md` or
-`pm/kinds`, are committed first. Else the branch lacks them, or git refuses the merge. The user runs this
+Changes in `pm/ledger*`, `pm/config.json`, `AGENTS.md`, `CLAUDE.md` or `pm/kinds` (`git status`)
+are committed first. Else the branch lacks them, or git refuses the merge. The user runs this
 commit: the guard refuses it to agents. Under `user commits` the user runs every git line of this guide
 that changes something.
 
@@ -93,7 +92,7 @@ Never check out the whole project there:
 
 ```
 git worktree add --no-checkout -b rk-migrate <wt>
-git -C <wt> sparse-checkout set --no-cone /AGENTS.md /CLAUDE.md /.gitattributes /.gitignore /pm/config.json /pm/ledger.jsonl '/pm/**/*.md' /pm/logs/migrate-0.3.9/
+git -C <wt> sparse-checkout set --no-cone /AGENTS.md /CLAUDE.md /.gitattributes /.gitignore /pm/config.json /pm/ledger.jsonl /pm/ledger/ '/pm/**/*.md' /pm/logs/migrate-0.3.9/
 git -C <wt> checkout rk-migrate
 ```
 
@@ -106,7 +105,7 @@ settings, and the commit hook of part 1.
    guard refuses a commit of the ledger alone.
 2. `git -C <wt> add -A` (git ignores that file: `add -f` it), then
    `git -C <wt> commit -m "ledger migration, part <k>: <counts>" -m "Task: T-<n>"`.
-3. `git diff pm/ledger.jsonl` in the project shows no line of yours. One there = a call without
+3. `git diff pm/ledger*` in the project shows no line of yours. One there = a call without
    `--repo <wt>`: stop and show it to the user. Committed before the merge, it is kept. A change (`set`,
    `close`) is made again with `--repo <wt>`. An added entry is not, or it is there twice.
 
@@ -116,14 +115,13 @@ settings, and the commit hook of part 1.
 ```
 mkdir -p <backup>
 cp pm/ledger.jsonl <backup>/ledger-before.jsonl
-cp -R AGENTS.md CLAUDE.md pm/config.json pm/kinds <backup>/
-wc -l pm/ledger.jsonl <backup>/ledger-before.jsonl
+cp -R AGENTS.md CLAUDE.md pm/config.json pm/kinds pm/ledger <backup>/
 cksum pm/ledger.jsonl <backup>/ledger-before.jsonl
+diff -r pm/ledger <backup>/ledger
 ```
 
-A file that does not exist is left out. Show the user the last two outputs: lines and checksums are equal.
-**Save** after each part: `cp pm/ledger.jsonl <backup>/after-part-<k>.jsonl`.
-
+Skip missing files. Show the user: lines and checksums are equal.
+**Save** after each part: `mkdir <backup>/<k>`, `cp -R pm/ledger* <backup>/<k>/`.
 **Both.** `<dir>` = `pm/logs/migrate-0.3.9` (A: in `<wt>`), `mkdir -p <dir>`. Log the choice and the work:
 
 - `rk add event "ledger to rk 0.3.9: the user picked parts <...>"`
@@ -223,13 +221,14 @@ rewriting. Never edit `pm/ledger.jsonl` by hand.
 ## Going back
 
 - **A, before the merge**: the user runs `git worktree remove --force <wt>` and `git branch -D rk-migrate`.
-- **A, after the merge**, only while no ledger line was added since. `git diff pm/ledger.jsonl` shows
-  nothing but rk's `renumber` lines, if any (`git checkout -- pm/ledger.jsonl` drops them). Then
-  `git revert --no-edit -m 1 <merge commit>`. It does not take back the commit hook, git's per-worktree
-  setting, the branch, the worktree, and a `pm/config.json` that is not in git.
+- **A, after the merge**, only while no ledger line was added since: `git status -s pm/ledger*` shows no `??`,
+  `git diff <merge commit> -- pm/ledger*` only rk's `renumber` lines, if any (`git checkout -- pm/ledger*`
+  drops them). Then `git revert --no-edit -m 1 <merge commit>`. It does not take back the commit hook,
+  git's per-worktree setting, the branch, the worktree, and a `pm/config.json` that is not in git.
   After a later line never run it: git takes back the other files but keeps the migration's ledger lines.
   Put single things right with rk instead.
 - **B**, by the user in their own terminal (the guard refuses it to agents):
   `cp <backup>/ledger-before.jsonl pm/ledger.jsonl`, and the same for `AGENTS.md`, `CLAUDE.md`,
-  `pm/config.json` and the files of `pm/kinds/`. Every entry made since the backup is lost. rk then says
+  `pm/config.json` and the files of `pm/kinds/`. Weekly files:
+  `mv pm/ledger <backup>/new`, `cp -R <backup>/ledger pm/`. Every entry made since the backup is lost. rk then says
   that lines are gone: that is right here, do not put them back.

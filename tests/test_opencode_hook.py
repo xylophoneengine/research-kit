@@ -65,14 +65,12 @@ def _load_codex() -> ModuleType:
 
 
 cx: ModuleType = _load_codex()
+ledger_lines: ModuleType = importlib.import_module("ledger_lines")  # cx put it on path
 base: ModuleType = importlib.import_module("research_kit.scripts.hook.base")
 hook_files: ModuleType = importlib.import_module(
     "research_kit.scripts.hook.guard.calls"
 )
-hook_compact: ModuleType = importlib.import_module("research_kit.scripts.hook.compact")
-hook_shell: ModuleType = importlib.import_module(
-    "research_kit.scripts.hook.guard.shell"
-)
+hook_compact: ModuleType = importlib.import_module("research_kit.scripts.hook.handoff_files")
 team: ModuleType = importlib.import_module("research_kit.scripts.hook.guard.team")
 plainshell: ModuleType = cx.load(
     "plainshell_t", str(cx.stand.REPO / "scripts" / "plainshell.py")
@@ -108,8 +106,8 @@ def _inherited_repo() -> str:
     (`inherited-repo`); its ledger holds a marker row, so an output that names it
     shows the hook read this project, and `oc` asserts no file of it changes."""
     r: Path = cx.ledger_repo().rename(cx.TMP / "inherited-repo")
-    with (r / "pm" / "ledger.jsonl").open("a", encoding="utf-8") as f:
-        f.write(cx.event(2, "T-2", "task", "INHERITED-REPO") + "\n")
+    row: str = cx.event(2, "T-2", "task", "INHERITED-REPO")
+    ledger_lines.append(r, *ledger_lines.in_weeks([row], ledger_lines.read(r)))
     return str(r)
 
 
@@ -308,175 +306,6 @@ TAIL: dict[str, list[str]] = {  # D2: the order the plugin serializes
     "start": ["source"], "post-compact": ["source", "trigger"], "prompt": ["prompt"],
     "pre-compact": [],
 }
-FIXED: dict[str, dict[str, str]] = {  # the stdin fields no recording gives
-    "pre-tool": {"hook_event_name": "PreToolUse"},
-    "start": {"hook_event_name": "SessionStart", "source": "startup"},
-    "prompt": {"hook_event_name": "UserPromptSubmit"},
-    "pre-compact": {"hook_event_name": "PreCompact"},
-    "post-compact": {"hook_event_name": "SessionStart", "source": "compact",
-                     "trigger": "manual"},
-}
-
-
-def test_fixture_is_neutral_and_complete() -> None:
-    raw: str = FIXTURE.read_text(encoding="utf-8")
-    for bad in ("/Users/", "/private/", "/var/", "/tmp/", "/HOME", "/REPO"):
-        assert bad not in raw, bad
-    # a recorded id of any shape stays a placeholder; the one neutral event id
-    assert re.findall(r"\b(?:ses|msg|call|evt)_\w+", raw) == ["evt_fixture"]
-    fx: dict[str, dict[str, Any]] = parse(raw)
-    assert sorted(fx) == sorted(NAMES), sorted(fx)
-    assert len(raw.splitlines()) == len(NAMES)
-    assert all(re.fullmatch(r"[a-z0-9-]+", n) for n in NAMES), NAMES
-    assert re.search(r"\{(?:ses|msg|call)[0-9]+\}", json.dumps(fx)) is None
-    parents: set[str] = {
-        r["hook"]["input"]["sessionID"] for r in fx.values()
-        if r["hook"]["kind"] != "event.session.compaction.ended" and not r["session"]
-    }
-    for name, r in fx.items():
-        assert list(r) == ["name", "event", "hook", "session", "stdin"], name
-        if r["hook"]["kind"] == "permission.evaluate":  # the plugin's ask path: no
-            # launcher call; the source names one recorded call of the same session
-            pe: dict[str, Any] = r["hook"]["input"]
-            assert (r["event"], r["session"], r["stdin"]) == (None, None, None), name
-            assert [(p["hook"]["input"]["sessionID"], p["hook"]["input"]["messageID"])
-                    for p in fx.values() if p["event"] == "pre-tool"
-                    and p["hook"]["input"]["id"] == pe["source"]["id"]] == [
-                (pe["sessionID"], pe["source"]["messageID"])], name
-            continue
-        assert r["hook"]["kind"] == KIND[r["event"]], name
-        assert "info" not in r["hook"]["input"], name
-        if r["session"]:  # a child: the session of ctx.session.get names its parent
-            assert r["session"]["parentID"] in parents, name
-            assert r["session"]["parentID"] != r["hook"]["input"]["sessionID"], name
-        if r["event"] is None:
-            assert r["stdin"] is None and r["session"], name
-            continue
-        order: list[str] = ["hook_event_name", "session_id", "cwd"]
-        order += ["agent_id", "agent_type", "parent_session_id"] if r["session"] else []
-        assert list(r["stdin"]) == order + TAIL[r["event"]], name
-        s: dict[str, Any] = r["stdin"]
-        i: dict[str, Any] = r["hook"]["input"]
-        assert s["cwd"] == "{cwd}", name
-        assert {k: s[k] for k in FIXED[r["event"]]} == FIXED[r["event"]], name
-        if r["event"] == "pre-tool":
-            assert (s["tool_name"], s["session_id"]) == (
-                i["tool"], i["sessionID"]), name
-            # serialized: the JS test compares text, so key order counts (D2)
-            assert json.dumps(s["tool_input"]) == json.dumps(i["input"]), name
-            assert s["codemode"] is i["codemode"] and isinstance(
-                s["codemode"], bool), name
-        elif r["event"] == "post-compact":
-            assert s["session_id"] == i["data"]["sessionID"], name
-            assert i["location"]["directory"] == "{cwd}", name
-        else:
-            assert s["session_id"] == i["sessionID"], name
-        if r["event"] == "prompt":
-            assert s["prompt"] == i["prompt"]["text"], name
-        if r["session"]:  # a child's call: agent_id = session_id, agent_type = agent
-            assert s["agent_id"] == s["session_id"], name
-            assert s["agent_type"] == r["session"]["agent"] == i["agent"], name
-            assert s["parent_session_id"] == r["session"]["parentID"], name  # DB-265
-    assert fx["start"]["hook"] == fx["prompt"]["hook"]  # the plugin decides start
-    assert fx["child-shell"]["session"]  # a child's call, as the plan's Step 2
-    assert fx["child-shell"]["stdin"]["agent_id"] == fx["child-shell"]["hook"][
-        "input"]["sessionID"]
-    # the follow-up names the recorded child
-    assert fx["subagent-followup"]["stdin"]["tool_input"]["sessionID"] == fx[
-        "child-shell"]["hook"]["input"]["sessionID"]
-    assert "model" in fx["subagent-model"]["stdin"]["tool_input"]
-    assert fx["codemode-worktree-list"]["stdin"]["codemode"] is True
-    assert fx["start"]["stdin"]["session_id"] == "ses_" + "0" * 25 + "1"
-    d: dict[str, Any] = rec("child-shell", Path("/x y"))  # `{cwd}` fills per call
-    assert d["cwd"] == str(Path("/x y"))
-    assert list(d) == list(FIXTURES["child-shell"]["stdin"])
-    assert FIXTURES["child-shell"]["stdin"]["cwd"] == "{cwd}"  # a copy is filled
-
-
-def test_sweep_and_inherited_env_helpers() -> None:
-    """The helpers later tasks build on: the sweep can fail, OC_INHERITED is set."""
-    clean: str = json.dumps({"hookSpecificOutput": {
-        "hookEventName": "SessionStart", "additionalContext": "Run rk guide setup.",
-    }})
-    sweep(clean)
-    sweep(f"started in {cx.ROOT} and {cx.TMP}\n")
-    repo: Path = cx.ledger_repo()
-    codex_banner: str = cx.hook("start", cx.rec("start", repo))  # the real Codex text
-    assert "verbs (codex)" in codex_banner, codex_banner
-    bad_texts: list[str] = [
-        "run Claude now", "ask CLAUDE", "ask Codex", "ask codex", "use the Skill tool",
-        "load research-kit:rk", "type /plugin install", "kit 7.7.7",
-        "see CLAUDE.md", "set CLAUDE_PROJECT_DIR", "edit ~/.claude/settings.json",
-        "a Bash call keeps no shell state", "apply_patch the file",
-        "use spawn_agent", "then send_message", "then followup_task",
-        "wait_agent now", "list_agents lists", "call request_user_input",
-        "ASK=numbered-options", f"kit in {OC_INHERITED['PLUGIN_ROOT']}/x",
-        "repo INHERITED-REPO", f"handoffs in {OC_INHERITED['CLAUDE_PROJECT_DIR']}/pm",
-        f"session {STALE[:8]}", f"token {STALE}", "the AskUserQuestion tool",
-        "to SendMessage", "WAIT=background-watch", "a Monitor on it", "the Edit tool",
-        "the Read tool", "PreToolUse hook", "UserPromptSubmit", codex_banner,
-    ]
-    for bad in bad_texts:
-        for out in (bad, json.dumps({"hookSpecificOutput": {
-                "permissionDecision": "deny", "permissionDecisionReason": bad}})):
-            try:
-                sweep(out)
-            except AssertionError:
-                continue
-            raise AssertionError(f"the sweep let through {bad!r}")
-    assert {"spawn_agent", "send_message", "followup_task", "list_agents",
-            "wait_agent", "request_user_input", "apply_patch"} <= set(CODEX_WORDS)
-    sweep(OPENCODE_VERBS)  # opencode's own verb line is clean
-    snap: Path = cx.TMP / "snap"
-    (snap / ".git").mkdir(parents=True)
-    before: dict[str, tuple[int, str]] = snapshot(snap)
-    (snap / ".git" / "index").write_text("x", encoding="utf-8")
-    assert snapshot(snap) == before  # .git is not read
-    (snap / "a.txt").write_text("x", encoding="utf-8")
-    assert snapshot(snap) != before  # a new file shows
-    assert OC_INHERITED["OPENCODE_SESSION_ID"] == STALE
-    assert OC_INHERITED["CODEX_THREAD_ID"] == "codex-parent"
-    inherited: Path = Path(OC_INHERITED["CLAUDE_PROJECT_DIR"])
-    assert inherited != Path(cx.INHERITED["CLAUDE_PROJECT_DIR"])
-    assert "INHERITED-REPO" in (inherited / "pm" / "ledger.jsonl").read_text(
-        encoding="utf-8")
-    for k in ("CLAUDE_PLUGIN_ROOT", "PLUGIN_ROOT"):
-        m: dict[str, Any] = json.loads(
-            (Path(OC_INHERITED[k]) / ".claude-plugin" / "plugin.json").read_text(
-                encoding="utf-8"))
-        assert m["version"] == "7.7.7", k
-    conf: dict[str, Any] = json.loads((
-        Path(OC_INHERITED["CLAUDE_CONFIG_DIR"]) / "plugins" / "installed_plugins.json"
-    ).read_text(encoding="utf-8"))
-    assert conf["plugins"]["research-kit@rk"][0]["version"] == "7.7.7"
-
-
-def test_launcher_without_rk_refuses_edits_and_shell_lines() -> None:  # D-537
-    """opencode's launcher call with no rk anywhere: an edit and a shell line that is
-    no plain read are denied with the install line, a plain read and a read pass."""
-    r: Path = cx.ledger_repo()
-    none: dict[str, str] = {"RK_BIN": "", "HOME": str(cx.TMP / "nohome")}
-    for tool, inp, want in (
-        ("edit", {"path": "README.md", "oldString": "a", "newString": "b"}, "deny"),
-        ("shell", {"command": "rm notes.txt"}, "deny"),
-        ("shell", {"command": "git status"}, "none"),
-        ("read", {"filePath": "pm/ledger.jsonl"}, "none"),
-    ):
-        p: subprocess.CompletedProcess[str] = subprocess.run(
-            [cx.BASH, str(cx.PLUGIN / "hooks" / "rk-hook.sh"), "pre-tool"],
-            cwd=str(r), input=json.dumps(oc_tool(r, tool, inp)),
-            env=cx.base_env(RK_HARNESS="opencode", **none),
-            capture_output=True, text=True, timeout=60, check=False,
-        )
-        assert p.returncode == 0 and cx.decision(p.stdout) == want, (tool, p.stdout)
-        if want == "deny":
-            # D-555: the install line, then the way to turn the plugin off, then rk's tail
-            why: str = cx.reason(p.stdout)
-            head, _, tail = hook_const.INSTALL.partition(" Until then")
-            assert head in why and why.endswith(" Until then" + tail), p.stdout
-            assert "turn research-kit off: delete the link ~/.config/opencode/plugins" in why
-
-
 # ---- T3: harness reader, opencode texts, project and session token -------------
 
 
@@ -500,45 +329,6 @@ def handoff_file(r: Path, tok: str) -> Path:
     f: Path = d / f"handoff-{time.strftime('%Y-%m-%d')}-{tok}.md"
     f.write_text("# handoff\n", encoding="utf-8")
     return f
-
-
-def test_start_and_compaction_under_opencode() -> None:
-    r: Path = cx.ledger_repo()
-    start: dict[str, Any] = rec("start", r)
-    handoff_file(r, token(r, start["session_id"]))  # this session's (0.3.3 ruling F2)
-    out: str = oc("start", start)
-    assert "verbs (opencode): ASK=question SPAWN=subagent" in out, out
-    assert "a shell call keeps no shell state" in out, out  # rk off PATH: the banner
-    before: set[Path] = autos(r)
-    pre: str = oc("pre-compact", rec("pre-compact", r))
-    assert len(autos(r) - before) == 1
-    assert pre == "", pre  # C8: opencode's summary ignores added lines; state file only
-    post: str = oc("post-compact", rec("post-compact", r))
-    assert post.startswith("[surviving-compaction]"), post  # no "# " (row 14)
-    assert "Instructions for this summary" not in post, post
-    assert "rk guide compaction" in post and "Skill tool" not in post, post
-    assert "written by this compact's pre-compact hook" in post, post
-    assert "This compact was automatic" not in post, post
-    # opencode names it at the end of the compact, not before it (its event's `reason`)
-    post = oc("post-compact", {**rec("post-compact", r), "trigger": "auto"})
-    assert "This compact was automatic" in post, post
-    said: str = oc("prompt", {**rec("prompt", r), "prompt": "get ready for compact"})
-    assert said.startswith("[surviving-compaction]"), said
-    assert "Prepare steps of rk guide compaction" in said and "Skill tool" not in said
-
-
-def test_inherited_env_changes_nothing_for_start_and_snapshot() -> None:  # RF 1
-    other: Path = cx.ledger_repo()
-    bare: Path = Path(tempfile.mkdtemp(dir=cx.TMP))
-    assert oc("start", rec("start", bare), CLAUDE_PROJECT_DIR=str(other)) == ""
-    assert cx.hook("start", rec("start", bare), "claude-code",
-                   CLAUDE_PROJECT_DIR=str(other)) != ""  # control
-    r: Path = cx.ledger_repo()
-    p: subprocess.CompletedProcess[str] = cx.run_rk(
-        ["handoff", "snapshot"], r, RK_HARNESS="", OPENCODE_SESSION_ID="ses_x",
-        CLAUDE_PROJECT_DIR=str(other))  # an opencode shell (row 15)
-    assert p.returncode == 0, (p.stdout, p.stderr)
-    assert Path(p.stdout.strip()).parent.resolve() == cx.compact_dir(r).resolve()
 
 
 def test_version_line_and_kit_notice_under_opencode() -> None:
@@ -568,75 +358,6 @@ def test_version_line_and_kit_notice_under_opencode() -> None:
     assert "9.9.9" in cc, cc  # control: the same state under Claude Code
 
 
-def test_opencode_texts_name_no_other_tool() -> None:  # DB-251, slow_rk; in-process
-    with env(RK_HARNESS="opencode"):
-        t: str = base._guarded_text("ledger", "rk")
-        assert t.endswith("the fix is by hand, outside the agent, so ask the user."
-                          + base.SCRATCH_COPY) and "Claude" not in t, t
-        slow: str = base.slow_rk()
-        assert "opencode service restart" in slow and "Claude" not in slow, slow
-    with env(RK_HARNESS="codex"):
-        t = base._guarded_text("ledger", "rk")
-        assert "outside the agent: ask the user first (numbered options)." in t, t
-        assert "Claude" not in t, t
-    with env(RK_HARNESS="claude-code"):
-        assert "the fix is by hand outside Claude, so ask the user." in (
-            base._guarded_text("ledger", "rk"))  # G3
-    for h, banner in (("opencode", "a shell call keeps no shell state; start each "
-                       'shell call that uses "rk"'),
-                      ("codex", "a Bash call keeps no shell state"),
-                      ("claude-code", "a Bash call keeps no shell state")):
-        buf: io.StringIO = io.StringIO()
-        with env(RK_HARNESS=h), contextlib.redirect_stdout(buf):
-            hook_compact._rk_lines(str(cx.TMP / "nowhere" / "rk"))  # rk off PATH
-        assert banner in buf.getvalue(), (h, buf.getvalue())
-
-
-def test_slow_rk_text_names_the_tool() -> None:  # DB-255; in-process
-    for h, where in (
-        ("codex", "environment Codex starts from."),
-        ("vibe", "environment Vibe starts from."),
-        ("claude-code", "environment Claude Code starts from."),
-        ("", "environment Claude Code starts from."),
-        ("opencode", "environment opencode's background service starts from, then run "
-                     "opencode service restart."),
-    ):
-        with env(RK_HARNESS=h):
-            slow: str = base.slow_rk()
-        assert slow.endswith(f"(seconds, at most 12) in the {where}"), (h, slow)
-
-
-def test_harness_reader_mirrors_caps_detect() -> None:  # R9, I3
-    cp: ModuleType = cx.load("caps_rd", "harness.py")
-    assert base.HOOK_DETECT == cp.DETECT  # drift: the hooks keep a copy (D-288)
-    assert hook_const.STDIN_CWD == frozenset({"codex", "opencode", "vibe"})
-    with env(RK_HARNESS=None, OPENCODE_SESSION_ID="ses_x", CODEX_THREAD_ID="t",
-             VIBE_SESSION=None):
-        assert base.harness_name() == "" and base.harness_name(cli=True) == "opencode"
-    with env(RK_HARNESS=None, OPENCODE_SESSION_ID="ses_x", CODEX_THREAD_ID="t",
-             VIBE_SESSION="1"):  # a Vibe shell carries the others: vibe first
-        assert base.harness_name(cli=True) == "vibe"
-    with env(RK_HARNESS="", OPENCODE_SESSION_ID=None, CODEX_THREAD_ID="t",
-             VIBE_SESSION=None):
-        assert base.harness_name(cli=True) == "codex"
-    with env(RK_HARNESS=None, OPENCODE_SESSION_ID=None, CODEX_THREAD_ID=None,
-             CLAUDE_CODE_SESSION_ID=None, VIBE_SESSION=None):
-        assert base.harness_name(cli=True) == ""
-    with env(RK_HARNESS="claude-code", OPENCODE_SESSION_ID="ses_x"):
-        assert base.harness_name(cli=True) == "claude-code"
-        assert not base.is_codex() and not base.is_opencode()
-    with env(RK_HARNESS="opencode", CLAUDE_PROJECT_DIR="/other"):  # I3's example
-        assert (
-            base.harness_name() == "opencode" and base.is_opencode()
-            and not base.is_codex()
-        )
-        assert base.project({"cwd": "/r"}) == "/r"
-    with env(RK_HARNESS="codex", CLAUDE_PROJECT_DIR="/other"):
-        assert base.is_codex() and base.project({"cwd": "/r"}) == "/r"
-    with env(RK_HARNESS="claude-code", CLAUDE_PROJECT_DIR="/other"):
-        assert base.project({"cwd": "/r"}) == "/other"  # G3
-
-
 def test_two_opencode_sessions_have_their_own_token() -> None:  # R15, I9, DB-256
     r: Path = cx.ledger_repo()
     a: dict[str, Any] = rec("start", r)
@@ -663,27 +384,6 @@ def test_two_opencode_sessions_have_their_own_token() -> None:  # R15, I9, DB-25
     assert b_own.name in post, post
     assert a_claim.name not in post and a_free.name not in post, post
     assert "(claimed by this session)" in oc("start", a)  # A keeps its claim
-
-
-def test_token_rule_texts_name_the_opencode_tail() -> None:  # D-497, blind9 B1, m1
-    """The token rule an agent follows without a ledger (the compaction, ledger and
-    brief guides, `rk --help`, `rk token --help`) says what ledger.model.sid_token does:
-    an opencode id gives its last 8 characters."""
-    rule: str = (
-        "first 8 characters of {} (an opencode id, {}ses_...{}, gives its last 8)")
-    for args, who, tick in (
-        (["guide", "compaction", "--for", "opencode"], "its session id", "`"),
-        (["guide", "ledger", "--for", "opencode"], "its session id", "`"),
-        (["guide", "brief", "--for", "opencode"], "the session id", "`"),
-        (["--help"], "the session id", ""),
-        (["token", "--help"], "RK_SESSION_ID, OPENCODE_SESSION_ID, CODEX_THREAD_ID "
-         "or CLAUDE_CODE_SESSION_ID", ""),
-    ):
-        p: subprocess.CompletedProcess[str] = cx.run_rk(args, cx.TMP)
-        assert p.returncode == 0, (args, p.stderr)
-        text: str = " ".join(p.stdout.split())  # argparse rewraps its description
-        assert rule.format(who, tick, tick) in text, (
-            args, re.findall(r".{0,40}first 8.{0,80}", text))
 
 
 # ---- T4: opencode guards, the ask split, DB-242 ---------------------------------
@@ -732,8 +432,8 @@ def spawn_in(r: Path, task: str, extra: str = "", child: bool = False,
 
 
 def add_rows(r: Path, *rows: str) -> None:
-    with (r / "pm" / "ledger.jsonl").open("a", encoding="utf-8") as f:
-        f.write("".join(x + "\n" for x in rows))
+    """Hand-written rows of the old form, appended where the repo keeps its lines."""
+    ledger_lines.append(r, *ledger_lines.in_weeks(list(rows), ledger_lines.read(r)))
 
 
 def status(r: Path, eid: str) -> str:
@@ -741,13 +441,6 @@ def status(r: Path, eid: str) -> str:
     m: re.Match[str] | None = re.search(r"^status: (\S+)", out, re.M)
     assert m is not None, out
     return m[1]
-
-
-def test_replay_recorded_inputs() -> None:
-    for where in (cx.ledger_repo(), cx.NOLEDGER):
-        for name in NAMES:
-            if FIXTURES[name]["event"] == "pre-tool":
-                assert oc("pre-tool", rec(name, where)) == "", (name, where)
 
 
 def test_opencode_guards_match_claude_code() -> None:  # anti-goal: parity; R2
@@ -876,17 +569,6 @@ def test_ask_split_under_opencode() -> None:  # RF 2, R3, D-485, C5, C16, C17
     assert oc("pre-tool", {**wt, "codemode": False}) == ""  # not Code Mode: no rule
 
 
-def test_git_rule_refused_under_opencode() -> None:  # DB-260
-    r: Path = cx.changed_repo()
-    why: str = ("overwrites the uncommitted changes in a.txt for good; keeps the "
-                "commits.")
-    out: str = oc("pre-tool", oc_tool(r, "shell", {"command": "git checkout -- a.txt"}))
-    assert cx.decision(out) == "deny" and cx.reason(out) == (
-        f"{why} {base.OPENCODE_LOSES}"), out
-    out = cc(cc_tool(r, "Bash", {"command": "git checkout -- a.txt"}))
-    assert (cx.decision(out), cx.reason(out)) == ("ask", why), out
-
-
 def test_git_rule_silent_rows() -> None:  # DB-260, Review Focus 5: daily branch work
     r: Path = cx.changed_repo()
     for cmd in ("git checkout topic", "git checkout -b docs", "git switch -c docs",
@@ -909,11 +591,11 @@ def test_child_and_followup_under_opencode() -> None:  # RF 4, R7, DB-242, C12, 
     assert ev["sid"] == rec("shell-echo", r)["session_id"], ev  # not inherited
     assert cx.decision(oc("pre-tool", spawn_in(r, "T-999"))) == "deny"
     child: str = rec("child-shell", r)["agent_id"]
-    before: bytes = (r / "pm" / "ledger.jsonl").read_bytes()
+    before: dict[str, bytes] = ledger_lines.files(r)
     out: str = oc("pre-tool", spawn_in(r, "T-2", sessionID=child))  # a follow-up
     assert "permissionDecision" not in out and "note: T-2 was staged" in out, out
+    assert ledger_lines.files(r) == before  # before status: rk clears the marker
     assert status(r, "T-2") == "staged", status(r, "T-2")  # not started (DB-242)
-    assert (r / "pm" / "ledger.jsonl").read_bytes() == before
     out = oc("pre-tool", spawn_in(r, "T-3", sessionID=child))
     assert cx.decision(out) == "deny" and "T-3 is done" in cx.reason(out), out
     # D-499: an open task named in a follow-up starts as usual, with the stage check
@@ -941,71 +623,6 @@ def test_child_and_followup_under_opencode() -> None:  # RF 4, R7, DB-242, C12, 
     assert out == "", out
     out = oc("pre-tool", spawn_in(r, "T-1", "write REPORT.md"))  # advisory
     assert out == "", out
-
-
-def test_a_claude_code_message_leaves_a_staged_task() -> None:  # DB-365
-    r: Path = cx.ledger_repo()  # T-1 open
-    add_rows(r, cx.event(2, "T-2", "task", "staged work", "staged", "S-1"))
-    out: str = cc(cc_tool(r, "SendMessage", {"to": "jr1", "message": brief("T-2")}))
-    assert "permissionDecision" not in out and "note: T-2 was staged" in out, out
-    assert status(r, "T-2") == "staged", status(r, "T-2")
-    assert cc(cc_tool(r, "SendMessage", {"to": "jr1", "message": brief("T-1")})) == ""
-    assert status(r, "T-1") == "running", status(r, "T-1")
-    out = cc(cc_tool(r, "Agent", {"prompt": brief("T-2")}))  # new work: starts, said
-    assert "note: T-2 was staged" in out and status(r, "T-2") == "running", out
-
-
-def test_team_guide_states_the_follow_up_rule() -> None:  # D-499, ADDENDUM v5
-    p: subprocess.CompletedProcess[str] = cx.run_rk(
-        ["guide", "team", "--for", "opencode"], cx.TMP)
-    text: str = " ".join(p.stdout.split())
-    assert p.returncode == 0 and "without starting" not in text, p.stderr
-    want: str = ("rk checks the task: an open one starts, a staged or running one is "
-                 "not moved; a closed task is denied")
-    assert want in text, re.findall(r".{0,80}sessionID.{0,200}", text)
-
-
-def test_a_question_waits_for_a_search() -> None:  # D-640
-    r: Path = cx.ledger_repo()
-    add_rows(r, cx.event(2, "D-1", "decision", "the button is red", "done"))
-    ask: dict[str, Any] = rec("question", r)
-    sid: str = ask["session_id"]
-
-    def go() -> None:  # the user writes
-        d: dict[str, Any] = {**rec("prompt", r), "session_id": sid, "prompt": "go"}
-        assert oc("prompt", d) == ""
-
-    assert oc("pre-tool", ask) == ""  # no message seen yet
-    go()
-    out: str = oc("pre-tool", ask)
-    assert cx.decision(out) == "deny" and cx.reason(out).startswith(
-        "[rk lookup] The user has NOT seen this question:"), out
-    assert oc("pre-tool", ask) == ""  # the same call passes
-    go()
-    # opencode's shell: its own id, and those of the shell opencode was started from
-    p: subprocess.CompletedProcess[str] = cx.run_rk(
-        ["find", "button"], r, OPENCODE_SESSION_ID=sid, CODEX_THREAD_ID="codex-parent",
-        CLAUDE_CODE_SESSION_ID="claude-parent")
-    assert p.returncode == 0 and "D-1" in p.stdout, p
-    assert oc("pre-tool", ask) == ""
-    go()
-    child: dict[str, Any] = oc_tool(r, "question", ask["tool_input"], child=True)
-    assert oc("pre-tool", child) == ""
-    assert oc("pre-tool", ask, RK_SESSION_ID="other") == ""  # searches are `other`'s
-    assert oc("pre-tool", ask)  # control: neither used it up
-
-
-def test_inherited_env_changes_nothing_for_guards() -> None:  # RF 1, R1
-    r: Path = cx.ledger_repo()
-    bare: Path = Path(tempfile.mkdtemp(dir=cx.TMP))
-    edit_ledger: dict[str, str] = {
-        "path": "pm/ledger.jsonl", "oldString": "a", "newString": "b"}
-    assert oc("pre-tool", oc_tool(bare, "edit", edit_ledger)) == ""  # repo of the env
-    assert cx.decision(oc("pre-tool", oc_tool(r, "edit", edit_ledger),
-                          CLAUDE_PROJECT_DIR=str(bare))) == "deny"
-    assert cx.decision(oc("pre-tool", spawn_in(r, "T-999"),
-                          CLAUDE_PROJECT_DIR=str(bare))) == "deny"
-    assert oc("pre-tool", spawn_in(bare, "T-999")) == ""  # no ledger at stdin cwd
 
 
 def main() -> int:

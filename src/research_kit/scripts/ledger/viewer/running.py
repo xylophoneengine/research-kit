@@ -16,11 +16,11 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from research_kit.scripts import windows
-from research_kit.scripts.ledger import core
+from research_kit.scripts import constants, windows
+from research_kit.scripts.ledger import project, trace
 
 # One <port>.json per running viewer, for --status and --statusline.
-STATE_DIR: Path = Path.home() / ".cache" / "research-kit" / "ui"
+STATE_DIR: Path = constants.STATE_DIR
 RK_PATH_FILE: str = "rk_path"  # in STATE_DIR: absolute path of rk.py, one line
 STATE_BYTES: int = 1 << 16  # a state file is a few hundred bytes; read at most this
 MAX_REPO_CHARS: int = 4096  # longest repo path --status will print
@@ -136,33 +136,18 @@ def _mkdir_private(d: Path) -> None:
 
 
 def write_in_state_dir(name: str, text: str) -> Path | None:
-    """STATE_DIR/<name> = text (mode 0600): a temp file created exclusively and
-    without following a symlink, in the same dir, then os.replace. A leftover at
-    the temp name (a crash, a reused pid, a planted link) is unlinked first, not
-    followed. The file holds os.fsencode(text), so a path the locale cannot encode
-    is written as the file system has it. None if the dirs are not ours or private,
-    or on any error; no temp file stays."""
+    """STATE_DIR/<name> = text (mode 0600), as os.fsencode has it, so that a path the
+    locale cannot encode is written as the file system has it. None if the dirs are
+    not ours or private, or on any error."""
     try:
-        data: bytes = os.fsencode(text)  # before the create: nothing to clean up
         cache: Path = STATE_DIR.parent.parent  # ~/.cache: private if we create it
         cache.parent.mkdir(parents=True, exist_ok=True)
         for d in (cache, STATE_DIR.parent, STATE_DIR):
             _mkdir_private(d)
         if not _state_dir_ok():
             return None
-        tmp: Path = STATE_DIR / f".{name}.{os.getpid()}.tmp"
-        flags: int = os.O_WRONLY | os.O_CREAT | os.O_EXCL
-        flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
-        tmp.unlink(missing_ok=True)  # first: on Windows O_EXCL follows a dangling link
-        fd: int = os.open(tmp, flags, 0o600)
         final: Path = STATE_DIR / name
-        try:
-            with os.fdopen(fd, "wb") as f:
-                f.write(data)
-            os.replace(tmp, final)
-        except OSError:
-            tmp.unlink(missing_ok=True)  # ours: created O_EXCL above
-            raise
+        project.place.write_replacing(final, os.fsencode(text), private=True)
     except (OSError, ValueError):
         return None
     return final
@@ -182,27 +167,6 @@ def write_state(port: int, repo: Path) -> Path | None:
         rk: Path = Path(__file__).resolve().parents[2] / "rk.py"
         write_in_state_dir(RK_PATH_FILE, f"{rk}\n")
     return final
-
-
-def read_small(f: Path, most: int = STATE_BYTES) -> bytes | None:
-    """Content of a regular file of at most `most` bytes, else None. A symlink is
-    not followed and a FIFO or device is never read, so this cannot block."""
-    flags: int = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
-    if not hasattr(os, "O_NOFOLLOW") and f.is_symlink():  # Windows
-        return None
-    try:
-        fd: int = os.open(f, flags | getattr(os, "O_NOFOLLOW", 0))
-    except OSError:
-        return None
-    try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            return None
-        data: bytes = os.read(fd, most + 1)
-    except OSError:
-        return None
-    finally:
-        os.close(fd)
-    return data if len(data) <= most else None
 
 
 def _pid_alive(pid: int) -> bool:
@@ -237,7 +201,7 @@ def _read_states(prune: bool) -> list[tuple[int, int, str]]:
         return out
     for f in STATE_DIR.glob("*.json"):
         try:
-            d: object = json.loads(read_small(f) or b"null")
+            d: object = json.loads(trace.visits.read_small(f, STATE_BYTES) or b"null")
         except (ValueError, RecursionError):
             continue
         valid: tuple[int, int, str] | None = _valid_state(d, f.name)
@@ -249,6 +213,15 @@ def _read_states(prune: bool) -> list[tuple[int, int, str]]:
             with contextlib.suppress(OSError):
                 f.unlink()
     return sorted(out)
+
+
+def running_viewer(repo: Path) -> int | None:
+    """The port of a running viewer of `repo` that the state files name, confirmed
+    by its answer; None for none."""
+    for port, _pid, r in _read_states(prune=False):
+        if r == str(repo) and is_viewer_of(port, repo):
+            return port
+    return None
 
 
 # ---- rk ui --status, rk ui --statusline ---------------------------------------------
@@ -329,7 +302,7 @@ def print_statusline(repo_arg: Path | None) -> int:
     text, exit 0 always."""
     try:
         start: Path = repo_arg or _stdin_dir() or Path.cwd()
-        repo: Path = core.model.find_repo(start, explicit=repo_arg is not None)
+        repo: Path = project.place.find_repo(start, explicit=repo_arg is not None)
         # ponytail: pid alive only, so a reused pid could show a stale port;
         # `--status` does the real check.
         ports: list[int] = [

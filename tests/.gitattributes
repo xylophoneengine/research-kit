@@ -1,3 +1,5 @@
 # bash reads a CRLF script as commands ending in \r: LF also on a Windows checkout with
 # core.autocrlf=true
 *.sh text eol=lf
+# compared byte for byte (test_parts.py)
+frozen/** -text

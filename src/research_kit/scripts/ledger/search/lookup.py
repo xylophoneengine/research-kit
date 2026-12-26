@@ -1,4 +1,4 @@
-"""What the commands of the lookup (search/commands.py) and the functions the hooks call
+"""What the commands of the lookup (ledger/cli.py) and the functions the hooks call
 (search/hook_texts.py) share: one result as a line, decisions that others replace, the
 stages and files that a command or a hook names. It uses none of the files that use it.
 """
@@ -14,7 +14,9 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 
-from research_kit.scripts.ledger import core, search, story
+from research_kit.scripts.ledger import core, persistence, project, search
+from research_kit.scripts.ledger.core import entry_types
+from research_kit.scripts.ledger.persistence import sqlite
 
 REASON_CLIP: int = 200  # why search by meaning failed
 ALL: int = 1_000_000  # "no limit" for search.query.search
@@ -33,15 +35,13 @@ class RecallError(Exception):
 
 
 # ---- small helpers ------------------------------------------------------------------
-
-
 class Opened:
     """The index of a repo for a `with` block, closed after it. (contextlib.closing
     would load a module that a hook does without.)"""
 
     def __init__(self, repo: Path, sync: bool = True) -> None:
-        """Opens it; `sync` as for search.index.open_index."""
-        self.con: sqlite3.Connection = search.index.open_index(repo, sync=sync)
+        """Opens it; `sync` as for persistence.reading.open_index."""
+        self.con: sqlite3.Connection = persistence.reading.open_index(repo, sync=sync)
 
     def __enter__(self) -> sqlite3.Connection:
         """The connection."""
@@ -55,7 +55,7 @@ class Opened:
 def sid_of(a: argparse.Namespace) -> str:
     """The session that --sid names, else the calling one; '' when there is none."""
     given: str | None = getattr(a, "sid", None)
-    return given.strip() if given is not None else core.model.session_id()
+    return given.strip() if given is not None else project.session.session_id()
 
 
 def clip(text: str, width: int) -> str:
@@ -130,8 +130,6 @@ class Block:
 
 
 # ---- one result ---------------------------------------------------------------------
-
-
 @dataclass
 class Line:
     """One result line: a search.query.Hit or an `entries` row, plus why it is
@@ -207,8 +205,6 @@ def tagged(x: Line) -> str:
 
 
 # ---- decisions that others replace --------------------------------------------------
-
-
 def _newest(con: sqlite3.Connection) -> dict[str, str]:
     """Old decision in force -> the newest decision that says, in so many
     words, that it replaces it: the index's suspect pairs (old, new) followed
@@ -277,8 +273,8 @@ class Claims:
         # a chain is followed along supersedes and superseded_by, which are links: a
         # decision with neither, and not asked for itself, is in no chain of `olds`
         linked: str = "FROM links WHERE kind IN ('supersedes', 'superseded_by')"
-        ents: core.model.State = {
-            r["id"]: core.model.Entry(**json.loads(r["json"]))
+        ents: core.entry.State = {
+            r["id"]: core.entry.Entry(**json.loads(r["json"]))
             for r in self.con.execute(
                 "SELECT id, json FROM entries WHERE type = 'decision' AND "
                 f"(id IN (SELECT src {linked}) OR id IN (SELECT dst {linked}) "
@@ -287,7 +283,7 @@ class Claims:
         }
         out: dict[str, str] = {}
         for old in olds:
-            end: str = story.trace.chain_of(ents, old)[-1]
+            end: str = entry_types.basis.chain_of(ents, old)[-1]
             pinned: bool = ents[end].extra.get("pin") is True
             out[old] = end if pinned else self.newest.get(end, end)
         return out
@@ -340,24 +336,11 @@ def demote(con: sqlite3.Connection, found: list[Line]) -> list[Line]:
 
 
 # ---- stages and files that a command or a hook names --------------------------------
-
-
 def stage_ref(con: sqlite3.Connection, ref: str) -> str:
-    """S-n for `ref`: a stage id, its title, or its code (`07` of `07-kind-topic`);
-    refuses what names no stage or several."""
-    rows: list[sqlite3.Row] = con.execute(
-        "SELECT id, title FROM entries WHERE type = 'stage'"
-    ).fetchall()
-    hits: list[str] = [
-        r["id"] for r in rows
-        if ref in (r["id"], r["title"]) or r["title"].split("-", 1)[0] == ref
-    ]
-    if len(hits) != 1:
-        raise RecallError(
-            f"no stage '{ref}'" if not hits
-            else f"'{ref}' names more than one stage ({', '.join(hits)}); pass the id"
-        )
-    return hits[0]
+    """S-n for `ref`, by the rule of every command (`naming.resolve`)."""
+    return entry_types.naming.resolve(
+        sqlite.book.Book(sqlite.book.Lent(con)), ref, stage=True
+    )
 
 
 def rel_path(repo: Path, path: str) -> str | None:
@@ -386,7 +369,7 @@ def from_here(repo: Path, path: str) -> str:
     base: Path = next(
         d
         for d in (here, *here.parents)
-        if d == top or core.model.main_checkout(d) == top
+        if d == top or project.place.main_checkout(d) == top
     )
     rel: str = posixpath.normpath((here.relative_to(base) / path).as_posix())
     return path if rel == ".." or rel.startswith("../") else rel
@@ -410,16 +393,3 @@ def about_file(con: sqlite3.Connection, repo: Path, rel: str) -> tuple[str, list
         if x.inforce:
             found.append(x)
     return key, found
-
-
-# ---- the parser of one command ------------------------------------------------------
-
-
-def add_command(
-    commands: argparse._SubParsersAction[argparse.ArgumentParser],
-    common: argparse.ArgumentParser, name: str, text: str,
-) -> argparse.ArgumentParser:
-    """The parser of the command `name`; `text`: what its --help says."""
-    return commands.add_parser(
-        name, parents=[common], allow_abbrev=False, description=text
-    )

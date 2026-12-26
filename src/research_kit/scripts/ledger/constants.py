@@ -79,7 +79,7 @@ HALF_LINE_RE: re.Pattern[bytes] = re.compile(rb"\\u[dD][89a-fA-F]")  # or an emo
 # ---- the rule files ------------------------------------------------------------------
 # stamp on line 1 of AGENTS.md and kind files (rk.py sync reads the same)
 STAMP_RE: re.Pattern[str] = re.compile(
-    r"<!-- (?:research-kit|research-kit-kind \S+|paper-playbook): (\S+) -->"
+    r"<!-- (?:research-kit|research-kit-kind \S+): (\S+) -->"
 )
 # the axes of the parts of the core AGENTS.md and their part names (rk.py render_core)
 CORE_AXES: dict[str, tuple[str, ...]] = {
@@ -129,3 +129,45 @@ COMMANDS: frozenset[str] = frozenset(
         "stage-result",
     }
 )
+# What a command of rk does, for the guard of shell lines (hook/guard): each command
+# that `rk --help` lists stands in one of these four (test_rk). A double number is
+# repaired by any of them.
+RK_READS: frozenset[str] = frozenset({  # writes no file that git could commit
+    "brief", "caps", "doctor", "find", "focus", "guide", "inforce", "list", "recent",
+    "search", "show", "stage-sessions", "story", "token", "trace",
+})
+RK_LOGS: frozenset[str] = frozenset({  # writes the ledger (and STATUS.md) at most
+    "add", "close", "drop", "land", "pin", "set", "shelve",
+    "stage-result", "staged", "start", "supersede", "trail", "unpin",
+})
+RK_FILES: frozenset[str] = frozenset({  # writes other files of pm/ too
+    "inbox", "note", "render", "reopen", "task-brief",
+})
+RK_MORE: frozenset[str] = frozenset({  # starts programs, moves or removes files
+    "add-kind", "brief-check", "browser", "global-rules", "handoff", "hook", "import",
+    "index", "init", "migrate", "pointers", "reref", "run", "semantic", "session-start",
+    "stage-claim", "stage-close", "stage-open", "stage-rename", "stage-unclaim", "sync",
+    "teardown", "ui", "upgrade",
+})
+# those of them that start no program, git neither (`rk set --commit` starts git)
+RK_ALONE: frozenset[str] = frozenset({
+    "add", "drop", "find", "inforce", "list", "recent", "search", "set",
+    "shelve", "show", "stage-result", "start", "supersede",
+})
+
+
+ANSWERS: str = "checked_again"  # the field with the answers, one on each line
+
+# the field with the decisions that were taken out of `rests_on`: another computer that
+# did not know of it still names them there
+DROPPED: str = "rests_on_dropped"
+
+DIR_REL: str = "pm/ledger"
+
+# the same names, to look for in the folder
+WEEK_GLOB: str = "[0-9][0-9][0-9][0-9]/[0-9][0-9]-W[0-9][0-9]-ledger.jsonl"
+
+# a form of the ledger that rk migrate brings further -> who wrote it
+WRITTEN_BY: dict[int, str] = {1: "rk 0.3.9 or older"}
+
+GIVEN_UP: tuple[str, ...] = ("dropped", "shelved", "superseded")

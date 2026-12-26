@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import TypeVar
 
 from research_kit.scripts.ledger import search
+from research_kit.scripts.ledger.persistence import sqlite
 
 _T = TypeVar("_T")
 # budgets in characters (design v2 3.7, frozen)
@@ -28,6 +29,7 @@ MIN_BLOCK: int = 200  # a session block below this says nothing
 POINTER_MAX: int = 3
 TEXT_MIN: int = 12  # a shorter prompt is not looked up
 TEXT_READ: int = 2000
+GATE_WORD: int = 3  # letters of a prompt's word that counts (T-509)
 # a skill of the kit as a prompt's first word: `/rk-sync`, opencode's `@rk-sync`,
 # Codex's `$rk-sync`, each with the plugin's name too. Only the kit's own names: `@`
 # also starts a file name, `$` a shell variable. hook/session.py has a copy
@@ -75,7 +77,8 @@ LOOKUP: str = (
 
 def _silent(otherwise: _T) -> Callable[[Callable[..., _T]], Callable[..., _T]]:
     """Makes a function give back `otherwise` when it raises: a hook never fails for
-    the recall part."""
+    the recall part. When the index is damaged it is called once more, with a new
+    one."""
 
     def wrap(fn: Callable[..., _T]) -> Callable[..., _T]:
         """`fn`, made so."""
@@ -85,8 +88,8 @@ def _silent(otherwise: _T) -> Callable[[Callable[..., _T]], Callable[..., _T]]:
             """`fn`, or `otherwise`."""
             try:
                 return fn(*args, **kwargs)
-            except Exception:  # noqa: BLE001 - by contract (design 4.4)
-                return otherwise
+            except Exception as e:  # noqa: BLE001 - by contract (design 4.4)
+                return run(*args, **kwargs) if sqlite.database.doubt(e) else otherwise
 
         return run
 
@@ -108,9 +111,9 @@ class Shown:
             repo, sid, keys = self.left.pop(0)
             try:
                 with search.lookup.Opened(repo, sync=False) as con:
-                    search.index.mark_shown(con, sid, keys)
-            except Exception:  # noqa: BLE001 - a lost mark only repeats a pointer
-                pass
+                    mark_shown(con, sid, keys)
+            except Exception as e:  # noqa: BLE001 - a lost mark only repeats a pointer
+                sqlite.database.doubt(e)
 
 
 def _mark(
@@ -119,7 +122,7 @@ def _mark(
     """Marks `keys` as shown to `sid`: at once, or with `later` when its `mark` is
     called."""
     if later is None:
-        search.index.mark_shown(con, sid, keys)
+        mark_shown(con, sid, keys)
     else:
         later.left.append((repo, sid, keys))
 
@@ -127,7 +130,7 @@ def _mark(
 def _forgetful(con: sqlite3.Connection) -> bool:
     """The in-memory fallback index: what was shown is not kept, so a pointer
     would come again on every prompt; pointers stay silent then."""
-    return bool(search.index.is_memory(con))
+    return bool(sqlite.database.is_memory(con))
 
 
 def _recall_off(repo: Path) -> bool:
@@ -176,7 +179,7 @@ def session_block(
         if con.execute("SELECT 1 FROM entries LIMIT 1").fetchone() is None:
             return ""
         if sid and mode in ("clear", "compact"):
-            search.index.forget_shown(con, sid)
+            forget_shown(con, sid)
         compact: bool = mode == "compact"
         left: int = budget - len(LOOKUP) - 1
         parts: list[str] = [
@@ -239,12 +242,12 @@ def _note(repo: Path, sid: str, key: str, *drop: str) -> None:
     if not sid:
         return
     # not open_index: its fallback in memory costs a build and keeps no mark
-    con: sqlite3.Connection = search.index.open_file(repo)
+    con: sqlite3.Connection = sqlite.database.open_file(repo)
     try:
         con.executemany(
             "DELETE FROM shown WHERE sid = ? AND key = ?", [(sid, k) for k in drop]
         )
-        search.index.mark_shown(con, sid, [key])
+        mark_shown(con, sid, [key])
     finally:
         con.close()
 
@@ -259,14 +262,14 @@ def may_ask(repo: Path, sid: str) -> bool:
     with search.lookup.Opened(repo) as con:
         if (
             _forgetful(con)
-            or search.index.shown(con, sid, [TURN, SEARCHED, STOPPED]) != {TURN}
+            or shown(con, sid, [TURN, SEARCHED, STOPPED]) != {TURN}
             or con.execute(
                 "SELECT 1 FROM entries WHERE type = 'decision' LIMIT 1"
             ).fetchone() is None
         ):
             return True
-        search.index.mark_shown(con, sid, [STOPPED])
-        return not search.index.shown(con, sid, [STOPPED])
+        mark_shown(con, sid, [STOPPED])
+        return not shown(con, sid, [STOPPED])
 
 
 # ---- hooks: pointers ----------------------------------------------------------------
@@ -359,7 +362,8 @@ def pointers(
     if (len(text) < TEXT_MIN and not call) or _recall_off(repo):
         return ""
     command: frozenset[str] = frozenset()
-    if call or text.startswith("/"):
+    # a path at the start is no command: it has a second "/"
+    if call or (text.startswith("/") and "/" not in text.split()[0][1:]):
         text, command = _command(text)
     with search.lookup.Opened(repo) as con:
         if _forgetful(con):
@@ -369,7 +373,7 @@ def pointers(
         ends: dict[str, str] = claims.successors(cands)
         was: dict[str, list[str]] = search.lookup.older_ones(ends)
         cands = claims.current(cands, ends)  # never a replaced decision
-        seen: set[str] = search.index.shown(con, sid, [f"e:{h.id}" for h in cands])
+        seen: set[str] = shown(con, sid, [f"e:{h.id}" for h in cands])
         new: list[search.lookup.Line] = [h for h in cands if f"e:{h.id}" not in seen][
             :POINTER_MAX
         ]
@@ -395,6 +399,7 @@ def _candidates(
     hits: list[search.query.Hit] = search.query.search(
         con, text, ctx_stage=stage, limit=search.lookup.ALL,
         least=search.query.GATE_REL,  # the gate passes nothing weaker
+        shortest=GATE_WORD,
     )
     return sorted(
         (x for x in map(search.lookup.from_hit, hits) if gate.passes(x)),
@@ -426,7 +431,8 @@ def _lately(con: sqlite3.Connection, sid: str, keys: list[str]) -> set[str]:
                 (sid, floor, *keys),
             )
         }
-    except sqlite3.Error:
+    except sqlite3.Error as e:
+        sqlite.database.doubt(e)
         return set()
 
 
@@ -446,7 +452,7 @@ def _untold(
 ) -> list[search.lookup.Line]:
     """Those of `hits` that a file pointer may name now: a pinned one again after
     REPOINT_S, any other never twice."""
-    seen: set[str] = search.index.shown(con, sid, [f"e:{h.id}" for h in hits])
+    seen: set[str] = shown(con, sid, [f"e:{h.id}" for h in hits])
     told: set[str] = _lately(con, sid, [f"p:{h.id}" for h in hits if h.pin])
     return [
         h for h in hits
@@ -471,7 +477,7 @@ def file_pointers(
         return ""
     with search.lookup.Opened(repo) as con:
         key: str = f"f:{rel}"
-        if _forgetful(con) or search.index.shown(con, sid, [key]):
+        if _forgetful(con) or shown(con, sid, [key]):
             return ""
         name, hits = search.lookup.about_file(con, repo, rel)
         claims: search.lookup.Claims = search.lookup.Claims(con)
@@ -486,3 +492,47 @@ def file_pointers(
         ])
         _mark(con, repo, sid, [key, *keys], later)
         return block.text() if keys else ""
+
+
+# ---- shown: what a session was already told (not derived) ---------------------------
+
+
+# keys: 'e:<ID>' entry put in context, 'f:<path>' file handled, 'focus'.
+# Index trouble never raises here: an unreadable table reads as nothing shown,
+# a write that loses the lock race is dropped (the pointer may come once more).
+def shown(con: sqlite3.Connection, sid: str, keys: list[str]) -> set[str]:
+    """Those of `keys` already shown to session `sid`."""
+    if not keys:
+        return set()
+    marks: str = ", ".join("?" * len(keys))
+    try:
+        return {
+            r["key"]
+            for r in con.execute(
+                f"SELECT key FROM shown WHERE sid = ? AND key IN ({marks})",
+                (sid, *keys),
+            )
+        }
+    except sqlite3.Error as e:
+        sqlite.database.doubt(e)
+        return set()
+
+
+def mark_shown(con: sqlite3.Connection, sid: str, keys: list[str]) -> None:
+    """Notes that session `sid` was shown `keys`, as of now."""
+    now: str = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    try:
+        con.executemany(
+            "INSERT OR REPLACE INTO shown VALUES (?, ?, ?)",
+            [(sid, k, now) for k in keys],
+        )
+    except sqlite3.Error as e:
+        sqlite.database.doubt(e)
+
+
+def forget_shown(con: sqlite3.Connection, sid: str) -> None:
+    """Drop the session's rows (after a compaction its context is gone)."""
+    try:
+        con.execute("DELETE FROM shown WHERE sid = ?", (sid,))
+    except sqlite3.Error as e:
+        sqlite.database.doubt(e)

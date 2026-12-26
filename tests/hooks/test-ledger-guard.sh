@@ -51,7 +51,7 @@ reason() {
 }
 
 R="$(mktemp -d)"
-mkdir -p "$R/pm" && : > "$R/pm/ledger.jsonl"
+mkdir -p "$R/pm" && new_ledger "$R"
 python3 -I "$RK" add task "work" --owner sr1 --note n --desc d --repo "$R" >/dev/null
 python3 -I "$RK" add task "old" --note n --desc d --repo "$R" >/dev/null
 python3 -I "$RK" close T-2 --note done --desc "Test task closed." --repo "$R" >/dev/null
@@ -389,18 +389,18 @@ got="$(REAL_LIMITS=1 PATH="$SP:$PATH" mate "$TP" s-pane Agent prompt "DELIVERABL
 fi
 unfake "$TP" "$LP" "$MP"
 
-# corrupt ledger: a brief is refused and names the line; edits stay denied
+# a ledger that has not moved: a brief is refused with the way out; edits stay denied
 C="$(mktemp -d)"
 mkdir -p "$C/pm" && printf '<<<<<<< HEAD\n' > "$C/pm/ledger.jsonl"
 case "$(CLAUDE_PROJECT_DIR="$C" reason Agent prompt $'DELIVERABLE: x\nTASK: T-1')" in
-  "refused:"*"pm/ledger.jsonl:1"*) ;; *) echo "FAIL corrupt ledger brief"; fail=1;; esac
+  "refused:"*"rk migrate"*) ;; *) echo "FAIL brief in a project that has not moved"; fail=1;; esac
 CLAUDE_PROJECT_DIR="$C" t deny Edit file_path "$C/pm/ledger.jsonl"
 
 # session in a git worktree (.git file -> <main>/.git/worktrees/wt): the tool and the
 # hook use the main checkout's ledger, not the worktree's stale copy
 M="$(mktemp -d)"; W="$(mktemp -d)"
 mkdir -p "$M/pm" "$M/.git/worktrees/wt" "$W/pm"
-: > "$M/pm/ledger.jsonl"; : > "$W/pm/ledger.jsonl"
+new_ledger "$M"; : > "$W/pm/ledger.jsonl"
 printf 'gitdir: %s/.git/worktrees/wt\n' "$M" > "$W/.git"
 (cd "$W" && python3 -I "$RK" add task "fresh in main" --note n --desc d >/dev/null)
 CLAUDE_PROJECT_DIR="$W" t none Agent prompt $'DELIVERABLE: x\nTASK: T-1'
@@ -410,6 +410,9 @@ grep -q '^status: running' <<<"$(python3 -I "$RK" show T-1 --repo "$M")" ||
 CLAUDE_PROJECT_DIR="$W" t deny Edit file_path "$M/pm/ledger.jsonl"
 CLAUDE_PROJECT_DIR="$W" t deny Write file_path "$M/pm/STATUS.md"
 CLAUDE_PROJECT_DIR="$W" t deny Edit file_path "$W/pm/ledger.jsonl"
+# weekly files that lost pm/ledger.jsonl are guarded all the same
+LW="$(mktemp -d)"; mkdir -p "$LW/pm/ledger/2026"; : > "$LW/pm/ledger/2026/12-W52-ledger.jsonl"
+CLAUDE_PROJECT_DIR="$LW" t deny Edit file_path "$LW/pm/ledger/2026/12-W52-ledger.jsonl"
 
 # A5 (DB-80): a real linked worktree whose pm/ is local-only (untracked: the worktree has
 # no pm/ at all); the hook still guards, and the brief check reads the main ledger
@@ -417,7 +420,7 @@ if command -v git >/dev/null 2>&1; then
   GM="$(mktemp -d)"; GW="$(mktemp -d)/wt"
   git -C "$GM" init -q &&
     git -C "$GM" -c user.email=t@t -c user.name=t -c commit.gpgsign=false commit -q --allow-empty -m init &&
-    mkdir -p "$GM/pm" && : > "$GM/pm/ledger.jsonl" && printf 'pm/\n' >> "$GM/.git/info/exclude" &&
+    mkdir -p "$GM/pm" && new_ledger "$GM" && printf 'pm/\n' >> "$GM/.git/info/exclude" &&
     git -C "$GM" worktree add -q "$GW" -b wt ||
     { echo "FAIL linked worktree setup"; fail=1; }
   python3 -I "$RK" add task "wt job" --note n --desc d --repo "$GM" >/dev/null
@@ -432,7 +435,7 @@ if command -v git >/dev/null 2>&1; then
   [ ! -e "$GW/pm" ] || { echo "FAIL the hook created pm/ in the worktree"; fail=1; }
   # A5: a submodule (.git file naming .git/modules/) inside that checkout is not a worktree:
   # the hook stays silent there even though rk finds $GM's ledger through the parent folders.
-  # Without the skip in worktree_ledger these two come out as deny, and the test fails.
+  # Without the stop at the submodule (own_git) these two come out as deny, and the test fails.
   mkdir -p "$GM/sub"; printf 'gitdir: ../.git/modules/sub\n' > "$GM/sub/.git"
   ( cd "$GM/sub" && python3 -I "$RK" list --limit 1 >/dev/null ) ||
     { echo "FAIL submodule setup: rk cannot see the parent ledger (the test would prove nothing)"; fail=1; }
@@ -447,15 +450,15 @@ got="$(env -u CLAUDE_PROJECT_DIR "$BASH" -c "jq -n --arg c '$R' '{tool_name:\"Ag
 
 # sid: the event a passing brief writes carries the session id; the hook's env may lack
 # CLAUDE_CODE_SESSION_ID, then the input's session_id is used; an env value wins over it
-S="$(mktemp -d)"; mkdir -p "$S/pm" && : > "$S/pm/ledger.jsonl"
+S="$(mktemp -d)"; mkdir -p "$S/pm" && new_ledger "$S"
 python3 -I "$RK" add task "sid one" --note n --desc d --repo "$S" >/dev/null
 python3 -I "$RK" add task "sid two" --note n --desc d --repo "$S" >/dev/null
 jq -n '{tool_name:"Agent",tool_input:{prompt:"DELIVERABLE: x\nTASK: T-1"},session_id:"sess-from-json",cwd:"/nowhere"}' |
   env -u CLAUDE_CODE_SESSION_ID CLAUDE_PROJECT_DIR="$S" "$BASH" "$G" >/dev/null
-grep -q 'sess-from-json' "$S/pm/ledger.jsonl" || { echo "FAIL hook event lacks sid from the input's session_id"; fail=1; }
+grep -rq 'sess-from-json' "$S/pm/ledger" || { echo "FAIL hook event lacks sid from the input's session_id"; fail=1; }
 jq -n '{tool_name:"Agent",tool_input:{prompt:"DELIVERABLE: x\nTASK: T-2"},session_id:"sess-from-json-2",cwd:"/nowhere"}' |
   CLAUDE_CODE_SESSION_ID=sess-from-env CLAUDE_PROJECT_DIR="$S" "$BASH" "$G" >/dev/null
-grep -q 'sess-from-env' "$S/pm/ledger.jsonl" && ! grep -q 'sess-from-json-2' "$S/pm/ledger.jsonl" ||
+grep -rq 'sess-from-env' "$S/pm/ledger" && ! grep -rq 'sess-from-json-2' "$S/pm/ledger" ||
   { echo "FAIL env session id does not win over the input's"; fail=1; }
 
 # T-197: a file name Claude Code refuses a subagent to Write (REPORT*/SUMMARY*/
@@ -519,21 +522,21 @@ for d in $PATH; do [ -x "$d/rk" ] || NORKPATH="${NORKPATH:+$NORKPATH:}$d"; done;
   case "$r" in *"rk brief-check"*"$I7"*) ;; *) echo "FAIL not-executable RK_BIN brief: $r"; fail=1;; esac
   exit "$fail"
 ) || fail=1
-# crit1 m1: a hung rk: the brief check fails closed within the bound (RK_HOOK_TIMEOUT),
-# with the time and what to do; the slow rk is ended. DB-174: rk is installed, only slow:
+# crit1 m1: a hung rk: the brief check fails closed within its bound and says what to
+# do; the slow rk is ended. DB-174: rk is installed, only slow:
 # the reason never says it is not installed
 HB="$(mktemp -d)"; printf '#!/bin/sh\necho $$ > "%s/pid"\nexec sleep 30\n' "$HB" > "$HB/rk$X"; runnable "$HB/rk$X"
 t0=$SECONDS
-r="$(export REAL_LIMITS=1 RK_BIN="$HB/rk$X" RK_HOOK_TIMEOUT=1 CLAUDE_PROJECT_DIR="$R"; reason Agent prompt $'DELIVERABLE: x\nTASK: T-1')"
+r="$(export REAL_LIMITS=1 RK_BIN="$HB/rk$X" RK_LIMIT=1 CLAUDE_PROJECT_DIR="$R"; reason Agent prompt $'DELIVERABLE: x\nTASK: T-1')"
 [ $((SECONDS - t0)) -le $((4 + LATE)) ] || { echo "FAIL hung-rk brief took $((SECONDS - t0)) s"; fail=1; }
-case "$r" in "A team brief is checked by rk brief-check; rk did not answer in 1 s, so the brief is refused; send it again once rk answers. Check that \"$HB/rk$X\" --version answers in a terminal; if rk is only slow, set RK_HOOK_TIMEOUT (seconds, at most 12) in the environment Claude Code starts from.") ;;
+case "$r" in "A team brief is checked by rk brief-check; rk did not answer in time, so the brief is refused; "*"Check that \"$HB/rk$X\" --version answers"*) ;;
   *) echo "FAIL hung-rk brief reason: $r"; fail=1;; esac
 case "$r" in *"not installed"*) echo "FAIL hung-rk brief says rk is not installed: $r"; fail=1;; esac
 pid="$(cat "$HB/pid" 2>/dev/null)"
 [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && { echo "FAIL hung-rk brief: rk still runs"; fail=1; kill "$pid"; }
 # rk on PATH: the reason names plain "rk", no path
 RP="$(mktemp -d)"; cp "$RK_BIN" "$RP/rk$X"
-case "$(export RK_BIN= PATH="$(unixy "$RP"):$PATH" CLAUDE_PROJECT_DIR="$R"; reason Edit file_path "$R/pm/ledger.jsonl")" in
+case "$(export RK_BIN="$RP/rk$X" PATH="$(unixy "$RP"):$PATH" CLAUDE_PROJECT_DIR="$R"; reason Edit file_path "$R/pm/ledger.jsonl")" in
   *'ledger tool: rk <add|'*'(rk doctor)'*) ;; *) echo "FAIL rk on PATH: reason does not name plain rk"; fail=1;; esac
 
 # 0.3.2 W8 (crit14 B m2): parity with the hook's brief check: the file `rk task-brief` writes
@@ -638,6 +641,10 @@ c deny clean 'rk close T-1 --note n --desc d | tail -1; git commit -m log pm/led
 c deny clean 'rk trail --settle abc1=none && git commit -am log'
 c deny clean 'rk stage-result S-1 --file d.md && git commit -am log'
 c deny staged 'rk search x; rk trail; git commit -m log'
+c deny clean 'rk pin D-1 && git commit -am log'
+for x in doctor list 'show T-1' 'find x' story; do  # they write no ledger, and nothing goes in
+  c none clean "rk $x && git commit -am log"; c deny led "rk $x && git commit -am log"
+done
 # passed: other files go with it
 c none led 'F=pm/ledger.jsonl; git commit -m "T-7: x" -- "$F"'  # a path it cannot read: no opinion
 c none stagedboth 'git commit -m x'
@@ -732,6 +739,8 @@ c none newweek 'git commit -am x'
 wk work; echo >> "$C/work/pm/ledger/2026/12-W52-ledger.jsonl"; echo >> "$C/work/a.txt"
 c none work 'git commit -am x'
 c deny work 'git add pm/ledger && git commit -m x'
+wk lost; git -C "$C/lost" rm -q pm/ledger.jsonl; git -C "$C/lost" commit -qm lost
+echo >> "$C/lost/pm/ledger/2026/12-W52-ledger.jsonl"; c deny lost 'git commit -am x'
 wk gone; git -C "$C/gone" rm -rq --cached pm/ledger
 c none gone 'git commit -m x'
 wk logged

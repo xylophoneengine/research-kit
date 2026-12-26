@@ -8,18 +8,26 @@ Each function answers one address of server.py; a query it does not take is a
 from __future__ import annotations
 
 import datetime
-import json
 import os
 import re
 import sqlite3
 import threading
-import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from urllib.parse import parse_qs
 
-from research_kit.scripts import constants
-from research_kit.scripts.ledger import core, search, show, story, viewer
+from research_kit.scripts import constants, ledger
+from research_kit.scripts.ledger import (
+    core,
+    persistence,
+    project,
+    reports,
+    search,
+    trace,
+    viewer,
+)
+from research_kit.scripts.ledger.core import entry_types
+from research_kit.scripts.ledger.persistence import jsonl
 
 Data = dict[str, object]  # the answer to a POST, or its body
 Answer = tuple[int, Mapping[str, object]]  # HTTP status and data
@@ -53,15 +61,6 @@ def one_value(
     return values[0] if values else ""
 
 
-def _is_day(text: str) -> bool:
-    """Whether `text` is a day of the calendar, written YYYY-MM-DD."""
-    try:
-        datetime.date.fromisoformat(text)
-    except ValueError:
-        return False
-    return re.fullmatch(r"\d{4}-\d{2}-\d{2}", text) is not None
-
-
 def _moment(text: object) -> datetime.datetime | None:
     """The time an ISO text with its zone names; None for anything else, also for one
     that this computer's calendar cannot hold."""
@@ -77,26 +76,15 @@ def _moment(text: object) -> datetime.datetime | None:
 # ---- the ledger ---------------------------------------------------------------------
 
 
-def _read(repo: Path) -> tuple[list[core.model.Line], core.model.State]:
-    """Events and folded state."""
-    events: list[core.model.Line] = core.store.read_events(repo)
-    return events, core.model.fold(events)
-
-
 def payload(repo: Path) -> dict[str, object]:
     """The whole ledger as JSON-ready data: entries, raw events, known types, and
     the plan (planned stage ids in queue order, `~NN` forecast), both from the kit."""
-    try:
-        events, state = _read(repo)
-    except core.model.LedgerError:
-        # ponytail: a reader can catch a half-written last line; one retry, no
-        # shared lock with writers. Add a lock if retries show up as 500s.
-        time.sleep(0.05)
-        events, state = _read(repo)
+    events: list[core.change.Line] = persistence.reading.read_events(repo)
+    state: core.entry.State = entry_types.fold.fold(events)
     return {
         "repo": str(repo),  # first key on purpose: the port probe reads a prefix
         # shown: the status to display (D-56); the shape is the core's (DB-119)
-        "entries": [show.views.entry_json(state, e) for e in state.values()],
+        "entries": [reports.views.entry_json(state, e) for e in state.values()],
         "events": [
             {
                 "line": n,
@@ -105,7 +93,7 @@ def payload(repo: Path) -> dict[str, object]:
             }
             for n, ev in events
         ],
-        "types": core.model.known_types(repo),
+        "types": project.config.known_types(repo),
         "plan": viewer.entries.plan(state),
     }
 
@@ -127,7 +115,7 @@ def head(repo: Path) -> dict[str, str]:
     """/api/head (B1): a few stat calls the open viewer polls, so it fetches
     /api/entries or /api/notes again only when what they read has changed."""
     kinds: Path = repo / "pm" / "kinds"
-    lp: list[Path] = core.store.files(repo)
+    lp: list[Path] = jsonl.weekly.files(repo)
     lp += sorted(kinds.glob("*.md")) if kinds.is_dir() else []
     return {
         "ledger": _stamp(lp),
@@ -209,6 +197,17 @@ def match_data(repo: Path, query: str) -> Answer:
     )}
 
 
+def origin_data(repo: Path, query: str) -> Answer:
+    """/api/origin?file=: where that very path comes from (viewer.entries.origin)."""
+    path: str = one_value(
+        parse_query(query), "file", lambda x: x.strip() and len(x) <= 500,
+        "expected one file", needed=True,
+    )
+    return 200, viewer.entries.indexed(
+        repo, lambda con: viewer.entries.origin(con, repo, path)
+    )
+
+
 # ---- story, thread, trace, find -----------------------------------------------------
 
 # searches by meaning in turn: ten at once took 6 s, ten in a row take 1 s
@@ -216,26 +215,27 @@ FIND_LOCK: threading.Lock = threading.Lock()
 
 
 def story_data(repo: Path, query: str) -> Answer:
-    """/api/story: `?stage=S-n` (one stage), `?since=YYYY-MM-DD` and
-    `?visit=<ISO time or nothing>` (the visit an open page was loaded with, in place of
-    the stored one), each at most once. Reads the derived index (search.index.index_dir:
-    pm/.index, made on first use). story/data.py and search/index.py load on first use,
+    """/api/story: `?stage=S-n` (one stage) and `?visit=<ISO time or nothing>` (the
+    visit an open page was loaded with, in place of the stored one), each at most once.
+    Reads the derived index
+    (persistence.sqlite.database.index_dir:
+    pm/.index, made on first use). trace/data.py and persistence/sqlite load on first
+    use,
     so a viewer without them still serves everything else."""
     q: dict[str, list[str]] = parse_query(query)
     stage: str = one_value(q, "stage", ENTRY_ID.fullmatch, "expected one stage id")
-    since: str = one_value(q, "since", _is_day, "expected since=YYYY-MM-DD")
     visit: str = one_value(
         q, "visit", lambda v: not v or _moment(v),
         "expected visit=<ISO time with its zone>",
     )
+    visits: trace.visits.Visits = trace.visits.Visits(
+        viewer.running.STATE_DIR, repo)
     if "visit" not in q:
-        visit = story.overview.last_visit(repo, viewer.running.STATE_DIR)
-    had: frozenset[str] | None = story.overview.lines_then(
-        repo, viewer.running.STATE_DIR, visit
-    )
-    data: story.shapes.Story = viewer.entries.indexed(
-        repo, lambda con: story.data.build(
-            con, stage, since, repo=repo, visit=visit, had=had
+        visit = visits.since()
+    had: frozenset[int] | None = visits.lines_then(visit)
+    data: trace.shapes.Story = viewer.entries.indexed(
+        repo, lambda con: trace.story.build(
+            con, stage, repo=repo, visit=visit, had=had
         )
     )
     if stage and not data["stages"]:
@@ -245,7 +245,7 @@ def story_data(repo: Path, query: str) -> Answer:
 
 def thread_data(repo: Path, query: str) -> Answer:
     """/api/thread: `?stage=S-n`, or `?stage=` for what stands outside a stage: its
-    decisions, their work and the proof (story.thread.thread; may run git)."""
+    decisions, their work and the proof (trace.thread.thread; may run git)."""
     sid: str = one_value(
         parse_query(query), "stage", lambda s: not s or ENTRY_ID.fullmatch(s),
         "expected one stage id, or stage= for outside a stage", needed=True,
@@ -255,7 +255,7 @@ def thread_data(repo: Path, query: str) -> Answer:
         """The thread; 404 for an id that is no stage."""
         if sid and not viewer.entries.is_stage(con, sid):
             return 404, {"error": f"no such stage {sid}"}
-        return 200, story.thread.thread(con, repo, sid)
+        return 200, trace.thread.thread(con, repo, sid)
 
     return viewer.entries.indexed(repo, ask)
 
@@ -283,11 +283,21 @@ def trace_query(query: str) -> tuple[str, int, str]:
 
 
 def trace_data(repo: Path, query: str) -> Answer:
-    """/api/trace (trace_query): the lineage of story.trace.trace."""
+    """/api/trace (trace_query): the lineage of trace.way.trace; `with=T-9,T-12` also
+    draws the ways to those entries."""
     root, depth, side = trace_query(query)
+    ways: str = one_value(
+        parse_query(query), "with",
+        re.compile(r"[A-Z]{1,3}-[1-9][0-9]*(,[A-Z]{1,3}-[1-9][0-9]*)*").fullmatch,
+        "expected with as entry ids, T-9,T-12",
+    )
     try:
         return 200, viewer.entries.indexed(
-            repo, lambda con: story.trace.trace(con, root, depth, side, repo=repo)
+            repo,
+            lambda con: trace.way.trace(
+                con, root, depth, side, repo=repo,
+                ways=ways.split(",") if ways else [],
+            ),
         )
     except KeyError:
         return 404, {"error": f"no such entry {root}"}
@@ -317,71 +327,21 @@ def find_data(repo: Path, query: str) -> Answer:
 # ---- the user's visits --------------------------------------------------------------
 
 VISIT_LOCK: threading.Lock = threading.Lock()  # two tabs that post at once
-VISITS_KEPT: int = 100  # visits whose lines are known: for a page that stays open
-# ponytail: at 8 bytes a ledger line half a million lines fit; beyond that only the
-# times are kept and decide. Drop the lines of the oldest visit if a ledger gets there.
-VISIT_BYTES: int = 1 << 22
-
-
-def _visits(name: str) -> story.shapes.Visits:
-    """The visit file `name` of STATE_DIR. A broken file counts as no earlier visit; in
-    an older one, or when they are broken, `lines` and `had` are empty."""
-    try:
-        old: story.shapes.Visits = json.loads(viewer.running.read_small(
-            viewer.running.STATE_DIR / name, VISIT_BYTES
-        ) or b"{}")
-    except (ValueError, RecursionError):
-        old = {}
-    # a file that something else wrote may hold a list
-    was: story.shapes.Visits = old if isinstance(old, dict) else {}
-    text, had = was.get("lines"), was.get("had")
-    if (
-        isinstance(text, str)
-        and len(text) % constants.LINE_KEY == 0
-        and isinstance(had, dict)
-    ):
-        return was
-    return {**was, "lines": "", "had": {}}
-
-
-def _lines_now(repo: Path, text: str) -> str:
-    """`text`, the line keys known so far, and behind them those that are new in the
-    ledger, each once."""
-    n: int = constants.LINE_KEY
-    try:
-        keys: list[str] = story.overview.line_keys(repo)
-    except core.model.LedgerError:  # no ledger to read just now
-        keys = []
-    known: list[str] = [text[k : k + n] for k in range(0, len(text), n)]
-    return "".join(dict.fromkeys([*known, *keys]))
 
 
 def note_visit(repo: Path) -> bool:
-    """/api/visit: the user has the status page open now. Per computer and project
-    STATE_DIR keeps `last`, the newest such moment, and `before`, where "since your
-    last visit" starts: the old `last` once that visit is over
-    (story.overview.visit_over), so a reload or a page left open moves nothing.
-    Beside the times stand the ledger's lines, since those of a second computer come
-    later than they are dated: `lines` all of them in the order in which they came,
-    `had` how many there were at each visit (story.overview.lines_then). Whether it
+    """/api/visit: the user has the status page open now (trace.visits keeps it). A
+    reload or a page left open moves nothing. The ledger's lines are kept beside the
+    time, since those of a second computer come later than they are dated. Whether it
     could be stored."""
-    name: str = story.overview.visit_name(repo)
+    try:
+        lines: list[int] = viewer.entries.indexed(repo, trace.visits.line_hashes)
+    except (ledger.errors.LedgerError, sqlite3.Error):  # no ledger to read just now
+        lines = []
     with VISIT_LOCK:
-        was: story.shapes.Visits = _visits(name)
-        had: dict[str, int] = was["had"]
-        now: datetime.datetime = datetime.datetime.now().astimezone()
-        before: object = was.get("before")
-        if _moment(was.get("last")) and story.overview.visit_over(was, now):
-            before = was["last"]
-        else:
-            had.pop(str(was.get("last")), None)  # the same visit goes on
-        text: str = _lines_now(repo, was["lines"])
-        stamp: str = now.isoformat(timespec="seconds")
-        count: int = len(text) // constants.LINE_KEY
-        had = dict([*had.items(), (stamp, count)][-VISITS_KEPT:])
-        if len(text) + 100 * VISITS_KEPT > VISIT_BYTES:
-            text, had = "", {}
-        return viewer.running.write_in_state_dir(name, json.dumps({
-            "before": before if _moment(before) else "", "last": stamp,
-            "had": had, "lines": text,
-        })) is not None
+        visits: trace.visits.Visits = trace.visits.Visits(
+            viewer.running.STATE_DIR, repo)
+        return viewer.running.write_in_state_dir(
+            trace.visits.file_name(repo),
+            visits.noted(datetime.datetime.now().astimezone(), lines),
+        ) is not None

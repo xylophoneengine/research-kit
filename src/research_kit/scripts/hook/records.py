@@ -67,8 +67,25 @@ def _transcript(data: dict[str, object], teammate: bool) -> str:
     return ""
 
 
+def _as_pane_teammate(
+    rec: dict[str, object], data: dict[str, object], start: hook.base.Call | None
+) -> None:
+    """Turns the record of a session that starts (`start`, else None) in a pane of its
+    own into a teammate's (D-804): its name, its team and, where its command line says
+    it, its lead."""
+    found: tuple[str, str, str] | None = start.pane(data) if start else None
+    if found is None:
+        return
+    name, team, lead = found
+    rec.update(
+        role="teammate", agent_id=rec["sid"], name=name, team=team or None,
+        parent=lead or None,
+    )
+
+
 def note_session(
-    data: dict[str, object], teammate: bool, once: bool = False
+    data: dict[str, object], teammate: bool, once: bool = False,
+    start: hook.base.Call | None = None,
 ) -> None:
     """Append this session's (or teammate's) record to SESSIONS_REL where a ledger is
     (D-532, D-539). A marker <cache>/research-kit/seen/<harness>-<sid>.json keeps the
@@ -76,7 +93,8 @@ def note_session(
     call): an existing marker ends it, one stat, before any other file is read. A
     failure is one line on stderr, never the hook's. A teammate that finds no ledger or
     fails gets a marker with "off" (DB-267): its later calls stop there, so it looks for
-    the repo once and prints once. A lead tries again at its next start."""
+    the repo once and prints once. A lead tries again at its next start. `start`, at a
+    SessionStart: a teammate in a pane is recorded as one (`_as_pane_teammate`)."""
     marker: Path | None = None
     try:
         rec: dict[str, object] = _session_record(data, teammate)
@@ -94,6 +112,7 @@ def note_session(
         seen: dict[str, object] = {"transcript": rec["transcript"] or ""}
         store: Path | None = _records_file(data)
         if store is not None:
+            _as_pane_teammate(rec, data, start)  # only now: it costs a ps
             _append_record(store, rec)
             hook.base.write_json(marker, seen)
         elif teammate:
@@ -124,14 +143,9 @@ def _is_noted(
 
 
 def _records_file(data: dict[str, object]) -> Path | None:
-    """The file rk stage-sessions reads: the main checkout's when it holds the ledger
-    (core.model.find_repo, also over a worktree's own pm/), else `pm_root`'s; None
-    without a ledger."""
-    root: str = hook.base.kit_root(hook.base.project(data))
-    main: str = hook.base.ledger_main(root)
-    if not (main or hook.base.has_ledger(root)):
-        return None
-    return Path(main or hook.base.pm_root(root)) / constants.SESSIONS_REL
+    """The file rk stage-sessions reads; None without a ledger."""
+    repo: Path | None = hook.base.repo_of(hook.base.project(data))
+    return repo and repo / constants.SESSIONS_REL
 
 
 def _append_record(store: Path, rec: dict[str, object]) -> None:

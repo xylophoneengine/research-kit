@@ -37,9 +37,10 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from research_kit.scripts import agents, hook, windows
+from research_kit.scripts import agents, hook, ledger, windows
 from research_kit.scripts.hook import guard
-from research_kit.scripts.ledger import core
+from research_kit.scripts.ledger import persistence, project
+from research_kit.scripts.ledger.persistence import jsonl
 
 TIMEOUT: int = 60  # seconds for one call of Orca
 # With their subdomains. The last two are web editors that commit and push to GitHub
@@ -179,15 +180,14 @@ def _change_tabs(repo: Path) -> Iterator[Tabs]:
     if not ignore.is_file():  # as hook.records.note_session: never in git
         ignore.write_text("*\n", encoding="utf-8")
     with open(path.with_suffix(".lock"), "ab+") as fh:
-        core.store.lock(fh, TABS_REL)
+        jsonl.lock.lock(fh, TABS_REL)
         try:
             tabs: Tabs = _read_tabs(repo)
             yield tabs
-            tmp: Path = path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(tabs, indent=1), encoding="utf-8")
-            core.model.replace_file(tmp, path)
+            text: str = json.dumps(tabs, indent=1)
+            project.place.write_replacing(path, text.encode("utf-8"))
         finally:
-            core.store.unlock(fh)
+            jsonl.lock.unlock(fh)
 
 
 # ---- rule 2: who may ----------------------------------------------------------------
@@ -198,7 +198,7 @@ def _check_who(repo: Path, who: str) -> None:
     if who != "lead" and not any(
         e.type == "task" and e.status == "running" and e.owner == who
         and BROWSER_YES.search(e.note)
-        for e in core.store.load(repo).values()
+        for e in persistence.reading.load(repo).values()
     ):
         raise agents.sandbox.Refused(
             f"{who} has no running task with `BROWSER: yes` in its note: ask the lead"
@@ -247,7 +247,7 @@ def _new_file(path: str, repo: Path) -> Path:
 def _read_only(repo: Path) -> list[str]:
     """READ_ONLY and the hosts of "browser_read_only". An entry that is no host is an
     error: read as nothing, it would open the site it was meant for."""
-    given: object = core.config.read_config(repo).get("browser_read_only", [])
+    given: object = project.config.read_config(repo).get("browser_read_only", [])
     hosts: list[str] = [
         _host(x if "//" in x else f"https://{x}") if isinstance(x, str) else ""
         for x in (given if isinstance(given, list) else [""])
@@ -596,7 +596,7 @@ def _run(words: list[str], names: list[str]) -> None:
     if len(names) > 1 or "" in names:
         raise agents.sandbox.Refused("--who takes one name, once")
     who: str = names[0] if names else "lead"
-    repo: Path = core.model.find_repo(Path.cwd())
+    repo: Path = project.place.find_repo(Path.cwd())
     _check_who(repo, who)
     verb, *rest = words
     takes, do = VERBS[verb]
@@ -624,10 +624,12 @@ def main(argv: list[str]) -> int:
     if words in (["-h"], ["--help"]):
         print("usage: rk browser VERB ... [--who NAME]   (rk guide browser)")
         print("\n".join(f"  {v} {args}".rstrip() for v, (args, _) in VERBS.items()))
+        print('Read only on github.com and on the hosts of "browser_read_only": [...] '
+              "in pm/config.json.")
         return 0
     try:
         _run(words, names)
-    except (agents.sandbox.Refused, core.model.LedgerError, OSError) as e:
+    except (agents.sandbox.Refused, ledger.errors.LedgerError, OSError) as e:
         print(f"rk browser: {_line(e)}", file=sys.stderr)
         return 1
     return 0

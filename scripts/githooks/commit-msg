@@ -17,6 +17,31 @@ t=$(git config --type=path commit.template) && [ -f "$t" ] &&
 case "$text" in "$t"*) own=${text#"$t"} ;; *) own=$text ;; esac
 printf '%s\n' "$own" |
   grep -qvE '^(Signed-off-by: .*|[[:space:]]*)$' || exit 0
+# Each week rk begins a file that git does not know: `git commit -a` leaves it out, and a
+# pull may ask to move it away. A word on stdout, which git shows (the line that calls this
+# hook drops stderr), where git has the project's ledger; none for a file that git ignores.
+# The index of git, not that of `git commit FILE`, which lacks what was added before.
+set --
+for pm in pm */pm */*/pm; do
+  [ -f "$pm/ledger.jsonl" ] && [ -d "$pm/ledger" ] &&
+    set -- "$@" ":(top,literal)$pm/ledger.jsonl" ":(top,literal)$pm/ledger"
+done
+[ $# = 0 ] || (
+  unset GIT_INDEX_FILE
+  git -c core.quotePath=false ls-files -t -co --exclude-standard -- "$@"
+) | awk '
+  { at = pm = substr($0, 3) }
+  !/^[?]/ && sub("ledger[.]jsonl$", "ledger", pm) { known[pm] = 1 }
+  /^[?]/ && sub("/[0-9]+/[0-9]+-W[0-9]+-ledger[.]jsonl$", "", pm) {
+    if (!n[pm]++) new[pm] = at
+  }
+  END {
+    for (pm in new) if (pm in known) {
+      s = n[pm] > 1 ? " and " n[pm] - 1 " more are" : " is"
+      print "rk: " new[pm] s " not in git, so this commit leaves " \
+        (n[pm] > 1 ? "them" : "it") " out. Run: git add \":/" pm "\""
+    }
+  }'
 # the Task: lines, and the numbers in them
 tasks() { grep -E '^Task: *(none|T-[1-9][0-9]*(, *T-[1-9][0-9]*)*) *$'; }
 numbers() { grep -oE 'T-[1-9][0-9]*' | sort -u; }

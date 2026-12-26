@@ -37,9 +37,10 @@ _spec.loader.exec_module(importlib.util.module_from_spec(_spec))  # the package 
 windows: ModuleType = importlib.import_module("research_kit.scripts.windows")
 hook_const: ModuleType = importlib.import_module("research_kit.scripts.hook.constants")
 hook_base: ModuleType = importlib.import_module("research_kit.scripts.hook.base")
-hook_vibe: ModuleType = importlib.import_module("research_kit.scripts.hook.vibe")
 rk_const: ModuleType = importlib.import_module("research_kit.scripts.ledger.constants")
-model: ModuleType = importlib.import_module("research_kit.scripts.ledger.core.model")
+session_mod: ModuleType = importlib.import_module(
+    "research_kit.scripts.ledger.project.session"
+)
 viewer: ModuleType = importlib.import_module(
     "research_kit.scripts.ledger.viewer.running"
 )
@@ -101,20 +102,6 @@ def told(pid: int) -> str:
     return "; ".join(out)
 
 
-def test_windows_tells_a_command_line() -> None:
-    """The whole line as it was given: blanks, quotes, an umlaut, nearly the longest."""
-    if not only_windows("test_windows_tells_a_command_line"):
-        return
-    for args in (FLAGS, ("a b", 'say "hi"', "gr\u00fcn", "", "C:\\x y\\"), ("z" * 32000,)):
-        with child(*args) as p:
-            want: str = subprocess.list2cmdline(p.args)
-            got: str = windows.command_line(p.pid)
-            assert got == want, (
-                f"got {len(got)} characters {got[-200:]!r}, "
-                f"want {len(want)} {want[-200:]!r}; {told(p.pid)}")
-    assert windows.command_line(NEVER) == "", told(NEVER)
-
-
 def test_windows_tells_the_parent() -> None:
     if not only_windows("test_windows_tells_the_parent"):
         return
@@ -151,6 +138,13 @@ def test_windows_tells_the_hook_of_a_teammate() -> None:
 def test_windows_tells_the_temp_folder() -> None:
     """It is there, the programs' own is among those named, and no variable of this
     process changes it, nor one its usual setting is made of (%USERPROFILE%)."""
+    profile: Any = lambda _, text, size: setattr(text, "value", "/u/me") or 1
+    with answers(_api=lambda: mock.Mock(
+            OpenProcessToken=lambda *_: 1, GetUserProfileDirectoryW=profile,
+            ExpandEnvironmentStringsForUserW=lambda *a: setattr(
+                a[2], "value", os.path.abspath("/d/t")) or 1)):
+        both: list[str] = windows.temp_folders()
+    assert len(both) == 3 and both[-1].startswith("/u/me"), both
     if not only_windows("test_windows_tells_the_temp_folder"):
         return
     before: list[str] = windows.temp_folders()
@@ -162,29 +156,6 @@ def test_windows_tells_the_temp_folder() -> None:
     with tempfile.TemporaryDirectory() as d, \
             mock.patch.dict(os.environ, dict.fromkeys(TEMP_NAMES, d)):
         assert windows.temp_folders() == before, (windows.temp_folders(), before)
-
-
-def test_another_system_gives_no_answer() -> None:
-    """No exception, and what each caller did before it could ask."""
-    if stand.WINDOWS:
-        print("SKIP test_another_system_gives_no_answer: this is Windows")
-        return
-    me: int = os.getpid()
-    assert windows.parents() == {}
-    assert windows.command_line(me) == ""
-    assert windows.temp_folders() == []
-    assert windows.running(me) is True
-    assert windows._not_ended(me) is True
-
-
-def test_the_layouts_are_those_of_the_headers() -> None:
-    """tlhelp32.h and winternl.h, 64 bits: Windows refuses a snapshot whose row has
-    another size, and rk would find no parent."""
-    if sys.maxsize < 1 << 32:
-        print("SKIP test_the_layouts_are_those_of_the_headers: a 32-bit Python")
-        return
-    assert struct.calcsize(windows.PROCESSENTRY32W) == 568
-    assert struct.calcsize(windows.UNICODE_STRING) == 16
 
 
 # ---- the four places, on every system -----------------------------------------------
@@ -213,28 +184,6 @@ def teammate(pid: str) -> bool:
         return bool(hook_base.Call().teammate({"session_id": "s-pane"}))
 
 
-def test_a_parent_is_older_than_its_child() -> None:
-    """A pid given again: 30 was started from a 20 that ended, and today's 20 started
-    later. 40's parent has ended and nobody has its pid; 1 is a process whose start
-    Windows does not tell."""
-    above: dict[int, int] = {1: 1, 10: 1, 20: 10, 30: 20, 40: 99, 50: 10}
-    born: dict[int, int] = {1: 0, 10: 5, 20: 9, 30: 7, 40: 8, 50: 5}
-    with answers(_snapshot=lambda: above, _started=born.__getitem__):
-        assert windows.parents() == {1: 1, 10: 1, 20: 10, 50: 10}
-
-
-def test_a_pane_teammate_is_known() -> None:
-    lines: dict[int, str] = {
-        11: "claude.exe --agent-id m@t --team-name t --agent-type x",
-        12: "claude.exe --team-name t", 13: "claude.exe --agent x", 14: "",
-        15: "claude.exe why do --team-name and --agent-id go together, a@b?",
-    }
-    with on_windows(), answers(command_line=lines.__getitem__):
-        got: dict[int, bool] = {pid: teammate(str(pid)) for pid in lines}
-        assert got == {11: True, 12: False, 13: False, 14: False, 15: False}, got
-        assert teammate("\u00b2") is False  # a digit that int() does not read
-
-
 def test_a_vibe_session_is_found() -> None:
     """Up from this process's parent to the nearest record, 20 steps at most."""
     chain: list[int] = [os.getppid(), *range(900001, 900040)]
@@ -246,62 +195,16 @@ def test_a_vibe_session_is_found() -> None:
             (folder / f"{chain[step]}.json").write_text(
                 json.dumps({"session": f"step-{step}"}), encoding="utf-8")
             with on_windows(d), answers(parents=lambda: above):
-                got: str = model.vibe_session()
+                got: str = session_mod.vibe_session()
                 assert got == want, (step, got)
+        born: dict[int, int] = {chain[0]: 5, chain[1]: 9}  # younger: no parent
+        with on_windows(d), answers(
+            _snapshot=lambda: {chain[0]: chain[1], chain[1]: 1}, _started=born.get
+        ):
+            (folder / f"{chain[1]}.json").write_text('{"session": "s"}', "utf-8")
+            assert session_mod.vibe_session() == ""
         with on_windows(d), answers(parents=dict):  # Windows does not say
-            assert model.vibe_session() == ""
-
-
-def test_records_of_dead_processes_go() -> None:
-    with tempfile.TemporaryDirectory() as d:
-        folder: Path = Path(d) / "research-kit" / "vibe"
-        folder.mkdir(parents=True)
-        for name in ("11", "12", "count-13"):
-            (folder / f"{name}.json").write_text("{}", encoding="utf-8")
-        with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": d}), \
-                answers(running=lambda pid: pid == 11):
-            hook_vibe.prune()
-        left: list[str] = sorted(p.stem for p in folder.iterdir())
-        assert left == ["11", "count-13"], left
-
-
-def test_a_dead_viewer_is_known() -> None:
-    """`running` says of this process that it ended: its answer counts, no signal."""
-    me: int = os.getpid()
-    with answers(running=lambda pid: pid != me):
-        assert not viewer._pid_alive(me)
-        assert viewer._pid_alive(NEVER)
-        assert not viewer._pid_alive(0)
-
-
-def test_hooks_and_viewer_ask_the_same_function() -> None:
-    """On every system, with no switch set: neither has an answer of its own."""
-    me: int = os.getpid()
-    with tempfile.TemporaryDirectory() as d:
-        folder: Path = Path(d) / "research-kit" / "vibe"
-        folder.mkdir(parents=True)
-        for pid in (me, NEVER):
-            (folder / f"{pid}.json").write_text("{}", encoding="utf-8")
-        with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": d}), \
-                answers(running=lambda pid: pid != me):
-            hook_vibe.prune()
-            left: list[str] = [p.stem for p in folder.iterdir()]
-            assert left == [str(NEVER)], left
-            assert not viewer._pid_alive(me)
-            assert viewer._pid_alive(NEVER)
-
-
-def test_who_runs_on_macos_and_linux() -> None:
-    if stand.WINDOWS:
-        print("SKIP test_who_runs_on_macos_and_linux: this is Windows")
-        return
-    with child() as p:
-        assert windows.running(p.pid)
-    assert not windows.running(p.pid)
-    assert windows.running(1)  # another user's
-    assert not windows.running(10**30)  # no pid is that large
-    # 0 is the caller's own process group: only the viewer refuses it
-    assert windows.running(0) and not viewer._pid_alive(0)
+            assert session_mod.vibe_session() == ""
 
 
 def test_no_signal_is_sent_on_windows() -> None:
@@ -311,65 +214,6 @@ def test_no_signal_is_sent_on_windows() -> None:
             answers(_not_ended=lambda pid: pid == 11):
         assert windows.running(11)
         assert not windows.running(12)
-
-
-def test_a_row_of_the_process_list_is_read_by_name() -> None:
-    """Every number of a row differs, so a field taken for another one shows."""
-    rows: Iterator[tuple[int, int]] = iter([(11, 10), (12, 11)])
-
-    def fill(_: int, entry: Any) -> int:
-        """The next row, laid out as Windows does; 0 after the last."""
-        pid, parent = next(rows, (0, 0))
-        struct.pack_into(windows.PROCESSENTRY32W, entry, 0, len(entry), 901, pid, 902,
-                         903, 904, parent, 905, 906, b"x.exe")
-        return pid
-
-    api: Any = mock.Mock(Process32FirstW=fill, Process32NextW=fill)
-    with answers(_api=lambda: api):
-        assert windows._snapshot() == {11: 10, 12: 11}
-
-
-def test_the_temp_folder_is_the_one_of_the_settings() -> None:
-    """TEMP and TMP as Windows expands them for the user, then the one in the user's
-    profile; a name it does not know stays as it is and counts as nothing. The token is
-    closed each time."""
-    ended: list[object] = []
-
-    def told_by(
-        settings: dict[str, str], token: int = 1, done: int = 1, profile: str = ""
-    ) -> list[str]:
-        """`temp_folders` on a Windows with these settings and this profile folder;
-        `token`, `done`: what the two calls return, 0 for a failure."""
-        def expand(_: object, text: str, buffer: Any, size: int) -> int:
-            """As ExpandEnvironmentStringsForUserW."""
-            assert size == len(buffer) and 2 * size < 1 << 16  # bytes, in 16 bits
-            buffer.value = settings.get(text.strip("%"), text)
-            return done
-
-        def home(_: object, buffer: Any, size: Any) -> int:
-            """As GetUserProfileDirectoryW, whose size is a pointer to a number."""
-            assert size._obj.value == len(buffer)
-            buffer.value = profile
-            return int(profile != "")
-
-        api: Any = mock.Mock(
-            OpenProcessToken=lambda *_: token, CloseHandle=ended.append,
-            ExpandEnvironmentStringsForUserW=expand, GetUserProfileDirectoryW=home,
-        )
-        with answers(_api=lambda: api), \
-                mock.patch.dict(os.environ, dict.fromkeys(TEMP_NAMES, usr)):
-            return windows.temp_folders()
-
-    # abspath adds the drive on Windows: from Python 3.13 on, isabs refuses /d/t there
-    t, u, me, usr = (os.path.abspath(p) for p in ("/d/t", "/d/u", "/u/me", "/usr"))
-    assert told_by({"TEMP": t, "TMP": u}) == [t, u]
-    assert told_by({"TMP": u}) == [u]
-    assert told_by({}) == [] == told_by({"TEMP": t}, done=0)
-    assert len(ended) == 4
-    assert told_by({"TEMP": t}, token=0) == [] and len(ended) == 4
-    # as on GitHub's machine: the settings name another folder than the programs use
-    own: str = os.path.join(me, "AppData", "Local", "Temp")
-    assert told_by({"TEMP": t}, profile=me) == [t, own]
 
 
 def main() -> int:

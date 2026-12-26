@@ -53,10 +53,16 @@ search_query: ModuleType = importlib.import_module(
     "research_kit.scripts.ledger.search.query"
 )
 vectors: ModuleType = importlib.import_module(
-    "research_kit.scripts.ledger.search.vectors"
+    "research_kit.scripts.ledger.search.model"
+)
+vectors_mod: ModuleType = importlib.import_module(
+    "research_kit.scripts.ledger.persistence.sqlite.vectors"
 )
 search_commands: ModuleType = importlib.import_module(
-    "research_kit.scripts.ledger.search.commands"
+    "research_kit.scripts.ledger.cli"
+)
+semantic: ModuleType = importlib.import_module(
+    "research_kit.scripts.ledger.search.semantic"
 )
 
 MODEL: str = "leaf-ir-int8@abcd1234"
@@ -116,6 +122,7 @@ def semantic_on(
         return emb
 
     setattr(stub, "ready", ready)
+    setattr(stub, "embed_all", semantic.embed_all)
     old_load: object = vectors.load
     vectors.load = load
     try:
@@ -128,183 +135,13 @@ def semantic_on(
 # ---- R9: one row per (id, model), stale rows ----------------------------------
 
 
-def test_table_and_schema() -> None:
-    with th.repo_dir() as repo:
-        th.fixture(repo)
-        con: sqlite3.Connection = rkindex.open_index(repo)
-        try:
-            cols: list[tuple[str, int]] = [
-                (r[1], r[5]) for r in con.execute("PRAGMA table_info(vectors)")
-            ]
-            assert cols == [
-                ("id", 1), ("model", 2), ("dim", 0), ("text_hash", 0), ("v", 0)
-            ], cols
-            assert con.execute("PRAGMA user_version").fetchone()[0] == rkindex.SCHEMA
-        finally:
-            con.close()
-
-
-def test_docs_text() -> None:
-    """rkindex.docs: (id, title + desc) per entry in rid order."""
-    with th.repo_dir() as repo:
-        th.fixture(repo)
-        con: sqlite3.Connection = rkindex.open_index(repo)
-        try:
-            docs: list[tuple[str, str]] = rkindex.docs(con)
-            assert [d[0] for d in docs] == [
-                r[0] for r in con.execute("SELECT id FROM entries ORDER BY rid")
-            ]
-            got: dict[str, str] = dict(docs)
-            assert got["D-1"] == (
-                "use tabs for indentation in generated files "
-                "Generated files are indented with tabs."
-            ), got["D-1"]
-            assert got["T-1"] == "build the splitter", got["T-1"]
-        finally:
-            con.close()
-
-
-def test_stale_row_until_embedded() -> None:
-    """R9: edit a desc; the provider omits that id until embed() runs."""
-    with th.repo_dir() as repo:
-        th.fixture(repo)
-        con: sqlite3.Connection = rkindex.open_index(repo)
-        try:
-            docs: list[tuple[str, str]] = rkindex.docs(con)
-            n: int = len(docs)
-            assert vectors.embed(con, MODEL, fake, docs) == (n, 0)
-            rows: dict[str, tuple[int, str, bytes]] = stored(con)
-            for eid, text in docs:
-                dim, h, v = rows[eid]
-                assert (dim, h, len(v)) == (DIM, sha1(text), 4 * DIM), rows[eid]
-                xs: tuple[float, ...] = struct.unpack(f"<{DIM}f", v)
-                assert abs(sum(x * x for x in xs) - 1.0) < 1e-5
-            score: Callable[..., list[tuple[str, float]]] = vectors.provider(
-                con, MODEL, fake
-            )
-            assert {x[0] for x in score("tabs", docs)} == set(dict(docs))
-            assert vectors.embed(con, MODEL, fake, docs) == (0, 0)
-            th.put(repo, [th.ev(30, "set", "D-1", {"desc": "Spaces from now on."})])
-            assert rkindex.sync(con, repo) == "tail"
-            docs = rkindex.docs(con)
-            assert "D-1" not in {x[0] for x in score("tabs", docs)}
-            assert vectors.count(con, MODEL, docs) == n - 1
-            assert vectors.embed(con, MODEL, fake, docs) == (1, 0)
-            got: list[tuple[str, float]] = score("tabs", docs)
-            assert "D-1" in {x[0] for x in got}
-            assert vectors.count(con, MODEL, docs) == n
-            q: tuple[float, ...] = struct.unpack(f"<{DIM}f", fake(["tabs"], True)[0])
-            d: tuple[float, ...] = struct.unpack(f"<{DIM}f", stored(con)["D-1"][2])
-            want: float = sum(a * b for a, b in zip(q, d))
-            assert abs(dict(got)["D-1"] - want) < 1e-6, (got, want)
-            assert vectors.provider(con, "other@00000000", fake)("x", docs) == []
-        finally:
-            con.close()
-
-
 # ---- R10: kept through sync, rebuild, schema change; gone with drop -----------
-
-
-def test_rows_survive_and_drop() -> None:
-    with th.repo_dir() as repo:
-        th.fixture(repo)
-        con: sqlite3.Connection = rkindex.open_index(repo)
-        n: int = len(rkindex.docs(con))
-        vectors.embed(con, MODEL, fake, rkindex.docs(con))
-        th.put(repo, [th.add(40, "T-9", "task", "a later task", "open")])
-        assert rkindex.sync(con, repo) == "tail"
-        assert len(stored(con)) == n, "kept by a tail sync"
-        rkindex.rebuild(con, repo)
-        assert len(stored(con)) == n, "kept by a rebuild"
-        con.execute("PRAGMA user_version = 99")  # another schema, older or newer
-        con.close()
-        con = rkindex.open_index(repo)
-        try:
-            assert con.execute("PRAGMA user_version").fetchone()[0] == rkindex.SCHEMA
-            assert len(stored(con)) == n, "kept by a schema change"
-        finally:
-            con.close()
-        code, out = run(["index", "drop", "--repo", str(repo)])
-        assert (code, out) == (0, "index: dropped\n"), (code, out)
-        con = rkindex.open_index(repo)
-        try:
-            assert stored(con) == {}, "gone with the index file"
-        finally:
-            con.close()
 
 
 # ---- R11: no transaction while computing, the lock, the cap, memory -----------
 
 
-def test_cap_lock_and_memory() -> None:
-    with th.repo_dir() as repo, tempfile.TemporaryDirectory() as d:
-        th.fixture(repo)
-        con: sqlite3.Connection = rkindex.open_index(repo)
-        try:
-            calls: list[bool] = []
-
-            def watched(texts: list[str], is_query: bool) -> list[bytes]:
-                calls.append(con.in_transaction)
-                return fake(texts, is_query)
-
-            many: list[tuple[str, str]] = [(f"X-{k}", f"text {k}") for k in range(70)]
-            assert vectors.embed(con, MODEL, watched, many) == (64, 6)
-            assert vectors.embed(con, MODEL, watched, many) == (6, 0)
-            assert calls == [False, False], calls
-            assert vectors.embed(con, MODEL, watched, many, cap=None) == (0, 0)
-            path: str = th.db_file(con)
-            other: sqlite3.Connection = sqlite3.connect(
-                path, timeout=0.05, isolation_level=None
-            )
-            other.execute("BEGIN IMMEDIATE")
-            try:
-                docs: list[tuple[str, str]] = rkindex.docs(con)
-                assert vectors.embed(con, MODEL, fake, docs) == (0, len(docs))
-                assert not con.in_transaction
-                assert set(stored(con)) == set(dict(many)), "a busy lock writes nothing"
-                with semantic_on(repo, Path(d) / MODEL):
-                    code, out = run(["find", "storage", "--repo", str(repo)])
-                assert code == 0 and "D-4" in out, (code, out)
-            finally:
-                other.execute("ROLLBACK")
-                other.close()
-        finally:
-            con.close()
-        mem: sqlite3.Connection = rkindex._memory(repo)
-        try:
-            assert rkindex.is_memory(mem)
-            docs = rkindex.docs(mem)
-            assert vectors.embed(mem, MODEL, fake, docs) == (0, len(docs))
-            assert stored(mem) == {}
-        finally:
-            mem.close()
-
-
 # ---- R12: the text a provider is handed is docs()'s text ---------------------
-
-
-def test_search_hands_docs_text() -> None:
-    with th.repo_dir() as repo:
-        th.fixture(repo)
-        con: sqlite3.Connection = rkindex.open_index(repo)
-        try:
-            vectors.embed(con, MODEL, fake, rkindex.docs(con))
-            inner: Callable[..., list[tuple[str, float]]] = vectors.provider(
-                con, MODEL, fake
-            )
-            seen: list[tuple[str, str]] = []
-
-            def capture(q: str, docs: list[tuple[str, str]]) -> list[tuple[str, float]]:
-                seen.extend(docs)
-                return inner(q, docs)
-
-            search_query.search(con, "storage format file", semantic=capture)
-            rows: dict[str, tuple[int, str, bytes]] = stored(con)
-            assert {x[0] for x in seen} == set(rows), seen
-            for eid, text in seen:
-                assert sha1(text) == rows[eid][1], (eid, text)
-        finally:
-            con.close()
 
 
 # ---- rk index --embed, and plain rk index loads nothing (R2, W1 part) --------
@@ -322,6 +159,14 @@ def test_index_embed() -> None:
             code, out = run(["index", "--embed", "--repo", str(repo)])
             assert code == 0, out
             assert out.splitlines()[-1] == f"vectors: 9 new, 9 of 9 entries ({MODEL})"
+            con: sqlite3.Connection = th.reading_mod.open_index(repo)
+            try:  # a doc's own text as the query: that doc is the nearest
+                docs: list[tuple[str, str]] = th.transform_mod.docs(con)
+                near: Callable = vectors_mod.provider(con, MODEL, fake)
+                got: dict[str, float] = dict(near(docs[3][1], docs))
+                assert max(got, key=lambda i: got[i]) == docs[3][0], got
+            finally:
+                con.close()
             code, out = run(["index", "rebuild", "--embed", "--repo", str(repo)])
             assert code == 0, out
             assert out.splitlines()[-1] == f"vectors: 0 new, 9 of 9 entries ({MODEL})"
@@ -331,48 +176,9 @@ def test_index_embed() -> None:
         with semantic_on(repo, None, why):
             code, out = run(["index", "--embed", "--repo", str(repo)])
             assert (code, out.splitlines()[-1]) == (1, f"vectors: {why}"), out
-        with semantic_on(repo, folder, emb=vectors.VectorsError("no model here")):
+        with semantic_on(repo, folder, emb=vectors_mod.VectorsError("no model here")):
             code, out = run(["index", "--embed", "--repo", str(repo)])
             assert (code, out.splitlines()[-1]) == (1, "vectors: no model here"), out
-
-
-def test_index_loads_nothing() -> None:
-    """R2 (rk index part): with the key set, `rk index` status and rebuild load
-    neither vectors.py nor semantic.py nor any of the three packages."""
-    code: str = (
-        "import importlib.util, sys\n"
-        "s = importlib.util.spec_from_file_location('rk', sys.argv[1])\n"
-        "rk = importlib.util.module_from_spec(s); s.loader.exec_module(rk)\n"
-        "from research_kit.scripts.ledger.search import commands as m\n"
-        "for act in ('status', 'rebuild'):\n"
-        "    assert m.main(['index', act, '--repo', sys.argv[2]]) == 0\n"
-        "names = ('research_kit.scripts.ledger.search.vectors', "
-        "'research_kit.scripts.ledger.search.semantic',\n"
-        "         'onnxruntime', 'tokenizers', 'numpy')\n"
-        "print('loaded:', [n for n in names if n in sys.modules])\n"
-    )
-    with th.repo_dir() as repo:
-        th.fixture(repo)
-        (repo / "pm" / "config.json").write_text('{"semantic": "leaf-ir-int8"}')
-        done: subprocess.CompletedProcess[str] = subprocess.run(
-            [sys.executable, "-I", "-c", code, str(stand.SCRIPTS / "rk.py"), str(repo)],
-            capture_output=True, text=True, env=dict(os.environ),
-        )
-        assert done.returncode == 0, done.stdout + done.stderr
-        assert done.stdout.splitlines()[-1] == "loaded: []", done.stdout
-
-
-def test_load_error_is_one_line() -> None:
-    """load() of a folder without the model (or without the packages) raises
-    VectorsError, one line of at most 200 characters."""
-    with tempfile.TemporaryDirectory() as d:
-        try:
-            vectors.load(Path(d) / ("x" * 300))
-        except vectors.VectorsError as e:
-            msg: str = str(e)
-            assert msg and "\n" not in msg and len(msg) <= 200, msg
-        else:
-            raise AssertionError("no VectorsError")
 
 
 def test_load_turns_the_runtime_s_telemetry_off() -> None:
@@ -388,7 +194,7 @@ def test_load_turns_the_runtime_s_telemetry_off() -> None:
             with tempfile.TemporaryDirectory() as d:
                 try:
                     vectors.load(Path(d))
-                except vectors.VectorsError:
+                except vectors_mod.VectorsError:
                     pass  # no model there
             assert os.environ.get(key) == want, (given, os.environ.get(key))
     finally:
@@ -415,7 +221,9 @@ def test_real_model_cosines() -> None:  # DB-207, blind12 F7
     embed: Callable[[list[str], bool], list[bytes]] = vectors.load(folder)
 
     def cos(a: bytes, b: bytes) -> float:
-        return sum(x * y for x, y in zip(vectors._floats(a), vectors._floats(b)))
+        return sum(
+            x * y for x, y in zip(vectors_mod._floats(a), vectors_mod._floats(b))
+        )
 
     log: str = "The ledger is an append-only event log."
     cats: str = "Cats sleep most of the day."

@@ -113,7 +113,17 @@ in the default roster, spawn it with `rk-senior`.
   report has the same name.
 - `critics=1` is `crit1` alone, one agent for all rounds. `critics=N` (N >= 2) is one
   `blind<round>` and N-1 loop critics.
+- Before a push or a release a new `blind<round>` looks at everything together, not at one
+  part. None staffed: offer it.
 - Owners fix, critics never.
+
+Every critic answers these questions about the whole first, then looks for bugs:
+- Is the goal reached?
+- Does it cure the cause, or one case of it?
+- Could something be removed instead?
+- Is there something like it already, in the tests too?
+- Does each part stand where it belongs?
+- Is the whole better or worse than before?
 
 Why: a worker's report pulls a critic into its view, a fresh one judges the outcome, and a
 critic that also fixes marks its own homework.
@@ -276,6 +286,7 @@ Its task and brief:
 The form of a review:
 
 ```
+THE WHOLE (one line per question under Critics)
 VERDICT (each: YES / PARTIAL / NO + evidence)
 - Solves the stated problem / answers the question asked?
 - Target actually improves / conclusion actually supported?
@@ -459,8 +470,10 @@ their own terminal.`
 <!-- /rk:for -->
 - Before you say that you are waiting, see who runs (via {{ROSTER}}). Nobody runs: say so and
   act. After a resume, assume that the teammates are gone.
-- A decision that changes an earlier one goes to every teammate that holds the old one, in
-  one message. Why: teammates acted on a stale decision.
+- A changed decision goes to every teammate that holds the old one.
+<!-- rk:for claude-code -->
+  A working one reads it only when its turn ends: stop it, then send.
+<!-- /rk:for -->
 - After several reports at once: one summary without questions, then each open question on its
   own (via {{ASK}}) with a default. Core 8 holds here too.
 - No clear options: offer your recommended answer and one alternative ("Other" covers the

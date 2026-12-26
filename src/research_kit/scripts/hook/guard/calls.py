@@ -15,7 +15,7 @@ from pathlib import Path
 
 from research_kit.scripts import constants, hook
 from research_kit.scripts.hook import guard
-from research_kit.scripts.ledger import core
+from research_kit.scripts.ledger import project
 
 FILE_TOOLS: frozenset[str] = frozenset({  # opencode: edit, write
     "Edit", "Write", "MultiEdit", "edit", "write",
@@ -180,9 +180,10 @@ def _team_line(
 
 
 def _sandbox_off(repo: str) -> bool:
-    """D-692: the user switched rk's sandbox off (core.config.sandbox_off): a teammate's
+    """D-692: the user switched rk's sandbox off (project.config.sandbox_off): a
+    teammate's
     line goes to the agent tool's own permission check."""
-    return core.config.sandbox_off(Path(repo))
+    return project.config.sandbox_off(Path(repo))
 
 
 def _waste_ask(cmd: str) -> str:
@@ -549,32 +550,24 @@ def _brief_check(
     guards of Claude Code, Codex and opencode): no output when it passes, but for
     rk's `note: ` lines, added as context; else a deny,
     starting with `lead` when given (Codex: rk's text speaks of TASK: lines it never
-    sees): rk refused, rk is missing (the brief cannot be checked) or rk did not
-    answer (fails closed, as with rk missing: D-284). With `follow_up`
+    sees): rk refused or did not answer (fails closed: D-284). With `follow_up`
     (`--follow-up`, D-499) a staged or running task is checked, not moved."""
-    if not hook.base.rk_bin():
+    rc, out = call.rk(
+        ["brief-check", "--who", "hook"] + (["--follow-up"] if follow_up else []),
+        root, sid=sid, stdin=text.rstrip("\n") + "\n",
+    )
+    if call.hung:
         why: str = (
-            f"A team brief is checked by rk brief-check. {hook.constants.INSTALL}"
+            "A team brief is checked by rk brief-check; rk did not answer in time, so "
+            "the brief is refused; send it again once rk answers. "
+            f"{hook.base.slow_rk()}"
         )
+    elif rc == 0:  # T-601: rk's notes reach the lead, the brief passes
+        notes: str = "\n".join(x for x in out.splitlines() if x.startswith("note: "))
+        return hook.base.add_context(notes) if notes else 0
     else:
-        rc, out = call.rk(
-            ["brief-check", "--who", "hook"] + (["--follow-up"] if follow_up else []),
-            root, sid=sid, stdin=text.rstrip("\n") + "\n",
-        )
-        if call.hung:  # rk is installed, only slow: no install line (DB-174)
-            why = (
-                f"A team brief is checked by rk brief-check; {call.late()}, so "
-                "the brief is refused; send it again once rk answers. "
-                f"{hook.base.slow_rk()}"
-            )
-        elif rc == 0:  # T-601: rk's notes reach the lead, the brief passes
-            notes: str = "\n".join(
-                x for x in out.splitlines() if x.startswith("note: ")
-            )
-            return hook.base.add_context(notes) if notes else 0
-        else:
-            why = (
-                out.rstrip("\n")
-                or f"ledger brief check failed (rk brief-check exit {rc})"
-            )[:1000]
+        why = (
+            out.rstrip("\n")
+            or f"ledger brief check failed (rk brief-check exit {rc})"
+        )[:1000]
     return call.deny(f"{lead} {why}" if lead else why)

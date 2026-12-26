@@ -1,0 +1,2 @@
+{"ledger": "81a8524ff9ecf734", "form": 2, "week": "2026-W51", "days": "2026-12-14 to 2026-12-20", "read me": "one line per change, the newest last; rk writes this file, nobody edits it"}
+{"ts": "2026-12-20T23:30:00+01:00", "who": "lead", "ev": "add", "id": "S-1", "f": {"type": "stage", "title": "01-software-sample", "status": "open"}, "ids": {"S-1": "81a8524ff9ecf734"}}

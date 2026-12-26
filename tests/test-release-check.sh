@@ -735,6 +735,16 @@ for t in ruff pyrefly; do
   expect 1 "^$t: a finding\$" "lint: the full gate shows what $t found" gate
 done
 
+# T-959: the order of the code folders (5b): persistence uses reports, above it
+branch layers
+cp "$S/layers.py" scripts/
+L=src/research_kit/scripts/ledger
+put $L/reports/views.py 'X = 1'
+put $L/persistence/planted.py 'from research_kit.scripts.ledger.reports import views'
+git commit -qm 'layers: persistence uses reports'
+expect 1 '^src/research_kit/scripts/ledger/persistence/planted\.py:1 uses ledger/reports/views$' \
+  'layers: a use upwards fails and is named' gate --rules
+
 # the system tools are in the key (crit12 F2, F3): a run with RK_SYSTEM_PYTHON or
 # RK_SYSTEM_BASH set (a pass on other tools) writes a stamp the hook's run, which
 # has no override, does not reuse; so does another version of a system tool

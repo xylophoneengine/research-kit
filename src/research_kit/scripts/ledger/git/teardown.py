@@ -10,6 +10,7 @@ reason is removed. (T-303, arch2-r1 I1, R1 to R7; D-335 to D-338)
 from __future__ import annotations
 
 import argparse
+import functools
 import os
 import subprocess
 from collections.abc import Callable
@@ -18,7 +19,8 @@ from pathlib import Path
 from typing import cast
 
 from research_kit.scripts import harness, ledger
-from research_kit.scripts.ledger import core, git
+from research_kit.scripts.ledger import arguments, core, git, persistence, project
+from research_kit.scripts.ledger.core import entry_types
 
 FINISHED: tuple[str, ...] = ("done", "dropped", "superseded")
 UNFINISHED: tuple[str, ...] = ("open", "running", "staged", "shelved", "planned")
@@ -47,7 +49,8 @@ class _Row:
 
     label: str
     branch: str
-    entry: core.model.Entry | None = None  # the task
+    entry: core.entry.Entry | None = None  # the task
+    beside: bool = False  # not the branch of the task, one more with its number
     tip: str = ""
     tree: _Tree | None = None
     ignored: list[str] = field(default_factory=list)
@@ -77,7 +80,7 @@ def _worktrees(repo: Path) -> list[_Tree]:
     """The worktrees git knows, the main checkout first. -z keeps a path with a
     newline whole. A git older than 2.36 refuses -z with its usage error (exit
     129, crit8 m1): only then `_plain_worktrees` reads the plain list (DB-203)."""
-    res: subprocess.CompletedProcess[bytes] | None = git.reading.git_teardown(
+    res: subprocess.CompletedProcess[bytes] | None = project.git_call.git_teardown(
         repo, ["worktree", "list", "--porcelain", "-z"]
     )
     if res is not None and res.returncode == 129:
@@ -100,16 +103,16 @@ def _worktrees(repo: Path) -> list[_Tree]:
 
 def _no_list(
     res: subprocess.CompletedProcess[bytes] | None,
-) -> core.model.LedgerError:
+) -> ledger.errors.LedgerError:
     """The refusal when git does not list the worktrees."""
-    return core.model.LedgerError(
+    return ledger.errors.LedgerError(
         f"teardown: git worktree list failed: {_git_says(res)}"
     )
 
 
-def _doubt(why: str) -> core.model.LedgerError:
+def _doubt(why: str) -> ledger.errors.LedgerError:
     """The refusal of a plain list that may not say what is there."""
-    return core.model.LedgerError(
+    return ledger.errors.LedgerError(
         f"teardown: git older than 2.36 and its worktree list is in doubt ({why});"
         " nothing removed: git 2.36+ reads every worktree path whole"
     )
@@ -122,7 +125,7 @@ def _plain_worktrees(repo: Path) -> list[_Tree]:
     comes twice, and its paths are exactly the main checkout and those git keeps whole
     (`_recorded`), none with a newline. Any doubt refuses the whole run: no row is
     judged on it."""
-    res: subprocess.CompletedProcess[bytes] | None = git.reading.git_teardown(
+    res: subprocess.CompletedProcess[bytes] | None = project.git_call.git_teardown(
         repo, ["worktree", "list", "--porcelain"]
     )
     if res is None or res.returncode != 0:
@@ -181,7 +184,7 @@ def _flag(lines: list[str], word: str) -> tuple[bool, list[str]]:
 
 def _git_dir(repo: Path) -> Path:
     """The .git folder of the main checkout; refuses when git does not name one."""
-    res: subprocess.CompletedProcess[bytes] | None = git.reading.run_git(
+    res: subprocess.CompletedProcess[bytes] | None = project.git_call.run_git(
         repo, ["rev-parse", "--git-common-dir"]
     )
     said: str = (
@@ -217,7 +220,7 @@ def _recorded(git_dir: Path) -> list[str]:
 def _off_base(repo: Path, base: str, branch: str) -> str:
     """R2: '' when `git show -s --format=%h <base>..<branch>` prints nothing (the
     tip is on the base), else why not."""
-    res: subprocess.CompletedProcess[bytes] | None = git.reading.run_git(
+    res: subprocess.CompletedProcess[bytes] | None = project.git_call.run_git(
         repo, ["show", "-s", "--format=%h", f"{base}..refs/heads/{branch}", "--"]
     )
     if res is None or res.returncode != 0:
@@ -232,7 +235,7 @@ class _Judge:
     or ''."""
 
     repo: Path
-    state: core.model.State
+    state: core.entry.State
     trees: list[_Tree]  # the main checkout first
     base: str  # a tip must be on it
     bases: set[str]  # never removed
@@ -248,7 +251,7 @@ class _Judge:
         row.tree = next((t for t in self.trees if t.branch == row.branch), None)
         checks: list[Callable[[_Row], str]] = [
             self._unfinished, self._other_entry, self._protected, self._in_use,
-            self._unmerged,
+            self._unmerged, self._one_of_several,
         ]
         row.why = next(filter(None, (check(row) for check in checks)), "")
         if row.tree is None or row.why:
@@ -261,21 +264,30 @@ class _Judge:
 
     def _unfinished(self, row: _Row) -> str:
         """R1: its own task is not finished."""
-        e: core.model.Entry | None = row.entry
+        e: core.entry.Entry | None = row.entry
         if e is None or e.status in FINISHED:
             return ""
         return f"{e.id} is {e.status}"
 
+    @functools.cached_property
+    def _going_on(self) -> list[core.entry.Entry]:
+        """The entries that are not finished, in ledger order."""
+        return sorted(
+            (x for x in self.state.values() if x.status in UNFINISHED),
+            key=lambda x: x.lines[0],
+        )
+
     def _other_entry(self, row: _Row) -> str:
         """R1: another entry that is not finished works on it: by the branch it
-        records, else by a task's implied t/<id>."""
-        for x in sorted(self.state.values(), key=lambda y: y.lines[0]):
-            if x is row.entry or x.status not in UNFINISHED:
+        records, else by the number in its name."""
+        number: str = git.commit_hook.task_of(row.branch)
+        for x in self._going_on:
+            if x is row.entry:
                 continue
             if x.branch == row.branch:
                 return f"{x.id} ({x.status}) records branch {row.branch}"
-            if not x.branch and x.type == "task" and row.branch in (
-                f"t/{n}" for n in (x.id, *core.model.numbers_before(x))
+            if not x.branch and x.type == "task" and number in (
+                x.id, *core.entry.numbers_before(x)
             ):
                 return f"{x.id} ({x.status}) works on branch {row.branch}"
         return ""
@@ -304,6 +316,13 @@ class _Judge:
             return f"no branch {row.branch}"
         return _off_base(self.repo, self.base, row.branch)
 
+    def _one_of_several(self, row: _Row) -> str:
+        """Its task has another branch, or no branch that is surely the one."""
+        if not row.beside:
+            return ""
+        way: str = f"rk teardown --branch {row.branch}"
+        return f"one of several branches of {row.label}: {way} takes it"
+
     def _unusable(self, row: _Row, tree: _Tree) -> str:
         """R3: the worktree is locked or its folder is gone."""
         if tree.locked:
@@ -325,7 +344,7 @@ class _Judge:
         """R3: files that are not committed. Fills the ignored files, which go with the
         worktree (D-335)."""
         # the options, not the user's git settings, say what counts as a change
-        res: subprocess.CompletedProcess[bytes] | None = git.reading.run_git(
+        res: subprocess.CompletedProcess[bytes] | None = project.git_call.run_git(
             tree.path,
             ["status", "--porcelain", "--ignored", "--untracked-files=normal",
              "--ignore-submodules=none", "--no-renames", "-z"],
@@ -342,7 +361,7 @@ class _Judge:
     def _hidden(self, tree: _Tree) -> str:
         """R3: files there that git was told not to look at (assume-unchanged,
         skip-worktree): its status says nothing about a change in them."""
-        res: subprocess.CompletedProcess[bytes] | None = git.reading.run_git(
+        res: subprocess.CompletedProcess[bytes] | None = project.git_call.run_git(
             tree.path, ["ls-files", "-v", "-z"]
         )
         if res is None or res.returncode != 0:
@@ -371,56 +390,72 @@ class _Judge:
 
 
 def _teardown_rows(
-    repo: Path, state: core.model.State, a: argparse.Namespace
+    repo: Path, state: core.entry.State, a: argparse.Namespace
 ) -> tuple[str, list[_Row], Path]:
     """(base, judged rows, main checkout) of rk teardown's selectors. A finished task
-    that was not named has a row only when its branch exists."""
+    that was not named has a row only when its branch exists. Its other branches by
+    name have one too, and stay until --branch names them."""
     if a.base is not None and not ledger.constants.GITNAME_RE.match(a.base):
-        raise core.model.LedgerError(f"--base {a.base}: not a branch name")
+        raise ledger.errors.LedgerError(f"--base {a.base}: not a branch name")
     for b in a.branch:
         if not ledger.constants.GITNAME_RE.match(b):
-            raise core.model.LedgerError(f"--branch {b}: not a branch name")
+            raise ledger.errors.LedgerError(f"--branch {b}: not a branch name")
     cfg_base: str = git.commits.base_branch(repo)
     base: str = a.base or cfg_base
-    skip: str = git.reading.skip_reason(repo)
+    skip: str = project.git_call.skip_reason(repo)
     if skip:
-        raise core.model.LedgerError(f"teardown needs git: {skip.split(';')[0]}")
+        raise ledger.errors.LedgerError(f"teardown needs git: {skip.split(';')[0]}")
     named, tasks = _picks(state, a)
     trees: list[_Tree] = _worktrees(repo)
     judge: _Judge = _Judge(repo, state, trees, base, {base, cfg_base})
+    here: list[str] = git.commits.heads(repo)
+    by_name: dict[str, list[str]] = git.commits.task_branches(here)
+    asked: list[_Row] = []
+    beside: list[_Row] = []
+    for e in tasks:
+        own: list[str] = by_name.get(e.id, [])
+        branch: str = _branch_of(e, own)
+        if branch in here or (branch and e.id in named):
+            asked.append(_Row(e.id, branch, e))
+        beside += [_Row(e.id, b, e, beside=True) for b in own if b != branch]
+    asked += [_Row(b, b) for b in a.branch]
     rows: dict[str, _Row] = {}  # by branch: each is judged once
-    for row in (
-        *(_Row(e.id, e.branch or f"t/{e.id}", e) for e in tasks),
-        *(_Row(b, b) for b in a.branch),
-    ):
+    for row in (*asked, *beside):
         if row.branch not in rows:
             rows[row.branch] = row
             judge.judge(row)
-    return base, [
-        r for r in rows.values() if r.entry is None or r.tip or r.entry.id in named
-    ], trees[0].path.resolve() if trees else repo.resolve()
+    main: Path = trees[0].path.resolve() if trees else repo.resolve()
+    return base, [*rows.values()], main
+
+
+def _branch_of(e: core.entry.Entry, own: list[str]) -> str:
+    """The branch of task `e`: the recorded one, else t/<id>, else the only one of
+    `own`, its branches by name; "" when it is one of several."""
+    if e.branch or not own or f"t/{e.id}" in own:
+        return e.branch or f"t/{e.id}"
+    return own[0] if len(own) == 1 else ""
 
 
 def _picks(
-    state: core.model.State, a: argparse.Namespace
-) -> tuple[list[str], list[core.model.Entry]]:
+    state: core.entry.State, a: argparse.Namespace
+) -> tuple[list[str], list[core.entry.Entry]]:
     """(the ids that were named, all tasks asked for): the named ones and the finished
     ones of --stage; without any selector every finished task (R1). Refuses an id that
     is no task."""
-    named, bad = ledger.inputs.real_ids(state, a.ids)
+    named, bad = arguments.checks.real_ids(state, a.ids)
     bad += [
         f"{i} is of type {state[i].type}: teardown takes task ids"
         for i in named if state[i].type != "task"
     ]
     if bad:
-        raise ledger.inputs.refuse(bad)
-    finished: list[core.model.Entry] = sorted(
+        raise arguments.checks.refuse(bad)
+    finished: list[core.entry.Entry] = sorted(
         (e for e in state.values() if e.type == "task" and e.status in FINISHED),
         key=lambda x: x.lines[0],
     )
-    picks: list[core.model.Entry] = [state[i] for i in named]
+    picks: list[core.entry.Entry] = [state[i] for i in named]
     if a.stage:
-        sid: str = core.model.resolve(state, a.stage, stage=True)
+        sid: str = entry_types.naming.resolve(state, a.stage, stage=True)
         picks += [e for e in finished if e.stage == sid and e.id not in named]
     elif not named and not a.branch:
         picks = finished
@@ -468,8 +503,8 @@ def cmd_teardown(a: argparse.Namespace) -> int:
     """rk teardown (arch2-r1 I1): the plan, one row per task or branch; with
     --run every row is judged again and the REMOVE rows are removed. Writes no
     ledger event; exit 1 when a step of a run failed."""
-    repo: Path = ledger.inputs.repo_of(a)
-    base, rows, main = _teardown_rows(repo, core.store.load(repo), a)
+    repo: Path = arguments.checks.repo_of(a)
+    base, rows, main = _teardown_rows(repo, persistence.reading.load(repo), a)
     if a.run:
         return _remove(repo, rows, base, main)
     _print_plan(rows, base, main)
@@ -544,7 +579,7 @@ def _teardown_one(repo: Path, r: _Row, base: str, main: Path) -> str:
     read again (D-337), its branch; prints the receipt. '' or why it failed."""
     gone: str = ""
     if r.tree is not None:
-        res: subprocess.CompletedProcess[bytes] | None = git.reading.git_teardown(
+        res: subprocess.CompletedProcess[bytes] | None = project.git_call.git_teardown(
             repo, ["worktree", "remove", str(r.tree.path)]
         )
         if res is None or res.returncode != 0:
@@ -554,7 +589,7 @@ def _teardown_one(repo: Path, r: _Row, base: str, main: Path) -> str:
     off: str = _off_base(repo, base, r.branch) if tip else f"no branch {r.branch}"
     if off:
         return f"{gone and 'worktree removed; '}branch kept: {off}"
-    res = git.reading.git_teardown(repo, ["branch", "-D", r.branch])
+    res = project.git_call.git_teardown(repo, ["branch", "-D", r.branch])
     if res is None or res.returncode != 0:
         return f"{gone and 'worktree removed; '}git branch -D failed: {_git_says(res)}"
     print(f"removed {r.label}: {gone}branch {r.branch} (was {tip})")

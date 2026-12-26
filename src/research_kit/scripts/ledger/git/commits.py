@@ -14,13 +14,15 @@ import math
 import re
 import subprocess
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import datetime
 from pathlib import Path
 from typing import NamedTuple
 
 from research_kit.scripts import ledger
-from research_kit.scripts.ledger import core, git
+from research_kit.scripts.ledger import arguments, core, git, persistence, project
+from research_kit.scripts.ledger.core import entry_types
+from research_kit.scripts.ledger.persistence import jsonl, sqlite
 
 # ---- reading commits ----------------------------------------------------------------
 
@@ -77,12 +79,12 @@ def when(text: str) -> datetime | None:
 
 def trail_since(repo: Path) -> datetime | None:
     """`trail_since` of pm/config.json; None: the trail has not started here."""
-    said: object = core.config.read_config(repo).get("trail_since")
+    said: object = project.config.read_config(repo).get("trail_since")
     if not said:
         return None
     at: datetime | None = when(str(said))
     if at is None:
-        raise core.model.LedgerError(
+        raise ledger.errors.LedgerError(
             f'{git.commit_hook.CONFIG}: "trail_since" must be a time like '
             f'2026-12-22T14:00:00+01:00'
         )
@@ -91,7 +93,7 @@ def trail_since(repo: Path) -> datetime | None:
 
 def base_branch(repo: Path) -> str:
     """The branch that finished work lands on."""
-    return str(core.config.read_config(repo).get("base", "main"))
+    return str(project.config.read_config(repo).get("base", "main"))
 
 
 def _failure(r: subprocess.CompletedProcess[bytes] | None) -> str:
@@ -109,8 +111,8 @@ def read_log(
     change the output are switched off. `here`: in a project in a subfolder of its git
     repo only those that touch it; at the top git gets no path, which would leave out
     merges and empty commits."""
-    sub: bool = here and bool(git.reading.git_prefix(repo))
-    r: subprocess.CompletedProcess[bytes] | None = git.reading.run_git(repo, [
+    sub: bool = here and bool(project.git_call.git_prefix(repo))
+    r: subprocess.CompletedProcess[bytes] | None = project.git_call.run_git(repo, [
         "log", "-z", "--no-show-signature", "--encoding=UTF-8",
         "--format=%H%n%h%n%at %ct%n%aI%n%P%n%s%n%B", *args,
         *(["--full-history", "--", "."] if sub else ["--"]),
@@ -154,10 +156,10 @@ def count(n: int, word: str) -> str:
 # ---- which entries a commit means ---------------------------------------------------
 
 
-def rk_events(repo: Path, state: core.model.State) -> dict[str, bool]:
+def rk_events(repo: Path, state: core.entry.State) -> dict[str, bool]:
     """rk's events -> whether they stand (a dropped one was logged by mistake); none
     in a project with its own type `event`, which is a type like any other."""
-    return {} if core.model.own_event(repo) else {
+    return {} if project.config.own_event(repo) else {
         e.id: e.status != "dropped" for e in state.values() if e.type == "event"
     }
 
@@ -166,13 +168,14 @@ def rk_events(repo: Path, state: core.model.State) -> dict[str, bool]:
 def _numbers_at(
     repo: Path, full: str, numbers: tuple[str, ...]
 ) -> tuple[dict[str, str], set[tuple[str, str]]]:
-    """core.clashes.numbers_in of the ledger that commit `full` holds, an entry by the
+    """git.old_numbers.numbers_in of the ledger that commit `full` holds, an entry by
+    the
     start of its lasting id; nothing without one or when it does not parse."""
     try:
-        raw: bytes = git.reading.moves_at(repo, full, numbers)
-        at, moved = core.clashes.numbers_in(raw, numbers)
-        own: dict[str, str] = _own_ids(raw, numbers)
-    except core.model.LedgerError:
+        raw: bytes = moves_at(repo, full, numbers)
+        at, moved = git.old_numbers.numbers_in(raw, numbers)
+        own: dict[str, str] = git.old_numbers.own_ids(raw, numbers)
+    except ledger.errors.LedgerError:
         return {}, set()
     return (
         {own.get(x, x): n for x, n in at.items()},
@@ -180,26 +183,11 @@ def _numbers_at(
     )
 
 
-def _own_ids(raw: bytes, numbers: tuple[str, ...]) -> dict[str, str]:
-    """Line key -> lasting id, the start of each, of those adds of `numbers` in the
-    ledger `raw` that say their id: the two differ where an entry was born in weekly
-    files, and once rk migrate --back wrote its line, numbers_in goes by the key."""
-    adds: bytes = b"\n".join(re.findall(
-        rb'^.*"ev": "add", "id": "(?:%b)".*"ids": \{.*$'
-        % "|".join(numbers).encode("ascii"), raw, re.M))
-    size: int = ledger.constants.ON_HEX
-    return {
-        core.model.line_key(ev)[:size]: uid[:size]
-        for _, ev in core.model.numbered_lines(adds)
-        if (uid := core.parts.line_ids(ev).get(str(ev["id"])))
-    }
-
-
 def _gone(
-    state: core.model.State, number: str, both: list[str], at: float
+    state: core.entry.State, number: str, both: list[str], at: float
 ) -> list[str]:
     """Those of `both` that had `number` and had another one at the time `at`."""
-    before: Callable[..., list[str]] = core.model.numbers_before
+    before: Callable[..., list[str]] = core.entry.numbers_before
     return [
         i for i in both
         if number in before(state[i]) and number not in before(state[i], at)
@@ -210,7 +198,7 @@ def _named(repo: Path, branch: str) -> tuple[int, str]:
     """(when `branch` got its name in this clone, in seconds, the commit it started
     from); 0 when git does not know or it is a copy of one from elsewhere, no commit
     when it was renamed (HOOK reads the same)."""
-    r: subprocess.CompletedProcess[bytes] | None = git.reading.run_git(repo, [
+    r: subprocess.CompletedProcess[bytes] | None = project.git_call.run_git(repo, [
         "log", "-g", "--no-show-signature", "--date=unix", "--format=%gd %H %gs",
         f"refs/heads/{branch}", "--",
     ])
@@ -229,10 +217,10 @@ class Reader:
     """Says which entries the commits of a repo mean: by what each says itself, and by
     the ledger."""
 
-    def __init__(self, repo: Path, state: core.model.State) -> None:
+    def __init__(self, repo: Path, state: core.entry.State) -> None:
         """Notes every commit the ledger holds."""
         self.repo: Path = repo
-        self.state: core.model.State = state
+        self.state: core.entry.State = state
         # the first 4 digits of a hash: (hash, id); the id is "" at an event, which
         # says that no task is needed
         self.held: dict[str, list[tuple[str, str]]] = {}
@@ -255,31 +243,23 @@ class Reader:
         return [i for h, i in self.held.get(full[:4], []) if full.startswith(h)]
 
     @functools.cached_property
-    def _index(self) -> core.book.Book | dict[str, str]:
-        """What knows the lasting ids: the state itself, else the index; {entry: its id}
-        out of the lines, once, when the index is not as new as they are."""
-        if isinstance(self.state, core.book.Book):
+    def _index(self) -> sqlite.book.Book:
+        """What knows the lasting ids: the state itself, else the index."""
+        if isinstance(self.state, sqlite.book.Book):
             return self.state
-        book: core.book.Book | None = core.book.opened(self.repo)
-        if book is not None:
-            return book
-        raw: bytes = core.store.read_file(self.repo)[0]
-        return core.book.uids(raw, core.store.parse(raw))
+        return sqlite.book.Book(
+            sqlite.book.Source(persistence.reading.exact(self.repo))
+        )
 
     def uid(self, eid: str) -> str:
         """The lasting id of the entry `eid`."""
-        known: core.book.Book | dict[str, str] = self._index
-        return known.uid(eid) if isinstance(known, core.book.Book) else known[eid]
+        return self._index.uid(eid)
 
     def has(self, uid: str) -> list[str]:
         """The entry with the lasting id `uid`, by the number it has now; [] without
         one."""
-        known: core.book.Book | dict[str, str] = self._index
-        found: list[str] = (
-            [known.id_of(uid)] if isinstance(known, core.book.Book)
-            else [i for i, x in known.items() if x == uid]
-        )
-        return [i for i in found if i in self.state]
+        eid: str = self._index.id_of(uid)
+        return [eid] if eid in self.state else []
 
     def said_of(
         self, full: str, number: str, both: list[str]
@@ -288,14 +268,14 @@ class Reader:
         there, those that had it and moved on), each by the number it has today. `both`:
         the entries that have or had it."""
         before: set[str] = {
-            n for i in both for n in core.model.numbers_before(self.state[i])
+            n for i in both for n in core.entry.numbers_before(self.state[i])
         }
         numbers: tuple[str, ...] = tuple(sorted({*both, *before}))
         at, moved = _numbers_at(self.repo, full, numbers)
         # an entry may have `number` in `full` only: moved there, and otherwise here
         now: dict[str, str] = {
             self.uid(i)[:ledger.constants.ON_HEX]: i
-            for x in numbers for i in core.clashes.holders_of(self.state, x)
+            for x in numbers for i in git.old_numbers.holders_of(self.state, x)
         }
         return (
             [now.get(x, "") for x, n in at.items() if n == number],
@@ -339,7 +319,7 @@ class Reader:
                 number, uid = i.split()
                 out[f"{number} ({uid[:ledger.constants.ON_HEX]}...)"] = by_id[i]
                 continue
-            both: list[str] = core.clashes.holders_of(self.state, i)
+            both: list[str] = git.old_numbers.holders_of(self.state, i)
             if len(both) < 2:
                 out[i] = both
             elif settled or not set(both).isdisjoint(kept):
@@ -355,7 +335,7 @@ class Reader:
         them."""
         number, uid = name.split()
         own: list[str] = self.has(uid)
-        both: list[str] = core.clashes.holders_of(self.state, number) if own else []
+        both: list[str] = git.old_numbers.holders_of(self.state, number) if own else []
         return [i for i in both if i not in own] if set(own) <= set(both) else []
 
     def may_be_of(self, r: Raw, eid: str) -> bool:
@@ -384,7 +364,7 @@ class Reader:
         repair the number means who has it now."""
         one: str | None = self.means(r, number, both)
         if one is None and both[1:] == _gone(self.state, number, both, r.at) and (
-            not git.reading.git_tracked(self.repo, ledger.constants.LEDGER_REL)
+            not project.git_call.git_tracked(self.repo, ledger.constants.LEDGER_REL)
         ):
             return both[0]
         return one
@@ -443,25 +423,41 @@ class Reader:
         name."""
         at, start = _named(self.repo, branch)
         there: str = f"{start}:./{ledger.constants.LEDGER_REL}"
-        if start and git.reading.git_ok(
+        if start and project.git_call.git_ok(
             self.repo, ["rev-parse", "--verify", "--quiet", there]
         ):
             return self.said_of(start, number, both)[1] == set(both[1:])
         return both[1:] == _gone(self.state, number, both, at)
 
 
-def branch_of(repo: Path, state: core.model.State, branch: str) -> list[str]:
+def heads(repo: Path) -> list[str]:
+    """The names of the branches here; [] when git cannot say."""
+    return [
+        x.removeprefix("refs/heads/") for x in
+        git.commit_hook.rev_parse(repo, "--symbolic-full-name", "--branches=*")
+    ]
+
+
+def task_branches(names: Iterable[str]) -> dict[str, list[str]]:
+    """The branches of each number by their name, its t/<number> first."""
+    out: dict[str, list[str]] = {}
+    for name in sorted(set(names)):
+        out.setdefault(git.commit_hook.task_of(name), []).append(name)
+    out.pop("", None)
+    return out
+
+
+def branch_of(repo: Path, state: core.entry.State, branch: str) -> list[str]:
     """The entries that a task branch t/T-n... may be of. First the ids that its commits
     give that number say it: none, when this ledger lacks the entry of one of them (a
     fetched branch). Else one, when only one had that number, when the others had moved
     before it got its name, or when its commits say so: by their Task: lines; one
     without, when it was written before the others moved (later its ledger says nothing
     about an older name), by its ledger (`Reader.means`)."""
-    m: re.Match[str] | None = re.match(r"t/(T-[1-9][0-9]*)(?![A-Za-z0-9])", branch)
-    both: list[str] = core.clashes.holders_of(state, m[1]) if m else []
-    if m is None or not both:
+    number: str = git.commit_hook.task_of(branch)
+    both: list[str] = git.old_numbers.holders_of(state, number) if number else []
+    if not both:
         return both
-    number: str = m[1]
     reader: Reader = Reader(repo, state)
     raws: list[Raw] = read_log(repo, f"{base_branch(repo)}..refs/heads/{branch}") or []
     by_id: list[list[str]] = [
@@ -471,7 +467,7 @@ def branch_of(repo: Path, state: core.model.State, branch: str) -> list[str]:
     ]
     if by_id:
         ids: set[str] = {i for x in by_id for i in x}
-        return sorted(ids, key=core.model.num) if all(by_id) else []
+        return sorted(ids, key=core.change.num) if all(by_id) else []
     if len(both) < 2 or reader.moved_first(number, both, branch):
         return both[:1]
     found: set[str | None] = set()
@@ -491,11 +487,11 @@ def branch_of(repo: Path, state: core.model.State, branch: str) -> list[str]:
 
 
 def judged_commits(
-    repo: Path, state: core.model.State, older: bool
+    repo: Path, state: core.entry.State, older: bool
 ) -> tuple[list[Commit], str]:
     """The commits on the base branch and on open task branches since the trail
     started (`older`: all), newest first; and why there are none to judge, or ''."""
-    skip: str = git.reading.skip_reason(repo)
+    skip: str = project.git_call.skip_reason(repo)
     if skip:
         return [], f"no commits to judge, {skip.partition(';')[0]}"
     since: datetime | None = trail_since(repo)
@@ -536,7 +532,7 @@ def _judged(
 
 def _no_log(repo: Path, base: str, said: str) -> str:
     """Why git lists no commits of the branch `base`; `said`: its first line."""
-    there: subprocess.CompletedProcess[bytes] | None = git.reading.run_git(
+    there: subprocess.CompletedProcess[bytes] | None = project.git_call.run_git(
         repo, ["rev-parse", "--verify", "--quiet", f"{base}^{{commit}}"]
     )
     if there is not None and there.returncode == 1:  # git's answer: no such name
@@ -556,7 +552,7 @@ def _without_merges(reader: Reader, raws: list[Raw], start: float) -> list[Commi
 
 
 def _rewritten(
-    repo: Path, state: core.model.State, there: list[str], lost: list[str]
+    repo: Path, state: core.entry.State, there: list[str], lost: list[str]
 ) -> list[tuple[str, str]]:
     """(hash, id) for each of the gaps `lost` that is a commit the ledger holds, after
     a rebase: it has the change stored with one (`changes`) that is not among the
@@ -581,7 +577,7 @@ def _rewritten(
     ]
 
 
-def commits(repo: Path, state: core.model.State, older: bool = False) -> list[Commit]:
+def commits(repo: Path, state: core.entry.State, older: bool = False) -> list[Commit]:
     """The commits that rk trail judges, newest first; `older`: also those from before
     the trail started."""
     return judged_commits(repo, state, older)[0]
@@ -600,12 +596,11 @@ def places(repo: Path) -> dict[str, tuple[Raw, set[str]]] | None:
         repo, "--verify", "--quiet", base_branch(repo)
     ):
         on.setdefault(tip, set()).add("")
-    own: tuple[str, ...] = ("--branches=t/T-*",)
-    names: list[str] = git.commit_hook.rev_parse(repo, "--symbolic-full-name", *own)
-    for name, tip in zip(names, git.commit_hook.rev_parse(repo, *own)):
-        m: re.Match[str] | None = re.match(r"refs/heads/t/(T-[1-9][0-9]*)", name)
-        if m:
-            on.setdefault(tip, set()).add(m[1])
+    tips: list[str] = git.commit_hook.rev_parse(repo, "--branches=*")
+    for name, tip in zip(heads(repo), tips):
+        number: str = git.commit_hook.task_of(name)
+        if number:
+            on.setdefault(tip, set()).add(number)
     for r in raws:  # a commit comes before its parents: what holds it holds them
         for parent in r.parents.split():
             on.setdefault(parent, set()).update(on.get(r.hash, ()))
@@ -626,15 +621,15 @@ def commits_of(
     try:
         since: datetime | None = trail_since(repo)
         base: str = base_branch(repo)
-    except core.model.LedgerError:
+    except ledger.errors.LedgerError:
         return []
     if since is None:
         return []
-    state: core.model.State = core.store.load(repo)
+    state: core.entry.State = persistence.reading.load(repo)
     reader: Reader = Reader(repo, state)
     ids: list[str] = [
         eid,
-        *(core.model.numbers_before(state[eid]) if eid in state else []),
+        *(core.entry.numbers_before(state[eid]) if eid in state else []),
     ]
 
     def meant(r: Raw) -> list[list[str]]:
@@ -644,11 +639,12 @@ def commits_of(
 
     # by the lasting id too: on another computer the entry may have a number of its own
     words: list[str] = [*ids, *([reader.uid(eid)] if eid in state else [])]
+    named: dict[str, list[str]] = task_branches(heads(repo)) if branches else {}
     raws: list[Raw] = [
         r for r in read_log(
             repo, "--reverse", f"--since={since.isoformat()}", "--fixed-strings",
             *(f"--grep={x}" for x in words), base,
-            *(f"--branches=t/{i}*" for i in (ids if branches else [])), here=True,
+            *(f"refs/heads/{b}" for i in ids for b in named.get(i, [])), here=True,
         ) or [] if meant(r)
     ]  # fmt: skip
     own: list[Raw] = [r for r in raws if " " not in r.parents] or (
@@ -672,13 +668,13 @@ class OldCommits(NamedTuple):
     """The commits that name an entry by its number alone: what to log of them, and how
     many there are, for a receipt."""
 
-    line: core.model.Event | None  # the add of the event that lists them
+    line: core.change.Event | None  # the add of the event that lists them
     listed: int = 0
     doubtful: int = 0  # of these, with a number that may be one of several entries
     without: int = 0  # not listed, since they belong to no entry
 
 
-def old_commits(repo: Path, state: core.model.State) -> OldCommits:
+def old_commits(repo: Path, state: core.entry.State) -> OldCommits:
     """The list of the commits that name an entry by its number alone, on the base
     branch and on open task branches: written down once, while the numbers still mean
     what they meant. Left out is what an entry holds or an older list has. No line when
@@ -687,7 +683,7 @@ def old_commits(repo: Path, state: core.model.State) -> OldCommits:
     An item of it is "<12 digits of the commit>:<the number>:<lasting id>", two ids
     with a | between them when nothing says which of two entries it is."""
     raws: list[Raw] | None = None
-    if not git.reading.skip_reason(repo) and not core.model.own_event(repo):
+    if not project.git_call.skip_reason(repo) and not project.config.own_event(repo):
         raws = read_log(repo, base_branch(repo), "--branches=t/T-*", here=True)
     if not raws:
         return OldCommits(None)
@@ -707,9 +703,12 @@ def old_commits(repo: Path, state: core.model.State) -> OldCommits:
         return OldCommits(None, without=without)
     n: int = sum(map(bool, by.values()))
     title: str = f"{count(n, 'old commit')} and {'its' if n == 1 else 'their'} entries"
-    eid: str = core.model.next_id(state, core.model.known_types(repo)["event"])
-    line: core.model.Event = core.model.make_event("rk", "add", eid, {
+    eid: str = entry_types.naming.next_id(
+        state, project.config.known_types(repo)["event"]
+    )
+    line: core.change.Event = project.session.make_event("rk", "add", eid, {
         "type": "event", "status": "done", "title": title, "desc": OLD_DESC,
+        "stage": arguments.checks.default_stage(state, "event", False),
         "old_commits": ", ".join(items),
     })  # fmt: skip
     doubtful: int = sum(any(len(x) > 1 for _, x in pairs) for pairs in by.values())
@@ -738,13 +737,14 @@ def changes(repo: Path, shorts: list[str], old: str = "") -> dict[str, object]:
     """The field `changes` of an entry that gets the commits `shorts` by their hash:
     "<short>:<fingerprint of the change>" of each, after those in `old`. After a rebase
     only this tells which commits they were, also on a computer that never had them.
-    {} when none of them has a change (an empty commit)."""
+    One without a change (an empty commit) has "<short>:"."""
     ids: dict[str, str] = _patch_ids(repo, *shorts)
     new: list[str] = [
-        f"{s}:{i}" for s in shorts for full, i in ids.items() if full.startswith(s)
+        f"{s}:{next((i for full, i in ids.items() if full.startswith(s)), '')}"
+        for s in shorts
     ]
     kept: list[str] = old.split(", ") if old else []
-    return {"changes": ", ".join(core.model.union(kept, new))} if new else {}
+    return {"changes": ", ".join(core.entry.union(kept, new))}
 
 
 def _same(a: str, b: str) -> bool:
@@ -752,7 +752,7 @@ def _same(a: str, b: str) -> bool:
     return a.startswith(b) or b.startswith(a)
 
 
-def _settled(e: core.model.Entry) -> list[tuple[str, str]]:
+def _settled(e: core.entry.Entry) -> list[tuple[str, str]]:
     """(hash as `e.commits` has it, fingerprint) of the commits in `e`'s `changes`."""
     pairs: list[tuple[str, str, str]] = [
         x.partition(":") for x in str(e.extra.get("changes", "")).split(", ") if x
@@ -761,19 +761,27 @@ def _settled(e: core.model.Entry) -> list[tuple[str, str]]:
 
 
 def given(
-    repo: Path, e: core.model.Entry, there: list[str], base: str | None = None
+    repo: Path, e: core.entry.Entry, there: list[str], base: str | None = None
 ) -> list[str]:
     """The commits that `e` got by their hash (`changes`), without those whose change is
     among the commits `there`, since a rebased branch holds them under another hash;
     one on the base branch (`base`, else the config's) is no such older form, it is
-    where the work landed."""
-    old: dict[str, str] = {
-        c: change for c, change in _settled(e) if not any(_same(c, h) for h in there)
+    where the work landed. One without a fingerprint stays only there: a merge that an
+    older rk recorded has none, and is known by the files stored with it."""
+    files_of: set[object] = {x["commit"] for x in e.files}
+    prints: dict[str, str] = {
+        **{c: "" for c in e.commits if c in files_of},
+        **dict(sorted(_settled(e))),  # "" first: a fingerprint replaces it
     }
-    now: set[str] = set(_patch_ids(repo, *there).values()) if old and there else set()
+    old: dict[str, str] = {
+        c: change for c, change in prints.items()
+        if not any(_same(c, h) for h in there)
+    }
+    known: bool = any(old.values()) and bool(there)
+    now: set[str] = set(_patch_ids(repo, *there).values()) if known else set()
     return [
-        c for c, change in old.items()
-        if change not in now or _on_base(repo, c, base or base_branch(repo))
+        c for c, change in old.items() if (change and change not in now)
+        or _on_base(repo, c, base or base_branch(repo))
     ]
 
 
@@ -787,12 +795,14 @@ def _patch_ids(repo: Path, *hashes: str) -> dict[str, str]:
     --stable`. It is compared with one from another computer, so the options fix what
     settings of the user change in a diff (none exists for core.quotePath and
     diff.suppressBlankEmpty: they must be the same on both). The hashes go to git's
-    stdin: Windows takes 32,767 characters on a command line, about 780 of them. {} and
-    a stderr warning when git fails: to the callers that reads as "no commit has this
-    change", and what they print or store next may be wrong."""
-    diff: subprocess.CompletedProcess[bytes] | None = git.reading.run_git(repo, [
-        "log", "-p", "--format=commit %H", "--no-show-signature", "--no-color",
-        "--no-ext-diff", "--no-textconv", "--no-renames", "--no-relative",
+    stdin: Windows takes 32,767 characters on a command line, about 780 of them. The
+    change of a merge is what it brought into its first parent (none before git 2.31;
+    with -m log.diffMerges would change it). {} and a stderr warning when git fails: to
+    the callers that reads as "no commit has this change", and what they print or store
+    next may be wrong."""
+    diff: subprocess.CompletedProcess[bytes] | None = project.git_call.run_git(repo, [
+        "log", "-p", "--first-parent", "--format=commit %H", "--no-show-signature",
+        "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-relative",
         "--full-index", "--src-prefix=a/", "--dst-prefix=b/", "-U3",
         "--inter-hunk-context=0", "--diff-algorithm=myers", "--indent-heuristic",
         "--no-walk", "--stdin", "--",
@@ -801,7 +811,7 @@ def _patch_ids(repo: Path, *hashes: str) -> dict[str, str]:
     if diff is not None and diff.returncode == 0:
         if not diff.stdout:
             return {}
-        r = git.reading.run_git(repo, ["patch-id", "--stable"], diff.stdout)
+        r = project.git_call.run_git(repo, ["patch-id", "--stable"], diff.stdout)
     if r is None or r.returncode != 0:
         print(
             f"warning: git cannot read what {count(len(hashes), 'commit')} changed "
@@ -819,7 +829,7 @@ def of_commit(repo: Path, h: str) -> Commit | None:
     raws: list[Raw] = read_log(repo, "--no-walk", h) or []
     if not raws:
         return None
-    state: core.model.State = core.store.load(repo)
+    state: core.entry.State = persistence.reading.load(repo)
     since: datetime | None = trail_since(repo)
     old: bool = since is None or raws[0].at < since.timestamp()
     c: Commit = Reader(repo, state).judge(raws[0], old)
@@ -827,3 +837,20 @@ def of_commit(repo: Path, h: str) -> Commit | None:
         return c
     # settled, then rebased: only the list of all commits tells (_rewritten)
     return next((x for x in commits(repo, state, True) if x.hash == c.hash), c)
+
+
+def moves_at(repo: Path, commit: str, numbers: Iterable[str]) -> bytes:
+    """The ledger as `commit` holds it, or of weekly files at least the lines that add
+    or move an entry with one of `numbers`: reading all files of each commit takes too
+    long."""
+    raw: bytes = project.git_call.ledger_at(repo, commit)
+    if jsonl.weekly.marker_of(raw) is None:
+        return raw
+    r: subprocess.CompletedProcess[bytes] | None = project.git_call.run_git(repo, [
+        "grep", "-a", "-h", "-E", "--no-color",
+        f'"ev": "(add|renumber)", "id": "({"|".join(numbers)})"', commit, "--",
+        f"./{ledger.constants.LEDGER_REL}", f"./{ledger.constants.DIR_REL}",
+    ])  # fmt: skip
+    # a setting of the user may put the number of the line before it
+    return b"\n".join(
+        x[x.find(b"{"):] for x in (r.stdout if r else b"").split(b"\n"))

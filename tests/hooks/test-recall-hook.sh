@@ -149,7 +149,7 @@ on() { mv "$S.off" "$S"; }
 
 # a ledger with fixed old timestamps (list ages stay put while the suite runs)
 R="$(tmpd)"; mkdir -p "$R/pm" "$R/src"
-printf '%s\n' '{"ts": "2026-01-01T10:00:00+01:00", "who": "lead", "ev": "add", "id": "T-1", "f": {"type": "task", "title": "first job", "status": "open", "owner": "sr1", "note": "", "links": [], "refs": []}}' > "$R/pm/ledger.jsonl"
+new_ledger "$R" '{"ts": "2026-01-01T10:00:00+01:00", "who": "lead", "ev": "add", "id": "T-1", "f": {"type": "task", "title": "first job", "status": "open", "owner": "sr1", "note": "", "links": [], "refs": []}}'
 export CLAUDE_PROJECT_DIR="$R"
 SID='{"session_id": "s1aaaaaa-recall-test", "source": "startup"}'
 start() { printf '%s' "$1" | bash "$H" start; }
@@ -249,12 +249,11 @@ done
 # block lists it, T-2 runs and the focus block does not: T-1 leaves the open list and
 # the newest entries (today's block), T-2 stays; the stage is named by today's `stage:`
 # line, not again by the focus block
-R2="$(mktemp -d)"; mkdir -p "$R2/pm"; : > "$R2/pm/ledger.jsonl"
+R2="$(mktemp -d)"
+job() { printf '%s' "{\"ts\": \"2026-01-01T10:0$1:00+01:00\", \"who\": \"lead\", \"ev\": \"add\", \"id\": \"T-$1\", \"f\": {\"type\": \"task\", \"title\": \"job $1\", \"status\": \"running\", \"owner\": \"sr$1\", \"note\": \"\", \"links\": [], \"refs\": []}}"; }
+new_ledger "$R2" "$(job 1)" "$(job 2)"
 python3 -I "$SCRIPTS/rk.py" add decision go --owner user --desc d --then nothing:d --because d --repo "$R2" >/dev/null
 CLAUDE_CODE_SESSION_ID=s1aaaaaa-recall-test python3 -I "$SCRIPTS/rk.py" add stage paper-x --open --desc d --why d --why-by agent --from D-1 --repo "$R2" >/dev/null || { echo "FAIL once-setup: no stage"; fail=1; }
-for n in 1 2; do
-  printf '%s\n' "{\"ts\": \"2026-01-01T10:0$n:00+01:00\", \"who\": \"lead\", \"ev\": \"add\", \"id\": \"T-$n\", \"f\": {\"type\": \"task\", \"title\": \"job $n\", \"status\": \"running\", \"owner\": \"sr$n\", \"note\": \"\", \"links\": [], \"refs\": []}}"
-done >> "$R2/pm/ledger.jsonl"
 for m in post start; do
   off; plain="$(printf '%s' "$SID" | CLAUDE_PROJECT_DIR="$R2" bash "$H" $m)"; on
   [ "$(printf '%s\n' "$plain" | grep -c '^T-1 \|^T-2 ')" = 2 ] || { echo "FAIL once-$m: today's list lacks the rows: $plain"; fail=1; }
@@ -339,7 +338,7 @@ out="$(CLAUDE_PROJECT_DIR="$(mktemp -d)" pin "$Q")"; [ -z "$out" ] || { echo "FA
 long="$(printf '%02500d' 0)"; : > "$L"; pin "look at $long" >/dev/null
 has prompt-2000 "pointers $R s1aaaaaa-recall-test prompt 2000 599" "$(cat "$L")"
 # the compact announcement keeps its line, first; the pointers follow
-out="$(pin "get ready for compact, then check the ledger split")"
+out="$(pin "ok, get ready for compact")"
 [ "$(printf '%s\n' "$out" | head -n 1)" = '[surviving-compaction] The user announced a compact. Before anything else, invoke the Skill tool with skill "research-kit:surviving-compaction" and run its Prepare steps.' ] ||
   { echo "FAIL prompt-compact: first line is not today's: $out"; fail=1; }
 has prompt-compact "[rk recall] STUB" "$out"
@@ -424,7 +423,8 @@ done
 # the same with the real recall.py, from message to question
 RR="$P0/rk-real$X"; E="$P0/e2e"; mkdir -p "$E/pm"
 printf '#!/bin/sh\nexec "%s" -I "%s" "%s" "$@"\n' "$(command -v python3)" "$PATIENT" "$SCRIPTS/rk.py" > "$RR"; runnable "$RR"
-printf '%s\n' '{"ts": "2026-01-01T10:00:00+01:00", "who": "user", "ev": "add", "id": "D-1", "f": {"type": "decision", "title": "rule files are synced at stage close", "status": "done", "owner": "user", "note": "", "links": [], "refs": []}}' > "$E/pm/ledger.jsonl"
+new_ledger "$E" '{"ts": "2026-01-01T10:00:00+01:00", "who": "user", "ev": "add", "id": "D-1", "f": {"type": "decision", "title": "rule files are synced at stage close", "status": "done", "owner": "user", "note": "", "links": [], "refs": []}}'
+"$RR" list --repo "$E" >/dev/null  # builds the index
 real() { RK_BIN="$RR" RK_HOOK_BIN="$RR" CLAUDE_PROJECT_DIR="$E" "$@"; }
 rfind() { CLAUDE_CODE_SESSION_ID="$1" "$RR" find rule files --repo "$E" >/dev/null || { echo "FAIL ask-real: rk find"; fail=1; }; }
 passes() { local out; out="$(real ask "$2")"; [ -z "$out" ] || { echo "FAIL ask-real $1: refused: $out"; fail=1; }; }
@@ -456,7 +456,7 @@ bad="$(grep -v -E '^[A-Za-z0-9 _.-]*$' "$AV/argv")"
 # crit1 F2: a session in a linked worktree without its own pm/ (pm local only): recall gets
 # the main checkout, which holds the ledger; a file path stays relative to the worktree
 M="$(tmpd)"; WT="$(tmpd)"; mkdir -p "$M/pm" "$M/.git/worktrees/wt" "$WT/src"
-cp "$R/pm/ledger.jsonl" "$M/pm/ledger.jsonl"; printf 'gitdir: %s/.git/worktrees/wt\n' "$M" > "$WT/.git"
+new_ledger "$M"; printf 'gitdir: %s/.git/worktrees/wt\n' "$M" > "$WT/.git"
 : > "$L"; out="$(CLAUDE_PROJECT_DIR="$WT" start "$SID")"
 last wt-start "[rk focus] STUB start s1aaaaaa-recall-test" "$out"; has wt-start "session_block $M s1aaaaaa-recall-test start" "$(cat "$L")"
 : > "$L"; out="$(CLAUDE_PROJECT_DIR="$WT" pin "$Q")"

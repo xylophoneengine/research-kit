@@ -53,7 +53,7 @@ VIBE_DENY: re.Pattern[str] = re.compile(
 TOOL_NAME: re.Pattern[str] = re.compile(
     r"\b(?P<w>Agent|Skill|Bash)[ \t]*\n?[ \t]*\btool\b"
 )
-# a template stamp line is skipped (N4); the form of core.config.STAMP_RE, whole line
+# a template stamp line is skipped (N4); the form of project.config.STAMP_RE, whole line
 STAMP_LINE: re.Pattern[str] = re.compile(
     r"<!-- (?:research-kit|research-kit-kind \S+): \S+ -->"
 )
