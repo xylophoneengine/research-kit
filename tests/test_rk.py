@@ -2336,6 +2336,44 @@ def test_local_utf8_under_c_locale() -> None:
         assert r.stdout.startswith("pm: local only"), (r.stdout, r.stderr[-400:])
 
 
+def test_a_character_the_output_cannot_show_ends_no_command() -> None:  # T-929
+    """rk add had written its entry before the print failed, so it was run twice. The
+    code of the character stands for it, a "?" would be taken for the text. On Windows,
+    and for a hook, rk always writes UTF-8, which can show the character."""
+    code: str = "utf-8" if stand.WINDOWS else "latin-1"
+    shown: str = "\U0001f600" if stand.WINDOWS else r"\U0001f600"
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = Path(d) / "repo"
+        (repo / "pm").mkdir(parents=True)
+        (repo / "pm/ledger.jsonl").write_text("")
+        env: dict[str, str] = stand.bare_env(
+            PYTHONIOENCODING="latin-1", RK_SESSION_ID="rk-test-sid", HOME=d,
+            XDG_CACHE_HOME=str(Path(d) / "cache"),
+        )
+
+        def said(*argv: str) -> str:  # no -I: it drops the encoding asked for
+            r: subprocess.CompletedProcess[str] = subprocess.run(
+                [sys.executable, str(RK_PY), *argv, "--repo", str(repo)],
+                env=env, capture_output=True, encoding=code,
+            )
+            assert r.returncode == 0, (argv, r.stdout, r.stderr[-400:])
+            return r.stdout
+
+        said("add", "task", "job \U0001f600 one", "--note", "n", "--desc", "d")
+        out: str = said("list")
+        assert out.count(f"job {shown} one") == 1, out  # written, and once
+        r = subprocess.run(
+            [sys.executable, str(RK_PY), "list", "--repo", str(repo)],
+            env={**env, "RK_HOOK_CALL": str(repo)}, capture_output=True,
+        )
+        assert "job \U0001f600 one".encode() in r.stdout, r
+        said("add", "decision", "smile \U0001f600 often", "--owner", "user",
+             "--note", "n", "--desc", "d", "--then", "nothing:n", "--because", "b")
+        said("pin", "D-1", "--note", "n")
+        out = said("session-start")
+        assert f"smile {shown} often" in out, out
+
+
 # R24 (real git): `\`, `*`, `?` and `[` of the kit folder's prefix are escaped in
 # the block's lines; the start marker keeps the raw prefix
 def test_local_exclude_block_escapes_prefix() -> None:
@@ -2426,7 +2464,7 @@ def test_text_io_names_utf8() -> None:
 def test_windows_text_io_and_stdio() -> None:
     """Simulated Windows: files are written UTF-8 with \\n; a cp1252 pipe on
     stdin/stdout becomes UTF-8 (a title with an arrow would not encode) and gets \\n;
-    off Windows the streams are left alone."""
+    off Windows the streams keep their encoding."""
     led: ModuleType = rk.ledger.constants
     with tempfile.TemporaryDirectory() as d:
         f: Path = Path(d) / "x.md"
@@ -2444,7 +2482,7 @@ def test_windows_text_io_and_stdio() -> None:
                 io.BytesIO("T-1 →\r\n".encode() + b"\xe9"), "cp1252"
             )
             sys.stderr = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
-            rk._utf8_stdio()
+            rk._fit_stdio()
             if windows:  # the last byte, no UTF-8, stays one that brief-check refuses
                 assert sys.stdin.read() == "T-1 →\n\udce9"
                 print("T-1 → ü")

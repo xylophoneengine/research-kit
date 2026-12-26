@@ -415,10 +415,8 @@ def _session_start(
 
 def _at_once(text: str) -> int:
     """Writes `text` out, so that the hook has it even when what follows hangs; its
-    length. A character that the output cannot show becomes a question mark: the user's
-    words can hold any, and an error here would cost the whole start block."""
-    code: str = sys.stdout.encoding or "utf-8"  # None: a buffer, which takes them all
-    sys.stdout.write(text.encode(code, "replace").decode(code))
+    length."""
+    sys.stdout.write(text)
     sys.stdout.flush()
     return len(text)
 

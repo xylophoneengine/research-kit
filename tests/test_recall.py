@@ -621,16 +621,19 @@ def test_a_correction_does_not_leave_the_list_unsaid() -> None:
 
 
 def test_a_character_the_output_cannot_show_does_not_stop_the_start() -> None:
+    """On Windows rk always writes UTF-8, which can show it."""
+    code: str = "utf-8" if stand.WINDOWS else "latin-1"
+    shown: str = "\U0001f600" if stand.WINDOWS else r"\U0001f600"
     with repo_dir() as repo:
         correct(repo, "first rule", words="no more of this \U0001f600 please")
         ok(repo, "pin", "D-1", "--correction")
         r: subprocess.CompletedProcess[str] = subprocess.run(  # no -I: it drops the
             [sys.executable, str(RK_PY), "session-start", "--repo", str(repo)],
-            capture_output=True, text=True,  # encoding that the environment asks for
+            capture_output=True, encoding=code,  # encoding that is asked for
             env={**os.environ, SID_ENV: S1, "PYTHONIOENCODING": "latin-1"},
         )
         assert r.returncode == 0, r.stderr
-        assert "no more of this ? please" in r.stdout and "[rk focus]" in r.stdout
+        assert f"no more of this {shown} please" in r.stdout and "[rk focus]" in r.stdout
 
 
 def test_pin_suggest_lists_candidates_and_writes_nothing() -> None:

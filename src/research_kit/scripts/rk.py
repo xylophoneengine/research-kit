@@ -575,15 +575,21 @@ RUN: dict[str, Callable[[list[str]], int]] = {
 # ---- the command line ---------------------------------------------------------------
 
 
-def _utf8_stdio() -> None:
-    """Windows: a pipe (a hook, a status line) gets the code page by default,
-    which cannot print most ledger titles, and stdin (the brief check's JSON) is
-    decoded with it. UTF-8 both ways there; elsewhere the streams stay as set. And \\n:
-    Git's bash keeps the \\r of a \\r\\n in $(rk ...), a path would end in it."""
-    if not ledger.constants.WINDOWS:
-        return
+def _fit_stdio() -> None:
+    """A character that the output cannot show never ends a command, which may have
+    written its entry by then: its code (\\U0001f600) stands for it. Windows and a hook,
+    which reads UTF-8, get UTF-8 both ways and \\n."""
+    # a Windows pipe (a hook, a status line) gets the code page by default, which cannot
+    # print most ledger titles, and stdin (the brief check's JSON) is decoded with it;
+    # Git's bash keeps the \r of a \r\n in $(rk ...), a path would end in it
+    utf8: bool = ledger.constants.WINDOWS or bool(os.environ.get("RK_HOOK_CALL"))
     for s in (sys.stdin, sys.stdout, sys.stderr):
-        if isinstance(s, io.TextIOWrapper):
+        if not isinstance(s, io.TextIOWrapper):
+            continue
+        if not utf8:
+            if s is not sys.stdin and s.errors == "strict":
+                s.reconfigure(errors="backslashreplace")
+        else:
             given: bool = s is sys.stdin
             s.reconfigure(  # a byte on stdin that is not UTF-8: brief-check refuses it
                 encoding="utf-8", errors="surrogateescape" if given else "replace",
@@ -711,7 +717,7 @@ def main() -> int:
 def _main(joins: Path | None) -> int:
     """The command in sys.argv; first the second ledger files of the repo `joins` are
     joined, and the records that git joined are made anew."""
-    _utf8_stdio()
+    _fit_stdio()
     sys.argv = [*sys.argv[:1], *_drop_who(sys.argv[1:])]
     if sys.argv[1:] == ["--version"]:  # I1, R7: the hook compares it with plugin.json
         print(f"rk {core.model.kit_version()}")
