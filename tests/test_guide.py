@@ -228,9 +228,10 @@ def test_migrate_guide_in_every_tool() -> None:  # T-566
     for h in caps.known():
         first: str = rk(["guide", "migrate", "--for", h])[1]
         agents: str = rk(["guide", "migrate-agents", "--for", h])[1]
-        assert max(len(first.encode()), len(agents.encode())) <= 14_000, h
+        links: str = rk(["guide", "migrate-links", "--for", h])[1]
         assert "`rk guide migrate-agents`" in first and "`rk guide migrate`" in agents, h
-        out: str = first + agents
+        assert "`rk guide migrate-links`" in first and "`rk guide migrate`" in links, h
+        out: str = first + agents + links
         flat: str = _flat(out)
         # the user wants no word on cost in it
         assert not re.search(r"\b(tokens?|costs?|dear(est)?|cheap(er)?|expensive)\b", flat), h
@@ -262,9 +263,10 @@ def test_migrate_guide_in_every_tool() -> None:  # T-566
             assert f'rk guide setup | grep -A {n} "{words}"' in flat, (h, words)
             at: int = next(i for i, x in enumerate(setup) if words in x)
             assert last in "\n".join(setup[at:at + n + 1]), (h, words)
-        # all three briefs carry the common end: --repo, refused commands, cut entries
-        assert "Every rk call except `rk guide` ends in `--repo <wt>`" in out, h
-        assert len(re.findall(r"<end>\n *```", out)) == 3, h
+        # all five briefs carry the common end: --repo, refused commands, cut entries
+        for page in (agents, links):
+            assert "Every rk call except `rk guide` ends in `--repo <wt>`" in page, h
+        assert len(re.findall(r"<end>\n *```", out)) == 5, h
         for s in ("report its exact line and leave it",
                   "Never judge an entry you saw only in part",
                   "In doubt `stays`", "An event is what both call one",

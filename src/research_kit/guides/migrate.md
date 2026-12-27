@@ -16,12 +16,20 @@ Claude Code: `/rk-migrate` runs this guide.
 | 3 | arrangements of the day become events and leave the searches (`rk guide migrate-agents`) |
 | 4 | stages get a why, closed ones a checked result (same guide) |
 | 5 | what every session sees first; search by meaning |
-| 6 | old repaired debts get the task that repaired them (same guide); `rk trail --older` lists them |
+| 6 | old repaired debts get the task that repaired them (`rk guide migrate-agents`) |
+| 7 | old decisions get what came before them, else their trace starts at nothing (`rk guide migrate-links`) |
 
 **Short way**, for a ledger on 0.3.9 already (`rk search "bring the ledger up to rk"` prints a done task, or
-it began there): only part 6 is new. It needs an rk whose `rk set --help` names `--fixes`. `rk trail --older`
-shows no "repaired debts without a task": nothing to do. Else, after the user's yes: "Before", "Set up",
-part 6, "After". Task title: "bring the ledger up to rk, part 6". From 0.2.x: all parts.
+it began there): only two parts are new.
+
+- Part 6 (`rk guide migrate-agents`) needs an rk whose `rk set --help` names `--fixes`, part 7
+  (`rk guide migrate-links`) one that names `--link-drop`.
+- `rk trail --older` lists "repaired debts without a task" for part 6 and "decisions with nothing before
+  them" for part 7. If it shows neither, there is nothing to do.
+- Else show the user both numbers and ask which part to do. After their yes do "Before", "Set up", the part
+  and "After". The title of the task is "bring the ledger up to rk, part <k>".
+
+A ledger from 0.2.x gets all parts.
 
 ## Before
 
@@ -49,34 +57,44 @@ part 6, "After". Task title: "bring the ledger up to rk, part 6". From 0.2.x: al
 | `rk list --type event --all --limit 1` | only `open 0 (running 0)` = the decisions were never sorted |
 | `rk inforce --pinned` | what every session sees first; `no match for: decisions in force` = nothing is pinned |
 | `rk semantic status` | whether search by meaning is on and can run |
+| `rk trail --older` | repaired debts without a task (part 6), decisions with nothing before them (part 7) |
 
 `rk story --full | grep -e '^S-' -e 'not recorded then'` lists every stage with what it lacks (why,
 result).
 
 Do not count a "missing ref" that `git ls-files <path>` prints: it is only not checked out here.
 
-The first message to the user: one table (part, what is missing and how many, what it is good for), way
-A or B, how to go back, and for A the size of the worktree:
+**First a message to the user, before any question**: one table (what each part does in words, what is
+missing and how many, what it is good for), way A or B, how to go back, and for A the size of the worktree:
 `git ls-tree -r -l HEAD | awk '/\tpm\/.*(\.md|ledger\.jsonl)$/ {s+=$4} END {print s/1e6, "MB"}'`.
 
 Then ask (via {{ASK}}):
 
-- Which parts to do, several at once, as four options: 1 with 2; 3; 4; 5 with 6. Recommend 1 with 2, and 4 when a stage lacks its why.
+- Which parts to do, several at once. The numbers are for you only; the user reads these four options:
+  - "Files and leftovers: new rule files, missing files, open entries that are settled already" (1, 2);
+  - "Decisions: arrangements of the day leave the searches; you pick what every session sees first" (3, 5);
+  - "Stages: each gets its reason, a closed one also a checked result" (4);
+  - "Links: old debts get the task that repaired them, old decisions what came before them" (6, 7).
+
+  Recommend the first, "Stages" when one lacks its why, and "Links" when the look found any.
 - Search by meaning, unless it is on: `rk guide setup | grep -A 10 "search model:"` prints the question
   and its checks.
 <!-- rk:for claude-code codex opencode vibe -->
 
 **A team?** Only when the picked parts take more than three agents. Count: one agent for every
-300,000 bytes, rounded up. Add one for the second look of part 3, two for part 6, and for part 4 as
-many again for its check.
+250,000 bytes, rounded up. Add one for the second look of part 3 and two for part 6. Part 4 takes as many
+again for the check, and once more for the check of what was corrected.
 
 - Part 3: `rk list --type decision --status done --limit 0 | grep -oE '^D-[0-9]+' | xargs rk show | wc -c`
 - Part 4, for each stage: `rk list --stage S-<n> --all --limit 0 | grep -oE '^[A-Z]+-[0-9]+' | xargs rk show | wc -c`
+- Part 7: count decisions, not bytes, because the files that they name are more to read than the entries. The
+  first batch of 25 takes two agents. If the user then wants the rest, each further 25 take two more.
+  `rk trail --older` shows how many decisions there are.
 
 More than three: ask that too: a team (recommended), or single helpers, one part after the other.
-Only on a yes: `rk guide team` and `rk guide brief`. Here seniors sort (part 3), draft (part 4) and look up (part 6), and a critic of the
+Only on a yes: `rk guide team` and `rk guide brief`. Here seniors sort (part 3), draft (part 4) and look up (parts 6, 7), and a critic of the
 strongest tier takes the second looks. Parts 2, 3 and 4 may run at once, part 6 after
-part 2, which closes debts: the agents only write files into `<dir>`, this session alone writes the ledger.
+part 2, which closes debts, part 7 after part 3: the agents only write files into `<dir>`, this session alone writes the ledger.
 <!-- /rk:for -->
 
 ## Set up
@@ -95,6 +113,10 @@ git worktree add --no-checkout -b rk-migrate <wt>
 git -C <wt> sparse-checkout set --no-cone /AGENTS.md /CLAUDE.md /.gitattributes /.gitignore /pm/config.json /pm/ledger.jsonl /pm/ledger/ '/pm/**/*.md' /pm/logs/migrate-0.3.9/
 git -C <wt> checkout rk-migrate
 ```
+
+If the user wants the branch in the project's own folder, run `git switch -c rk-migrate` there in place of
+these lines. Then `<wt>` is that folder, and no other session works in it until the merge. Before the merge,
+and before going back, run `git switch <the branch from before>`.
 
 Tell the user: before the merge only two things reach the project, both in its `.git`: per-worktree
 settings, and the commit hook of part 1.
@@ -128,7 +150,7 @@ Skip missing files. Show the user: lines and checksums are equal.
 - `rk add task "bring the ledger up to rk 0.3.9" --link E-<n> --note "rk guide migrate, parts <...>; search by meaning: <yes or no>; before: <entries>, <last line of doctor>" --desc "<for a human>"`, then `rk start T-<n>`
 <!-- rk:for codex -->
 
-Codex, way A with part 3, 4 or 6: the guard looks for an agent's task in the project's own ledger. So log
+Codex, way A with part 3, 4, 6 or 7: the guard looks for an agent's task in the project's own ledger. So log
 and start it there before the branch is made, and commit it with a file `pm/logs/migrate-0.3.9/start.txt`.
 <!-- /rk:for -->
 
@@ -184,9 +206,9 @@ Done: `rk sync <folder>` says `up to date`.
 4. `rk close <ID> --note "<settled by>" --link <ID> --desc "<for a human>" --checked "<how we know>"`, or
    `rk drop` / `rk shelve` with `--note` and `--desc`. No proof and no word of the user: it stays open.
 
-## Parts 3, 4 and 6
+## Parts 3, 4, 6 and 7
 
-`rk guide migrate-agents` holds them. Then come back here.
+`rk guide migrate-agents` holds 3, 4 and 6, `rk guide migrate-links` holds 7. Then come back here.
 
 ## Part 5: what every session should see first
 

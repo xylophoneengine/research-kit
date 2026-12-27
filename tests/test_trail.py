@@ -223,6 +223,38 @@ def test_repaired_debts_without_a_task() -> None:
     assert "  DB-2 debt 2\n" in rk_out(repo, "trail", "--older")
 
 
+def test_decisions_with_nothing_before_them() -> None:
+    """A decision in force counts unless the trace shows an entry above it or it
+    replaced one; what came after it does not help (D-44 of the first real move)."""
+    repo: Path = trail_repo("nothing-before", 1)
+    rk_out(repo, "add", "stage", "software-x", "--desc", "d")
+    for n in range(1, 9):
+        rk_out(repo, "add", "decision", f"dec {n}", *DECIDED, "--then", "nothing:x")
+    rk_out(repo, "set", "D-1", "--stage", "S-1")
+    rk_out(repo, "set", "D-3", "--link", "T-1")
+    rk_out(repo, "set", "T-1", "--link", "D-4")  # T-1 is older, the link at its end
+    rk_out(repo, "set", "D-5", "--rests-on", "D-6")  # D-6 has only this after it
+    rk_out(repo, "add", "task", "later work", *TASK, "--link", "D-2")
+    rk_out(repo, "add", "task", "planned", *TASK)
+    rk_out(repo, "set", "D-2", "--then", "T-3")
+    rk_out(repo, "drop", "D-7", *TASK)
+    rk_out(repo, "supersede", "D-8", "dec 9", *DECIDED, "--then", "nothing:x")
+    head: str = "decisions with nothing before them: "
+    assert head not in rk_out(repo, "trail"), "only --older lists them"
+    out: str = rk_out(repo, "trail", "--older")
+    assert (
+        f"{head}3 (name what came before: rk set D-<n> --link <ID>)\n"
+        '  D-6 dec 6\n  D-2 dec 2\n  D-1 dec 1\n"nothing'
+    ) in out, out
+    out = rk_out(repo, "trail", "--older", "--stage", "S-1")
+    assert f"{head}1 (" in out and "  D-1 dec 1\n" in out, out
+    data: str = rk_out(repo, "trail", "--older", "--json")
+    assert data.endswith(  # the guide cuts the list out: it stays the last one
+        '"nothing_before": [{"id": "D-6", "title": "dec 6"}, '
+        '{"id": "D-2", "title": "dec 2"}, '
+        '{"id": "D-1", "title": "dec 1"}]}\n'), data
+
+
 def test_settle_none() -> None:
     repo: Path = trail_repo("settle-none")
     one: str = commit(repo, "a")

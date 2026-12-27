@@ -130,15 +130,10 @@ class _Graph:
             self._link(e)
 
     def _link(self, e: core.entry.Entry) -> None:
-        """Notes the links of `e`, what it repairs and rests on among them, and as
-        `named_in` the tasks that a review names in its title. A link that only records
-        a supersede is none: the chain is shown inline."""
-        for dst in (
-            *e.links,
-            *entry_types.status.fixes(e),
-            *entry_types.basis.rests_on(e),
-        ):
-            if dst in self.ents and dst not in (e.id, e.extra.get("supersedes")):
+        """Notes the links of `e` (`basis.linked`), and as `named_in` the tasks that a
+        review names in its title."""
+        for dst in entry_types.basis.linked(e):
+            if dst in self.ents:
                 self.nbr[e.id].add(dst)
                 self.nbr[dst].add(e.id)
         for t in _named(e.title) - {e.id} if entry_types.status.is_review(e) else ():
@@ -248,23 +243,13 @@ class _Graph:
 
 
 # ---- the walk -----------------------------------------------------------------------
-def _carries_out(task: core.entry.Entry, e: core.entry.Entry) -> bool:
-    """Whether the ledger records that `task` does what `e` asks for: the task says that
-    it repairs this debt, or this decision names in its `then` the task or a debt that
-    the task repairs."""
-    debts: list[str] = entry_types.status.fixes(task)
-    return e.id in debts or (
-        task.type == "task"
-        and not {task.id, *debts}.isdisjoint(entry_types.status.then_ids(e)))
-
-
 def _label(parent: core.entry.Entry, n: core.entry.Entry, older: bool) -> str:
     """What `n` is to `parent`; `older`: it was logged before it. Where the ledger
     records who did the work or what rests on a decision, that counts; how sure any
     other label is says `_certainty`, the same from both ends."""
-    if _carries_out(parent, n):
+    if entry_types.basis.carries_out(parent, n):
         return "REPAIRS" if n.type == "debt" else UP_LABELS.get(n.type, "EARLIER")
-    if _carries_out(n, parent):
+    if entry_types.basis.carries_out(n, parent):
         return "BUILT BY"
     if parent.id in entry_types.basis.rests_on(n):
         return "RESTS ON IT"
@@ -405,16 +390,9 @@ class _Walk:
         return self.graph.age(n) < self.graph.age(p)
 
     def _side(self, root: str, n: str) -> str:
-        """The side of `root` on which its neighbour `n` stands: older ones up, newer
-        ones down, but a debt always above the task that repairs it, which often found
-        it, and a decision above the task it names, which often was planned before, and
-        above what says that it rests on it."""
-        r, e = self.graph.ents[root], self.graph.ents[n]
-        if _carries_out(e, r) or root in entry_types.basis.rests_on(e):
-            return "down"
-        if _carries_out(r, e) or n in entry_types.basis.rests_on(r):
-            return "up"
-        return "up" if self._older(n, root) else "down"
+        """The side of `root` on which its neighbour `n` stands (`basis.is_above`)."""
+        ents: core.entry.State = self.graph.ents
+        return "up" if entry_types.basis.is_above(ents[n], ents[root]) else "down"
 
     def _beyond(self, p: str, older: bool) -> list[str]:
         """The neighbours of `p` not reached yet, the `older` or the newer ones."""
@@ -431,7 +409,8 @@ class _Walk:
                 continue
             debt: core.entry.Entry = self.graph.ents[x["id"]]
             tasks: set[str] = {
-                i for i in links - self.seen if _carries_out(self.graph.ents[i], debt)}
+                i for i in links - self.seen
+                if entry_types.basis.carries_out(self.graph.ents[i], debt)}
             for n in self._take(x["id"], self.graph.by_age(tasks), x["depth"] + 1):
                 if x["depth"] + 1 < depth:
                     self.left[n] = self._beyond(n, older=x["side"] == "up")

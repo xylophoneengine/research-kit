@@ -1,4 +1,4 @@
-# Migrate, parts 3, 4 and 6: sort old decisions, why and result of closed stages, old repaired debts
+# Migrate, parts 3, 4 and 6: sort old decisions, why and result of closed stages, the repairs of old debts
 
 These parts belong to `rk guide migrate`: begin there. It explains way A and B, sets up `<wt>`, `<dir>`
 and the task T-<n>, and says how to save after each part. In each part agents read the entries and
@@ -38,7 +38,8 @@ xargs rk show < <ids> | grep -vE '^(label|type|owner|stage|created|updated|impor
 **The end of every brief**, in place of `<end>`:
 
 ```
-Change nothing in the ledger. Run one plain `rk` command per call.
+Change nothing in the ledger. From your first call on: one plain command per call, without `cd`, `&&`, `;`,
+`>` or a loop. Read and write files with your file tools. In <dir> open only the files named here.
 [way A] Every rk call except `rk guide` ends in `--repo <wt>`.
 A command that a hook or a permission refuses: report its exact line and leave it. Never try it in
 other words.
@@ -126,7 +127,8 @@ BRIEF.md in its folder. Then write two files.
   What was left out.
 <dir>/S-<n>-why.txt:
   line 1: why it was opened, in the user's words if a record has them, with its entries;
-  line 2: the decisions it came from (not its sign-off);
+  line 2: the decisions it came from: made before it opened, and they ask for it or for its work (not its
+  sign-off, and none made inside it: that is a turn);
   then up to seven lines `<ID>: <how the stage changed its course there>`.
   What no record says: `not recorded then`.
 
@@ -151,13 +153,16 @@ from it.
    - The end of every brief, as above.
 2. **Correct.** This session corrects the drafts. A sentence that is not `supported` claims less or goes,
    and a failure from the notes file goes in. Another fresh agent then checks the new draft.
-   What fails twice is taken out, and the user is told, with the verdict. Take its line out of the
-   verdicts file too: the file has one line per sentence, in the same order.
+   What fails twice is taken out, also when it had passed before, and the user is told, with the verdict.
+   If only a part of the sentence is wrong, take out that part, and the rest is checked once more. When a
+   whole sentence goes, take its line out of the verdicts file too, because that file has one line per
+   sentence, in the same order.
 3. **The user** reads all texts at once and says yes, or what to change (changed = checked again).
 4. **Write**, per stage. `<writer>` is the agent, or `lead` where this session changed the text;
    `<checker>` is the agent of the last check.
    - `rk stage-result S-<n> --afterwards --why "<line 1>" --from D-<a>,D-<b> --turns <ID>,<ID> --who <writer>`.
      Leave out what was `not recorded then`: these three can never be changed later.
+     `--turns` stores the ids only; the texts beside them serve the check and the user.
    - `rk stage-result S-<n> --afterwards --file <dir>/S-<n>-result.txt --who <writer>`
    - `rk stage-result S-<n> --afterwards --verdicts <dir>/S-<n>-verdicts.txt --who <checker>`
 
@@ -177,8 +182,8 @@ part is enough: a second agent checks the list, not the user.
 
    ```
    Which task made the change that repaired each of these old debts of <repo>? A wrong task is worse than
-   none: never go by a date or by what fits. Read <dir>/read-debts.txt to its end, whole entries, and no
-   .tsv file there. Read more with `rk show`, `git log`, `git show`. Look in this order until words say it:
+   none: never go by a date or by what fits. Read <dir>/read-debts.txt to its end, whole entries.
+   Read more with `rk show`, `git log`, `git show`. Look in this order until words say it:
    1. the debt's reason and checked, then its note: "fixed by T-4";
    2. commits that name it, but not a whole release: `git log --all --oneline -E --grep 'DB-7([^0-9]|$)'`;
    3. tasks that link to it or name it in their title;

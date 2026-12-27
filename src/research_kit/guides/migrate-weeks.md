@@ -5,7 +5,7 @@
 with one line that says where the ledger is. **Why:** daily commands stay fast as the ledger grows, and git
 or a cloud folder handles small files that rarely change.
 
-**Who.** The user decides when a project moves: **there is no way back**. Ask before you start, for each
+**Who.** The user decides when a project moves: **rk has no way back**. Ask before you start, for each
 project anew. One computer moves the ledger, the others only pull. `rk` = the installed command. Parts of
 `rk guide migrate` that the user wants come afterwards.
 
@@ -22,7 +22,9 @@ project anew. One computer moves the ledger, the others only pull. `rk` = the in
    Why: what a computer still writes in the old form after the move can take away links, files and notes
    that the moved one wrote since then.
 2. On the computer that moves, only this session stays open. It pulls: now it has the state of all.
-3. `pm/` not in git: copy the ledger to **another disk**. Else the only copy of the old ledger lies on the same disk.
+3. If `pm/` is in git, `git tag before-weekly-files` marks the state from before. Going back to it loses
+   every entry made since. If `pm/` is not in git, copy the ledger to **another disk**. Else the only copy of
+   the old ledger lies on the same disk.
 
    ```
    cp pm/ledger.jsonl <folder on another disk>/
@@ -37,6 +39,12 @@ project anew. One computer moves the ledger, the others only pull. `rk` = the in
    rk's guard asks the user first. Where it refuses instead, the user runs the line in their own
    terminal. A helper never runs it. The move compares every line and every entry before it switches,
    and keeps the old file in `pm/backups/`. Broken off: run it again. It says what it did; show the user.
+
+   **If the move is made on a branch of its own**, nobody logs on the main branch until the merge, because
+   the merge can leave such entries out. If one was logged all the same, commit it before the merge, never
+   take one side of `pm/ledger.jsonl`, and run `rk list` after the merge. If an entry is still missing, write
+   the old file with `git show <commit>:pm/ledger.jsonl > <temp file>`. `<commit>` is the last one on the main
+   branch before the merge. Then `rk migrate --from <temp file>` takes in what is missing.
 5. Bring the rule files up to date: follow `rk guide sync` (sort the DROPPED lines, then
    `rk sync --write --accept-drop`). Then, with `pm/` in git, commit, together with each file that the sync
    named. Under `user commits` the user does it. The guard refuses a commit that would hold only the ledger:

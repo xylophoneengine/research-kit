@@ -29,6 +29,48 @@ def rests_on(e: core.entry.Entry) -> list[str]:
     return core.entry.ids_of(e.extra.get("rests_on")) if e.type in CARRIERS else []
 
 
+def linked(e: core.entry.Entry) -> list[str]:
+    """What the trace links `e` with: its links, what it repairs and what it rests on. A
+    link that only records a supersede is none: the trace shows the chain."""
+    near: list[str] = [*e.links, *entry_types.status.fixes(e), *rests_on(e)]
+    return [i for i in near if i not in (e.id, e.extra.get("supersedes"))]
+
+
+def carries_out(task: core.entry.Entry, e: core.entry.Entry) -> bool:
+    """Whether the ledger records that `task` does what `e` asks for: the task says that
+    it repairs this debt, or this decision names in its `then` the task or a debt that
+    the task repairs."""
+    debts: list[str] = entry_types.status.fixes(task)
+    return e.id in debts or (
+        task.type == "task"
+        and not {task.id, *debts}.isdisjoint(entry_types.status.then_ids(e)))
+
+
+def is_above(n: core.entry.Entry, e: core.entry.Entry) -> bool:
+    """Whether the trace shows `n` above `e`, which it is linked with: older ones, but a
+    debt always above the task that repairs it, which often found it, and a decision
+    above the task it names, which often was planned before, and above what says that it
+    rests on it."""
+    if carries_out(n, e) or e.id in rests_on(n):
+        return False
+    if carries_out(e, n) or n.id in rests_on(e):
+        return True
+    return n.lines[0] < e.lines[0]
+
+
+def nothing_before(state: core.entry.State) -> list[core.entry.Entry]:
+    """The decisions in force that have nothing above them in the trace and that
+    replaced none."""
+    below: set[str] = set()  # what has an entry above it
+    for e in state.values():
+        for n in (state[i] for i in linked(e) if i in state):
+            below.update(x.id for x, y in ((e, n), (n, e)) if is_above(y, x))
+    return [
+        e for e in state.values() if (e.type, e.status) == ("decision", "done")
+        and e.id not in below and e.extra.get("supersedes") not in state
+    ]
+
+
 def answers(e: core.entry.Entry) -> list[str]:
     """The answers stored on `e`, the later ones last."""
     return str(e.extra.get(ledger.constants.ANSWERS, "")).splitlines()

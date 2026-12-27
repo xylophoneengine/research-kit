@@ -1,5 +1,6 @@
 """rk trail: what the trail from decision to commit lacks: commits without a task,
-decisions still to carry out, tasks without a reason, repaired debts without a task.
+decisions still to carry out, tasks without a reason, repaired debts without a task, old
+decisions with nothing before them.
 
 --settle stores the task of such a commit in the ledger; the git history stays.
 """
@@ -118,6 +119,7 @@ class Trail(Gaps):
     prints."""
 
     no_repair: list[Named]
+    nothing_before: list[Named]  # stays last: `rk guide migrate-links` cuts it out
 
 
 def gaps(
@@ -184,6 +186,16 @@ def _no_repair(
     ]
 
 
+def _nothing_before(state: core.entry.State, stage: str) -> list[Named]:
+    """The decisions in force with nothing above them in the trace, newest first; of
+    `stage` only, when given."""
+    return [
+        {"id": e.id, "title": e.title}
+        for e in reversed(entry_types.basis.nothing_before(state))
+        if stage in ("", e.stage)
+    ]
+
+
 def _block(head: str, lines: list[str]) -> list[str]:
     """`head` and the first SHOWN of `lines` below it; nothing when there are none."""
     more: int = len(lines) - SHOWN
@@ -223,6 +235,11 @@ def render(d: Trail) -> str:
         *_block(
             "repaired debts without a task (name it: rk set T-<n> --fixes DB-<n>)",
             [f"{e['id']} {clip(e['title'])}" for e in d["no_repair"]],
+        ),
+        *_block(
+            f"decisions with nothing before them: {len(d['nothing_before'])} "
+            "(name what came before: rk set D-<n> --link <ID>)",
+            [f"{e['id']} {clip(e['title'])}" for e in d["nothing_before"]],
         ),
     ]  # fmt: skip
     if d["decisions"]:
@@ -343,7 +360,8 @@ def main(argv: list[str]) -> int:
     p: argparse.ArgumentParser = argparse.ArgumentParser(
         prog="rk trail",
         description="What the trail lacks: commits without a task, decisions still to "
-        "carry out, tasks without a decision or debt, repaired debts without a task.",
+        "carry out, tasks without a decision or debt, repaired debts without a task; "
+        "with --older also decisions with nothing before them.",
     )
     p.add_argument("--repo", type=Path, help="dir holding pm/ledger.jsonl")
     p.add_argument("--older", action="store_true",
@@ -371,6 +389,7 @@ def main(argv: list[str]) -> int:
         data: Trail = {
             **gaps(repo, state, a.older, stage),
             "no_repair": _no_repair(repo, events, state, a.older, stage),
+            "nothing_before": _nothing_before(state, stage) if a.older else [],
         }
     except ledger.errors.LedgerError as e:
         print(f"error: {e}", file=sys.stderr)
