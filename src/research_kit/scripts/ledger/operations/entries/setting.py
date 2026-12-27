@@ -25,7 +25,7 @@ class Set(entries.steps.Change):
     one_entry = (
         "label", "title", "note_replace", "status", "before", "after", "desc", "then",
         "then_task", "because", "rejected", "type", "correction", "ref_drop", "commit",
-        "commit_drop", "fixes_drop", "rests_on_drop", "carries_on",
+        "commit_drop", "fixes_drop", "rests_on_drop", "carries_on", "link_drop",
     )
     shared: tuple[str, ...] = (  # DB-92 Q2
         "note", "ref", "link", "owner", "stage", "pin", "milestone", "fixes",
@@ -48,11 +48,12 @@ class Set(entries.steps.Change):
         if not any(self.given(o) for o in (*self.one_entry, *self.shared)):
             raise ledger.errors.LedgerError(
                 "nothing to set (give --title, --owner, --label, --stage, --status, "
-                "--note, --note-replace, --desc, --link, --commit, --commit-drop, "
-                "--ref, --ref-drop, --before, --after, --pin, --no-pin, --milestone, "
-                "--type; on a decision or a task --rests-on or --rests-on-drop; on a "
-                "decision --then, --then-task, --because, --rejected or --carries-on; "
-                "on a task --fixes or --fixes-drop; on a stage --correction)"
+                "--note, --note-replace, --desc, --link, --link-drop, --commit, "
+                "--commit-drop, --ref, --ref-drop, --before, --after, --pin, --no-pin, "
+                "--milestone, --type; on a decision or a task --rests-on or "
+                "--rests-on-drop; on a decision --then, --then-task, --because, "
+                "--rejected or --carries-on; on a task --fixes or --fixes-drop; on a "
+                "stage --correction)"
             )
         if a.carries_on:  # '' takes it back, as --note-replace '' clears the note
             new.carries_on = arguments.checks.one_line(a.carries_on, "--carries-on")
@@ -130,13 +131,14 @@ class Set(entries.steps.Change):
         self._basis(state, e, f)
         f.update(self._work(state, e))
         f.update(self._refs(e))
+        others: list[core.entry.Fields] = self._unlink(state, e, f)
         # the reason goes with the status of this line, also in the words of an old one
         now: core.entry.Fields = {**e.extra, **vars(e)}
         whole: object = f.get("note")
         f = {k: v for k, v in f.items() if k == "reason" or v != now.get(k)}
         if not f:
             self.keys[e.id] = []
-            return []
+            return others
         if replaced := self.values.note_replace is not None:
             f["note"] = whole
         _check_correction(state, e, f)
@@ -145,7 +147,7 @@ class Set(entries.steps.Change):
         if replaced:
             named: core.entry.Fields = core.change.fields(event[core.entry.TYPED])
             event[core.entry.TYPED] = {**named, "note": whole}
-        return [event, *tasks]
+        return [event, *tasks, *others]
 
     # each step gives the fields its options set, {} when none was given
 
@@ -346,6 +348,29 @@ class Set(entries.steps.Change):
         links: list[str] = arguments.checks.real_links(state, self.values.link)
         return {"links": core.entry.union(e.links, links)} if links else {}
 
+    def _unlink(
+        self, state: core.entry.State, e: core.entry.Entry, f: core.entry.Fields
+    ) -> list[core.entry.Fields]:
+        """--link-drop: takes the links out of `f`, and gives the events that take them
+        out of the entries at the other end. Refuses one that a field still needs."""
+        drop: list[str] = arguments.checks.real_links(
+            state, self.values.link_drop, "--link-drop"
+        )
+        if not drop:
+            return []
+        now: core.entry.Entry = replace(e, extra=dict(e.extra))
+        core.entry.apply_fields(now, f, 0)
+        self.keys[e.id] = []  # first in the receipt
+        others: list[core.entry.Fields] = []
+        for i in drop:
+            _check_unlink(now, state[i])
+            if e.id in state[i].links and i != e.id:
+                kept: list[str] = [x for x in state[i].links if x != e.id]
+                others.append(self.event(state[i], {"links": kept}))
+                self.keys[i] = ["links"]
+        f["links"] = [x for x in now.links if x not in drop]
+        return others
+
     def _decision(
         self, state: core.entry.State, e: core.entry.Entry, f: core.entry.Fields
     ) -> list[core.entry.Fields]:
@@ -418,7 +443,7 @@ class Set(entries.steps.Change):
 
     def receipt(self, state: core.entry.State) -> None:
         """One line per entry with the fields that were set."""
-        for e in (state[i] for i in self.ids):
+        for e in (state[i] for i in self.keys):
             keys: list[str] = self.keys[e.id]
             tail: str = entries.steps.in_stage(e)
             if "type" in keys:  # named, so that the user can object at once
@@ -434,7 +459,8 @@ class Set(entries.steps.Change):
                     "only with their yes"
                 )
             self.debts.say(e.id)
-            entries.decisions.say_then(state, e, self.a)
+            if e.id in self.ids:  # not the other end of a link
+                entries.decisions.say_then(state, e, self.a)
             if "rests_on" in keys:
                 entries.rests_on.say_new(state, e)
             if self.full and "title" in keys:
@@ -649,6 +675,11 @@ def set_options(p: argparse.ArgumentParser) -> None:
     )
     p.add_argument("--desc", default=None, help=arguments.options.DESC_REPLACES)
     arguments.options.link(p)
+    p.add_argument(
+        "--link-drop", action="append", default=[], metavar="ID[,ID...]",
+        help="takes a wrong link to these entries back, at both ends (repeatable); the "
+        "history keeps it",
+    )
     p.add_argument(  # T-422: records the files of work that landed without them
         "--commit", action="append", default=[],
         help="a commit that holds the entry's work (repeatable): its files are "
@@ -693,6 +724,46 @@ def set_options(p: argparse.ArgumentParser) -> None:
         help="on a stage: a line beside its why and result, which are never changed",
     )
     arguments.options.decision(p)
+
+
+# ---- the links an entry gives up (rk set --link-drop) --------------------------------
+
+
+def _check_unlink(e: core.entry.Entry, other: core.entry.Entry) -> None:
+    """Refuses to unlink two entries that are not linked, or of which one names the
+    other in a field of its own; says how that is taken back."""
+    if other.id not in e.links and e.id not in other.links:
+        raise ledger.errors.LedgerError(
+            f"--link-drop {other.id}: {e.id} and {other.id} are not linked"
+        )
+    if why := _tie(e, other) or _tie(other, e):
+        raise ledger.errors.LedgerError(f"--link-drop {other.id}: {why}")
+
+
+def _tie(a: core.entry.Entry, b: core.entry.Entry) -> str:
+    """Which field of `a` names `b`, and what takes that back; "" for none."""
+    changed: list[str] = [
+        core.numbers.head(x).rpartition(" changed by ")[2]
+        for x in entry_types.basis.answered(a).values()
+    ]
+    first: str = f"{a.id} {{}} {b.id}; first rk {{}}"
+    ties: tuple[tuple[bool, str], ...] = (
+        (b.id in entry_types.status.fixes(a),
+         first.format("repairs", f"set {a.id} --fixes-drop {b.id}")),
+        (b.id in entry_types.basis.rests_on(a),
+         first.format("rests on", f"set {a.id} --rests-on-drop {b.id}")),
+        (a.type == "decision" and b.id in entry_types.status.then_ids(a),
+         first.format("names in --then", f"set {a.id} --then WHAT, without {b.id}")),
+        (b.id in changed,
+         first.format("was changed by", f'check-again {a.id} --still "<why>"')),
+        (a.extra.get("supersedes") == b.id, f"{a.id} replaced {b.id}, and that stays"),
+        (entry_types.stage.signed_off(a, b),
+         f"{b.id} signed {a.id} off, and that stays"),
+        (b.id in core.entry.ids_of(a.extra.get("why_from")),
+         f"{a.id} was opened from {b.id}, and that stays; rk set {a.id} --correction "
+         "TEXT puts a line beside it"),
+    )
+    return next((text for holds, text in ties if holds), "")
 
 
 # ---- the commits an entry gives up (rk set --commit-drop) ---------------------------

@@ -3707,8 +3707,8 @@ def test_set_status_stage_transitions() -> None:
         out = refused(repo, "set", "S-1")
         assert out == (
             "error: nothing to set (give --title, --owner, --label, --stage, "
-            "--status, --note, --note-replace, --desc, --link, --commit, "
-            "--commit-drop, --ref, "
+            "--status, --note, --note-replace, --desc, --link, --link-drop, "
+            "--commit, --commit-drop, --ref, "
             "--ref-drop, --before, --after, --pin, --no-pin, --milestone, --type; "
             "on a decision or a task --rests-on or --rests-on-drop; on a decision "
             "--then, --then-task, --because, --rejected or --carries-on; on a task "
@@ -6173,6 +6173,56 @@ def test_a_line_holds_what_its_command_named() -> None:
         for one, two in ((a, b), (b, a)):
             e = _joined(one, two, "second")
             assert {"in C", "in D"} <= set(e.note.split("\n")), e.note
+
+
+def test_a_wrong_link_is_taken_back() -> None:
+    """Gone at both ends, also when both hold it, and after the join with a computer
+    that wrote to the entry meanwhile; a link that another field needs stays."""
+    with tempfile.TemporaryDirectory() as d, clock():
+        a, b, _ = _shared_task(Path(d))
+        log_decision(a, "wrong", "--link", "T-1")  # D-4
+        rk_run(a, "set", "T-1", "--link", "D-4")
+        push(a)
+        pull(b, "merge")
+        for argv, way in (
+            (("T-1", "DB-1"), "rk set T-1 --fixes-drop DB-1"),
+            (("DB-1", "T-1"), "rk set T-1 --fixes-drop DB-1"),
+            (("T-1", "D-1"), "rk set T-1 --rests-on-drop D-1"),
+            (("S-1", "T-1"), "S-1 and T-1 are not linked"),
+        ):
+            out: str = refused(a, "set", argv[0], "--link-drop", argv[1])
+            assert way in out and out.count("\n") == 1, (argv, out)
+        rk_run(a, "set", "T-1", "--link-drop", "D-4")
+        rk_run(b, "set", "T-1", "--note", "by B")
+        for one, two in ((a, b), (b, a)):
+            e: Any = _joined(one, two, "drop")
+            assert "D-4" not in e.links and "by B" in e.note, e
+        state: Any = reading_mod.load(a)
+        assert "T-1" not in state["D-4"].links, state["D-4"]
+        for eid, other in (("T-1", "D-4"), ("D-4", "T-1")):
+            shown, _, history = rk_run(a, "show", eid).partition("\nhistory:\n")
+            assert other not in shown and other in history, (shown, history)
+            assert other not in rk_run(a, "trace", eid), eid
+        rk_run(a, "supersede", "D-1", "new", "--owner", "user", "--desc", "d",
+               "--then", "DB-2", "--because", "b")  # D-5
+        for argv, way in (
+            (("D-5", "DB-2"), "rk set D-5 --then"), (("D-5", "D-1"), "stays"),
+        ):
+            assert way in refused(a, "set", argv[0], "--link-drop", argv[1]), argv
+        rk_run(a, "set", "T-1", "--fixes-drop", "DB-1", "--link-drop", "DB-1")
+        assert "DB-1" not in reading_mod.load(a)["T-1"].links
+        # what follows is told of the decision that was named, not of the other end
+        log_decision(a, "one", "--link", "DB-1")  # D-6
+        log_decision(a, "two", "--link", "D-6")  # D-7
+        rk_run(a, "set", "D-6", "--link", "D-7")
+        out = rk_run(a, "set", "D-7", "--link-drop", "D-6", "--then", "DB-2")
+        assert "updated D-6" in out and out.count("  then: ") == 1, out
+        # an event keeps the `then` of its time as a decision; that ties nothing
+        rk_run(a, "close", "DB-2", "--note", "n")
+        rk_run(a, "set", "D-7", "--type", "event")
+        assert reading_mod.load(a)["D-7"].extra.get("then"), "the case is a real one"
+        rk_run(a, "set", "D-7", "--link-drop", "DB-2")
+        assert "DB-2" not in reading_mod.load(a)["D-7"].links
 
 
 def raw_line(

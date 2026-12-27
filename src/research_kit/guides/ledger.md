@@ -106,8 +106,8 @@ few rules on how agents work here that the user had to say themselves. `rk brief
 - `rk trail [--stage S-<n>] [--older]` lists the gaps: commits without a task, decisions still to
   carry out, tasks without a decision or debt, repaired debts without a task. It starts on the day
   the hook was installed; `--older` goes further back.
-- Settle a commit with `rk trail --settle <hash>=T-<n>` or `<hash>=none`; the history is not
-  touched. `git revert` runs no such hook: settle that commit so.
+- Settle a commit, also one of `git revert` (it runs no such hook), with `rk trail --settle
+  <hash>=T-<n>` or `<hash>=none`; the history is not touched.
 - `rk trace <ID | path | commit>` leads to its reason and what came of it. A debt has `BUILT BY`
   for a task that `--fixes` it; the task has `REPAIRS`. A decision has `BUILT BY` for a task that
   its `--then` names and `RESTS ON IT` for what names it in `rests_on`; those have `RULED BY`.
@@ -144,10 +144,10 @@ few rules on how agents work here that the user had to say themselves. `rk brief
 - `--ref` must name an existing file, relative to the repo root: write the report first. A `://`
   URL, `doi:` or `arXiv:` passes, a path outside the repo is refused, imports are exempt. rk looks
   in the main checkout, so in a worktree merge first.
-- `rk set <id> --ref-drop <path>` (repeatable) removes a wrong ref, `--commit-drop <hash>` a commit
-  and its files.
-- `rk reref OLD NEW` replaces a leading path in every ref that starts with it, all or nothing. Move
-  the files first: it refuses when a new path does not exist.
+- `rk set <id> --ref-drop <path>` (repeatable) removes a wrong ref, `--link-drop <id>` a link,
+  `--commit-drop <hash>` a commit and its files.
+- `rk reref OLD NEW` replaces a leading path in every ref, all or nothing. Move the files first: it
+  refuses when a new path is missing.
 - `start`, `staged`, `close`, `drop`, `shelve`, `reopen` and `set` take several ids: one write, one
   receipt line each; one bad id refuses the whole call. Then only shared options pass: `--note`,
   `--ref`, `--link` (not on `reopen`), on `close` and `staged` also `--checked`, on `set` also
