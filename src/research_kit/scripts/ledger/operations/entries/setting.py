@@ -458,6 +458,15 @@ class Set(entries.steps.Change):
                     f"{e.id} is on the list of the user's corrections: another text "
                     "only with their yes"
                 )
+            if (
+                e.type == "decision" and e.note
+                and "note" in keys and "title" not in keys
+                and not entries.decisions.out_of_force(state, e)
+            ):
+                print(
+                    f"rk find shows only the title of {e.id}: if the note corrects it, "
+                    f"rk set {e.id} --title TEXT, or rk supersede {e.id}"
+                )
             self.debts.say(e.id)
             if e.id in self.ids:  # not the other end of a link
                 entries.decisions.say_then(state, e, self.a)

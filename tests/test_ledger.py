@@ -6175,6 +6175,25 @@ def test_a_line_holds_what_its_command_named() -> None:
             assert {"in C", "in D"} <= set(e.note.split("\n")), e.note
 
 
+def test_a_note_on_a_valid_decision_names_its_title() -> None:
+    """rk find shows only the title: whoever corrects a decision in its note is told."""
+    with tempfile.TemporaryDirectory() as d, clock():
+        a, _, _ = _shared_task(Path(d))
+        log_decision(a, "quote 166")  # D-4
+        hint: str = "rk find shows only the title of D-4"
+        out: str = rk_run(a, "set", "D-4", "--note", "not quotable")
+        assert hint in out and "rk supersede D-4" in out, out
+        for argv in (
+            ("D-4", "--note", "x", "--title", "no speed ratio"),
+            ("D-4", "--desc", "e"), ("T-1", "--note", "x"),
+        ):
+            assert "rk find shows" not in rk_run(a, "set", *argv), argv
+        emptied: str = rk_run(a, "set", "D-4", "--note-replace", "")
+        assert "updated D-4" in emptied and hint not in emptied, emptied
+        rk_run(a, "drop", "D-4", "--note", "wrong", "--desc", "d")
+        assert hint not in rk_run(a, "set", "D-4", "--note", "y")
+
+
 def test_a_wrong_link_is_taken_back() -> None:
     """Gone at both ends, also when both hold it, and after the join with a computer
     that wrote to the entry meanwhile; a link that another field needs stays."""
