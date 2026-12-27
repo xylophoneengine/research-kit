@@ -1076,13 +1076,15 @@ def test_rk_commit_in_a_repo_inside_the_project() -> None:
     assert line == ["git", "commit", "-m", "it's x", "--", "a b"], out
     assert message(repo).startswith("first"), message(repo)
     assert git(repo, "status", "--porcelain").stdout == status
-    other: Path = work_repo("rk-commit-neighbour")  # its worktree lies in the project
+    other: Path = work_repo("rk commit neighbour")  # its worktree lies in the project
     tree: Path = repo / "tree"
     git(other, "worktree", "add", "-q", "-b", "t/T-1", str(tree))
     git(tree, "rm", "-q", "-r", "--cached", "pm")
     shutil.rmtree(tree / "pm")
     out = rk_in(tree, "T-1", "--title", "x", rc=1)
-    assert f"the same rk commit with --repo {other}" in out, out
+    said, _, path = out.strip().rpartition(" --repo ")
+    assert said.endswith("the same rk commit with"), out
+    assert shlex.split(path) == [str(other)], out  # in quotes for its spaces
     rk_in(tree, "T-1", "--title", "there", "--repo", str(other))
     assert message(tree).startswith("there\n"), message(tree)
     rk_in(inner, "T-1", "--title", "meant", "--repo", str(repo))
