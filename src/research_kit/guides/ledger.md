@@ -96,8 +96,8 @@ few rules on how agents work here that the user had to say themselves. `rk brief
   - giving a task up (`drop`, `shelve`, `--fixes-drop`) never stages or closes its debt, nor does
     landing close one that was taken back: the receipt names the command;
   - a done debt stays done: `reopen` it.
-- **Commits**: the lead runs `git add`, then `rk commit <ids | none> --title T [--body FILE]`
-  (core 7). It writes the list `Ledger:` and notes the commit at each entry.
+- **Commits** (the lead): `git add`, `rk commit <ids | none> --title T [--body FILE]` (core 7),
+  with `-- <files>` only those. It writes the list `Ledger:` and notes the commit at each.
   - `-C <folder>`: in that worktree. Under `user commits` it only prints the message.
   - By hand (GitHub Desktop) a git hook writes it: from what was typed (`Ledger: T-<n>, DB-<n>`),
     the branch `t/T-<n>` or an id in line 1. It never stops a commit.

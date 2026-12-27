@@ -126,7 +126,10 @@ LOG_NOTHING: tuple[str, ...] = (*READS, "inforce", "index")
 
 def main(argv: list[str]) -> int:
     """Runs one command; a refusal or a file error is printed, exit code 1."""
-    a: argparse.Namespace = _parser().parse_args(argv)
+    words, files = entries.commit.split_files(argv)
+    a: argparse.Namespace = _parser().parse_args(words)
+    if files is not None:
+        a.files = files
     try:
         return HANDLERS[a.cmd](a)
     except (search.lookup.RecallError, ledger.errors.LedgerError) as e:

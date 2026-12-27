@@ -98,7 +98,8 @@ Four things keep the record complete:
 
   The brackets hold the lasting ids, which stay the same when a number changes. Where the
   agent commits, it does so with `rk commit T-5 DB-3 --title "Gaps are drawn"`: rk writes
-  the list, commits, and notes the commit at each entry. An agent's plain `git commit` is
+  the list, commits what is staged (with `-- plot.py` at the end only that file), names
+  the files, and notes the commit at each entry. An agent's plain `git commit` is
   refused with that line in its place. Where you commit, `rk commit` prints the message
   for you.
 

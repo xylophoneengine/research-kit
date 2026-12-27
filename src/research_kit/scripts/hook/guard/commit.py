@@ -64,11 +64,13 @@ GIT_KEYS: tuple[str, ...] = (  # git -c, the start of the key
 NOT_NEW: tuple[str, ...] = (
     "--amend", "--dry-run", "--short", "--porcelain", "--long", "--help",
 )
-# the refusal of any other one where the agent commits: {first}: the git add, {line}:
-# the rk commit
+# the refusal of any other one where the agent commits: {first}: STAGE_FIRST with the
+# git add, or "Run"; {line}: the rk commit. In backticks: a full stop after the path .
+# would make it ..
+STAGE_FIRST: str = "First, if it is not done yet: `{add}`. Then"
 COMMIT_PLAIN: str = (
     "Nothing of this line ran: in this project rk makes the commit, so that it names "
-    "the entries it belongs to. First, if it is not done yet: {first}. Then: {line}. "
+    "the entries it belongs to. {first}: `{line}`. "
     "<entries>: ids like T-7, or none for a release or a typo. Each command is a call "
     "of its own. git commit stays for --amend and for the end of a merge, rebase, "
     "cherry-pick or revert that git has begun."
@@ -194,6 +196,20 @@ def _first(got: _CommitWords | None, at: str) -> str:
     ):
         return f"{add} <files>"
     return f"{add} -- {shlex.join(got.paths)}"
+
+
+def _alone(got: _CommitWords | None) -> str:
+    """The files that the git commit `got` takes and nothing else that is staged, for
+    the end of an rk commit; "" when it names none, or takes more. A pattern shows as
+    <files>: rk takes names only."""
+    if got is None or not got.paths or got.every or got.include:
+        return ""
+    if any(
+        hook.constants.SHELL_WORD.search(p) or re.search(r"[*?\[]|^:", p)
+        for p in got.paths
+    ):
+        return "<files>"
+    return shlex.join(got.paths)
 
 
 def _commit_text(
@@ -435,18 +451,22 @@ class Commits:
             _commit_text(got.values, *texts) if got and texts else "", types.values()
         )
         branch: str = "" if self.switched else self._branch(place)
+        at: str = "" if cwd == self.home else cwd
+        files: str = _alone(got)
         line: list[str] = [
             "rk commit", *(ids or [git.commit_hook.task_of(branch) or "<entries>"]),
             "--title", shlex.quote(title) if title else TITLE,
             *(["--body <file with the text below the title>"] if more else []),
-            *self._where(repo, place[0]),
+            *self._where(repo, place[0], at if files else ""),
+            *(["--", files] if files else []),
         ]
-        first: str = _first(got, "" if cwd == self.home else cwd)
+        first: str = "Run" if files else STAGE_FIRST.format(add=_first(got, at))
         return COMMIT_PLAIN.format(first=first, line=" ".join(line))
 
-    def _where(self, repo: Path, top: str) -> list[str]:
+    def _where(self, repo: Path, top: str, at: str) -> list[str]:
         """The options that bring an rk commit, run in the line's own folder, to the
-        checkout `top` of the project `repo`."""
+        checkout `top` of the project `repo`; `at`: the folder in it that files are
+        named from, "" for the line's own or without files."""
         own: Path | None = hook.base.repo_of(self.home) if self.home else None
         here: bool = own is not None and own.resolve() == repo.resolve()
         stands: Path | None = (
@@ -455,7 +475,9 @@ class Commits:
         there: bool = stands is not None and stands.resolve() == Path(top).resolve()
         return [
             *([] if here else ["--repo", shlex.quote(repo.as_posix())]),
-            *([] if there else ["-C", shlex.quote(top)]),
+            *([] if there and not at else [
+                "-C", shlex.quote(Path(at or top).as_posix())
+            ]),
         ]
 
     def _holds(self, words: list[str], cwd: str, fed: bool) -> _Held | None:

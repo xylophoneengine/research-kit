@@ -1,5 +1,5 @@
-"""rk commit: the commit of what is staged, with a message that names its entries, and
-the note of it at each of them (D-774, D-790).
+"""rk commit: the commit of what is staged, or of the files named after --, with a
+message that names its entries, and the note of it at each of them (D-774, D-790).
 
 The text of the message stands in git/message.py. Where only the user commits, rk
 prints the message and commits nothing. An amend and the end of a merge, rebase,
@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -19,6 +20,8 @@ from research_kit.scripts.ledger import arguments, core, git, persistence, proje
 from research_kit.scripts.ledger.core import entry_types
 from research_kit.scripts.ledger.operations import stages
 
+SHOWN: int = 5  # the files of a commit that the answer names
+
 
 def options(
     commands: argparse._SubParsersAction[argparse.ArgumentParser],
@@ -27,7 +30,8 @@ def options(
     """The options of rk commit."""
     p: argparse.ArgumentParser = arguments.options.add_command(
         commands, common, "commit", "Commits what is staged (git add <files> first), "
-        "ends the message with the list of its entries and notes the commit at each."
+        "or only the files after --, ends the message with the list of its entries and "
+        "notes the commit at each."
     )
     p.add_argument(
         "ids", nargs="+", metavar="ID",
@@ -45,6 +49,21 @@ def options(
         "-C", dest="folder", type=Path, metavar="FOLDER",
         help="commit in this worktree of the project, not in the one you stand in",
     )
+    p.set_defaults(files=None)
+    p.epilog = (
+        "At the end, -- FILE ... commits these files alone, as they are now (named "
+        "from FOLDER or the folder you stand in); what else is staged stays staged. "
+        "A file that is new to git needs git add first."
+    )
+
+
+def split_files(argv: list[str]) -> tuple[list[str], list[str] | None]:
+    """The words of a command without the files that rk commit takes after --, and
+    those; None without a --. argparse cannot tell them from the ids."""
+    if argv[:1] != ["commit"] or "--" not in argv:
+        return argv, None
+    cut: int = argv.index("--")
+    return argv[:cut], argv[cut + 1:]
 
 
 # ---- the message --------------------------------------------------------------------
@@ -104,7 +123,57 @@ def _message(top: Path, title: str, body: str, names: list[str]) -> str:
     return f"{text}{'' if joins else chr(10)}\n{git.message.listed(names)}\n"
 
 
-# ---- the commit ---------------------------------------------------------------------
+# ---- where, and which files ---------------------------------------------------------
+
+
+def _check_here(repo: Path, title: str, files: list[str]) -> None:
+    """Refuses where the caller stands in another git repo that lies inside the project
+    `repo` (a submodule, a clone): its files are not the project's."""
+    here: Path = Path.cwd().resolve()
+    own: Path | None = project.place.nearest_repo(here, own_git=True)
+    if own is not None and own.resolve() == repo:
+        return
+    line: str = shlex.join(
+        ["git", "commit", "-m", title, *(["--", *files] if files else [])]
+    )
+    if own is not None:  # a worktree of another project
+        line = f"the same rk commit with --repo {shlex.quote(str(own.resolve()))}"
+    raise ledger.errors.LedgerError(
+        f"nothing is committed: you stand in {project.place.checkout(here)}, a git "
+        f"repo of its own inside the project {repo}; for the project's files go to its "
+        f"folder, for those of this repo run: {line}"
+    )
+
+
+def _specs(files: list[str] | None, folder: Path | None) -> list[str]:
+    """The files after --, named from `folder` (-C) or where the caller stands, as git
+    takes them in any folder, no name a pattern; [] without a --."""
+    if files is None:
+        return []
+    if not files or "" in files:
+        raise ledger.errors.LedgerError(
+            "there is no file after --, or an empty name: name the files, or leave out "
+            "the -- to commit what is staged"
+        )
+    base: Path = (folder or Path()).resolve()
+    return [f":(literal){(base / x).as_posix()}" for x in files]
+
+
+def _check_known(top: Path, files: list[str], specs: list[str]) -> None:
+    """Refuses a named file that git does not know: git commit takes no new one. One
+    that was taken out of the index (git rm) git still knows."""
+    new: list[str] = [
+        x for x, spec in zip(files, specs) if not any(
+            project.git_call.git_ok(top, [*look, "--", spec]) for look in (
+                ["ls-files"], ["status", "--porcelain", "--untracked-files=no"]
+            )
+        )
+    ]
+    if new:
+        raise ledger.errors.LedgerError(
+            f"git does not know {', '.join(new)}: a new file needs git add first, then "
+            "the same rk commit again; one of another folder needs -C <folder>"
+        )
 
 
 def _worktree(repo: Path, folder: Path) -> Path:
@@ -121,6 +190,9 @@ def _worktree(repo: Path, folder: Path) -> Path:
     return top
 
 
+# ---- the commit ---------------------------------------------------------------------
+
+
 def _said(r: subprocess.CompletedProcess[bytes] | None) -> str:
     """What git, and the hooks it ran, said."""
     if r is None:
@@ -128,9 +200,8 @@ def _said(r: subprocess.CompletedProcess[bytes] | None) -> str:
     return (r.stdout + r.stderr).decode(errors="replace").strip()
 
 
-def _check_staged(top: Path) -> None:
-    """Refuses unless something but the ledger is staged; a commit that only takes the
-    ledger out of git may go."""
+def _check_git(top: Path) -> None:
+    """Refuses where git cannot commit, or has begun a commit of its own."""
     if why := project.git_call.skip_reason(top):
         raise ledger.errors.LedgerError(f"{why}: nothing to commit to")
     paths: subprocess.CompletedProcess[bytes] | None = project.git_call.git_ok(
@@ -145,27 +216,36 @@ def _check_staged(top: Path) -> None:
             "a merge, rebase, cherry-pick or revert is unfinished: end it with git "
             "(git status says how), then run rk commit"
         )
+
+
+def _check_held(top: Path, specs: list[str]) -> None:
+    """Refuses unless something but the ledger is staged, or has a change among the
+    files `specs`; a commit that only takes the ledger out of git may go."""
     r: subprocess.CompletedProcess[bytes] | None = project.git_call.run_git(
-        top, ["status", "--porcelain", "-z", "--no-renames", "--untracked-files=no"]
+        top, ["status", "--porcelain", "-z", "--no-renames", "--untracked-files=no",
+              "--", *specs]
     )
     if r is None or r.returncode != 0:
         raise ledger.errors.LedgerError(f"git cannot say what is staged: {_said(r)}")
     staged: list[str] = [
-        x for x in os.fsdecode(r.stdout).split("\0") if x and x[0] != " "
+        x for x in os.fsdecode(r.stdout).split("\0") if x and (specs or x[0] != " ")
     ]
     if not staged:
         raise ledger.errors.LedgerError(
+            "the named files have no change to commit" if specs else
             "nothing is staged: git add <files>, then the same rk commit again"
         )
     pre: str = project.git_call.git_prefix(top) or ""
     own: tuple[str, str] = (
         f"{pre}{ledger.constants.LEDGER_REL}", f"{pre}{ledger.constants.DIR_REL}/"
     )
-    if any(x[0] != "D" for x in staged) and all(
+    if any("D" not in x[:2 if specs else 1] for x in staged) and all(
         x[3:] == own[0] or x[3:].startswith(own[1]) for x in staged
     ):
+        how: str = "named" if specs else "staged"
+        add: str = "name" if specs else "git add"
         raise ledger.errors.LedgerError(
-            "only the ledger is staged, and it is never committed alone: git add the "
+            f"only the ledger is {how}, and it is never committed alone: {add} the "
             "files of the work too, or leave it for the next commit"
         )
 
@@ -179,15 +259,18 @@ def _new_weeks(top: Path) -> list[str]:
     return git.reading.untracked_weeks(top, ignored=False)
 
 
-def _commit(top: Path, text: str, weeks: list[str]) -> str:
-    """Commits what is staged and `weeks`; the hash as the ledger stores it. When git or
-    a hook says no, the index is as before."""
+def _commit(top: Path, text: str, weeks: list[str], specs: list[str]) -> str:
+    """Commits what is staged, or the files `specs` alone, and `weeks`; the hash as the
+    ledger stores it. When git or a hook says no, the index is as before."""
+    only: list[str] = [*specs, *(f":(literal){x}" for x in weeks)] if specs else []
     for x in weeks:
         r = project.git_call.git_commit(top, ["add", "--", x])
         if r is None or r.returncode != 0:
             break
     else:
-        r = project.git_call.git_commit(top, ["commit", "-q", "-F", "-"], text.encode())
+        r = project.git_call.git_commit(
+            top, ["commit", "-q", "-F", "-", "--", *only], text.encode()
+        )
     if r is None or r.returncode != 0:
         for x in weeks:
             project.git_call.git_commit(top, ["reset", "-q", "--", x])
@@ -197,6 +280,41 @@ def _commit(top: Path, text: str, weeks: list[str]) -> str:
     if said := _said(r):
         print(said, file=sys.stderr)
     return git.reading.stored_hash(top, "HEAD")
+
+
+def _held(top: Path, h: str) -> list[str]:
+    """The files that commit `h` holds, named from the top of the git repo."""
+    r: subprocess.CompletedProcess[bytes] | None = project.git_call.git_ok(top, [
+        "show", "--no-show-signature", "--format=", "--name-only", "--no-renames", "-z",
+        h, "--",
+    ])
+    return [x for x in os.fsdecode(r.stdout).split("\0") if x] if r else []
+
+
+def _refresh(top: Path, held: list[str]) -> None:
+    """The index of the files `held` as HEAD has them. After a commit of named files git
+    leaves there what it had before a pre-commit hook changed or added some, and the
+    next commit would bring that back."""
+    r: subprocess.CompletedProcess[bytes] | None = project.git_call.git_commit(
+        top, ["reset", "-q", "--", *(f":(top,literal){x}" for x in held)]
+    ) if held else None
+    if r is None or r.returncode != 0:
+        print(
+            "warning: the commit is made, but the index may have an older text of its "
+            f"files: git add them before the next commit ({_said(r)})", file=sys.stderr,
+        )
+
+
+def _files_line(top: Path, held: list[str], weeks: list[str]) -> str:
+    """The files `held` of a commit, without `weeks`: how many, and the first few."""
+    pre: str = project.git_call.git_prefix(top) or ""
+    own: set[str] = {f"{pre}{x}" for x in weeks}
+    names: list[str] = [x for x in held if x not in own]
+    more: str = f" and {len(names) - SHOWN} more" if len(names) > SHOWN else ""
+    return (
+        f"  {len(names)} file{'' if len(names) == 1 else 's'}: "
+        f"{', '.join(names[:SHOWN])}{more}"
+    )
 
 
 def _note(repo: Path, who: str, h: str, uids: list[str]) -> None:
@@ -225,6 +343,9 @@ def run(a: argparse.Namespace) -> int:
     title: str = git.message.valid_title(
         a.title, project.config.known_types(repo).values()
     )
+    if a.repo is None and a.folder is None:
+        _check_here(repo, title, a.files or [])
+    specs: list[str] = _specs(a.files, a.folder)
     body: str = _body(a.body)
     state: core.entry.State = persistence.reading.load(repo)
     ids: list[str] = _entries(state, a.ids)
@@ -242,10 +363,15 @@ def run(a: argparse.Namespace) -> int:
             f"message above, it names\n{named}", file=sys.stderr,
         )
         return 0
-    _check_staged(top)
+    _check_git(top)
+    _check_known(top, a.files or [], specs)
+    _check_held(top, specs)
     weeks: list[str] = _new_weeks(top)
-    h: str = _commit(top, text, weeks)
-    print(f"committed {h}: {title}\n{named}")
+    h: str = _commit(top, text, weeks, specs)
+    held: list[str] = _held(top, h)
+    if specs:
+        _refresh(top, held)
+    print(f"committed {h}: {title}\n{named}\n{_files_line(top, held, weeks)}")
     for x in weeks:
         print(f"  with the new ledger file {x}")
     # a stage records no commits: the list in the message names it

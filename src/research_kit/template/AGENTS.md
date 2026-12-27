@@ -1,4 +1,4 @@
-<!-- research-kit: 2026-12-26d -->
+<!-- research-kit: 2026-12-27a -->
 # AGENTS.md - how we work on a research project (research-kit core)
 
 - `rk sync` replaces everything above "Project appendix": never edit that part in a repo. Repo lines go into the appendix.
@@ -204,7 +204,7 @@ Every claim in a report, note, README or brief carries a tag and a cite. Why: un
 <!-- /rk:when -->
 <!-- rk:when orchestrator integrator -->
 - `orchestrator commits` and `integrator commits`: one worker = one task branch `t/<T-id>` = one worktree. A teammate never commits: its report lists the files, the lead commits them there. The lead commits its own finished work unasked (the policy is the user's yes).
-- The lead commits with rk: `git add <files>`, then `rk commit <ids or none> --title "<title>" [--body FILE] [-C <worktree>]`. rk refuses a plain `git commit`, except `--amend` and the end of a merge, rebase, cherry-pick or revert. Why: rk writes the list and notes the commit at each entry.
+- The lead commits with rk: `git add <files>`, then `rk commit <ids or none> --title "<title>" [--body FILE] [-C <worktree>] [-- <files>]` (only these files, whatever else is staged). rk refuses a plain `git commit`, except `--amend` and the end of a merge, rebase, cherry-pick or revert. Why: rk writes the list and notes the commit at each entry.
 - Only the lead merges a branch: no BLOCKING finding open, minor ones logged as debt, Done when passes, the full suite ran and the lead read its tail. Why: one merger keeps parallel work reviewable.
 - After landing, run `rk teardown` once for all finished tasks, in a call of its own; its last line says who runs it with `--run`.
 <!-- /rk:when -->

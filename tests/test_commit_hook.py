@@ -959,6 +959,133 @@ def test_rk_commit_in_a_named_worktree() -> None:
     assert message(repo).startswith("here\n"), message(repo)
 
 
+def rk_in(folder: Path, *argv: str, rc: int = 0) -> str:
+    """What `rk commit <argv>` prints where the caller stands in `folder`."""
+    here: str = os.getcwd()
+    os.chdir(folder)
+    try:
+        code, out = rk._inproc(["commit", *argv], True)  # noqa: SLF001
+    finally:
+        os.chdir(here)
+    assert code == rc, (argv, code, out)
+    return str(out)
+
+
+def in_head(repo: Path) -> list[str]:
+    """The files of the commit HEAD but the ledger's."""
+    names: str = git(repo, "show", "--format=", "--name-only", "HEAD").stdout.decode()
+    return [x for x in names.splitlines() if not x.startswith("pm/ledger")]
+
+
+def test_rk_commit_takes_only_the_named_files() -> None:
+    """What another session has staged stays staged; the answer names the files, with
+    and without names, and a name is never a pattern."""
+    repo: Path = work_repo("rk-commit-files")
+    (repo / "sub").mkdir()
+    for name in ("sub/a", "sub/b", "a[1]", "a1"):
+        touch(repo, name)
+    out: str = rk_in(repo, "none", "--title", "all")
+    assert "\n  5 files: a1, a[1], g, sub/a, sub/b\n" in out, out
+    touch(repo, "theirs")
+    for name in ("sub/a", "sub/b", "a[1]", "a1"):
+        (repo / name).write_text("2\n")
+    out = rk_in(repo / "sub", "T-1", "--title", "one", "--", "a", "../a[1]")
+    assert in_head(repo) == ["a[1]", "sub/a"], out
+    assert "\n  2 files: a[1], sub/a\n" in out and "theirs" not in out, out
+    assert [x["path"] for x in entry(repo, "T-1").files] == ["a[1]", "sub/a"], out
+    status: list[str] = git(
+        repo, "status", "--porcelain", "-uno"
+    ).stdout.decode().splitlines()
+    assert {"A  theirs", " M a1", " M sub/b"} <= set(status), status
+    (repo / "sub/b").unlink()
+    rk_in(ROOT[0], "none", "--title", "gone", "--repo", str(repo), "-C",
+          str(repo / "sub"), "--", "b")  # fmt: skip
+    assert in_head(repo) == ["sub/b"], out
+    (repo / "new").write_text("n\n")
+    before: str = message(repo)
+    for said, names in (
+        ("git does not know new: ", ("a1", "new")),
+        ("have no change", ("g",)),
+        ("only the ledger", ("pm/ledger.jsonl",)),
+        ("no file", ()),
+        ("no file", ("a1", "")),  # an empty "$F" would be the whole folder
+    ):
+        if said == "only the ledger":
+            with (repo / "pm/ledger.jsonl").open("a") as f:
+                f.write("\n")
+        out = rk_in(repo, "T-1", "--title", "x", "--", *names, rc=1)
+        assert said in out and message(repo) == before, (names, out)
+    touch(repo, "new")
+    for n in range(6):
+        touch(repo, f"n{n}")
+    out = rk_in(repo, "none", "--title", "many")
+    assert "\n  8 files: n0, n1, n2, n3, n4 and 3 more\n" in out, out
+
+
+def test_rk_commit_of_named_files_with_a_hook_that_formats() -> None:
+    """The index has every file of the commit as it was committed, also one that only
+    the hook added, so the next commit does not take the hook's work back; the new week's
+    file goes along."""
+    repo: Path = work_repo("rk-commit-format")
+    for name in ("old", "gone"):
+        touch(repo, name)
+    git(repo, "commit", "-q", "-m", "two files", "--", "old", "gone")
+    git(repo, "mv", "old", "neu ü")
+    (repo / "gone").unlink()
+    touch(repo, "theirs")
+    no: Path = repo / ".git/hooks/pre-commit"
+    no.write_text(
+        "#!/bin/sh\necho formatted >g\necho made >'gen ä[1]'\n"
+        "git add g 'gen ä[1]'\necho later >g\n", encoding="utf-8",
+    )
+    no.chmod(0o755)
+    out: str = rk_in(
+        repo, "none", "--title", "one", "--", "g", "old", "neu ü", "gone"
+    )
+    held: list[str] = git(
+        repo, "show", "--format=", "--name-only", "--no-renames", "-z", "HEAD"
+    ).stdout.decode().rstrip("\0").split("\0")
+    weeks: list[str] = [x for x in held if x.startswith("pm/ledger/")]
+    assert len(weeks) == 1, (held, out)
+    work: list[str] = ["g", "gen ä[1]", "gone", "neu ü", "old"]
+    assert sorted({*held} - {*weeks}) == work, (held, out)
+    status: str = git(repo, "status", "--porcelain", "-uno").stdout.decode()
+    assert status == " M g\nA  theirs\n", status
+    no.unlink()
+    rk_in(repo, "none", "--title", "two")
+    assert in_head(repo) == ["theirs"], in_head(repo)
+    assert git(repo, "show", "HEAD:g").stdout == b"formatted\n"
+    assert git(repo, "show", "HEAD:gen ä[1]").stdout == b"made\n"
+    assert (repo / "g").read_text() == "later\n"
+
+
+def test_rk_commit_in_a_repo_inside_the_project() -> None:
+    """A clone or a submodule is not the project: rk commits nothing of the project from
+    there, and says what to run."""
+    repo: Path = work_repo("rk-commit-outer")
+    inner: Path = repo / "inner"
+    git(ROOT[0], "init", "-q", str(inner))
+    (inner / "sub").mkdir()
+    status: bytes = git(repo, "status", "--porcelain").stdout
+    out: str = rk_in(inner / "sub", "T-1", "--title", "it's x", "--", "a b", rc=1)
+    assert f"{inner}, a git repo of its own" in out, out
+    line: list[str] = shlex.split(out.strip().rpartition(" run: ")[2])
+    assert line == ["git", "commit", "-m", "it's x", "--", "a b"], out
+    assert message(repo).startswith("first"), message(repo)
+    assert git(repo, "status", "--porcelain").stdout == status
+    other: Path = work_repo("rk-commit-neighbour")  # its worktree lies in the project
+    tree: Path = repo / "tree"
+    git(other, "worktree", "add", "-q", "-b", "t/T-1", str(tree))
+    git(tree, "rm", "-q", "-r", "--cached", "pm")
+    shutil.rmtree(tree / "pm")
+    out = rk_in(tree, "T-1", "--title", "x", rc=1)
+    assert f"the same rk commit with --repo {other}" in out, out
+    rk_in(tree, "T-1", "--title", "there", "--repo", str(other))
+    assert message(tree).startswith("there\n"), message(tree)
+    rk_in(inner, "T-1", "--title", "meant", "--repo", str(repo))
+    assert message(repo).startswith("meant\n"), message(repo)
+
+
 def test_rk_commit_can_be_the_first() -> None:
     """A repo without a commit: the guard refuses a plain git commit there too."""
     repo: Path = work_repo("rk-commit-unborn")

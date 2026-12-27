@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -59,13 +60,17 @@ def git_teardown(
 def git_commit(
     repo: Path, args: list[str], stdin: bytes = b""
 ) -> subprocess.CompletedProcess[bytes] | None:
-    """One of the git forms rk commit runs beyond GIT_READ: the commit of what is staged
-    with the message `stdin`, the weekly files into the index and out of it again, and
-    git's own word on which lines of a message are trailers; anything else raises. The
-    commit takes as long as the project's hooks need."""
-    ok: bool = args in (
-        ["commit", "-q", "-F", "-"],
-        ["interpret-trailers", "--no-divider", "--parse"],
+    """One of the git forms rk commit runs beyond GIT_READ: the commit of what is
+    staged, or of the files named after --, with the message `stdin`, the weekly files
+    into the index and out of it again, the index of named files (never of all) as HEAD
+    has them, and git's own word on which lines of a message are trailers; anything else
+    raises. The commit takes as long as the project's hooks need."""
+    ok: bool = args == ["interpret-trailers", "--no-divider", "--parse"] or (
+        args[:5] == ["commit", "-q", "-F", "-", "--"]
+        and all(x.startswith(":(literal)") for x in args[5:])
+    ) or (
+        args[:3] == ["reset", "-q", "--"] and len(args) > 3
+        and all(re.match(r":\(top,literal\)[\s\S]", x) for x in args[3:])
     ) or (
         args[:-1] in (["add", "--"], ["reset", "-q", "--"])
         and args[-1].startswith(f"{ledger.constants.DIR_REL}/")

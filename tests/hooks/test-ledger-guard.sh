@@ -905,11 +905,16 @@ k() {
   esac
 }
 # refused, with the right line as far as the line shows it
-k kit "git add -u. Then: rk commit <entries> --title 'The plot has a legend'." 'git commit -am "The plot has a legend"'
-k kit "git add <files>. Then: rk commit T-1 D-2 --title 'fix it'." 'git commit -m "T-1, D-2: fix it"'
+k kit "\`git add -u\`. Then: \`rk commit <entries> --title 'The plot has a legend'\`." 'git commit -am "The plot has a legend"'
+k kit "\`git add <files>\`. Then: \`rk commit T-1 D-2 --title 'fix it'\`." 'git commit -m "T-1, D-2: fix it"'
 k kit "rk commit <entries> --title 'UTF-8 names stay'" 'git commit -m "UTF-8 names stay"'
-k kit "git add -- a.txt sub/c.txt. Then: rk commit none --title typo." 'git commit -m typo -m "Ledger: none" a.txt sub/c.txt'
-k kit "rk commit T-1 --title x --body <file with the text below the title>." $'git commit -am "$(cat <<\'EOF\'\nx\n\nwhy\n\nLedger:\n  - T-1\nEOF\n)"'
+k kit "belongs to. Run: \`rk commit none --title typo -- a.txt sub/c.txt\`." 'git commit -m typo -m "Ledger: none" a.txt sub/c.txt'
+k kit "belongs to. Run: \`rk commit <entries> --title x -- 'a b' -c\`." 'git commit -m x -- "a b" -c'
+# the full stop of the sentence would make . into .., which holds more
+k kit "\`rk commit <entries> --title x -- .\`" 'git commit -m x .'; k kit "\`git add -- .\`" 'git commit -i -m x .'
+for c in 'git commit -m x "$F"' 'git commit -m x *.txt' 'git commit -m x :/a.txt'; do k kit "Run: \`rk commit <entries> --title x -- <files>\`." "$c"; done
+k kit "\`git add -- a.txt\`. Then: \`rk commit <entries> --title x\`." 'git commit -i -m x a.txt'  # with all that is staged
+k kit "rk commit T-1 --title x --body <file with the text below the title>\`." $'git commit -am "$(cat <<\'EOF\'\nx\n\nwhy\n\nLedger:\n  - T-1\nEOF\n)"'
 NOTITLE='rk commit <entries> --title "<what improved, at most 72 characters>" --body <file'
 for c in 'git commit' 'git commit -F msg.txt' 'git commit -m "$MSG"' 'git commit --fixup HEAD' 'git commit -p' \
   'git commit --frobnicate' 'git commit -am "$(cat msg.txt)"' 'git commit -t --amend' 'echo x | xargs git commit -m'; do
@@ -921,13 +926,14 @@ for c in 'git commit -m --amend' 'git commit -m x -- --amend' './t.sh && git com
   'git reset --hard && git commit -m x' 'git -C sub merge --no-commit side; git commit -m x' "git -c alias.ci=commit ci -m x"; do
   k kit "rk commit <entries> --title " "$c"; k kitinteg "rk commit <entries> --title " "$c"
 done
-k kitwt 'rk commit T-1 --title x.' 'git commit -m x'  # its branch names the task
+k kitwt 'rk commit T-1 --title x`.' 'git commit -m x'  # its branch names the task
 MAIN="$(git -C "$K" rev-parse --show-toplevel)"; TREE="$(git -C "$C/kitwt" rev-parse --show-toplevel)"
-k kit "git -C $C/kitwt add <files>. Then: rk commit T-1 --title x -C $TREE." "git -C $C/kitwt commit -m x"
-k kit "git -C $C/kitwt add -u. Then: rk commit T-1 --title x -C $TREE." "cd $C/kitwt && git commit -am x"
-k kit "git -C $K/sub add -- c.txt. Then: rk commit <entries> --title x." 'cd sub && git commit -m x c.txt'
-k noledger "rk commit <entries> --title x --repo $K." "git -C $K commit -m x"
-k noledger "rk commit T-1 --title x --repo $MAIN -C $TREE." "git -C $C/kitwt commit -m x"
+k kit "\`git -C $C/kitwt add <files>\`. Then: \`rk commit T-1 --title x -C $TREE\`." "git -C $C/kitwt commit -m x"
+k kit "\`git -C $C/kitwt add -u\`. Then: \`rk commit T-1 --title x -C $TREE\`." "cd $C/kitwt && git commit -am x"
+k kit "Run: \`rk commit <entries> --title x -C $K/sub -- c.txt\`." 'cd sub && git commit -m x c.txt'
+k noledger "Run: \`rk commit <entries> --title x --repo $K -C $K/sub -- c.txt\`." "git -C $K/sub commit -m x c.txt"
+k noledger "rk commit <entries> --title x --repo $K\`." "git -C $K commit -m x"
+k noledger "rk commit T-1 --title x --repo $MAIN -C $TREE\`." "git -C $C/kitwt commit -m x"
 for h in codex opencode; do export RK_HARNESS="$h"; k kit 'rk commit <entries>' 'git commit -m x'; unset RK_HARNESS; done
 # a helper hears that the lead commits, and no line of its own
 k kit 'a teammate does not commit' 'git commit -m x' '.agent_id = "a1"'
@@ -939,9 +945,11 @@ for c in 'git commit --amend --no-edit' 'git commit --am -m x' 'git commit -m x 
   'git commit --short' 'git commit --porcelain' 'git commit -h' 'echo git commit -m x' 'git log -1' \
   'git merge --no-ff --no-commit side && git add "pm/ledger*" && git commit -m x' 'git revert -n HEAD && git commit -m x' \
   'git pull --no-commit; git commit' "git -C $C/noledger commit -m x" 'cd "$D" && git commit -m x' \
-  "rk commit T-1 --title x" "rk commit T-1 --title x -C $C/kitwt"; do
+  "rk commit T-1 --title x" "rk commit T-1 --title x -C $C/kitwt" "rk commit T-1 --title x -- a.txt 'a b'"; do
   k kit none "$c"
 done
+# in a git repo inside the project: the line that rk commit advises there
+git init -q "$K/inner"; k kit/inner none "git commit -m 'x y' -- a.txt"; k kit none "cd $K/inner && git commit -m x"
 # allowed: the user commits here, the ledger has not moved, git has begun it
 k kituser none 'git commit -am x'; k kitnone none 'git commit -am x'; k kitold none 'git commit -am x'
 for d in merge pick revert rebase rebaseapply rebaseexec am; do
