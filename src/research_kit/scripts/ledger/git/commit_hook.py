@@ -49,7 +49,7 @@ printf '%s\n' "$own" |
 # The index of git, not that of `git commit FILE`, which lacks what was added before.
 set --
 for pm in pm */pm */*/pm; do
-  [ -f "$pm/ledger.jsonl" ] && [ -d "$pm/ledger" ] &&
+  [ -d "$pm/ledger" ] &&
     set -- "$@" ":(top,literal)$pm/ledger.jsonl" ":(top,literal)$pm/ledger"
 done
 [ $# = 0 ] || (
@@ -141,7 +141,10 @@ stages=
 main=$(git rev-parse --git-common-dir)/..
 set --
 for pm in "$main"/pm "$main"/*/pm "$main"/*/*/pm; do
-  [ -f "$pm/ledger.jsonl" ] || continue
+  # or weekly files that lost it, as has_ledger in project/place.py
+  [ -f "$pm/ledger.jsonl" ] ||
+    ls "$pm"/ledger/[0-9][0-9][0-9][0-9]/[0-9][0-9]-W[0-9][0-9]-ledger.jsonl \
+      >/dev/null 2>&1 || continue
   # A commit is of the projects whose files it changes, as rk trail counts it; one that
   # changes no file may be of any.
   dir=${pm#"$main"/}

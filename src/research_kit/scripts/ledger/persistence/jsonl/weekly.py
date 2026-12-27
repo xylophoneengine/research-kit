@@ -6,6 +6,7 @@ import contextlib
 import json
 import os
 import re
+import sys
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
@@ -186,6 +187,7 @@ def strangers(folder: Path) -> bool:
 
 FORM: int = 2
 FIRST_FORM: int = 2  # the lowest with a marker and first lines
+NO_NUMBER: int = sys.maxsize  # stands for a form that is true, a text or null
 KIT: str = "0.3.10"  # in the marker: every older rk stops at it
 READ_ME: str = (  # for who opens a week's file
     "one line per change, the newest last; rk writes this file, nobody edits it"
@@ -281,15 +283,16 @@ def _number(said: dict[str, object]) -> int:
     they give none or a lower one; what is no number counts as one of a later rk."""
     form: object = said.get("form", FIRST_FORM)
     if isinstance(form, bool) or not isinstance(form, int):
-        return FORM + 1
+        return NO_NUMBER
     return max(form, FIRST_FORM)
 
 
 def _refuse_newer(form: int) -> None:
     """Refuses a ledger with a form that only a newer rk reads."""
     if form > FORM:
+        it: str = "a form that is no number" if form == NO_NUMBER else f"form {form}"
         raise ledger.errors.LedgerError(
-            f"this ledger has form {form}, this rk reads up to form {FORM}: "
+            f"this ledger has {it}, this rk reads up to form {FORM}: "
             "update research-kit"
         )
 

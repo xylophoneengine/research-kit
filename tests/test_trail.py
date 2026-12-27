@@ -125,6 +125,28 @@ def test_decisions_still_to_carry_out() -> None:
     assert out.endswith('"nothing to do": 2 of 3 decisions\n'), out
 
 
+def test_an_older_commit_that_git_wrote_anew() -> None:
+    """crit123 3: T-1 is made on January 3. A commit that was amended after that can
+    mean it, one that was amended before it cannot. An imported entry is older than its
+    line in the ledger (crit123 5)."""
+    repo: Path = new_repo("anew", "main", hook=False)
+    first: dict[str, Any] = two_tasks()[0] | {"ts": "2026-01-03T00:00:00+00:00"}
+    fill(repo, first, {**first, "id": "T-2", "f": {**first["f"], "imported": True}})
+    config(repo, trail_since="2026-01-10T00:00:00+00:00")
+    for subject, last in (
+        ("T-1: never touched", 1), ("T-1: amended before", 2),
+        ("T-1: amended after", 4), ("T-2: imported", 1),
+    ):
+        commit(repo, "not yet", **jan(1))
+        at: str = jan(last)["GIT_COMMITTER_DATE"]
+        commit(repo, subject, args=("--amend",), GIT_COMMITTER_DATE=at)
+    assert judged(repo, older=True) == {
+        "T-1: never touched": NO_TASK, "T-1: amended before": NO_TASK,
+        "T-1: amended after": (["T-1"], "text", ""),
+        "T-2: imported": (["T-2"], "text", ""),
+    }, judged(repo, older=True)
+
+
 def test_tasks_without_a_decision_or_debt() -> None:
     repo: Path = trail_repo("reason", 3)
     rk_out(repo, "add", "decision", "x", *DECIDED, "--then", "T-1")

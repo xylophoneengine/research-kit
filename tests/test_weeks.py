@@ -1408,6 +1408,22 @@ def test_weeks_that_git_does_not_have() -> None:
         assert not any("git add" in x for x in reports.doctor._kit_lines(repo, []))
 
 
+def test_doctor_names_a_missing_join_rule() -> None:
+    """DB-415: an rk 0.3.9 takes the rule out of .gitattributes, and git then stops at
+    each pull. The rule that rk doctor names is the kit's, and it ends the line."""
+    with committed(three_tasks()) as repo:
+        rules: Path = repo / ".gitattributes"
+        rules.write_text("pm/ledger.jsonl merge=union text eol=lf\n")
+        (said,) = found(repo, reports.doctor.G_JOIN)
+        assert "rk sync --write" in said, said
+        kit_rules: str = (
+            Path(rk_pkg.__file__).parents[1] / "template/gitattributes"
+        ).read_text(encoding="utf-8")
+        assert said.split(": rk")[0] in kit_rules.splitlines(), said
+        rules.write_text(kit_rules)
+        assert found(repo, reports.doctor.G_JOIN) == []
+
+
 def test_doctor_names_a_line_that_stands_for_two_entries() -> None:
     """R20: two computers moved the ledger, each by itself, and an old line got the ids
     of two entries. The same line in two files is none of that."""

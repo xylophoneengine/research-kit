@@ -5,7 +5,10 @@ from __future__ import annotations
 import contextlib
 import os
 import re
+import sys
 import time
+from datetime import datetime
+from itertools import count
 from pathlib import Path, PurePath
 
 from research_kit.scripts import ledger
@@ -137,6 +140,36 @@ def cache_folder() -> Path | None:
 
 
 # ---- writing a file -----------------------------------------------------------------
+def free(folder: Path, start: str, end: str = "") -> Path:
+    """A path in `folder`, which is made, that nothing has yet: `start`, the time and
+    `end`, with a number when there is one of this second."""
+    folder.mkdir(parents=True, exist_ok=True)
+    name: str = f"{start}{datetime.now():%Y%m%d-%H%M%S}"
+    return next(
+        x for n in count(1)
+        if not os.path.lexists(x := folder / f"{name}{f'-{n}' * (n > 1)}{end}")
+    )
+
+
+def swap(one: Path, two: Path) -> bool:
+    """The files `one` and `two` change names in one step, so that neither name is
+    without a file at any moment. False, and nothing is changed, when one is missing and
+    where that cannot be done: on Windows, on FAT and on some network drives."""
+    if ledger.constants.WINDOWS:
+        return False
+    a, b = os.fsencode(one), os.fsencode(two)
+    try:
+        import ctypes  # not every Python has it, and only a move needs it
+
+        libc: ctypes.CDLL = ctypes.CDLL(None)
+        if sys.platform == "darwin":
+            return bool(libc.renamex_np(a, b, 2) == 0)  # RENAME_SWAP
+        # AT_FDCWD twice, RENAME_EXCHANGE
+        return bool(libc.renameat2(-100, a, -100, b, 2) == 0)
+    except (ImportError, AttributeError, OSError):
+        return False
+
+
 def replace_file(src: Path, dst: Path) -> None:
     """os.replace. On Windows it fails while another process has `dst` open (an
     editor, an indexer, a virus scanner): retried for about two seconds."""

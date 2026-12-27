@@ -109,6 +109,15 @@ def _copies(repo: Path) -> list[Path]:
     ]  # fmt: skip
 
 
+def _read(copy: Path) -> tuple[os.stat_result | None, bytes]:
+    """The state and the bytes of `copy`; no state when it is gone: another command was
+    faster, has joined it and moved it away."""
+    try:
+        return copy.stat(), copy.read_bytes()
+    except FileNotFoundError:
+        return None, b""
+
+
 def join_weekly(repo: Path, copy: Path) -> tuple[str, str]:
     """Joins one second file: (its receipt, why it or some of its lines are left alone);
     ("", "") when there is nothing to say. First the lines are on the disk in the files
@@ -118,9 +127,8 @@ def join_weekly(repo: Path, copy: Path) -> tuple[str, str]:
     with jsonl.lock.open_ledger(repo) as fh:
         try:
             project_id: str = jsonl.weekly.weekly(repo)
-            was: os.stat_result = copy.stat()
-            data: bytes = copy.read_bytes()
-            if not data.strip():
+            was, data = _read(copy)
+            if was is None or not data.strip():
                 return "", ""
             if other := _not_ours(repo, project_id, data):
                 # below pm/ledger/ it is named with the files that are not read
@@ -367,8 +375,11 @@ def put_lost_marker(repo: Path) -> list[str]:
     ):
         return []  # an empty file alone is an old ledger without an entry
     form: int = jsonl.weekly.form_of(repo) or jsonl.weekly.FORM
-    persistence.begin.put_marker(repo, _only_project(repo), form)
-    return [f"{jsonl.weekly.FILE} has its one line again; the ledger is as it was"]
+    said: str = f"{jsonl.weekly.FILE} has its one line again"
+    late: Path | None = persistence.begin.put_marker(repo, _only_project(repo), form)
+    if late is None:
+        return [f"{said}; the ledger is as it was"]
+    return [said, *(x for x in join_weekly(repo, late) if x)]
 
 
 def make_whole(repo: Path) -> list[str]:

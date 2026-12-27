@@ -61,11 +61,16 @@ class Raw(NamedTuple):
     hash: str
     short: str
     at: int  # when it was written, in seconds
-    redone: bool  # git wrote it anew later: a rebase, --amend, a cherry-pick
+    last: int  # when git wrote it as it is now, maybe with another message
     date: str
     parents: str
     subject: str
     body: str  # the whole message
+
+    @property
+    def redone(self) -> bool:
+        """git wrote it anew later: a rebase, --amend, a cherry-pick."""
+        return self.at != self.last
 
 
 def when(text: str) -> datetime | None:
@@ -125,8 +130,8 @@ def read_log(
     for text in r.stdout.decode("utf-8", "replace").replace("\r", "").split("\0"):
         if text:
             full, short, times, *rest = text.split("\n", 6)
-            at, then = map(int, times.split())
-            out.append(Raw(full, short, at, at != then, *rest))
+            at, last = map(int, times.split())
+            out.append(Raw(full, short, at, last, *rest))
     return out
 
 
@@ -356,17 +361,29 @@ class Reader:
     def named(self, r: Raw, old: bool) -> tuple[list[str], bool]:
         """(what `r` names, whether a line of it says so). Without a line, while no
         entry holds `r`: the numbers that the list of old commits has for it, and any in
-        its message when it is `old`. The list was written when this ledger may not have
-        had every entry yet: it gives the number only, never the entry, and a number of
-        the message may be missing in it."""
+        its message when it is `old`, but those of younger entries. The list was written
+        when this ledger may not have had every entry yet: it gives the number only,
+        never the entry, and a number of the message may be missing in it."""
         line: list[str] | None = git.message.named(r.body)
         if line is not None:
             return line, True
         if self.kept(r.hash):
             return [], False
         listed: list[str] = self.listed.get(r.hash[:OLD_HEX], [])
-        found: list[str] = [*(ANY_TASK.findall(r.body) if old else []), *listed]
+        said: list[str] = ANY_TASK.findall(r.body) if old else []
+        found: list[str] = [*(i for i in said if not self._all_younger(i, r)), *listed]
         return list(dict.fromkeys(found)), False
+
+    def _all_younger(self, number: str, r: Raw) -> bool:
+        """Whether `number` is only that of entries made after git wrote `r`, the last
+        time: --amend may have named one that was new by then. Not when one is imported:
+        its time is that of the import."""
+        both: list[core.entry.Entry] = [
+            self.state[i] for i in git.old_numbers.holders_of(self.state, number)
+        ]
+        return bool(both) and all(
+            _younger(e, r.last) and not core.entry.is_imported(e) for e in both
+        )
 
     def judge(self, r: Raw, old: bool) -> Commit:
         """`r` with its tasks and where they come from. `old`: written before the trail
@@ -715,17 +732,17 @@ def _by_number(
         return []
     kept: list[str] = reader.kept(r.hash)
     return [
-        (i, [x for x in both if not _younger(reader.state[x], r)])
+        (i, [x for x in both if not _younger(reader.state[x], r.at)])
         for i, both in reader.meant(r, names).items()
         if both and set(both).isdisjoint(kept)
     ]
 
 
-def _younger(e: core.entry.Entry, r: Raw) -> bool:
-    """Whether the entry `e` was made after the commit `r` was written; not when its
-    time cannot be read."""
+def _younger(e: core.entry.Entry, at: int) -> bool:
+    """Whether the entry `e` was made after `at`, a time of a commit in seconds; not
+    when its own time cannot be read."""
     made: datetime | None = when(e.created)
-    return made is not None and made.timestamp() > r.at
+    return made is not None and made.timestamp() > at
 
 
 # ---- a commit known again after a rebase --------------------------------------------

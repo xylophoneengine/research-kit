@@ -109,7 +109,7 @@ def _back_up(repo: Path, raw: bytes) -> Path:
     for old in sorted(folder.glob("before-weeks-*.jsonl")):
         if old.stat().st_size == len(raw) and old.read_bytes() == raw:
             return old
-    out: Path = v0_3_9_to_v0_3_10.side.free(folder, "before-weeks-", ".jsonl")
+    out: Path = project.place.free(folder, "before-weeks-", ".jsonl")
     jsonl.lock.move_to_disk(out, raw)
     return out
 
@@ -170,7 +170,7 @@ def _refuse_strangers(repo: Path, rows: list[core.change.Line]) -> None:
         )
 
 
-def _switch(repo: Path, fh: BinaryIO, move: _Move) -> Path:
+def _switch(repo: Path, fh: BinaryIO, move: _Move) -> Path | None:
     """The weekly files are the ledger from here on: the folder, then the marker. The
     old file, which has another name now: git, a sync service, or on Windows another rk
     may have written into it after it was compared."""
@@ -179,13 +179,15 @@ def _switch(repo: Path, fh: BinaryIO, move: _Move) -> Path:
         raise ledger.errors.LedgerError(jsonl.weekly.REPLACED)
     persistence.begin.put_folder(repo)
     with jsonl.lock.let_go(fh):
-        return v0_3_9_to_v0_3_10.late.apart(repo, move.project)
+        return persistence.begin.put_marker(repo, move.project)
 
 
-def _join_late(repo: Path, move: _Move, beside: Path, kept: Path) -> list[str]:
+def _join_late(
+    repo: Path, move: _Move, beside: Path | None, kept: Path
+) -> list[str]:
     """Takes over what came into the old file, now `beside`, after it was read; a
     receipt. When nothing came, it takes the place of its copy `kept`."""
-    if beside.read_bytes() != move.raw:
+    if beside is None or beside.read_bytes() != move.raw:
         return v0_3_9_to_v0_3_10.late.join_beside(repo, beside)
     with contextlib.suppress(OSError):  # else the next command puts it away
         project.place.replace_file(beside, kept)
@@ -222,7 +224,7 @@ def _move(repo: Path) -> list[str]:
             kept: Path = _back_up(repo, move.raw)
             _write_beside(repo, move)
             _compare(repo, move)
-            beside: Path = _switch(repo, fh, move)
+            beside: Path | None = _switch(repo, fh, move)
         finally:
             if not fh.closed:
                 jsonl.lock.unlock(fh)

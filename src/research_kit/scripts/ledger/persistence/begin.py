@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import secrets
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -14,27 +15,69 @@ from research_kit.scripts.ledger.persistence import jsonl
 AGAIN: str = f"the move was not made, the ledger is still {jsonl.weekly.FILE}"
 
 
-def marker_beside(
-    repo: Path, project_id: str, form: int = jsonl.weekly.FORM
-) -> Path:
-    """The marker, written into the side folder."""
-    side: Path = repo / jsonl.weekly.SIDE_REL / jsonl.weekly.FILE
-    jsonl.lock.move_to_disk(side, jsonl.weekly.marker(project_id, form))
-    return side
+def _beside(repo: Path, mark: bytes) -> Path:
+    """The marker `mark` as a new file beside pm/ledger.jsonl, under a name that no
+    other file has, so that the old ledger can get that name."""
+    while True:
+        beside: Path = project.place.free(repo / "pm", "ledger-", ".jsonl")
+        # taken meanwhile, as on Windows, where the lock is gone by now: the next name
+        with contextlib.suppress(FileExistsError):
+            jsonl.lock.move_to_disk(beside, mark, new=True)
+            return beside
 
 
-def put_file(repo: Path, side: Path) -> None:
-    """Puts the file `side` of the side folder in the place of pm/ledger.jsonl, whatever
-    is there, in one step; the folder goes when nothing else is in it."""
-    project.place.replace_file(side, repo / jsonl.weekly.FILE)
+def _change_places(beside: Path, path: Path, mark: bytes) -> bool:
+    """The marker `beside` and the file `path` change places, whatever `path` is by
+    now. Where the system cannot do that in one step, `path` is away for a moment; False
+    when another program has put a new file there meanwhile, which stays as it is."""
+    if project.place.swap(beside, path):
+        return True
+    try:
+        project.place.replace_file(path, beside)
+    except FileNotFoundError:
+        beside.unlink()
+    try:
+        jsonl.lock.move_to_disk(path, mark, new=True)
+    except FileExistsError:
+        return False
+    return True
+
+
+def _drop_side(repo: Path, mark: bytes) -> None:
+    """Takes the marker of a move out of the side folder; the folder goes when nothing
+    else is in it."""
+    side: Path = repo / jsonl.weekly.SIDE_REL
+    copy: Path = side / jsonl.weekly.FILE
     with contextlib.suppress(OSError):
-        side.parent.rmdir()
-        side.parent.parent.rmdir()
+        if copy.read_bytes() == mark:
+            copy.unlink()
+    with contextlib.suppress(OSError):
+        copy.parent.rmdir()
+        side.rmdir()
 
 
-def put_marker(repo: Path, project_id: str, form: int = jsonl.weekly.FORM) -> None:
-    """Puts the marker in the place of pm/ledger.jsonl."""
-    put_file(repo, marker_beside(repo, project_id, form))
+def put_marker(
+    repo: Path, project_id: str, form: int = jsonl.weekly.FORM
+) -> Path | None:
+    """Puts the marker in the place of pm/ledger.jsonl. The file that stood there at
+    that very moment, maybe a new one of git, is never written over: it has the new name
+    returned, where the next command finds it too, whatever stops the steps
+    (`importing.copies.join_copies`). None when there was no file or an empty one, which
+    goes, but only when git is done: it makes a file first and writes into it later."""
+    mark: bytes = jsonl.weekly.marker(project_id, form)
+    beside: Path = _beside(repo, mark)
+    while not _change_places(beside, repo / jsonl.weekly.FILE, mark):
+        beside = _beside(repo, mark)
+    _drop_side(repo, mark)
+    if not beside.is_file():
+        return None
+    until: float = time.monotonic() + jsonl.lock.GIT_MAX_S
+    done: bool = jsonl.lock.let_git_finish(repo, until)
+    if beside.read_bytes().strip():
+        return beside
+    if done:
+        beside.unlink()
+    return None
 
 
 def put_folder(repo: Path) -> None:

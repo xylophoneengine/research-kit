@@ -115,6 +115,11 @@ G_LINES: str = (
     "ledger lines that the last commit lacks (they go into git together with the work, "
     "never alone; no work left: with the next commit)"
 )
+JOIN_RULE: str = "pm/ledger/**/*.jsonl merge=union text eol=lf"  # as in the template
+G_JOIN: str = (
+    "line missing in .gitattributes (without it git stops with a conflict when two "
+    "computers have written; an rk before 0.3.10 takes it out: update rk there)"
+)
 G_SIDE: str = (
     "folder of a move of the ledger that was broken off (nothing in it counts; rk "
     "migrate finishes the move, or puts the folder into pm/backups/ when the ledger "
@@ -610,6 +615,22 @@ def _new_lines(look: Look) -> Iterator[Line]:
         yield G_LINES, f"{n} line{'s' * (n > 1)}: {command}, then commit"
 
 
+def _no_join(look: Look) -> Iterator[Line]:
+    """The rule by which git joins the weekly files of two computers is missing: an rk
+    0.3.9 that syncs the project takes it out. git itself is asked, as the rule may
+    stand in any file that it reads."""
+    if look.pm_unknown or not project.git_call.git_tracked(
+        look.repo, ledger.constants.DIR_REL
+    ):
+        return
+    week: str = f"{ledger.constants.DIR_REL}/2026/12-W52-ledger.jsonl"
+    said: subprocess.CompletedProcess[bytes] | None = project.git_call.git_ok(
+        look.repo, ["check-attr", "merge", "--", week]
+    )
+    if said is not None and not said.stdout.rstrip().endswith(b": union"):
+        yield G_JOIN, f"{JOIN_RULE}: rk sync --write puts it back, then commit"
+
+
 def _add_weeks(repo: Path) -> str:
     """The command that gives git the weekly files."""
     return project.git_call.add_line(
@@ -890,6 +911,7 @@ CHECKS: tuple[tuple[Callable[[Look], Iterator[Line]], bool], ...] = (
     (_uncommitted, False),
     (_untracked_weeks, True),
     (_new_lines, True),
+    (_no_join, True),
     (_no_stage, False),
     (_late, False),
     (_long_running, False),

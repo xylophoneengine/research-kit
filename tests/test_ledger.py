@@ -550,6 +550,7 @@ def test_no_git_call() -> None:
         "status", "diff", "ls-files", "check-ignore", "show", "rev-parse",
         "log", "patch-id",  # T-500: git/commits.py reads commits
         "grep",  # T-829: and the weekly files in them
+        "check-attr",  # DB-415: rk doctor asks for the join rule
     }  # design D2: rev-parse joins (git_exclude_file)
     with tempfile.TemporaryDirectory() as d:
         repo: Path = new_repo(Path(d))
@@ -2357,7 +2358,8 @@ def git(repo: Path, *args: str) -> None:
 def commit_all(repo: Path) -> None:
     if not (repo / ".git").exists():
         git(repo, "init", "-q")
-        # the commit hook as rk init leaves it (T-498)
+        with (repo / ".gitattributes").open("a", encoding="utf-8") as fh:
+            fh.write(f"{CHECKS.JOIN_RULE}\n")  # as rk init, and the commit hook (T-498)
         t: ModuleType = importlib.import_module(
             "research_kit.scripts.ledger.git.commit_hook"
         )

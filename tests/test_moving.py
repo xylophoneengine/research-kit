@@ -203,8 +203,8 @@ STEPS: tuple[tuple[object, str], ...] = (  # in the order of the move
     (v0_3_9_to_v0_3_10.move, "_write_beside"),
     (v0_3_9_to_v0_3_10.move, "_compare"),
     (persistence.begin, "put_folder"),
-    (v0_3_9_to_v0_3_10.late, "_second_name"),
-    (persistence.begin, "put_file"),
+    (persistence.begin, "_beside"),
+    (persistence.begin, "_change_places"),
     (persistence.reading, "open_index"),
 )
 
@@ -294,8 +294,8 @@ def test_a_line_that_comes_before_the_marker() -> None:
     for where, name, how in (
         (persistence.begin, "put_folder", "behind it"),
         (persistence.begin, "put_folder", "a new file"),
-        (persistence.begin, "marker_beside", "a new file"),
-        (v0_3_9_to_v0_3_10.late, "_second_name", "behind it"),
+        (persistence.begin, "_beside", "a new file"),  # DB-409: the last moment
+        (persistence.begin, "_beside", "behind it"),
     ):
         if sys.platform == "win32" and (name, how) == ("put_folder", "a new file"):
             continue  # rk still has the old file open: the next test
@@ -607,6 +607,7 @@ def test_a_form_number_that_is_not_ours() -> None:
                 rc, out = command(repo, name)
                 assert (rc == 0) == works, (form, name, out)
                 assert works or "update research-kit" in out, (form, name, out)
+                assert works or "no number" in out and "form 3" not in out, out
         (repo / LEDGER).write_bytes(mark)
         newer: Path = repo / "pm/ledger 2.jsonl"
         put(newer, mark.replace(b'"form": 2', b'"form": 3'))
@@ -619,32 +620,103 @@ def test_a_form_number_that_is_not_ours() -> None:
 
 def test_the_file_is_never_missing() -> None:
     """crit89-r4 2: an old file beside the weekly ones is joined; stopped at any step,
-    pm/ledger.jsonl is there. A disk without hard links comes to the same end."""
+    pm/ledger.jsonl is there. Where two files cannot change names in one step it may be
+    away, and the same command comes to the same end."""
     late: bytes = story() + task("T-9", "late").encode() + b"\n"
     steps: tuple[tuple[object, str], ...] = (
         (jsonl.lock, "move_to_disk"),
-        (os, "link"),
+        (project.place, "swap"),
         (project.place, "replace_file"),
     )
-    for where, name in steps:
-        for after in (False, True):
-            with folder() as root, settled():
-                repo: Path = moved(root / "repo")
-                (repo / LEDGER).write_bytes(late)
-                with contextlib.suppress(PowerCut), power_cut(where, name, after):
+    for can in (True, False) if sys.platform != "win32" else (False,):
+        for where, name in steps:
+            for after in (False, True):
+                case: tuple[object, ...] = (can, name, after)
+                with folder() as root, settled(), one_step(can):
+                    repo: Path = moved(root / "repo")
+                    (repo / LEDGER).write_bytes(late)
+                    with contextlib.suppress(PowerCut), power_cut(where, name, after):
+                        migrations.migrate(repo)
+                    assert (repo / LEDGER).is_file() or not can, case
                     migrations.migrate(repo)
-                assert (repo / LEDGER).is_file(), (name, after)
-                migrations.migrate(repo)
-                command(repo, "list")
-                got: dict[str, Line] = test_weeks.entries(repo)
-                assert got == test_weeks.fold_old(late), (name, after)
-                assert not list((repo / "pm").glob("ledger-*")), (name, after)
-    with folder() as root, settled():
-        repo = moved(root / "repo")
-        (repo / LEDGER).write_bytes(late)
-        with mock.patch.object(os, "link", side_effect=OSError("no links here")):
-            migrations.migrate(repo)
-        assert test_weeks.entries(repo) == test_weeks.fold_old(late)
+                    command(repo, "list")
+                    got: dict[str, Line] = test_weeks.entries(repo)
+                    assert got == test_weeks.fold_old(late), case
+                    assert not list((repo / "pm").glob("ledger-*")), case
+
+
+@contextlib.contextmanager
+def one_step(can: bool) -> Iterator[None]:
+    """Two files can change names in one step, as on macOS and Linux, or they cannot."""
+    if can:
+        yield
+        return
+    with mock.patch.object(project.place, "swap", return_value=False):
+        yield
+
+
+def test_a_file_that_comes_while_the_marker_is_put_there() -> None:
+    """DB-409: git puts a file there while pm/ledger.jsonl is away, or where the marker
+    was missing. Neither that file nor the one before it is written over."""
+    first: bytes = story() + task("T-8", "first").encode() + b"\n"
+    second: bytes = story() + task("T-9", "second").encode() + b"\n"
+    for where, name, was in (
+        (project.place, "replace_file", first),
+        (persistence.begin, "_beside", b""),
+    ):
+        with folder() as root, settled(), one_step(False):
+            repo: Path = moved(root / "repo")
+            (repo / LEDGER).write_bytes(was)
+            with then(where, name, lambda: put(repo / LEDGER, second)):
+                rc, out = command(repo, "migrate")
+            assert rc == 0 and "T-9" in out, (name, out)
+            rc, out = command(repo, "list")
+            there: set[str] = {"second", "first"} & titles(repo).keys()
+            assert there == ({"second", "first"} if was else {"second"}), out
+
+
+def test_git_has_not_written_into_its_new_file_yet() -> None:
+    """crit123 4: git makes pm/ledger.jsonl anew and writes into it a moment later. The
+    marker takes its place in between: the file, empty until then, is not thrown away,
+    also when git is not done in the time that rk waits."""
+    late: bytes = story() + task("T-9", "late").encode() + b"\n"
+    for can, done in ((True, True), (False, True), (True, False)):
+        with folder() as root, settled(), one_step(can):
+            repo: Path = old_project(root / "repo")
+            git(repo, "init", "-q", "-b", "main")
+            git_dir: Path = repo / ".git"
+            os.utime(git_dir, (0, 0))  # git's last work is long ago
+
+            def begins() -> None:
+                """git holds its lock and has made the file."""
+                (git_dir / "index.lock").touch()
+                (repo / LEDGER).unlink()
+                (repo / LEDGER).touch()
+
+            def writes(*_: object) -> bool:
+                """git goes on while rk waits; whether it was done in time."""
+                if (git_dir / "index.lock").exists():
+                    (new,) = (repo / "pm").glob("ledger-*.jsonl")
+                    if done:
+                        new.write_bytes(late)
+                    (git_dir / "index.lock").unlink()
+                    os.utime(git_dir, (0, 0))
+                return done
+
+            waits = (
+                mock.patch.object(jsonl.lock.time, "sleep", writes) if done
+                else mock.patch.object(jsonl.lock, "let_git_finish", writes)
+            )
+            with waits, then(persistence.begin, "_beside", begins):
+                rc, out = command(repo, "migrate")
+            assert rc == 0 and ("T-9" in out) == done, (can, done, out)
+            if not done:
+                (new,) = (repo / "pm").glob("ledger-*.jsonl")
+                put(new, late)
+                assert "T-9" in command(repo, "list")[1], (can, done)
+            got: dict[str, Line] = test_weeks.entries(repo)
+            assert got == test_weeks.fold_old(late), (can, done)
+            assert not list((repo / "pm").glob("ledger-*")), (can, done)
 
 
 def test_only_the_marker_and_a_backup() -> None:
@@ -942,6 +1014,10 @@ def test_a_copy_of_a_week_is_joined() -> None:
                 if copy.exists():
                     (said,) = importing.copies.join_copies(repo)
                     assert "T-7" in said and not copy.exists(), said
+    with folder() as root:  # another command was faster and has moved the copy away
+        repo = moved(root / "repo")
+        gone: Path = repo / "pm" / "ledger-20260306T090000Z.jsonl"
+        assert importing.copies.join_weekly(repo, gone) == ("", "")
     with folder() as root:  # a week's copy, too young to be joined, has the line too
         repo = moved(root / "repo")
         late_one: Line = json.loads(two.splitlines()[0])
@@ -1241,6 +1317,11 @@ def test_the_command_in_a_project_in_git() -> None:
                 assert f"   {named}\n" in guide.read_text(encoding="utf-8"), named
                 assert ".gitattributes and .gitignore" in changed[0], out
                 git(repo, "check-ignore", "-q", f"{jsonl.weekly.SIDE_REL}/{LEDGER}")
+                # DB-407: what a later step leaves beside the marker when it is cut off
+                put(project.place.free(repo / "pm", "ledger-", ".jsonl"), b"x")
+                git(repo, *shlex.split(named.removeprefix("git ")))
+                in_git: str = git(repo, "diff", "--cached", "--name-only")
+                assert "pm/ledger/" in in_git and "pm/ledger-" not in in_git, in_git
             assert (repo / ".gitattributes").exists() != local
             if not local:
                 assert "not in git" in hook_copy.read_text("utf-8")  # it says so now
@@ -1293,11 +1374,11 @@ def test_an_old_commit_never_gets_a_younger_entry() -> None:
             repo: Path = old_project(root / "repo", raw.encode())
             git(repo, "init", "-q", "-b", "main")
             git(repo, "add", "-f", LEDGER)
+            at: str = "2026-03-10T09:00:00+01:00"
+            both: dict[str, str] = {"GIT_AUTHOR_DATE": at, "GIT_COMMITTER_DATE": at}
             for subject in ("T-3 of the paper plan", *(["T-2: done"] if cut else [])):
-                git(
-                    repo, "commit", "-q", "--allow-empty", "-m", subject,
-                    "--date", "2026-03-10T09:00:00+01:00",
-                )
+                with mock.patch.dict(os.environ, both):
+                    git(repo, "commit", "-q", "--allow-empty", "-m", subject)
             if cut:
                 with power_cut(v0_3_9_to_v0_3_10.move, "list_old_commits", False):
                     assert command(repo, "migrate")[0] == 1
@@ -1308,6 +1389,8 @@ def test_an_old_commit_never_gets_a_younger_entry() -> None:
             out = command(repo, "migrate")[1]
             assert f"old commits: {int(cut)} listed" in out, out
             assert "; 1 name no entry" in out, out
+            out = command(repo, "trail", "--older")[1]  # DB-407: nor does the trail
+            assert f"{int(cut)} with a task" in out, out
             items: list[str] = [
                 x for e in persistence.reading.load(repo).values()
                 for x in str(e.extra.get("old_commits", "")).split(", ") if x

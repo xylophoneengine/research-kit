@@ -3,9 +3,6 @@
 from __future__ import annotations
 
 import contextlib
-import os
-from datetime import datetime
-from itertools import count
 from pathlib import Path
 
 from research_kit.scripts.ledger import project
@@ -13,22 +10,6 @@ from research_kit.scripts.ledger.persistence import jsonl, sqlite
 
 
 # ---- files --------------------------------------------------------------------------
-def _stamp() -> str:
-    """The time now, for the name of a file."""
-    return f"{datetime.now():%Y%m%d-%H%M%S}"
-
-
-def free(folder: Path, start: str, end: str = "") -> Path:
-    """A path in `folder`, which is made, that nothing has yet: `start`, the time and
-    `end`, with a number when there is one of this second."""
-    folder.mkdir(parents=True, exist_ok=True)
-    name: str = f"{start}{_stamp()}"
-    return next(
-        x for n in count(1)
-        if not os.path.lexists(x := folder / f"{name}{f'-{n}' * (n > 1)}{end}")
-    )
-
-
 def rel(repo: Path, path: Path) -> str:
     """`path` as a message names it."""
     return path.relative_to(repo).as_posix()
@@ -60,7 +41,7 @@ def clear_side(repo: Path) -> list[str]:
     if side.is_symlink() or not side.is_dir():
         return []
     drop_index(side)
-    to: Path = free(repo / jsonl.weekly.BACKUP_REL, "unfinished-")
+    to: Path = project.place.free(repo / jsonl.weekly.BACKUP_REL, "unfinished-")
     project.place.replace_file(side, to)
     return [
         "a move of the ledger was broken off; what it left beside the ledger is in "

@@ -533,6 +533,9 @@ def test_id_of_the_entry() -> None:
     ):  # fmt: skip
         commit(repo, *parts)
         assert message(repo) == want, (parts, message(repo))
+    (repo / "pm/ledger.jsonl").unlink()  # DB-394: a cloud folder has not brought it yet
+    commit(repo, "T-7: x")
+    assert message(repo) == f"T-7: x\n\n{of(('T-7', 7))}", message(repo)
 
 
 def squashed(name: str) -> Path:

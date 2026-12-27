@@ -57,10 +57,11 @@ def test_a_newer_form_stops() -> None:
     said: str = (
         "this ledger has form 3, this rk reads up to form 2: update research-kit"
     )
-    for new in (b'"form": 3', b'"form": "x"'):
+    odd: str = said.replace("form 3", "a form that is no number")  # DB-407
+    for new, why in ((b'"form": 3', said), (b'"form": "x"', odd)):
         later: bytes = marker.replace(b'"form": 2', new)
         assert later != marker, new
-        assert refused(lambda: jsonl.weekly.marker_of(later)) == said
+        assert refused(lambda: jsonl.weekly.marker_of(later)) == why
     head3: bytes = head.replace(b'"form": 2', b'"form": 3')
     for data in (head3, head + line + head3, head3 + head):
         for name in (WEEK, "copy.jsonl"):

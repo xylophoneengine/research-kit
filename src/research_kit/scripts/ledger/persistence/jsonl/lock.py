@@ -19,10 +19,11 @@ from research_kit.scripts.ledger import project
 from research_kit.scripts.ledger.persistence import jsonl
 
 
-def move_to_disk(path: Path, data: bytes) -> None:
-    """Writes a file of the move, and does not go on before the disk has it."""
+def move_to_disk(path: Path, data: bytes, new: bool = False) -> None:
+    """Writes a file of the move, and does not go on before the disk has it. A `new` one
+    never goes over another file: FileExistsError."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("wb") as fh:
+    with path.open("xb") if new else path.open("wb") as fh:
         fh.write(data)
         fh.flush()
         os.fsync(fh.fileno())

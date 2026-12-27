@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 import collections
-import contextlib
 import json
-import os
 import re
 from collections.abc import Iterable
 from pathlib import Path
@@ -224,40 +222,10 @@ def _blamed(raw: bytes, err: str) -> tuple[bytes, str]:
     return raw.split(b"\n")[int(m[1]) - 1].strip(), why
 
 
-def set_apart(repo: Path, project: str) -> Path:
-    """Gives pm/ledger.jsonl a second name beside it, then puts the marker in the place
-    of the first; the new path. So there is a pm/ledger.jsonl at every moment, and
-    whatever stops the steps, the next command finds the file and takes in its lines
-    (`persistence.importing.copies.join_copies`)."""
+def set_apart(repo: Path, project: str) -> Path | None:
+    """`persistence.begin.put_marker` under the ledger's lock."""
     with jsonl.lock.open_ledger(repo) as fh, jsonl.lock.let_go(fh):
-        return apart(repo, project)
-
-
-def apart(repo: Path, project: str) -> Path:
-    """The steps of `set_apart`, for who has the ledger's lock."""
-    side: Path = persistence.begin.marker_beside(repo, project)
-    beside: Path = _second_name(repo)
-    persistence.begin.put_file(repo, side)
-    return beside
-
-
-def _second_name(repo: Path) -> Path:
-    """Gives pm/ledger.jsonl a second name, one that no other file has. Under the lock:
-    a name picked before it may be the one that another command has just used."""
-    while True:
-        beside: Path = v0_3_9_to_v0_3_10.side.free(repo / "pm", "ledger-", ".jsonl")
-        # taken meanwhile, as on Windows, where the lock is gone by now: the next name
-        with contextlib.suppress(FileExistsError):
-            try:
-                os.link(repo / jsonl.weekly.FILE, beside)
-            except FileExistsError:
-                raise
-            except OSError:
-                # a disk without hard links (FAT, some network drives). No copy: a line
-                # written meanwhile on Windows would be lost. Nor os.replace, which goes
-                # over another file there; os.rename does not
-                os.rename(repo / jsonl.weekly.FILE, beside)
-            return beside
+        return persistence.begin.put_marker(repo, project)
 
 
 def join_apart(repo: Path, project: str) -> list[str]:
@@ -266,9 +234,11 @@ def join_apart(repo: Path, project: str) -> list[str]:
     return join_beside(repo, set_apart(repo, project))
 
 
-def join_beside(repo: Path, beside: Path) -> list[str]:
+def join_beside(repo: Path, beside: Path | None) -> list[str]:
     """Takes over the lines of the old ledger, now `beside`, that the weekly files lack;
     a receipt."""
+    if beside is None:
+        return [f"the old {jsonl.weekly.FILE} had no line any more"]
     receipt, why = importing.copies.join_weekly(repo, beside)
     if why:
         raise ledger.errors.LedgerError(

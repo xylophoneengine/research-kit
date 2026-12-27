@@ -12,7 +12,7 @@ from research_kit.scripts import ledger, windows
 
 GIT_READ: frozenset[str] = frozenset(  # the only git subcommands the tool runs
     {"status", "diff", "ls-files", "check-ignore", "show", "rev-parse", "log",
-     "patch-id", "grep"}
+     "patch-id", "grep", "check-attr"}
 )
 
 # git environment that would point git at another repo or index (crit6 m1);
