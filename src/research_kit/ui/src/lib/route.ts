@@ -27,7 +27,7 @@ export type Route = {
 
 // the table's columns (same names), then the two timestamps that have no column
 export const SORT_KEYS = [
-  "default", "id", "label", "type", "status", "title", "owner", "stage", "age",
+  "default", "id", "type", "status", "title", "owner", "stage", "age",
   "updated", "created",
 ] as const;
 
@@ -93,7 +93,8 @@ export function parseRoute(hash: string): Route {
     idOnly: raw("idonly") === "1",
     exact: raw("exact") === "1",
     sort: SORT_KEYS.find((k) => k === raw("sort")) ?? "default",
-    desc: raw("dir") === "desc",
+    // an unknown sort falls back to the default order, and that is not turned round
+    desc: raw("dir") === "desc" && SORT_KEYS.some((k) => k === (raw("sort") ?? "default")),
     e: eq ? dec(eq) : ID_ONLY.test(path.replace(/^e\//, "")) ? path.replace(/^e\//, "") : null, // `#/e/D-7` too
     file: dec(raw("file") ?? ""),
     whole: raw("whole") === "1" ? dec(raw("file") ?? "") : "",

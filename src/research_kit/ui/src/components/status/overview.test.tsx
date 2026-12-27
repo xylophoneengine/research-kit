@@ -72,6 +72,19 @@ const text = (v: RenderResult, sel: string): string => v.container.querySelector
 const STORED = "rk-ui-overview-stages";
 // stages are folded at first: this opens them, as the page remembers them
 const unfolded = (...open: string[]): void => localStorage.setItem(STORED, JSON.stringify({ newest: true, open }));
+// the same with the outside-a-stage section shown, as its bar button leaves it (hidden at
+// first); merges with what a describe's beforeEach has already stored
+const withOutside = (...open: string[]): void => {
+  const cur = JSON.parse(localStorage.getItem(STORED) ?? "{}") as {
+    newest?: boolean; open?: string[]; planned?: boolean;
+  };
+  localStorage.setItem(STORED, JSON.stringify({
+    newest: cur.newest ?? true,
+    open: [...(cur.open ?? []), ...open],
+    planned: cur.planned ?? true,
+    outside: true,
+  }));
+};
 const rows = (v: RenderResult): Element[] => [...v.container.querySelectorAll("[data-items] tbody tr:not([data-group])")];
 const cells = (tr: Element): (string | null)[] => [...tr.children].map((td) => td.textContent);
 // a line of a stage by its name on the left ("Why", "Turns")
@@ -567,9 +580,10 @@ describe("chapters", () => {
         }),
       ],
     });
+    withOutside();
     const v = await open();
     expect([...v.container.querySelectorAll("[data-chapter]")].map((x) => x.getAttribute("data-chapter"))).toEqual([
-      "S-11", "S-10", "",
+      "", "S-11", "S-10", // outside a stage stands on top
     ]);
     const s11 = text(v, '[data-chapter="S-11"]');
     for (const want of ["09-software-recall", "running", "since 2026-12-22", "Traceability is the core.",
@@ -687,6 +701,7 @@ describe("chapters", () => {
 
   test("no stage at all: the strip and what stands outside a stage, no error", async () => {
     server.story = story({ unstaged: { entries: 7 } });
+    withOutside();
     const v = await open();
     expect(v.container.querySelectorAll("[data-chapter]").length).toBe(1);
     expect(text(v, '[data-chapter=""]')).toContain("outside a stage");
@@ -836,7 +851,7 @@ describe("threads", () => {
     ]);
   });
 
-  test("finished entries that stand in no line are one folded list at the end, each id a link", async () => {
+  test("finished entries that stand in no line are one folded list, each id a link", async () => {
     server.threads["S-10"] = thread("S-10", {
       rows: [row("D-1")],
       rest: [
@@ -844,6 +859,7 @@ describe("threads", () => {
         { id: "E-1", title: "came after all", type: "deferred" },
       ],
     });
+    withOutside();
     const v = await open();
     await click(toggle(v, "S-10"));
     const d = v.container.querySelector("[data-thread] details") as HTMLDetailsElement;
@@ -864,6 +880,7 @@ describe("threads", () => {
     const why = "not started here: rk sync --write installs the commit hook";
     server.threads["S-10"] = thread("S-10", { why, rows: [row("D-1")] });
     server.threads[""] = thread("", { why, rows: [row("D-2", { state: "to do", gaps: ["to do"] })] });
+    withOutside();
     const v = await open();
     await click(toggle(v, "S-10"));
     expect(text(v, "[data-thread]")).toContain(`commits were not judged: ${why}`);
@@ -880,6 +897,7 @@ describe("threads", () => {
     server.threads[""] = thread("", {
       rows: [row("D-1"), row("D-2", { state: "to do", gaps: ["to do"] })], commits: [lost, { ...lost, short: "abc1235" }],
     });
+    withOutside();
     const v = await open();
     await click(toggle(v, "S-10"));
     expect(text(v, "[data-thread]")).toContain("no gaps");
@@ -906,6 +924,7 @@ describe("threads", () => {
 
   test("outside a stage: commits that name no task", async () => {
     server.threads[""] = thread("", { commits: [{ short: "abc1234", date: "2026-12-22", subject: "a quick fix", mark: "" }] });
+    withOutside();
     const v = await open();
     await click(toggle(v, ""));
     expect(text(v, "[data-thread]")).toContain("a quick fix");
@@ -1082,7 +1101,7 @@ describe("the timeline", () => {
 
   test("every stage is folded at first, the running one too: the head and one line of it", async () => {
     const v = await open();
-    expect(sections(v)).toEqual(["S-13", "S-12", "S-11", "S-10", "S-9", ""]);
+    expect(sections(v)).toEqual(["S-13", "S-12", "S-11", "S-10", "S-9"]); // outside a stage is hidden at first
     expect(unfoldedNow(v)).toEqual([]);
     expect(v.container.querySelector("[data-chapter] dl, [data-thread]")).toBeNull();
     expect(gistOf(v, "S-10")).toBe("Four tools work, e.g. the hook."); // the result, its first sentence
@@ -1114,10 +1133,11 @@ describe("the timeline", () => {
         block("S-2", { from: "2026-12-02", to: "2026-12-05" }),
       ],
     });
+    withOutside();
     const v = await open();
-    expect(sections(v)).toEqual(["S-1", "S-2", ""]);
+    expect(sections(v)).toEqual(["", "S-1", "S-2"]); // outside a stage on top
     await press(v, "newest first");
-    expect(sections(v)).toEqual(["S-2", "S-1", ""]);
+    expect(sections(v)).toEqual(["", "S-2", "S-1"]); // on top in either order
   });
 
   test("an open stage that no session has claimed has the filled mark: filled = not closed", async () => {
@@ -1158,6 +1178,7 @@ describe("the timeline", () => {
   });
 
   test("the order turns round, the ends with it, and is remembered", async () => {
+    withOutside();
     const v = await open();
     const line = (): string[] =>
       [...(v.container.querySelector("[data-timeline]") as Element).querySelectorAll("[data-chapter], [data-end]")]
@@ -1168,7 +1189,7 @@ describe("the timeline", () => {
     v.unmount();
     const w = await open();
     expect(w.getByRole("button", { name: "oldest first" })).toBeTruthy();
-    expect(sections(w)).toEqual(["S-9", "S-10", "S-11", "S-12", "S-13", ""]);
+    expect(sections(w)).toEqual(["", "S-9", "S-10", "S-11", "S-12", "S-13"]); // outside still on top
   });
 
   test("the opened stages are remembered; a broken store counts as nothing", async () => {
@@ -1195,6 +1216,7 @@ describe("the bar", () => {
   });
 
   test("open all and fold all; the threads stay shut, nothing is kept after fold all", async () => {
+    withOutside();
     const v = await open();
     await press(v, "open all");
     expect(unfoldedNow(v)).toEqual(["S-13", "S-11", "S-10", "S-9"]);
@@ -1204,7 +1226,9 @@ describe("the bar", () => {
     expect(JSON.parse(localStorage.getItem(STORED) ?? "").open).toContain("");
     await press(v, "fold all");
     expect(unfoldedNow(v)).toEqual([]);
-    expect(JSON.parse(localStorage.getItem(STORED) ?? "")).toEqual({ newest: true, open: [] });
+    expect(JSON.parse(localStorage.getItem(STORED) ?? "")).toEqual({
+      newest: true, open: [], planned: true, outside: true,
+    });
   });
 
   test("with a filter on, open all and fold all act on the stages shown", async () => {
@@ -1218,6 +1242,53 @@ describe("the bar", () => {
     await press(v, "fold all");
     await type(v, "");
     expect(unfoldedNow(v)).toEqual(["S-9"]);
+  });
+
+  test("hide planned and show planned; the choice is remembered, open all skips them", async () => {
+    const v = await open();
+    expect(sections(v)).toEqual(["S-13", "S-12", "S-11", "S-10", "S-9"]);
+    await press(v, "hide planned");
+    expect(sections(v)).toEqual(["S-11", "S-10", "S-9"]);
+    expect(v.queryByRole("button", { name: "hide planned" })).toBeNull();
+    await press(v, "open all");
+    expect(unfoldedNow(v)).toEqual(["S-11", "S-10", "S-9"]); // the planned ones stay out
+    v.unmount();
+    const w = await open(); // remembered on this computer
+    expect(sections(w)).toEqual(["S-11", "S-10", "S-9"]);
+    await type(w, "orca"); // a filter looks at the hidden ones too
+    expect(sections(w)).toEqual(["S-12"]);
+    expect(w.queryByRole("button", { name: /planned|outside a stage/ })).toBeNull(); // they would do nothing
+    await type(w, "");
+    expect(sections(w)).toEqual(["S-11", "S-10", "S-9"]);
+    await press(w, "show planned");
+    expect(sections(w)).toEqual(["S-13", "S-12", "S-11", "S-10", "S-9"]);
+  });
+
+  test("without planned stages the bar has no button for them", async () => {
+    server.story = story({ stages: stages.filter((b) => b.status !== "planned") });
+    const v = await open();
+    expect(v.queryByRole("button", { name: /planned/ })).toBeNull();
+    expect(sections(v)).toEqual(["S-11", "S-10", "S-9"]);
+  });
+
+  test("outside a stage: hidden at first, the button shows it on top in either order, remembered", async () => {
+    const v = await open();
+    expect(sections(v)).toEqual(["S-13", "S-12", "S-11", "S-10", "S-9"]); // no "" at first
+    await press(v, "show outside a stage");
+    expect(sections(v)).toEqual(["", "S-13", "S-12", "S-11", "S-10", "S-9"]); // on top
+    await press(v, "newest first"); // oldest first: still on top
+    expect(sections(v)).toEqual(["", "S-9", "S-10", "S-11", "S-12", "S-13"]);
+    v.unmount();
+    const w = await open(); // remembered, order and all
+    expect(sections(w)).toEqual(["", "S-9", "S-10", "S-11", "S-12", "S-13"]);
+    await press(w, "hide outside a stage");
+    expect(sections(w)).toEqual(["S-9", "S-10", "S-11", "S-12", "S-13"]);
+  });
+
+  test("no entries outside a stage: the bar has no button for it", async () => {
+    server.story = story({ stages, unstaged: { entries: 0 } });
+    const v = await open();
+    expect(v.queryByRole("button", { name: /outside a stage/ })).toBeNull();
   });
 
   test("the filter: title, id, a word of the hidden part, two words; no hit; nothing kept", async () => {
@@ -1244,14 +1315,14 @@ describe("the bar", () => {
     expect(v.getByText("no stage fits")).toBeTruthy();
     expect(v.getByText("0 of 5 stages")).toBeTruthy();
     await click(v.getAllByRole("button", { name: "clear" })[1]);
-    expect(sections(v).length).toBe(6);
+    expect(sections(v).length).toBe(5);
     expect((v.getByRole("searchbox") as HTMLInputElement).value).toBe("");
     await type(v, "orca");
     await press(v, "empty the filter");
-    expect(sections(v).length).toBe(6);
+    expect(sections(v).length).toBe(5);
     await type(v, "orca");
     v.unmount();
-    expect(sections(await open()).length).toBe(6);
+    expect(sections(await open()).length).toBe(5);
   });
 
   test("a long sentence is cut before the found word", async () => {
@@ -1292,7 +1363,7 @@ describe("the bar", () => {
     await type(v, "tools");
     expect(sections(v)).toEqual([]);
     await click(v.getAllByRole("button", { name: "clear" })[0]); // the bar's
-    expect(sections(v).length).toBe(6);
+    expect(sections(v).length).toBe(5);
     await status("planned");
     expect(sections(v)).toEqual(["S-13", "S-12"]);
   });

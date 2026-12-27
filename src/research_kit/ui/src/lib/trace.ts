@@ -23,7 +23,7 @@ export type TraceNode = Brief & {
 type Cut = { id: string; why: string; side?: "up" | "down" }[];
 export type EntryTrace = {
   root: string; kind: "entry"; nodes: TraceNode[]; cut: Cut;
-  head: Brief & { created: string; desc: string; chain: string[]; superseded_by: string; in_force: string };
+  head: Brief & { created: string; desc: string; chain: string[]; superseded_by: string; in_force: string; came?: string; reason?: string };
   // the entries that the chart can grow to, the root too (D-712)
   reach?: string[];
 };

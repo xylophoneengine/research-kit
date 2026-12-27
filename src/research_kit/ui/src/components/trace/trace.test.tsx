@@ -143,16 +143,23 @@ describe("the chart of an entry", () => {
     expect(view(v)).toContain("1 more entry is not drawn, the chart is full: T-478");
   });
 
+  test("an empty side says what the server says stands there (DB-390)", async () => {
+    server.traces["DB-291"] = traced("DB-291", { head: { came: "commits aaaa111", reason: "no review linked" } });
+    const v = await open("#/trace?root=DB-291");
+    const empty = [...v.container.querySelectorAll("[data-empty]")].map((x) => x.textContent);
+    expect(empty).toEqual(["no review linked", "commits aaaa111"]);
+  });
+
   test("a side without entries says so; a full chart does not claim that nothing came of it", async () => {
     server.traces["T-481"] = traced("T-481", {});
     const v = await open("#/trace?root=T-481");
     expect(view(v)).toContain("nothing recorded before it");
-    expect(view(v)).toContain("nothing came of it yet");
+    expect(view(v)).toContain("nothing linked after it");
     server.traces["T-480"] = traced("T-480", {
       nodes: [tnode("T-478", "up", "T-480", "FOLLOWS")], cut: [{ id: "D-622", why: "node cap", side: "down" }],
     });
     await go("#/trace?root=T-480");
-    expect(view(v)).not.toContain("nothing came of it yet");
+    expect(view(v)).not.toContain("nothing linked after it");
     expect(view(v)).toContain("not drawn, the chart is full");
   });
 
@@ -167,7 +174,7 @@ describe("the chart of an entry", () => {
       nodes: [tnode("T-478", "up", "T-480", "FOLLOWS")], cut: [{ id: "D-614", why: "node cap", side: "up" }],
     });
     await go("#/trace?root=T-480");
-    expect(empty()).toEqual(["nothing came of it yet"]);
+    expect(empty()).toEqual(["nothing linked after it"]);
     // a server of an older kit names no side
     server.traces["DB-291"] = traced("DB-291", {
       nodes: [tnode("T-478", "up", "DB-291", "FOLLOWS")], cut: [{ id: "D-614", why: "node cap" }],

@@ -67,6 +67,10 @@ UNFINISHED_HEADS: dict[str, str] = {
     "BUILT BY": "WORK", "BUILT BY?": "WORK?", "CHECKED BY?": "REVIEW?"}
 CHECKS_MAX: int = 3  # reviews named for a task, newest first
 FINISHED: tuple[str, ...] = ("done", "staged")  # built; a missing check is said
+NO_COMMIT: str = "no commit linked"  # of a finished entry
+NOTHING_YET: str = "nothing linked after it yet"  # of one that goes on
+# in a file's name: "critic_review_x.md", "peer-reviewed.md", not "preview.png"
+REVIEW_RE: re.Pattern[str] = re.compile(r"(?<!p)review", re.IGNORECASE)
 
 # the tasks a title names: "T-6", "T-2..T-4", "T-120 to T-126", "T-309-T-316"
 NAMED_RE: re.Pattern[str] = re.compile(
@@ -518,13 +522,46 @@ def _sentences(text: str, n: int) -> str:
     return trace_pkg.data.clip(" ".join(p.strip() for p in parts[:n]), 240)
 
 
+def _came(graph: _Graph, e: core.entry.Entry) -> str:
+    """What came of the task or debt `e`: its commits, each once, or that there is none;
+    "" for one that was given up."""
+    book: sqlite.book.Book = sqlite.book.Book(sqlite.book.Lent(graph.con))
+    found: list[str] = []
+    for h in (*e.commits, *git.commits.listed_of(graph.ents, book.uid(e.id))):
+        if not any(core.change.same_commit(h, x) for x in found):
+            found.append(h)
+    if found:
+        names: str = ", ".join(h[:8] for h in found)
+        return f"commit{'s' * (len(found) > 1)} {names}"
+    if e.status in FINISHED:
+        return NO_COMMIT
+    going: bool = e.status in (*ledger.constants.OPEN_STATUSES, "planned")
+    return NOTHING_YET if going else ""
+
+
+def _empty_sides(
+    graph: _Graph, e: core.entry.Entry, sides: tuple[str, ...]
+) -> trace_pkg.shapes.EmptySides:
+    """`came` and `reason` of `e`, for the `sides` that are walked."""
+    out: trace_pkg.shapes.EmptySides = {}
+    if "down" in sides and e.type in ("task", "debt") and (came := _came(graph, e)):
+        out["came"] = came
+    if "up" in sides and e.type == "debt":
+        files: list[str] = [r.rsplit("/", 1)[-1] for r in e.refs]
+        said: list[str] = [f for f in files if REVIEW_RE.search(f)]
+        out["reason"] = (
+            f"review: {', '.join(said)}" if said else "no review linked")
+    return out
+
+
 def _trace_entry(
     graph: _Graph, root: str, depth: int, side: str, ways: list[str] | None = None
 ) -> trace_pkg.shapes.EntryTrace:
     """The lineage of entry `root`, to one side or to both."""
     r: core.entry.Entry = graph.ents[root]
     chain: list[str] = entry_types.basis.chain_of(graph.ents, root)
-    walk: _Walk = _Walk(graph, {root}, ("up", "down") if side == "both" else (side,))
+    sides: tuple[str, ...] = ("up", "down") if side == "both" else (side,)
+    walk: _Walk = _Walk(graph, {root}, sides)
     walk.go(root, older=True, depth=depth)
     walk.go(root, older=False, depth=depth)
     walk.partners(depth)
@@ -549,6 +586,7 @@ def _trace_entry(
             "chain": chain,
             "superseded_by": str(r.extra.get("superseded_by", "")),
             "in_force": chain[-1] if len(chain) > 1 else "",
+            **_empty_sides(graph, r, sides),
         },
         **walk.result(),
     }
@@ -565,13 +603,18 @@ def _trace_commit(
     c: git.commits.Commit | None = git.commits.of_commit(repo, h)
     if c is None:
         raise KeyError(h)
+    entries: list[trace_pkg.shapes.EntryTrace] = [
+        _trace_entry(graph, i, 1, side) for i in c.tasks]
+    for x in entries:  # this commit is a result, though no list in the ledger has it
+        if x["head"].get("came") in (NO_COMMIT, NOTHING_YET):
+            x["head"]["came"] = f"commit {c.short}"
     return {
         "root": c.short, "kind": "commit",
         "head": {
             "short": c.short, "date": c.date, "subject": c.subject,
             "source": c.source, "why": c.why,
         },
-        "entries": [_trace_entry(graph, i, 1, side) for i in c.tasks],
+        "entries": entries,
         "nodes": [], "cut": [], "open_ends": [],
     }
 
@@ -779,7 +822,13 @@ def _entry_lines(tr: trace_pkg.shapes.EntryTrace) -> tuple[list[str], list[str]]
     """An entry with what led to it, and what came of it."""
     tree: _Tree = _Tree(tr["nodes"])
     up: list[str] = _side_lines(tree, "up", "UP: why it exists")
-    return _head_lines(tr) + up, _side_lines(tree, "down", "DOWN: what came of it")
+    down: list[str] = _side_lines(tree, "down", "DOWN: what came of it")
+    h: trace_pkg.shapes.EntryHead = tr["head"]
+    if not up and "reason" in h:
+        up = ["UP: why it exists", f"  {h['reason']}"]
+    if not down and "came" in h:
+        down = ["DOWN: what came of it", f"  {h['came']}"]
+    return _head_lines(tr) + up, down
 
 
 def _head_lines(tr: trace_pkg.shapes.EntryTrace) -> list[str]:

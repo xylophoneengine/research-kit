@@ -572,6 +572,59 @@ def lineage(tr: dict[str, Any]) -> list[tuple[str, str, str, str]]:
     return [(n["parent"], n["side"], n["label"], n["id"]) for n in tr["nodes"]]
 
 
+def test_trace_says_what_came_of_an_entry_without_cards() -> None:  # DB-390
+    """A task shows its commits whatever its status, those of the list of old commits
+    too, each once; a debt the review that its refs name; each says what is missing. A
+    stage has members, so nothing is said of it."""
+    at: Callable[[int], str] = "2026-01-05T09:{:02}".format
+    lines: list[str] = [
+        add(at(1), "T-1", "task", "stored", "done", "", commits=["aaaa111"]),
+        add(at(2), "T-2", "task", "named in a commit", "done", ""),
+        add(at(3), "T-3", "task", "nothing", "done", ""),
+        add(at(4), "T-4", "task", "goes on", "open", ""),
+        ev(at(5), "add", "DB-1", type="debt", title="seen", status="open",
+           owner="lead", stage="", note="n", links=[],
+           refs=["pm/notes/critic_review_x.md"]),
+        ev(at(6), "add", "DB-2", type="debt", title="not seen", status="open",
+           owner="lead", stage="", note="n", links=[], refs=["fig/preview.png"]),
+        ev(at(6), "add", "DB-4", type="debt", title="told", status="open",
+           owner="lead", stage="", note="n", links=[], refs=["pm/Reviewer_2.md"]),
+        add(at(6), "DB-3", "debt", "gone", "done", "", commits=["cccc111", "dddd111"]),
+        add(at(6), "T-5", "task", "runs", "running", "", commits=["eeee111"]),
+        add(at(6), "T-6", "task", "in both", "done", "", commits=["ffff222"]),
+        add(at(6), "S-1", "stage", "01-software-x", "open", ""),
+    ]
+    with fixture(lines) as (_repo, con):
+        book: Any = importlib.import_module(
+            "research_kit.scripts.ledger.persistence.sqlite.book")
+        old: list[str] = [
+            f"{h}:{i}:{book.Book(book.Lent(con)).uid(i)}"
+            for h, i in (("bbbb22223333", "T-2"), ("ffff22223333", "T-6"))]
+    lines.append(add(at(7), "E-1", "event", "old commits", "done", "",
+                     old_commits=", ".join(old)))
+    want: dict[str, tuple[str, str]] = {
+        "T-1": ("came", "commit aaaa111"),
+        "T-2": ("came", "commit bbbb2222"),
+        "T-3": ("came", "no commit linked"),
+        "T-4": ("came", "nothing linked after it yet"),
+        "DB-1": ("reason", "review: critic_review_x.md"),
+        "T-5": ("came", "commit eeee111"),
+        "T-6": ("came", "commit ffff222"),
+        "DB-2": ("reason", "no review linked"),
+        "DB-4": ("reason", "review: Reviewer_2.md"),
+        "DB-3": ("came", "commits cccc111, dddd111"),
+    }
+    with fixture(lines) as (_repo, con):
+        for root, (field, said) in want.items():
+            tr: dict[str, Any] = trace_mod.trace(con, root)
+            assert tr["head"][field] == said, (root, tr["head"])
+            assert f"  {said}" in trace_mod.render_trace(tr).splitlines(), root
+        up: dict[str, Any] = trace_mod.trace(con, "T-3", side="up")
+        stage: dict[str, Any] = trace_mod.trace(con, "S-1")
+    assert "came" not in up["head"], "what was not walked is not called empty"
+    assert "came" not in stage["head"], stage["head"]
+
+
 def test_trace_from_each_end_of_a_repair() -> None:
     """The decision, the task and the debt that it found and repairs: each trace has the
     other two, every entry once, and each label is true of the entry over it."""
@@ -1226,6 +1279,7 @@ def test_trace_commit() -> None:
         assert first[0] == f"commit {line} {day} the subject", first
         assert first[1].startswith("T-1 task open"), first
         assert any(x.startswith("    D-1 decision") for x in first), first
+        assert f"  commit {line}" in first, "the commit came of the open task"
         full: str = git(repo, "rev-parse", line)
         assert said(full) == said(line), "the whole hash, the same answer"
         assert said(held).splitlines()[1].startswith("T-2 task open"), said(held)

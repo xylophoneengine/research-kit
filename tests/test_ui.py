@@ -519,23 +519,30 @@ def no_git(name: str) -> bool:
     return False
 
 
-def git(repo: Path, *args: str) -> str:
-    """git in `repo` for a test's setup (never the server's); stdout, stripped."""
+def git(repo: Path, *args: str, env: dict[str, str] | None = None) -> str:
+    """git in `repo` for a test's setup (never the server's); stdout, stripped.
+    `env` adds to GIT_TEST_ENV, e.g. a commit date."""
     r: subprocess.CompletedProcess[bytes] = subprocess.run(
-        ["git", "-C", str(repo), *args], capture_output=True, env=GIT_TEST_ENV,
+        ["git", "-C", str(repo), *args], capture_output=True,
+        env={**GIT_TEST_ENV, **(env or {})},
         timeout=60,
     )
     assert r.returncode == 0, (args, r.stderr)
     return r.stdout.decode("utf-8").strip()
 
 
-def commit(repo: Path, files: dict[str, str], msg: str) -> str:
-    """Write `files` (name -> text, line ends as given), add them by name, commit; the
-    short hash."""
+def commit(
+    repo: Path, files: dict[str, str], msg: str, when: str | None = None
+) -> str:
+    """Write `files` (name -> text, line ends as given), add them by name, commit;
+    the short hash. `when`: author and committer date of this commit (ISO 8601)."""
     for name, text in files.items():
         (repo / name).write_bytes(text.encode("utf-8"))
     git(repo, "add", "--", *files)
-    git(repo, "commit", "-q", "-m", msg)
+    env: dict[str, str] | None = (
+        {"GIT_AUTHOR_DATE": when, "GIT_COMMITTER_DATE": when} if when else None
+    )
+    git(repo, "commit", "-q", "-m", msg, env=env)
     return git(repo, "rev-parse", "--short", "HEAD")
 
 
@@ -762,16 +769,19 @@ def shown(repo: Path, *hashes: str, **more: object) -> tuple[list[str], str]:
     ], got["note"]
 
 
-def rebased(repo: Path, onto: str) -> str:
-    """Rebase the branch that is out onto `onto`; the short hash of its tip."""
-    git(repo, "rebase", "-q", onto)
+def rebased(repo: Path, onto: str, when: str | None = None) -> str:
+    """Rebase the branch that is out onto `onto`; the short hash of its tip.
+    `when`: committer date of the rewritten commits (the author date is kept)."""
+    env: dict[str, str] | None = {"GIT_COMMITTER_DATE": when} if when else None
+    git(repo, "rebase", "-q", onto, env=env)
     return git(repo, "rev-parse", "--short", "HEAD")
 
 
 def test_api_diff_rebased_change_once() -> None:
     """The old and the new hash of a rebased commit: each file's change once, at the
     later one, though its lines moved; a file whose change differs at both. A second
-    rebase: the last one has it, and the note names that one for both."""
+    rebase: the last one has it, and the note names that one for both. The committer
+    dates are pinned: the note goes by them, not by the list (DB-412)."""
     if no_git("test_api_diff_rebased_change_once"):
         return
     with tmpdir() as tmp:
@@ -779,12 +789,13 @@ def test_api_diff_rebased_change_once() -> None:
         commit(repo, {"a.txt": ROWS, "c.txt": "c\n"}, "rows")
         git(repo, "checkout", "-q", "-b", "t/T-1")
         old: str = commit(
-            repo, {"a.txt": ROWS + "mine\n", "n.txt": "new\n"}, "the work"
+            repo, {"a.txt": ROWS + "mine\n", "n.txt": "new\n"}, "the work",
+            when="2026-01-01T10:00:00+00:00",
         )
         git(repo, "checkout", "-q", "main")
         commit(repo, {"a.txt": "top\ntop 2\n" + ROWS}, "main goes on")
         git(repo, "checkout", "-q", "t/T-1")
-        new: str = rebased(repo, "main")
+        new: str = rebased(repo, "main", when="2026-01-01T11:00:00+00:00")
         assert old != new
         rows: list[dict[str, object]] = [
             fchange(p, h) for h in (old, new) for p in ("a.txt", "n.txt")
@@ -800,18 +811,122 @@ def test_api_diff_rebased_change_once() -> None:
         git(repo, "checkout", "-q", "main")
         commit(repo, {"c.txt": "c\nmore\n"}, "main goes on again")
         git(repo, "checkout", "-q", "t/T-1")
-        last: str = rebased(repo, "main")
+        last: str = rebased(repo, "main", when="2026-01-01T12:00:00+00:00")
         assert shown(repo, old, new, last) == (
             [f"{last} a.txt", f"{last} n.txt"],
             f"{old}, {new} left out where {last} holds the same change (rebased)",
         )
         (repo / "n.txt").write_text("new\nand fixed\n")
-        git(repo, "commit", "-q", "-a", "--amend", "-m", "the work")
+        git(repo, "commit", "-q", "-a", "--amend", "-m", "the work",
+            env={"GIT_COMMITTER_DATE": "2026-01-01T13:00:00+00:00"})
         fixed: str = git(repo, "rev-parse", "--short", "HEAD")
         assert shown(repo, last, fixed) == (
             [f"{last} n.txt", f"{fixed} a.txt", f"{fixed} n.txt"],
             f"{last} left out where {fixed} holds the same change (rebased)",
         )
+
+
+def rebased_pair(tmp: Path, d_old: str, d_new: str) -> tuple[Path, str, str]:
+    """A repo whose branch t/T-1 held the work as `old` (committer date d_old) and
+    rebased onto main as `new` (d_new); the repo and the two short hashes."""
+    repo, _h1, _h2 = git_repo(tmp)
+    commit(repo, {"a.txt": ROWS, "c.txt": "c\n"}, "rows")
+    git(repo, "checkout", "-q", "-b", "t/T-1")
+    old: str = commit(
+        repo, {"a.txt": ROWS + "mine\n", "n.txt": "new\n"}, "the work", when=d_old
+    )
+    git(repo, "checkout", "-q", "main")
+    commit(repo, {"a.txt": "top\ntop 2\n" + ROWS}, "main goes on")
+    git(repo, "checkout", "-q", "t/T-1")
+    new: str = rebased(repo, "main", when=d_new)
+    assert old != new
+    return repo, old, new
+
+
+def test_api_diff_note_goes_by_dates() -> None:
+    """DB-412: the note names the older commit by its own date, not by the order of
+    the entry's list: listed newest first, the older one is still left out."""
+    if no_git("test_api_diff_note_goes_by_dates"):
+        return
+    with tmpdir() as tmp:
+        repo, old, new = rebased_pair(
+            tmp, "2026-01-01T10:00:00+00:00", "2026-01-01T11:00:00+00:00"
+        )
+        assert shown(repo, new, old) == (
+            [f"{new} a.txt", f"{new} n.txt"],
+            f"{old} left out where {new} holds the same change (rebased)",
+        )
+
+
+def test_api_diff_note_equal_dates() -> None:
+    """DB-412: same change, same committer date (two computers in one second): the
+    change is shown once, at the later one of the list, and the note names no order
+    between the two."""
+    if no_git("test_api_diff_note_equal_dates"):
+        return
+    with tmpdir() as tmp:
+        repo, old, new = rebased_pair(
+            tmp, "2026-01-01T10:00:00+00:00", "2026-01-01T10:00:00+00:00"
+        )
+        note: str = (
+            f"{old} left out, {new} holds the same change (rebased); "
+            f"same second, no order between them"
+        )
+        assert shown(repo, old, new) == ([f"{new} a.txt", f"{new} n.txt"], note)
+        back: str = (
+            f"{new} left out, {old} holds the same change (rebased); "
+            f"same second, no order between them"
+        )
+        assert shown(repo, new, old) == ([f"{old} a.txt", f"{old} n.txt"], back)
+
+
+def test_api_diff_note_of_a_branch_rebased_in_one_second() -> None:
+    """git writes all commits of a branch anew within one second: each is later than its
+    own old one, so the note keeps the order."""
+    if no_git("test_api_diff_note_of_a_branch_rebased_in_one_second"):
+        return
+    with tmpdir() as tmp:
+        repo, _h1, _h2 = git_repo(tmp)
+        git(repo, "checkout", "-q", "-b", "t/T-1")
+        old: list[str] = [
+            commit(repo, {f"{n}.txt": n}, n, when=f"2026-01-01T10:0{i}:00+00:00")
+            for i, n in enumerate(("x", "y"))
+        ]
+        git(repo, "checkout", "-q", "main")
+        commit(repo, {"c.txt": "c\n"}, "main goes on")
+        git(repo, "checkout", "-q", "t/T-1")
+        last: str = rebased(repo, "main", when="2026-01-01T11:00:00+00:00")
+        new: list[str] = [git(repo, "rev-parse", "--short", "HEAD~1"), last]
+        assert shown(repo, *old, *new) == (
+            [f"{new[0]} x.txt", f"{new[1]} y.txt"],
+            f"{', '.join(old)} left out where {', '.join(new)} hold the same change "
+            "(rebased)",
+        )
+
+
+def test_api_diff_landed_commit_counts_as_the_later_one() -> None:
+    """Another computer's clock may give the commit that landed the earlier date: the
+    change is still shown once, there, whatever the order of the list."""
+    if no_git("test_api_diff_landed_commit_counts_as_the_later_one"):
+        return
+    with tmpdir() as tmp:
+        repo, _h1, _h2 = git_repo(tmp)
+        git(repo, "checkout", "-q", "-b", "t/T-1")
+        old: str = commit(
+            repo, {"n.txt": "new\n"}, "the work", when="2026-01-01T10:00:00+00:00"
+        )
+        git(repo, "checkout", "-q", "main")
+        commit(repo, {"c.txt": "c\n"}, "main goes on")
+        for when in ("2026-01-01T09:00:00+00:00", "2026-01-01T10:00:00+00:00"):
+            git(repo, "cherry-pick", old, env={"GIT_COMMITTER_DATE": when})
+            landed: str = git(repo, "rev-parse", "--short", "HEAD")
+            want: tuple[list[str], str] = (
+                [f"{landed} n.txt"],
+                f"{old} left out where {landed} holds the same change (rebased)",
+            )
+            assert shown(repo, old, landed) == want, when
+            assert shown(repo, landed, old) == want, when
+            git(repo, "reset", "-q", "--hard", "HEAD~1")
 
 
 def same_viewer_msg(port: int) -> str:

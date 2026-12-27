@@ -160,17 +160,47 @@ def _outside(repo: Path, later: str, old: str) -> bool:
     return bool(r and r.returncode == 0 and r.stdout.strip())
 
 
+def _dates(repo: Path, commits: list[str]) -> dict[str, int]:
+    """Each commit's own committer date (%ct, in seconds); {} when git cannot say
+    for every one of them (then nothing here sorts by guesswork)."""
+    if not commits:
+        return {}
+    r = project.git_call.run_git(
+        repo, ["log", "--no-walk", "--format=%H %ct", *commits, "--"]
+    )
+    if r is None or r.returncode != 0:
+        return {}
+    got: dict[str, int] = {}
+    for line in r.stdout.decode("ascii", "replace").splitlines():
+        parts: list[str] = line.split()
+        if len(parts) == 2 and parts[1].isdigit():
+            got[parts[0]] = int(parts[1])
+    out: dict[str, int] = {}
+    for c in commits:
+        full: str | None = next((h for h in got if h.startswith(c.lower())), None)
+        if full is None:
+            return {}
+        out[c] = got[full]
+    return out
+
+
 def _held_later(
     repo: Path, done: list[tuple[str, list[bytes]]]
-) -> dict[tuple[str, bytes], str]:
+) -> tuple[dict[tuple[str, bytes], str], bool]:
     """(commit, change) -> the later commit in `done` that has the same change, when
     the base branch does not have the commit and neither of the two comes after the
-    other in git: what a rebase leaves. A commit on the base is work that landed; on
-    one line of history the work was undone and done again: not in here."""
+    other in git: what a rebase leaves; and whether each of them is as old as its
+    later commit, so that git knows no order. On one line of history the work was
+    undone and done again: not in here. A commit on the base is work that landed and
+    counts as the later one; else the dates decide, not the order of the list
+    (DB-412), which only equal dates keep."""
+    dates: dict[str, int] = _dates(repo, [c for c, _ in done])
     parents: dict[str, list[str]] = _unlanded(repo, [c for c, _ in done])
     full: dict[str, str] = {
         c: h for c, _ in done for h in parents if h.startswith(c.lower())
     }
+    # sorted is stable: equal dates keep the order of the list, as no dates do
+    done = sorted(done, key=lambda cc: (cc[0] not in full, dates.get(cc[0], 0)))
     history = functools.cache(functools.partial(_history, parents))
     outside = functools.cache(functools.partial(_outside, repo))
     out: dict[tuple[str, bytes], str] = {}
@@ -188,18 +218,23 @@ def _held_later(
                 out[commit, change] = twin
             else:
                 holders.setdefault(change, []).insert(0, commit)
-    return out
-
-
-def _rebased(again: dict[tuple[str, bytes], str]) -> str:
-    """The note on the changes that `_held_later` found, in the entry's order: `again`
-    was filled from the last commit on."""
-    old: list[str] = list(dict.fromkeys(c for c, _ in reversed(again)))
-    new: list[str] = list(dict.fromkeys(reversed(again.values())))
-    return (
-        f"{', '.join(old)} left out where {', '.join(new)} "
-        f"hold{'s' * (len(new) == 1)} the same change (rebased)"
+    return out, bool(dates) and all(
+        twin in full and dates[c] == dates[twin] for (c, _), twin in out.items()
     )
+
+
+def _rebased(again: dict[tuple[str, bytes], str], tied: bool) -> str:
+    """The note on the changes that `_held_later` found, oldest first: `again` was
+    filled from the newest commit on. `tied`: no order is named (DB-412, the user's
+    wording in T-1012)."""
+    old: str = ", ".join(dict.fromkeys(c for c, _ in reversed(again)))
+    new: list[str] = list(dict.fromkeys(reversed(again.values())))
+    same: str = (
+        f"{', '.join(new)} hold{'s' * (len(new) == 1)} the same change (rebased)"
+    )
+    if tied:
+        return f"{old} left out, {same}; same second, no order between them"
+    return f"{old} left out where {same}"
 
 
 class _Diff:
@@ -243,7 +278,7 @@ class _Diff:
                 done.append((commit, _diff_changes(raw)))
                 blocks.append(_diff_blocks(raw, commit))
         every: list[Block] = [b for found in blocks for b in found]
-        again: dict[tuple[str, bytes], str] = _held_later(self.repo, done)
+        again, tied = _held_later(self.repo, done)
         once: list[Block] = [
             b
             for (commit, changes), found in zip(done, blocks)
@@ -254,7 +289,7 @@ class _Diff:
             again, once = {}, every  # the later commit may be behind the cut
         self._add(once)
         if again:
-            self.notes.append(_rebased(again))
+            self.notes.append(_rebased(again, tied))
 
     def _patch(self, commit: str) -> bytes | None:
         """What git shows of `commit` in the recorded files; None when it does not have

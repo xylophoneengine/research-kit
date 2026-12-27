@@ -141,7 +141,7 @@ test("sort: key and direction, kept in the route, list tab only", () => {
   expect(s(`#/timeline?${all}&sort=id`)).toEqual(["T-2", "D-5", "T-10"]);
   expect(s(`#/list?${all}&sort=id&q=t-2`)).toEqual(["T-2"]);
   expect(ids(pinExact(sortBy([a, b, c], "id", true), "d-5"))).toEqual(["D-5", "T-10", "T-2"]);
-  expect(route("#/list?sort=bogus")).toMatchObject({ sort: "default", desc: false });
+  expect(route("#/list?sort=bogus&dir=desc")).toMatchObject({ sort: "default", desc: false });
   expect(formatRoute(route("#/list?sort=updated&dir=desc"))).toBe("#/list?sort=updated&dir=desc");
   expect(formatRoute(route("#/list"))).toBe("#/list");                      // old links unchanged
 });

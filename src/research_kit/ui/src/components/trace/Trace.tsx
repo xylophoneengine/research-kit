@@ -481,7 +481,9 @@ function Chart({ t, selected, start, end, origin }: {
         pad="pr-12"
         empty={
           up.length === 0 &&
-          (t.kind === "path" ? "no entry names this file" : `nothing ${replaces ? "else " : ""}recorded before it`)
+          (t.kind === "path"
+            ? "no entry names this file"
+            : (t.head.reason ?? `nothing ${replaces ? "else " : ""}recorded before it`))
         }
       >
         <Kids of={up} up selected={selected} home={home} />
@@ -520,7 +522,11 @@ function Chart({ t, selected, start, end, origin }: {
           pad="pl-24"
           empty={
             down.length === 0 &&
-            (full ? "not drawn, the chart is full" : replaced ? "nothing else came of it" : "nothing came of it yet")
+            (full
+              ? "not drawn, the chart is full"
+              : replaced
+                ? "nothing else came of it"
+                : (t.head.came ?? "nothing linked after it"))
           }
         >
           <Kids of={down} up={false} selected={selected} home={home} />

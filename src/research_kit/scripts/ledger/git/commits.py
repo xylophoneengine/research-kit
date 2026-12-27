@@ -745,6 +745,17 @@ def _younger(e: core.entry.Entry, at: int) -> bool:
     return made is not None and made.timestamp() > at
 
 
+def listed_of(state: core.entry.State, uid: str) -> list[str]:
+    """The hashes (start) of the old commits that a list of `old_commits` gives to the
+    entry with the lasting id `uid` and to no other one. From the ledger alone."""
+    return [
+        item.partition(":")[0]
+        for e in state.values() if (e.type, e.status) != ("event", "dropped")
+        for item in str(e.extra.get("old_commits", "")).split(", ")
+        if item.split(":")[2:] == [uid]
+    ]
+
+
 # ---- a commit known again after a rebase --------------------------------------------
 
 

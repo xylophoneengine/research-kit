@@ -458,7 +458,15 @@ class StageNote(TypedDict):
     closed: str
 
 
-class EntryHead(Traced):
+class EmptySides(TypedDict, total=False):
+    """What to say where a side of the trace has no card; a field is missing where the
+    usual words hold."""
+
+    came: str  # under "what came of it"
+    reason: str  # under "why it exists"
+
+
+class EntryHead(Traced, EmptySides):
     """The entry that is traced."""
 
     created: str

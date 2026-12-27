@@ -201,13 +201,9 @@ def item(
 
 def staged_item(e: core.entry.Entry, now: datetime) -> str:
     """Staged block line: the item, then ` -- ` and the note. Over LINE_MAX the
-    note (first line, at most 40 characters) stays whole and the title is cut."""
+    title stays readable and the note is cut first, to what is left (DB-392)."""
     reason: str = str(e.extra.get("reason") or "-")
-    line: str = f"{item(e, now)} -- {core.entry.cut_note(reason)}"
-    if len(line) <= ledger.constants.LINE_MAX:
-        return line
-    tail: str = f" -- {reason.splitlines()[0][:40]}"
-    return clip(item(e, now, ledger.constants.LINE_MAX - len(tail)) + tail)
+    return clip(f"{item(e, now)} -- {core.entry.cut_note(reason)}")
 
 
 def stage_line(e: core.entry.Entry, state: core.entry.State, now: datetime) -> str:

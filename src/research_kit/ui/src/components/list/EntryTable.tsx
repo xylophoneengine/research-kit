@@ -1,13 +1,13 @@
 import { RowTable, type Walk } from "@/components/shared/RowTable";
 import { StatusBadge } from "@/components/shared/StatusBadge";
 import { TypeBadge } from "@/components/shared/TypeBadge";
-import { age, labelOf, shownLabel, shownStatus } from "@/lib/entry";
+import { age, shownLabel, shownStatus } from "@/lib/entry";
 import { clickSort } from "@/lib/list";
 import { DEFAULT_ORDER, type SortKey } from "@/lib/route";
 import type { Entry } from "@/lib/types";
 
 // the column names are sort keys (see SORT_KEYS)
-const COLS = ["id", "label", "type", "status", "title", "owner", "stage", "age"] as const;
+const COLS = ["id", "type", "status", "title", "owner", "stage", "age"] as const;
 // in the default order the triangle sits on its primary key, the status column
 const BY_DEFAULT = { col: "status", hint: `default order: ${DEFAULT_ORDER.list}` };
 
@@ -30,8 +30,8 @@ export function EntryTable({
     <RowTable
       cols={COLS}
       rows={entries} // already sorted by visible(): the one sort state is in the route
-      mono={2}
-      wide={4}
+      mono={1}
+      wide={3}
       tip={(e) => e.title}
       sorted={sort}
       desc={desc}
@@ -42,7 +42,6 @@ export function EntryTable({
       }}
       cells={(e) => [
         e.id,
-        labelOf(e),
         <TypeBadge type={e.type} />,
         <StatusBadge status={shownStatus(e)}>{shownLabel(e)}</StatusBadge>,
         e.title,

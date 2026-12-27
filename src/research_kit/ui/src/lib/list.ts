@@ -165,7 +165,6 @@ export function sortBy(es: Entry[], key: SortKey, desc: boolean): Entry[] {
   const cmp: Record<SortKey, (a: Entry, b: Entry) => number> = {
     default: () => 0,
     id: (a, b) => pre(a.id).localeCompare(pre(b.id)) || num(a.id) - num(b.id),
-    label: text(labelOf),
     type: text((e) => e.type),
     status: text(shownStatus),
     title: text((e) => e.title),

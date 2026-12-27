@@ -1639,6 +1639,32 @@ def test_status_md_sections() -> None:
         assert "## Running" not in (repo / CONST.STATUS_REL).read_text()
 
 
+def test_status_md_staged_title_first() -> None:
+    """DB-392: a staged line over LINE_MAX keeps the title readable and cuts the
+    note first; a title that fills the line alone leaves the note out."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        lrun(repo, "add", "task", "the title stays readable", "--note", "n")
+        lrun(repo, "staged", "T-1", "--note", "n" * 100)
+        lrun(repo, "add", "task", "t" * 100, "--note", "n")
+        lrun(repo, "staged", "T-2", "--note", "where it waits")
+        lrun(repo, "render")  # STATUS.md anew; the automatic write is not trusted here
+        lines: dict[str, str] = {
+            ln.split()[1]: ln
+            for ln in (repo / CONST.STATUS_REL).read_text().splitlines()
+            if ln.startswith("- T-")
+        }
+        short: str = lines["T-1"]
+        assert "the title stays readable" in short, short  # the title whole
+        assert len(short) <= CONST.LINE_MAX and short.endswith("..."), short
+        note: str = short.split(" -- ", 1)[1]
+        assert 0 < len(note) < 60, short  # the note cut below cut_note's cap
+        long: str = lines["T-2"]
+        assert len(long) <= CONST.LINE_MAX and long.endswith("..."), long
+        assert "where it waits" not in long, long  # no room: the note is out
+        assert long.count("t") > 50, long  # the title still fills the line
+
+
 LIST_MAX_BYTES: int = 2600  # what rk list may print at most (spec 9)
 
 
