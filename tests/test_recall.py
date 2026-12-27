@@ -1288,6 +1288,45 @@ def test_may_ask_when_nothing_is_known() -> None:  # a hook never stops blindly
         assert not search_hook_texts.may_ask(repo, S1)  # control
 
 
+def test_while_another_session_holds_the_index() -> None:
+    """The index lacks a line and another session has it: the hooks still name the
+    decisions, those they have told only once, and what needs the vectors says why it
+    has none. Where no file can be had the hooks say nothing."""
+    semantic: ModuleType = importlib.import_module(
+        "research_kit.scripts.ledger.search.semantic"
+    )
+    with repo_dir() as repo:
+        seeded(repo)
+        file: str = "src/a.py"
+        assert search_hook_texts.pointers(repo, S1, PROMPT)
+        assert search_hook_texts.file_pointers(repo, S1, file)
+        reading_mod.open_index(repo).close()
+        by_hand(repo, json.dumps({
+            "ts": "2026-12-26T10:00:00+01:00", "ev": "add", "id": "T-90",
+            "type": "task", "title": "one more", "status": "open", "desc": "d",
+        }))
+        folder: Path = rkindex.index_dir(repo)
+        holder: sqlite3.Connection = sqlite3.connect(
+            folder / rkindex.INDEX_FILE, isolation_level=None
+        )
+        with contextlib.closing(holder):
+            holder.execute("BEGIN IMMEDIATE")
+            assert "- D-8 " in search_hook_texts.pointers(repo, S2, PROMPT)
+            assert "- D-3 " in search_hook_texts.file_pointers(repo, S2, file)
+            assert search_hook_texts.pointers(repo, S1, PROMPT) == ""  # told before
+            assert search_hook_texts.file_pointers(repo, S1, file) == ""
+            search_hook_texts.note_turn(repo, S2)
+            assert search_hook_texts.may_ask(repo, S2)  # no stop that is not kept
+            assert semantic._vectors_line(repo, folder) == f"vectors: {semantic.HELD}"
+            assert search_find._embedded(repo, folder) == (None, semantic.HELD)
+        blocker: Path = repo.parent / "blocker"
+        blocker.write_text("x")
+        with env(RK_INDEX_DIR=str(blocker)):
+            assert search_hook_texts.pointers(repo, S2, PROMPT) == ""
+            assert search_hook_texts.file_pointers(repo, S2, file) == ""
+            assert search_find._embedded(repo, folder) == (None, semantic.NO_FOLDER)
+
+
 def test_recall_off_silences_pointers_only() -> None:  # contract 2
     with repo_dir() as repo:
         seeded(repo)

@@ -425,7 +425,7 @@ class Look:
     @cached_property
     def lines(self) -> list[tuple[int, bytes]]:
         """The lines that count, as they stand in their files."""
-        with contextlib.closing(persistence.reading.exact(self.repo)) as con:
+        with contextlib.closing(persistence.reading.open_index(self.repo)) as con:
             return sqlite.lines.counted(con, self.repo)
 
     @cached_property
@@ -787,7 +787,7 @@ def _commit_hook(look: Look) -> Iterator[Line]:
 
 def _unknown_keys(look: Look) -> Iterator[Line]:
     """Lines that say they mean an entry which is not in the ledger."""
-    with contextlib.closing(persistence.reading.exact(look.repo)) as con:
+    with contextlib.closing(persistence.reading.open_index(look.repo)) as con:
         keys: set[str] = {  # the fixed id of an entry is the line key of its old add
             r["uid"][:ledger.constants.ON_HEX]
             for r in con.execute("SELECT uid FROM entries")
@@ -834,7 +834,7 @@ def _half_texts(look: Look) -> Iterator[Line]:
     """Texts that are not valid UTF-8, each with the command that replaces it."""
     if not any(ledger.constants.HALF_LINE_RE.search(x) for _, x in look.lines):
         return
-    with contextlib.closing(persistence.reading.exact(look.repo)) as con:
+    with contextlib.closing(persistence.reading.open_index(look.repo)) as con:
         # as written
         events: Events = sqlite.lines.all_lines(con, look.repo, json.loads)
     for e in entry_types.fold.fold(events).values():
@@ -852,7 +852,7 @@ def _copies(look: Look) -> Iterator[Line]:
 
 def _week_faults(look: Look) -> Iterator[Line]:
     """What is wrong with the weekly files, also what a command told once already."""
-    with contextlib.closing(persistence.reading.exact(look.repo)) as con:
+    with contextlib.closing(persistence.reading.open_index(look.repo)) as con:
         gone: list[str] = sqlite.check.gone(con, sys.maxsize)
         for said in sqlite.check.trouble(con, sys.maxsize):
             where, _, why = said.partition(": ")

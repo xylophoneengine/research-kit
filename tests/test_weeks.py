@@ -106,7 +106,7 @@ def in_index(con: sqlite3.Connection) -> dict[str, Line]:
 
 def entries(repo: Path) -> dict[str, Line]:
     """The entries of `repo` as a command gets them."""
-    with contextlib.closing(persistence.reading.exact(repo)) as con:
+    with contextlib.closing(persistence.reading.open_index(repo)) as con:
         return in_index(con)
 
 
@@ -348,6 +348,7 @@ def life(seed: int, steps: int) -> None:
                 files.world.uids[r["uid"]] = r["id"]
                 top: dict[str, int] = files.world.top
                 top[r["prefix"]] = max(top[r["prefix"]], r["num"])
+            con.commit()  # the read ends: from here on this one writes
             for n in range(steps):
                 did: str = files.one()
                 for _ in range(20):
@@ -514,7 +515,7 @@ def test_numbers_used_twice() -> None:
         left: list[str] = rng.sample(lines, k=len(lines))
         with (
             project() as repo,
-            contextlib.closing(persistence.reading.open_index(repo)) as con,
+            contextlib.closing(sqlite.database.open_file(repo)) as con,
         ):
             while left:
                 ledger_lines.append(repo, *left[:5])
@@ -584,6 +585,7 @@ def test_lines_before_the_add_of_their_entry() -> None:
         contextlib.closing(persistence.reading.open_index(repo)) as con,
     ):
         assert in_index(con) == {} and not sqlite.lines.all_lines(con, repo)
+        con.commit()  # the read ends: from here on this one writes
         ledger_lines.append(repo, first, json.dumps(again))
         assert persistence.reading.sync(con, repo) == "part"
         assert in_index(con)["T-1"]["note"] == "n"
@@ -1459,7 +1461,7 @@ def test_doctor_names_a_line_that_stands_for_two_entries() -> None:
         jsonl.line.without_ids(link.encode()), ids
     ).decode()
     with project([one, two, link, twin]) as repo:
-        with contextlib.closing(persistence.reading.exact(repo)) as con:
+        with contextlib.closing(persistence.reading.open_index(repo)) as con:
             assert len(sqlite.lines.lines_of(con, repo, ["T-1"])["T-1"]) == 2
         assert len(persistence.reading.read_events(repo)) == 3
 

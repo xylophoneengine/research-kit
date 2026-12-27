@@ -109,11 +109,7 @@ class Shown:
         """Marks it in the index, once; never raises."""
         while self.left:
             repo, sid, keys = self.left.pop(0)
-            try:
-                with search.lookup.Opened(repo, sync=False) as con:
-                    mark_shown(con, sid, keys)
-            except Exception as e:  # noqa: BLE001 - a lost mark only repeats a pointer
-                sqlite.database.doubt(e)
+            _note(repo, sid, keys)
 
 
 def _mark(
@@ -127,10 +123,27 @@ def _mark(
         later.left.append((repo, sid, keys))
 
 
-def _forgetful(con: sqlite3.Connection) -> bool:
-    """The in-memory fallback index: what was shown is not kept, so a pointer
-    would come again on every prompt; pointers stay silent then."""
-    return bool(sqlite.database.is_memory(con))
+def _forgetful(con: sqlite3.Connection, repo: Path, sid: str) -> bool:
+    """No index file can be had: what was shown is not kept, so a pointer would come
+    again on every prompt; pointers stay silent then. While another session only holds
+    the file, the index in memory answers, with the marks of `sid` out of the file,
+    which can be read all the same."""
+    if not sqlite.database.is_memory(con):
+        return False
+    if not sqlite.database.is_held(repo):
+        return True
+    file: sqlite3.Connection = sqlite.database.connect(
+        str(sqlite.database.index_dir(repo) / sqlite.database.INDEX_FILE)
+    )
+    try:
+        marks: list[tuple[str, str, str]] = [
+            (r["sid"], r["key"], r["ts"])
+            for r in file.execute("SELECT * FROM shown WHERE sid = ?", (sid,))
+        ]
+    finally:
+        file.close()
+    con.executemany("INSERT INTO shown VALUES (?, ?, ?)", marks)
+    return False
 
 
 def _recall_off(repo: Path) -> bool:
@@ -175,11 +188,11 @@ def session_block(
     `later`: as in `_mark`. Returns '' for "say nothing" and never raises."""
     if budget < MIN_BLOCK:
         return ""
+    if sid and mode in ("clear", "compact"):
+        _forget(repo, sid)  # before the index is read: a write ends the view on it
     with search.lookup.Opened(repo) as con:
         if con.execute("SELECT 1 FROM entries LIMIT 1").fetchone() is None:
             return ""
-        if sid and mode in ("clear", "compact"):
-            forget_shown(con, sid)
         compact: bool = mode == "compact"
         left: int = budget - len(LOOKUP) - 1
         parts: list[str] = [
@@ -226,19 +239,19 @@ def ask_first(repo: Path, sid: str, budget: int, later: Shown | None = None) -> 
 
 def note_turn(repo: Path, sid: str) -> None:
     """The user wrote: from now on a search counts as new. Never raises."""
-    _note(repo, sid, TURN, SEARCHED, STOPPED)
+    _note(repo, sid, [TURN], SEARCHED, STOPPED)
 
 
 def note_search(repo: Path, sid: str) -> None:
     """This session searched the ledger (rk find, rk search, rk inforce TEXT or
     --file, rk trace, rk story; not rk show, which reads an entry one knows).
     Never raises."""
-    _note(repo, sid, SEARCHED)
+    _note(repo, sid, [SEARCHED])
 
 
 @_silent(otherwise=None)
-def _note(repo: Path, sid: str, key: str, *drop: str) -> None:
-    """Marks `key` for the session and takes back the marks `drop`."""
+def _note(repo: Path, sid: str, keys: list[str], *drop: str) -> None:
+    """Marks `keys` for the session and takes back the marks `drop`."""
     if not sid:
         return
     # not open_index: its fallback in memory costs a build and keeps no mark
@@ -247,7 +260,17 @@ def _note(repo: Path, sid: str, key: str, *drop: str) -> None:
         con.executemany(
             "DELETE FROM shown WHERE sid = ? AND key = ?", [(sid, k) for k in drop]
         )
-        mark_shown(con, sid, [key])
+        mark_shown(con, sid, keys)
+    finally:
+        con.close()
+
+
+@_silent(otherwise=None)
+def _forget(repo: Path, sid: str) -> None:
+    """`forget_shown` on a connection of its own."""
+    con: sqlite3.Connection = sqlite.database.open_file(repo)
+    try:
+        forget_shown(con, sid)
     finally:
         con.close()
 
@@ -261,7 +284,7 @@ def may_ask(repo: Path, sid: str) -> bool:
         return True
     with search.lookup.Opened(repo) as con:
         if (
-            _forgetful(con)
+            sqlite.database.is_memory(con)  # the stop would not be kept
             or shown(con, sid, [TURN, SEARCHED, STOPPED]) != {TURN}
             or con.execute(
                 "SELECT 1 FROM entries WHERE type = 'decision' LIMIT 1"
@@ -366,7 +389,7 @@ def pointers(
     if call or (text.startswith("/") and "/" not in text.split()[0][1:]):
         text, command = _command(text)
     with search.lookup.Opened(repo) as con:
-        if _forgetful(con):
+        if _forgetful(con, repo, sid):
             return ""
         claims: search.lookup.Claims = search.lookup.Claims(con)
         cands: list[search.lookup.Line] = _candidates(con, sid, text, command)
@@ -477,7 +500,7 @@ def file_pointers(
         return ""
     with search.lookup.Opened(repo) as con:
         key: str = f"f:{rel}"
-        if _forgetful(con) or shown(con, sid, [key]):
+        if _forgetful(con, repo, sid) or shown(con, sid, [key]):
             return ""
         name, hits = search.lookup.about_file(con, repo, rel)
         claims: search.lookup.Claims = search.lookup.Claims(con)
@@ -519,9 +542,11 @@ def shown(con: sqlite3.Connection, sid: str, keys: list[str]) -> set[str]:
 
 
 def mark_shown(con: sqlite3.Connection, sid: str, keys: list[str]) -> None:
-    """Notes that session `sid` was shown `keys`, as of now."""
+    """Notes that session `sid` was shown `keys`, as of now. Ends an open read of `con`:
+    nothing but `shown` may be read from it after this."""
     now: str = datetime.now(timezone.utc).isoformat(timespec="seconds")
     try:
+        con.commit()
         con.executemany(
             "INSERT OR REPLACE INTO shown VALUES (?, ?, ?)",
             [(sid, k, now) for k in keys],
@@ -531,8 +556,10 @@ def mark_shown(con: sqlite3.Connection, sid: str, keys: list[str]) -> None:
 
 
 def forget_shown(con: sqlite3.Connection, sid: str) -> None:
-    """Drop the session's rows (after a compaction its context is gone)."""
+    """Drop the session's rows (after a compaction its context is gone). Ends an open
+    read, as `mark_shown`."""
     try:
+        con.commit()
         con.execute("DELETE FROM shown WHERE sid = ?", (sid,))
     except sqlite3.Error as e:
         sqlite.database.doubt(e)

@@ -203,6 +203,7 @@ def _not_gone(repo: Path, copy: Path) -> None:
         name: str = copy.relative_to(folder).as_posix()
         with contextlib.suppress(ledger.errors.LedgerError):
             with contextlib.closing(persistence.reading.open_index(repo)) as con:
+                con.commit()
                 con.execute("DELETE FROM gone WHERE part = ?", (name,))
 
 

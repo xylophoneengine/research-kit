@@ -50,12 +50,13 @@ def embed(
     cap: int | None = CAP,
 ) -> tuple[int, int]:
     """Embed the docs without a fresh row (`cap` of them at most, None: all) and
-    store them: (written, left). Computes with no transaction open, then
-    writes in one BEGIN IMMEDIATE; a busy lock writes nothing. Nothing on an
-    in-memory index (its rows would die with the process)."""
+    store them: (written, left). Computes with no transaction open (an open read
+    ends here), then writes in one BEGIN IMMEDIATE; a busy lock writes nothing.
+    Nothing on an in-memory index (its rows would die with the process)."""
     todo: list[tuple[str, str, str]] = _stale(con, model, docs)
     if not con.execute("PRAGMA database_list").fetchone()[2] or not todo:
         return 0, len(todo)
+    con.commit()
     part: list[tuple[str, str, str]] = todo if cap is None else todo[:max(cap, 0)]
     vecs: list[bytes] = embed([text for _, text, _ in part], False) if part else []
     if len(vecs) != len(part):

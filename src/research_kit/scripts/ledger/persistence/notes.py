@@ -131,7 +131,7 @@ def _entries(repo: Path) -> tuple[dict[str, str], set[tuple[str, str]]]:
     of its fixed id; nothing from a ledger that cannot be read. Also by the whole id,
     which comes last: a new note keeps that one, an older note has the start of it."""
     try:
-        with contextlib.closing(persistence.reading.exact(repo)) as con:
+        with contextlib.closing(persistence.reading.open_index(repo)) as con:
             ids: list[tuple[str, str]] = [
                 (r["uid"], r["id"]) for r in con.execute("SELECT uid, id FROM entries")
             ]

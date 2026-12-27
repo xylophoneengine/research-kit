@@ -55,7 +55,7 @@ def take_in(repo: Path, project: str, raw: bytes, whole: bool = False) -> Taken:
     text: list[bytes] = []
     # before the lines here are read: it may repair a number, by a new line
     if old and jsonl.weekly.week_names(repo):
-        with contextlib.closing(persistence.reading.exact(repo)) as con:
+        with contextlib.closing(persistence.reading.open_index(repo)) as con:
             text = [  # those from before the move, as they were; only what counts
                 y for _, x in sqlite.lines.counted(con, repo)
                 if (y := jsonl.line.without_ids(x)) != x

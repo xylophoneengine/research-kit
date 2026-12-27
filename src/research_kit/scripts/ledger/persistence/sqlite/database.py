@@ -435,6 +435,13 @@ def is_memory(con: sqlite3.Connection) -> bool:
     return not con.execute("PRAGMA database_list").fetchone()[2]
 
 
+def is_held(repo: Path) -> bool:
+    """Asked when `is_memory`: True when another session has the index file just now,
+    since it is there and can be written; False when no file can be had."""
+    path: Path = index_dir(repo) / INDEX_FILE
+    return path.is_file() and all(os.access(p, os.W_OK) for p in (path, path.parent))
+
+
 def clear(con: sqlite3.Connection) -> bool:
     """Empties every derived table; whether the full-text table can be filled."""
     for t in (*DERIVED, "meta"):

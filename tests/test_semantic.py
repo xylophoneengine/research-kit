@@ -197,7 +197,7 @@ def stubs(
     ix: Any = ModuleType("reading")
     file: Any = ModuleType("file")
     rows: Any = ModuleType("rows")
-    ix.open_index = lambda repo, sync=True: _Con()
+    ix.open_index = lambda repo: _Con()
     file.is_memory = lambda con: memory
     rows.docs = lambda con: [(f"T-{i}", f"t{i}") for i in range(entries)]
     vx: Any = None  # a kit without vectors.py: its import fails, as for a missing file

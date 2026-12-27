@@ -39,9 +39,9 @@ class Opened:
     """The index of a repo for a `with` block, closed after it. (contextlib.closing
     would load a module that a hook does without.)"""
 
-    def __init__(self, repo: Path, sync: bool = True) -> None:
-        """Opens it; `sync` as for persistence.reading.open_index."""
-        self.con: sqlite3.Connection = persistence.reading.open_index(repo, sync=sync)
+    def __init__(self, repo: Path) -> None:
+        """Opens it (persistence.reading.open_index)."""
+        self.con: sqlite3.Connection = persistence.reading.open_index(repo)
 
     def __enter__(self) -> sqlite3.Connection:
         """The connection."""

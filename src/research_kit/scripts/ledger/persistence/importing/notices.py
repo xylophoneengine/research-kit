@@ -57,7 +57,7 @@ def _as_now(repo: Path, said: dict[str, str]) -> dict[str, str]:
     number, and an earlier renumber line, joined after it by the same command, another
     one."""
     late: list[tuple[str, str, str]] = []
-    with contextlib.closing(persistence.reading.exact(repo)) as con:
+    with contextlib.closing(persistence.reading.open_index(repo)) as con:
         for r in con.execute(
             "SELECT old, new, id, json FROM moves JOIN entries "
             "ON entries.uid = moves.uid WHERE new != id"
@@ -88,7 +88,7 @@ def _untold_of_weeks(repo: Path, kept: set[str], folder: Path) -> dict[str, str]
     stash holds."""
     new: dict[str, str] = {}
     since: float = time.time() - TOLD_DAYS * 86400
-    with contextlib.closing(persistence.reading.exact(repo)) as con:
+    with contextlib.closing(persistence.reading.open_index(repo)) as con:
         for said in sqlite.check.unread(con):
             about: bytes = said.encode("utf-8", "replace")
             new[said] = f"{DAMAGE}{hashlib.sha256(about).hexdigest()[:16]}"

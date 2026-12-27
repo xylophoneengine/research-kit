@@ -10,6 +10,7 @@ import contextlib
 import dataclasses
 import hashlib
 import importlib.util
+import itertools
 import json
 import math
 import os
@@ -27,6 +28,7 @@ from importlib.machinery import ModuleSpec
 from pathlib import Path
 from types import ModuleType
 from typing import Any
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # -I drops it
 import ledger_lines  # noqa: E402
@@ -348,7 +350,7 @@ def test_index_of_another_computer() -> None:  # T-541
             put(repo, [task(20, "T-9", "written here!"), task(21, "T-20", "more")])
             reading_mod.open_index(repo).close()  # the index of this computer
             db.write_bytes(index)
-            con: sqlite3.Connection = reading_mod.open_index(repo, sync=False)
+            con: sqlite3.Connection = rkindex.open_file(repo)
             try:
                 assert reading_mod.sync(con, repo) == "part", theirs
                 assert dump(con) == fresh_dump(repo), theirs
@@ -356,6 +358,98 @@ def test_index_of_another_computer() -> None:  # T-541
                 assert got is not None and got["title"] == "written here!", got
             finally:
                 con.close()
+
+
+def _another_rk(repo: Path, fills: bool) -> None:
+    """An rk with another SCHEMA opens the same index file: it empties the tables, and
+    when it `fills` them its rows say something else."""
+    with mock.patch.object(rkindex, "SCHEMA", rkindex.SCHEMA - 1):
+        con: sqlite3.Connection = rkindex.open_file(repo)
+        try:
+            if fills:
+                reading_mod.sync(con, repo)
+                con.execute("UPDATE entries SET title = 'read in another way'")
+        finally:
+            con.close()
+
+
+def test_another_rk_at_the_same_index() -> None:  # DB-421
+    """Two versions of rk use one index file, each with tables of its own: whoever has
+    opened it, or is just opening it, still gets every entry as the ledger has it."""
+    with repo_dir() as repo:
+        fixture(repo)
+        want: dict[str, list[tuple[object, ...]]] = fresh_dump(repo)
+        for fills in (False, True):
+            con: sqlite3.Connection = reading_mod.open_index(repo)
+            try:
+                _another_rk(repo, fills)  # after the door, before the first read
+                assert dump(con) == want, fills
+            finally:
+                con.close()
+        real: Callable[..., str] = current_mod.sync_held
+        for early, fills in itertools.product((True, False), repeat=2):
+            others: list[bool] = [fills]
+
+            def between(*args: Any, **kwargs: Any) -> str:
+                """The other rk comes right before or right after the sync."""
+                if early and others:
+                    _another_rk(repo, others.pop())
+                said: str = real(*args, **kwargs)
+                if others:
+                    _another_rk(repo, others.pop())
+                return said
+
+            reading_mod.open_index(repo).close()  # ours again
+            with mock.patch.object(current_mod, "sync_held", between):
+                con = reading_mod.open_index(repo)
+            try:
+                assert not others and dump(con) == want, (early, fills)
+            finally:
+                con.close()
+
+
+def test_no_rows_into_the_tables_of_another_rk() -> None:
+    """Another rk has made the tables its own since this one opened the file: this one
+    writes nothing into them."""
+    with repo_dir() as repo:
+        fixture(repo)
+        con: sqlite3.Connection = rkindex.open_file(repo)
+        try:
+            _another_rk(repo, True)
+            put(repo, [add(20, "T-9", "task", "one more", "open")])
+            _another_rk(repo, True)  # the write made them ours again
+            theirs: dict[str, list[tuple[object, ...]]] = dump(con)
+            for write in (reading_mod.sync, current_mod.rebuild):
+                try:
+                    write(con, repo)
+                except sqlite3.OperationalError as e:
+                    assert "another version of rk" in str(e), e
+                else:
+                    raise AssertionError(f"{write.__name__} wrote")
+                assert dump(con) == theirs, write.__name__
+        finally:
+            con.close()
+
+
+def test_a_line_that_was_not_taken_in_is_not_gone() -> None:
+    """What the index holds as gone from a second file is taken back for good."""
+    copies: ModuleType = importlib.import_module(
+        "research_kit.scripts.ledger.persistence.importing.copies"
+    )
+    with repo_dir() as repo:
+        fixture(repo)
+        reading_mod.open_index(repo).close()
+        for left in (1, 0):
+            con: sqlite3.Connection = rkindex.open_file(repo)
+            try:
+                if left:
+                    con.execute("INSERT INTO gone VALUES (1, '2026/copy.jsonl', 'T-1')")
+                rows: list[Any] = con.execute("SELECT * FROM gone").fetchall()
+            finally:
+                con.close()
+            assert len(rows) == left, rows
+            if left:
+                copies._not_gone(repo, repo / "pm" / "ledger" / "2026" / "copy.jsonl")
 
 
 def test_unwritable_dir_uses_memory() -> None:
@@ -482,6 +576,7 @@ def test_chains() -> None:
                 "done", milestone="1.1"),
         ])
         con: sqlite3.Connection = reading_mod.open_index(repo)
+        con.commit()  # not one view: this one has to see what comes later
         try:
             def stored() -> set[tuple[object, ...]]:
                 return {
@@ -691,7 +786,7 @@ def test_a_book_equals_the_fold() -> None:
             try:
                 for n in range(1, 41):
                     _put_piece(rng, repo, n)
-                    con: sqlite3.Connection = reading_mod.open_index(repo, sync=False)
+                    con: sqlite3.Connection = rkindex.open_file(repo)
                     how.add(reading_mod.sync(con, repo))
                     con.close()
                     _same_as_the_fold(repo)

@@ -37,8 +37,9 @@ from research_kit.scripts.ledger.persistence import sqlite
 COMMANDS: tuple[str, ...] = ("on", "off", "status")
 KEY: str = "semantic"  # the key in pm/config.json
 DEFAULT: str = "leaf-ir-int8"
-# an index in memory keeps no vectors
-IN_MEMORY: str = "the index is in memory (no writable index folder)"
+# an index in memory keeps no vectors (`in_memory`)
+NO_FOLDER: str = "the index is in memory (no writable index folder)"
+HELD: str = "another session holds the index just now: try again in a moment"
 PACKAGES: tuple[str, ...] = ("onnxruntime", "tokenizers", "numpy")
 TIMEOUT_S: float = 60.0
 CHUNK: int = 1 << 20
@@ -402,11 +403,16 @@ def _oneline(e: Exception, plain: type) -> str:
     return msg[:200]
 
 
-def embed_all(con: sqlite3.Connection, folder: Path) -> int:
+def in_memory(repo: Path) -> str:
+    """Why the index of `repo` was opened in memory, where it has no vectors."""
+    return HELD if sqlite.database.is_held(repo) else NO_FOLDER
+
+
+def embed_all(repo: Path, con: sqlite3.Connection, folder: Path) -> int:
     """Embeds every entry without a fresh vector and prints how many have one, or why
     none can have; the exit code: 1 when some have none."""
     if sqlite.database.is_memory(con):  # its rows would die with the process
-        print(f"vectors: {IN_MEMORY}")
+        print(f"vectors: {in_memory(repo)}")
         return 1
     try:
         docs: list[tuple[str, str]] = sqlite.transform.docs(con)
@@ -430,6 +436,8 @@ def _vectors_line(repo: Path, folder: Path) -> str:
     con: Any = None
     try:
         con = persistence.reading.open_index(repo)
+        if sqlite.database.is_memory(con):
+            return f"vectors: {in_memory(repo)}"
         docs: list[tuple[str, str]] = sqlite.transform.docs(con)
         return (
             f"vectors: {sqlite.vectors.count(con, folder.name, docs)} of {len(docs)} "
@@ -477,7 +485,7 @@ def _on(repo: Path) -> int:
     con: sqlite3.Connection | None = None
     try:
         con = persistence.reading.open_index(repo)
-        return embed_all(con, folder)
+        return embed_all(repo, con, folder)
     except Exception as e:  # noqa: BLE001 - the index does not open: one line
         print(f"vectors: {_oneline(e, ledger.errors.LedgerError)}")
         return 1

@@ -1876,24 +1876,16 @@ def index_held(repo: Path) -> Iterator[sqlite3.Connection]:
 
 
 def test_no_old_rows_while_another_session_writes_the_index() -> None:
-    """The ledger has changed and another session holds the index: the answer waits for
-    it and is the new one; when that takes too long it says so."""
-    entries: ModuleType = importlib.import_module(
-        "research_kit.scripts.ledger.viewer.entries"
-    )
+    """The ledger has changed and another session holds the index: the answer comes from
+    the lines and is the new one."""
     with story_running(LINEAGE) as (repo, base):
         assert len(get_json(base, "/api/entries")[1]["entries"]) == 4
         append(repo, *in_weeks([_add(9, "T-2", "task", "new", "open", "S-1")],
                                read(repo)))
-        with index_held(repo) as con:
-            with mock.patch.object(entries, "BEHIND_S", 0.0):
-                for path in ("/api/entries", "/api/story"):
-                    status, got = get_json(base, path)
-                    assert status == 500 and set(got) == {"error"}, (path, got)
-            # past the time that SQLite itself waits
-            threading.Timer(0.6, con.rollback).start()
-            with mock.patch.object(entries, "BEHIND_S", 60.0):
-                got = get_json(base, "/api/entries")[1]
+        with index_held(repo):
+            got: dict[str, Any] = get_json(base, "/api/entries")[1]
+            status, told_then = get_json(base, "/api/story")
+        assert status == 200 and '"T-2"' in json.dumps(told_then), told_then
         assert [e["id"] for e in got["entries"]][-1] == "T-2", got
         data: ModuleType = importlib.import_module(
             "research_kit.scripts.ledger.trace.data"

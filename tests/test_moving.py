@@ -103,7 +103,7 @@ def task(eid: str, title: str, ts: str = "2026-03-06T09:00") -> str:
 
 def uid_of(repo: Path, eid: str) -> str:
     """The fixed id of the entry `eid`."""
-    with contextlib.closing(persistence.reading.exact(repo)) as con:
+    with contextlib.closing(persistence.reading.open_index(repo)) as con:
         return str(
             con.execute("SELECT uid FROM entries WHERE id = ?", (eid,)).fetchone()[0]
         )

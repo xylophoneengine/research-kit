@@ -31,7 +31,7 @@ OTHER_MOVE: str = (
 
 def indexed_entries(repo: Path) -> dict[str, dict[str, object]]:
     """The entries of weekly files as their index has them."""
-    with contextlib.closing(persistence.reading.exact(repo)) as con:
+    with contextlib.closing(persistence.reading.open_index(repo)) as con:
         return {
             r["id"]: plain(core.entry.Entry(**json.loads(r["json"])))
             for r in con.execute("SELECT id, json FROM entries")

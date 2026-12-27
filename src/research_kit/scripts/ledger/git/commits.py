@@ -235,7 +235,7 @@ class Reader:
         if isinstance(self.state, sqlite.book.Book):
             return self.state
         return sqlite.book.Book(
-            sqlite.book.Source(persistence.reading.exact(self.repo))
+            sqlite.book.Source(persistence.reading.open_index(self.repo))
         )
 
     def uid(self, eid: str) -> str:

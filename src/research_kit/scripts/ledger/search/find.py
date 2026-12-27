@@ -41,6 +41,7 @@ SAME_SUBJECT: str = (
 PARTIAL: str = "{fresh} of {n} entries embedded (rk index --embed)"
 # search.query.SemanticProvider: (query, [(id, text)]) -> [(id, cosine)]
 Provider = Callable[[str, list[tuple[str, str]]], list[tuple[str, float]]]
+Embed = Callable[[list[str], bool], list[bytes]]  # as sqlite.vectors.Embed
 
 # ---- search by meaning --------------------------------------------------------------
 
@@ -55,11 +56,9 @@ def semantic_setup(repo: Path) -> str:
     return setup if isinstance(setup, str) else ""
 
 
-def _semantic(
-    repo: Path, con: sqlite3.Connection, quiet: bool = False
-) -> tuple[Provider | None, str]:
-    """(provider, model) when pm/config.json names a semantic setup that is
-    ready and every entry has a vector (`_provider`); (None, the reason) when not,
+def _semantic(repo: Path, quiet: bool = False) -> tuple[Embed | None, str]:
+    """(embedder, model) when pm/config.json names a semantic setup that is
+    ready and every entry has a vector (`_embedded`); (None, the reason) when not,
     the reason also as one stderr line when the user can fix it: packages missing or
     broken, model folder, unknown setup (D-356: never on a machine that cannot run
     the runtime) and not `quiet`; (None, "") without a setup. rk find and the
@@ -70,8 +69,10 @@ def _semantic(
     try:
         folder, why = search.semantic.ready(setup)
         if folder is not None:
-            return _provider(con, folder)
+            return _embedded(repo, folder)
         fixable: bool = not why.startswith(search.semantic.UNSUPPORTED)
+    except ledger.errors.LedgerError:
+        raise  # a refused ledger has no word answer either
     except Exception as e:  # never costs the word answer
         sqlite.database.doubt(e)
         # an installed runtime that breaks is fixable: say so
@@ -82,20 +83,20 @@ def _semantic(
     return None, why
 
 
-def _provider(
-    con: sqlite3.Connection, folder: Path
-) -> tuple[Provider | None, str]:
-    """(provider, model) of the model in `folder`, after embedding up to 64 missing
+def _embedded(repo: Path, folder: Path) -> tuple[Embed | None, str]:
+    """(embedder, model) of the model in `folder`, after embedding up to 64 missing
     entries; (None, the reason) while some still lack a fresh vector (D-349: a partial
-    vector list would lift the oldest entries) or the index can keep none."""
-    if sqlite.database.is_memory(con):
-        return None, search.semantic.IN_MEMORY
-    embed: Callable[[list[str], bool], list[bytes]] = search.model.load(folder)
-    docs: list[tuple[str, str]] = sqlite.transform.docs(con)
-    left: int = sqlite.vectors.embed(con, folder.name, embed, docs)[1]
+    vector list would lift the oldest entries) or the index can keep none. It writes,
+    so the index is opened for this alone, before the search opens it to read."""
+    with search.lookup.Opened(repo) as con:
+        if sqlite.database.is_memory(con):
+            return None, search.semantic.in_memory(repo)
+        embed: Embed = search.model.load(folder)
+        docs: list[tuple[str, str]] = sqlite.transform.docs(con)
+        left: int = sqlite.vectors.embed(con, folder.name, embed, docs)[1]
     if left:
         return None, PARTIAL.format(fresh=len(docs) - left, n=len(docs))
-    return sqlite.vectors.provider(con, folder.name, embed), folder.name
+    return embed, folder.name
 
 
 # ---- what a search found ------------------------------------------------------------
@@ -245,13 +246,16 @@ def _events_left_out(con: sqlite3.Connection, asked: _Asked) -> int:
 
 
 def _blended(
-    repo: Path, con: sqlite3.Connection, asked: _Asked, events: bool, quiet: bool,
-    limit: int,
+    con: sqlite3.Connection, asked: _Asked, events: bool, limit: int,
+    embed: Embed | None, said: str,
 ) -> tuple[list[search.lookup.Line], str, str]:
     """(find_lines with the matches by meaning, the backend, why there are none:
     "" when they are in or nobody asked for them). `limit`: how many lines are
-    enough when there is no provider, which weighs every entry."""
-    provider, said = _semantic(repo, con, quiet)
+    enough without `embed`, which weighs every entry; `embed` and `said` are what
+    `_semantic` gave."""
+    provider: Provider | None = (
+        sqlite.vectors.provider(con, said, embed) if embed else None
+    )
     failed: list[str] = []
 
     def guarded(query: str, docs: list[tuple[str, str]]) -> list[tuple[str, float]]:
@@ -278,12 +282,13 @@ def _search(repo: Path, asked: _Asked, limit: int, quiet: bool = False) -> _Foun
     """The answer to `asked`, and how many events it left out: none in a project with
     its own type `event`, or when the filters would drop them anyway. The one copy of
     these steps, for rk find and the viewer. `quiet`: as for `_semantic`."""
+    embed, said = _semantic(repo, quiet)
     with search.lookup.Opened(repo) as con:
         own: bool = bool(project.config.own_event(repo))
         # with a filter, or with events in the list, the lines are all read and counted
         plain: bool = not (own or asked.types or asked.inforce or asked.stage)
         cut: int = limit if plain and limit > 0 else search.lookup.ALL
-        lines, backend, why = _blended(repo, con, asked, own, quiet, cut)
+        lines, backend, why = _blended(con, asked, own, cut, embed, said)
         total, left = 0, 0
         if plain:
             total, left = search.query.counted(con, asked.text)
@@ -414,8 +419,6 @@ def cmd_inforce(a: argparse.Namespace) -> int:
     with search.lookup.Opened(repo) as con:
         stage: str = search.lookup.stage_ref(con, a.stage) if a.stage else ""
         lines, what = _inforce_lines(con, repo, a, stage)
-        if a.text or a.file is not None:
-            search.hook_texts.note_search(repo, search.lookup.sid_of(a))
         lines = search.lookup.demote(con, [
             x for x in lines
             if x.inforce and (not a.pinned or x.pin) and (not stage or x.stage == stage)
@@ -435,6 +438,8 @@ def cmd_inforce(a: argparse.Namespace) -> int:
             ).items()
             if listed & {new, *olds}
         ]
+    if a.text or a.file is not None:
+        search.hook_texts.note_search(repo, search.lookup.sid_of(a))
     if a.json:
         print(json.dumps(found.as_json()))
     else:

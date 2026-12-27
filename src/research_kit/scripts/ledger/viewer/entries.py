@@ -14,13 +14,11 @@ import contextlib
 import json
 import re
 import sqlite3
-import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TypeVar
 
-from research_kit.scripts import ledger
 from research_kit.scripts.ledger import (
     core,
     git,
@@ -44,21 +42,14 @@ LIST_EXTRA: tuple[str, ...] = (
     "legacy_id", "imported", "date", "milestone", "supersedes", "superseded_by",
     "fixes", "then", "rests_on",
 )
-BEHIND_S: float = 2.0  # how long an answer waits for a session that writes the index
 
 # ---- asking the index ---------------------------------------------------------------
 
 
 def indexed(repo: Path, ask: Callable[[sqlite3.Connection], _T]) -> _T:
-    """What `ask` gives back from the index of `repo` when that has caught up with the
-    ledger; the page would keep older rows until the next change. LedgerError when
-    another session holds the index for longer than BEHIND_S."""
-    until: float = time.monotonic() + BEHIND_S
+    """What `ask` gives back from the index of `repo`, which holds the ledger as it
+    is: the page would keep older rows until the next change."""
     with contextlib.closing(persistence.reading.open_index(repo)) as con:
-        while persistence.reading.sync(con, repo) == "stale":
-            if time.monotonic() >= until:
-                raise ledger.errors.LedgerError("the index is being rebuilt: ask again")
-            time.sleep(0.05)
         return ask(con)
 
 

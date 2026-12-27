@@ -58,10 +58,11 @@ def is_behind(repo: Path) -> bool:
 
 
 def awaited(repo: Path, wait: bool = True) -> sqlite3.Connection:
-    """As `exact`, for who holds the lock of a weekly ledger and is about to write: a
-    session that has the index is waited for, WAIT_MAX_S at most, since a new number
-    comes out of it. Without `wait` the lines are read at once, into memory.
-    `update.Doubles` when a number is used twice: the caller repairs that."""
+    """As `persistence.reading.open_index`, for who holds the lock of a weekly ledger
+    and is about to write: a session that has the index is waited for, WAIT_MAX_S at
+    most, since a new number comes out of it. Without `wait` the lines are read at
+    once, into memory. `update.Doubles` when a number is used twice: the caller repairs
+    that."""
     until: float = time.monotonic() + WAIT_MAX_S * wait
     while time.monotonic() < until:
         try:
@@ -98,6 +99,13 @@ def same_ledger(meta: dict[str, str], path: Path) -> bool:
     return meta.get("ledger_path") == str(path) and "project" in meta
 
 
+def _is_ours(con: sqlite3.Connection) -> bool:
+    """The tables are those of this rk. `open_file` saw to that, but an rk with another
+    SCHEMA may have made its own in the same file since."""
+    have: int = con.execute("PRAGMA user_version").fetchone()[0]
+    return have == sqlite.database.SCHEMA
+
+
 def _look(repo: Path) -> os.stat_result:
     """Size and time of pm/ledger.jsonl. Where it is missing beside weekly files the
     refusal says the way out."""
@@ -116,7 +124,8 @@ def fresh(con: sqlite3.Connection, repo: Path) -> bool:
     path: Path = sqlite.database.ledger_path(repo)
     st: os.stat_result = _look(repo)
     return (
-        same_ledger(meta, path)
+        _is_ours(con)
+        and same_ledger(meta, path)
         and meta.get("size") == str(st.st_size)
         and meta.get("mtime") == str(st.st_mtime_ns)
         and sqlite.update.unchanged(con, repo)
@@ -143,10 +152,10 @@ def _is_busy(err: Exception) -> bool:
 
 
 def sync_held(con: sqlite3.Connection, repo: Path, held: bool = False) -> str:
-    """`sync`, under a name that the argument `sync` of open_index does not hide.
-    `held`: the caller has the ledger's lock and itself repairs a number that is used
-    twice; else that is done here, with no write transaction open, since a writer waits
-    for the index while it holds the ledger."""
+    """What `persistence.reading.sync` does and says. `held`: the caller has the
+    ledger's lock and itself repairs a number that is used twice; else that is done
+    here, with no write transaction open, since a writer waits for the index while it
+    holds the ledger."""
     for _ in range(TRIES - 1):
         try:
             return _synced(con, repo)
@@ -171,7 +180,10 @@ def _synced(con: sqlite3.Connection, repo: Path) -> str:
 
 def _filled(con: sqlite3.Connection, repo: Path) -> str:
     """The rows brought up to the ledger, inside the caller's write transaction; what
-    that took, as `sync` says it."""
+    that took, as `sync` says it. sqlite3.OperationalError when the tables are those of
+    another rk: the next open makes them ours."""
+    if not _is_ours(con):
+        raise sqlite3.OperationalError("busy: another version of rk has just built it")
     path: Path = sqlite.database.ledger_path(repo)
     st: os.stat_result = _look(repo)  # first: what is written after it counts as new
     project: str = jsonl.weekly.weekly(repo)

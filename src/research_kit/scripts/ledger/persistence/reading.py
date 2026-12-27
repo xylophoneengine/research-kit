@@ -24,21 +24,21 @@ def opened(repo: Path) -> sqlite.book.Book | None:
 def lines_of(repo: Path, ids: Iterable[str]) -> dict[str, list[core.change.Line]]:
     """The lines about each entry of `ids`, in the order of their times. For all of
     them at once, as each call reads the whole ledger or opens the index."""
-    with contextlib.closing(exact(repo)) as con:
+    with contextlib.closing(open_index(repo)) as con:
         return sqlite.lines.lines_of(con, repo, [*ids])
 
 
 def places_of(repo: Path, numbers: Iterable[int]) -> dict[int, str]:
     """Where a person finds the lines `numbers`, each as
     "2026/12-W52-ledger.jsonl:17"."""
-    with contextlib.closing(exact(repo)) as con:
+    with contextlib.closing(open_index(repo)) as con:
         return sqlite.lines.places_of(con, numbers)
 
 
 def numbers_of(repo: Path, lines: Iterable[bytes]) -> set[int]:
     """The numbers under which `persistence.reading.read_events` gives the weekly
     `lines`."""
-    with contextlib.closing(exact(repo)) as con:
+    with contextlib.closing(open_index(repo)) as con:
         return sqlite.lines.numbers_of(con, lines)
 
 
@@ -58,7 +58,7 @@ def read(repo: Path, room: int | None = None) -> str:
 def read_events(repo: Path) -> list[core.change.Line]:
     """Every line that counts, in the order in which they count and under the numbers of
     now; under rk, double numbers are repaired first."""
-    with contextlib.closing(exact(repo)) as con:
+    with contextlib.closing(open_index(repo)) as con:
         return sqlite.lines.all_lines(con, repo)
 
 
@@ -70,30 +70,13 @@ def load(repo: Path) -> core.entry.State:
     return entry_types.fold.fold(read_events(repo)) if book is None else book
 
 
-def open_index(repo: Path, sync: bool = True) -> sqlite3.Connection:
-    """The index of `repo`'s ledger, synced unless told not to. Never raises
-    for index trouble (no writable dir, a locked or broken file): it falls
-    back to an in-memory index. Raises errors.LedgerError only when the ledger
-    itself does not fold. Row factory sqlite3.Row."""
-    try:
-        con: sqlite3.Connection = sqlite.database.open_file(repo)
-        try:
-            if (
-                not sync
-                or sqlite.current.sync_held(con, repo) != "stale"
-                or sqlite.current.same_ledger(
-                    sqlite.current.index_meta(con), sqlite.database.ledger_path(repo)
-                )
-            ):
-                return con
-        except BaseException:
-            con.close()
-            raise
-        con.close()  # locked before its first build, or with another version's rows
-    except (sqlite3.Error, OSError) as e:
-        if sqlite.database.doubt(e):
-            return open_index(repo, sync)
-    return sqlite.current.memory(repo)
+def open_index(repo: Path) -> sqlite3.Connection:
+    """The one door to the index of `repo`, for whoever answers from it: the file when
+    it holds the ledger as it is (`up_to_date`), else an index in memory, made from the
+    lines. Never raises for index trouble; LedgerError when the ledger is refused.
+    Who also writes to the file calls `con.commit()` first: that ends the view on the
+    checked rows, so nothing but the own write may come after it."""
+    return up_to_date(repo) or sqlite.current.memory(repo)
 
 
 def up_to_date(repo: Path) -> sqlite3.Connection | None:
@@ -119,12 +102,6 @@ def up_to_date(repo: Path) -> sqlite3.Connection | None:
     if again:
         return up_to_date(repo)
     return con if good else None
-
-
-def exact(repo: Path) -> sqlite3.Connection:
-    """As `up_to_date`, else an index in memory of the ledger as it is at this moment.
-    LedgerError when the ledger is refused."""
-    return up_to_date(repo) or sqlite.current.memory(repo)
 
 
 def sync(con: sqlite3.Connection, repo: Path) -> str:
