@@ -1,4 +1,4 @@
-<!-- research-kit-kind thesis: 2026-12-21a -->
+<!-- research-kit-kind thesis: 2026-12-26a -->
 # Kind: thesis
 
 A thesis is the paper kind plus assembly from earlier projects. Read
@@ -20,7 +20,7 @@ Writing and literature stages from the paper kind slot in between as needed.
 | 3 | import a chapter | writer | chapter draft whose claims each cite a source stage note, tags carried over | no claim is untagged; no quoted item sits on a source "Do not quote" list |
 | 4 | reconcile | analyst + critic | list of conflicts (units, conventions, notation, library versions, numbers) and one decision per conflict | each conflict has a decision entry and every chapter follows it |
 | 5 | connect (introduction, discussion, conclusion) | writer | framing chapters tied to the chapter map | each thesis claim in the conclusion points to a chapter claim with the same tag |
-| 6 | review | critics | review files under the stage `notes/` | every finding is fixed, parked as a deferred entry, or rejected with a reason |
+| 6 | review | the reviewer the user picks (core 1) | review files under the stage `notes/` | every finding is fixed, parked as a deferred entry, or rejected with a reason |
 
 Freeze step at close (step 5 of the stage close checklist, `rk guide close`): from the
 first imported chapter on, freeze `paper/manuscript/versions/vNN_<label>/` with its sha256 (lead).
@@ -42,8 +42,8 @@ first imported chapter on, freeze `paper/manuscript/versions/vNN_<label>/` with 
 ### Working discipline
 
 10. Do not edit a source repo from the thesis repo; copy what you need into a frozen import folder and cite it. Why: sources stay as published.
-11. Mark text not yet checked against its source as GUESS until a critic confirms it. Why: assembled prose reads fluent and confirmed whether or not it is.
+11. Mark text not yet checked against its source as GUESS until that check. Why: assembled prose reads fluent and confirmed whether or not it is.
 12. Keep the institution's formatting, length and ethics rules in the appendix of `AGENTS.md`, not here. Why: they differ per institution.
-13. Every chapter is reviewed by a critic who has the source stage note open. Why: only a reader with the source can spot drift.
+13. Every chapter is reviewed with the source stage note open; offer the user a critic for it. Why: only a reader with the source can spot drift.
 14. Anything the thesis promises but no source supports becomes a deferred entry naming the missing evidence. Why: a gap must stay visible until it is filled or cut.
 15. Agents never touch hardware unless the user explicitly tells them to; a new measurement is an experiment-kind stage, not a thesis stage. Why: new data needs its own provenance chain.

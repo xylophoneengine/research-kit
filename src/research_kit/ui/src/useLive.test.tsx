@@ -31,7 +31,7 @@ const advance = (ms: number): Promise<void> =>
     await vi.advanceTimersByTimeAsync(ms);
   });
 const calls = (): [number, number, number] => [
-  server.calls["/api/head"], server.calls["/api/ledger"], server.calls["/api/notes"],
+  server.calls["/api/head"], server.calls["/api/entries"], server.calls["/api/notes"],
 ];
 
 beforeEach(() => {

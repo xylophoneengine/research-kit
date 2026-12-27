@@ -65,17 +65,17 @@ confirm. It picks junior or senior where a test, a run or a look shows a mistake
 at once, and expert where nothing would show it. What a team needs differs per
 tool: see your tool in [install.md](install.md#2-the-plugin-in-your-tool).
 
-| Role | Names | Default model | Gets |
-|---|---|---|---|
-| Junior | `jr1`, `jr2`, ... | Haiku | fully defined, checkable work |
-| Senior | `sr1`, ... | Sonnet | a clear goal, some judgment |
-| Expert | `exp1`, ... | Opus | open-ended or subtle work |
-| Architect | `arch1` (optional) | Fable | one design file before the workers start; never code |
-| Critic | `crit1`, `blind1`, ... | Opus | review only |
+| Role | Names | Default model | Default effort | Gets |
+|---|---|---|---|---|
+| Junior | `jr1`, `jr2`, ... | Sonnet | medium | fully defined, checkable work |
+| Senior | `sr1`, ... | Opus | medium | a clear goal, some judgment |
+| Expert | `exp1`, ... | Opus | high | open-ended or subtle work |
+| Architect | `arch1` (optional) | Opus | xhigh | one design file before the workers start; never code |
+| Critic | `crit1`, `blind1`, ... | Opus | xhigh | review only |
 
-- The models above are the Claude Code defaults, all at effort high. The `Tier`
+- The models and efforts above are the Claude Code defaults. The `Tier`
   lines in the `AGENTS.md` appendix override them, one line per role, for example
-  `Tier senior: claude, sonnet, effort high` (CLI, model, effort). `rk init`
+  `Tier senior: claude, opus, effort medium` (CLI, model, effort). `rk init`
   writes the five lines and `rk sync` keeps the repo's own. A missing or
   malformed line falls back to the default.
 - Codex, opencode and Mistral Vibe count only `Tier` lines of their own and have no
@@ -101,6 +101,11 @@ tool: see your tool in [install.md](install.md#2-the-plugin-in-your-tool).
 When the context fills, your tool compacts the conversation into a summary,
 and summaries lose details. research-kit keeps the facts in a handoff file.
 
+In Claude Code you usually need not do anything: it compacts in the background,
+keeps the newest messages word for word, and the agent goes on
+([settings](install.md#claude-code)). The steps below are for the other tools, and for a
+Claude Code session that you stop on purpose.
+
 1. Say "get ready for compact" (command `s-comp prepare`). The lead asks running
    agents for their state and uncommitted files, fills the handoff file in
    `pm/handoffs/compact/`, and gives you the line to type.
@@ -114,8 +119,7 @@ The handoff holds your decisions word for word, what is done (with commits),
 what is in flight per agent, open questions, and the next step. Even a compact
 nobody announced leaves a state file there (`rk list`, recent changes,
 `git status`). `rk handoff snapshot` writes that same state file by hand. Outside a git repo
-its git section keeps its heading and says there is no repository. In Claude
-Code, when an automatic compact starts in the background, the agent is told to
-bring the handoff file up to date first; the other three tools have no such notice.
-Compacting on purpose at a stage boundary is cheaper than an
+its git section keeps its heading and says there is no repository. After a compact that
+stopped a Claude Code session, the agent checks its state as in step 3.
+Outside Claude Code, compacting on purpose at a stage boundary is cheaper than an
 automatic compact in the middle of a task.

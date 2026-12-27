@@ -53,6 +53,20 @@ research-kit block from the session start.
 - The `teammateMode` setting in `/config` decides where teammates run: `in-process`
   keeps them in your session; `tmux`, `iterm` or `auto` open a pane each. Start
   Claude in a folder you have trusted before.
+- `precomputeCompactionEnabled` (in `settings.json` or `/config`): when the
+  conversation is nearly full, Claude Code writes the summary in the background while
+  the work goes on, and keeps many of the newest messages word for word (about 180 in
+  our sessions). Each background summary counts toward your usage. With `false` the
+  session stops for the summary, about a minute in our sessions, and only a few
+  messages stay.
+- `idleCompaction` (same places): after a break of about 54 minutes, Claude Code
+  compacts a conversation of 200,000 tokens or more, and only a few messages stay; the
+  summary uses tokens while you are away. With `false` the conversation stays whole,
+  but your first message after a longer break has to process all of it again, which
+  uses more tokens.
+- Both are on by default where your plan and version offer them. After a compact
+  with a pause, or when it cannot tell, rk has the agent check its state; after one in
+  the background it does not.
 
 **Update:** `rk` [first](#updating). Then `claude plugin marketplace update research-kit`,
 update the plugin in `/plugin`, restart. From 0.3.1 or older: the Zotero add-on
@@ -203,7 +217,7 @@ opencode and Vibe).
 | Hand edits of the ledger | refused | refused | refused | refused |
 | Teams | yes, after a switch | yes | yes | yes |
 | Teammates run as | named agents, in your session or in panes | spawned agents | agent workers | subagents |
-| Model per role by default | Haiku, Sonnet, Opus, Fable | Codex picks | the session's | the session's |
+| Model per role by default | Sonnet, Opus | Codex picks | the session's | the session's |
 | Handoff around a compact, the line you type | `/compact Read <path> first.` | `/compact` | `/compact` | `/compact` |
 | Viewer | yes | yes; Codex asks before the agent starts it | yes | yes; may go on after the session |
 | A command by name ([more](../README.md#commands)) | `/rk-sync` | `$`, pick it from the list | `/research-kit:rk-sync` | `@rk-sync` |
@@ -218,6 +232,8 @@ refuse as [above](#in-every-tool). If the two parts differ, the session start na
 both versions. Update every machine: an older `rk` may refuse lines a newer kit wrote
 ("written by kit X, newer than this rk"); update it, never edit the ledger.
 
+A project from rk 0.3.9 or older has to be [moved](#moving-an-older-project) first.
+
 Then, in each repo, from a clean `git status`:
 
 1. Say "sync the rule files" (command `rk-sync`): it shows a dry run. Lines your
@@ -228,9 +244,26 @@ Then, in each repo, from a clean `git status`:
    or `rk reref OLD NEW` after you moved a file by hand).
 3. Log one decision that says what the update changed, and commit.
 
-A project begun with rk 0.2.x: say "bring the old ledger up to date" (command
-`rk-migrate`) instead. It includes these steps, shows what the ledger lacks for the
-overview and the search, and fills in the parts you pick from what the records hold.
+A project begun with rk 0.2.x: after the move say "bring the old ledger up to date"
+(command `rk-migrate`) instead. It includes these steps, shows what the ledger lacks for
+the status page and the search, and fills in the parts you pick from what the records
+hold.
+
+### Moving an older project
+
+Since 0.3.10 the ledger is one text file per week in `pm/ledger/`. A project from rk 0.3.9
+or older has to be moved once; until then every command that needs the ledger stops and
+says so. **There is no way back**, so you decide when each project moves.
+
+1. Upgrade `rk` and the plugin on every computer that uses the project. Let each one
+   commit and push, or let its cloud folder finish, then close its sessions and its
+   viewer. What a computer still writes in the old form after the move can take away
+   links, files and notes.
+2. On one computer, pull. Then tell the agent "follow `rk guide migrate-weeks`". It has all
+   steps; the move itself is `rk migrate`. In Claude Code rk asks you before the
+   agent runs it; in the other tools you run it yourself, in your own terminal. The old
+   file is kept in `pm/backups/`.
+3. Commit and push. The other computers only pull.
 
 ## Meaning-based search (optional)
 
@@ -254,7 +287,7 @@ or newer. Where it cannot run, the extra installs nothing and
 a Windows machine). The hooks need Git for Windows' Git Bash; without it they do not
 start, so the delete and ledger guards are off. For Claude Code an unusual path to it
 goes in `CLAUDE_CODE_GIT_BASH_PATH`. A commit message with a line starting with
-`rm`, `del` or `Remove-Item` is refused: use `git commit -F <file>`. In a
+`rm`, `del` or `Remove-Item` is refused: use `rk commit ... --body <file>`. In a
 cloud-synced folder `pm/STATUS.md` can be locked; `rk render` rebuilds it later.
 
 ## Removing it

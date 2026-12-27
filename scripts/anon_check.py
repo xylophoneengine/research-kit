@@ -35,6 +35,7 @@ Exit 0 clean, 1 hits, 2 setup error.
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import re
 import subprocess
@@ -88,11 +89,13 @@ WRAP_PREFIX: re.Pattern[str] = re.compile(r"^[#>*/%\s-]+")
 
 
 def die(msg: str) -> NoReturn:
+    """Prints a setup error and ends with exit 2; it never returns."""
     print(f"anon_check: ERROR {msg}", file=sys.stderr)
     sys.exit(2)
 
 
 def git_bytes(*args: str) -> bytes:
+    """The raw output of git in the current repo; a failed call ends the run."""
     r: subprocess.CompletedProcess[bytes] = subprocess.run(
         ["git", "-c", "core.quotePath=false", *args], capture_output=True
     )
@@ -103,6 +106,7 @@ def git_bytes(*args: str) -> bytes:
 
 
 def git(*args: str) -> str:
+    """`git_bytes` as text; bytes that are no UTF-8 are replaced."""
     return git_bytes(*args).decode("utf-8", errors="replace")
 
 
@@ -117,13 +121,17 @@ def entries(text: str) -> list[tuple[int, str]]:
 
 
 def squash(text: str) -> str:
+    """One form for a term however it is spaced or cased, to look its line up."""
     return " ".join(text.split()).lower()
 
 
 class Scanner:
+    """Scans texts for the denylist and the patterns; prints and counts the hits."""
+
     def __init__(
         self, terms: list[tuple[int, str]], allow: list[re.Pattern[str]]
     ) -> None:
+        """Takes the numbered denylist terms and the compiled allowlist entries."""
         self.term_line: dict[str, int] = {squash(t): n for n, t in terms}
         alt: str = "|".join(re.escape(t) for _, t in terms)
         self.deny: re.Pattern[str] | None = re.compile(alt, re.I) if terms else None
@@ -140,6 +148,7 @@ class Scanner:
         """Hide denylist terms, so output and logs never repeat them."""
 
         def sub(m: re.Match[str]) -> str:
+            """The line number of the matched term in place of the term."""
             return f"<denylist:{self.term_line.get(squash(m.group()), '?')}>"
 
         for pat in (self.multi, self.deny):
@@ -148,6 +157,7 @@ class Scanner:
         return text
 
     def report(self, rule: str, where: str, text: str, start: int, end: int) -> None:
+        """Prints one hit with a masked excerpt around [start, end) and counts it."""
         ws: int = max(0, start - CONTEXT)
         we: int = end + CONTEXT
         for pat in (self.multi, self.deny):  # never cut a term at the window edge
@@ -161,6 +171,8 @@ class Scanner:
         self.hits += 1
 
     def excused(self, rule: str, text: str, m: re.Match[str]) -> bool:
+        """Whether a match is let through: an allowlist entry that covers exactly its
+        span, or for a denylist term only a lockfile integrity hash."""
         s, e = m.span()
         if rule == "denylist":
             spans: list[tuple[int, int]] = [i.span() for i in INTEGRITY.finditer(text)]
@@ -168,6 +180,7 @@ class Scanner:
         return any(a.fullmatch(text, s, e) for a in self.allow)
 
     def scan(self, text: str, where: str) -> None:
+        """Reports the first hit of each rule in one line or name."""
         rules: list[tuple[str, re.Pattern[str]]] = list(PATTERNS)
         if self.deny is not None:
             rules.insert(0, ("denylist", self.deny))
@@ -206,6 +219,8 @@ class Scanner:
 def load_allow(
     text: str, source: str, terms: list[tuple[int, str]]
 ) -> tuple[list[re.Pattern[str]], list[str]]:
+    """The allowlist as (regexes, binary globs); an entry that could hide more than
+    it names ends the run."""
     out: list[re.Pattern[str]] = []
     globs: list[str] = []
     for n, s in entries(text):
@@ -282,6 +297,7 @@ def scan_file(
 
 
 def scan_diffs(sc: Scanner, rng: list[str], globs: list[str]) -> None:
+    """Scans the added lines of every commit of `rng`, file by file."""
     out: bytes = git_bytes(
         "log", "-p", "--text", "--no-color", "--no-ext-diff", "--no-textconv",
         "--no-renames", f"-U{sc.reach}", "--src-prefix=a/", "--dst-prefix=b/",
@@ -294,6 +310,7 @@ def scan_diffs(sc: Scanner, rng: list[str], globs: list[str]) -> None:
     lines: list[tuple[int, bytes, bool]] = []
 
     def flush() -> None:
+        """Scans the lines collected for one file and starts over."""
         if lines:
             scan_file(sc, f"{sha} {path}", lines, globs)
         lines.clear()
@@ -320,6 +337,7 @@ def scan_diffs(sc: Scanner, rng: list[str], globs: list[str]) -> None:
 
 
 def scan_names(sc: Scanner, rng: list[str]) -> None:
+    """Scans the names of the files that the commits of `rng` add."""
     out: str = git(
         "log", "--name-only", "-z", "--no-renames", "--diff-filter=A",
         "--diff-merges=first-parent", "--format=%x01%H", *rng,
@@ -334,6 +352,8 @@ def scan_names(sc: Scanner, rng: list[str]) -> None:
 
 
 def scan_meta(sc: Scanner, rng: list[str], wanted: set[str]) -> None:
+    """Scans author, committer and message of each commit of `rng`, checks the
+    identity against origin/main, and scans the tags of `wanted` or into the range."""
     fmt: str = "--format=%an <%ae>%x1f%cn <%ce>"
     ref: str = git("log", "-1", fmt, "origin/main").strip()
     want_a, want_c = ref.split("\x1f")
@@ -377,40 +397,57 @@ def scan_meta(sc: Scanner, rng: list[str], wanted: set[str]) -> None:
         sc.scan_wrapped(body.splitlines(), f"tag {name} message")
 
 
-def main(argv: list[str]) -> int:
+@dataclasses.dataclass
+class Options:
+    """What the command line asked for; `rng` empty means the default range."""
+
     no_deny: bool = False
-    rng: list[str] = []
-    wanted: set[str] = set()
-    names: list[str] = []
+    rng: list[str] = dataclasses.field(default_factory=list)
+    # tag names being pushed
+    wanted: set[str] = dataclasses.field(default_factory=set)
+    names: list[str] = dataclasses.field(default_factory=list)
     allow_from: str = ""
+
+
+def parse_args(argv: list[str]) -> Options | None:
+    """The options; None after --help has printed the text above."""
+    opts: Options = Options()
     args: list[str] = list(argv)
     while args:
         a: str = args.pop(0)
         if a == "--no-denylist":
-            no_deny = True
+            opts.no_deny = True
         elif a == "--tag" and args:
-            wanted.add(args.pop(0).removeprefix("refs/tags/"))
+            opts.wanted.add(args.pop(0).removeprefix("refs/tags/"))
         elif a == "--name" and args:
-            names.append(args.pop(0))
+            opts.names.append(args.pop(0))
         elif a == "--allow-from" and args:
-            allow_from = args.pop(0)
+            opts.allow_from = args.pop(0)
         elif a in ("-h", "--help"):
             print(__doc__)
-            return 0
+            return None
         elif a == "--all":
-            rng = ["--all"]
+            opts.rng = ["--all"]
         else:
-            rng = [a, *args]
+            opts.rng = [a, *args]
             break
-    if not rng:
-        print(
-            "anon_check: default range HEAD --not --remotes=origin uses local "
-            "tracking refs: git fetch first or give a range",
-            file=sys.stderr,
-        )
-    rng = rng or ["HEAD", "--not", "--remotes=origin"]
+    return opts
 
-    top: Path = Path(git("rev-parse", "--show-toplevel").strip())
+
+def commit_range(rng: list[str]) -> list[str]:
+    """`rng`, or with a warning the commits that no origin ref has."""
+    if rng:
+        return rng
+    print(
+        "anon_check: default range HEAD --not --remotes=origin uses local "
+        "tracking refs: git fetch first or give a range",
+        file=sys.stderr,
+    )
+    return ["HEAD", "--not", "--remotes=origin"]
+
+
+def read_denylist(no_deny: bool) -> tuple[Path, list[tuple[int, str]]]:
+    """(path, terms) of the denylist; without terms the run ends unless `no_deny`."""
     env: str = os.environ.get("ANON_DENYLIST", "")
     common: str = git("rev-parse", "--path-format=absolute", "--git-common-dir").strip()
     default: Path = Path(common).parent / "docs/private/denylist.txt"
@@ -423,17 +460,30 @@ def main(argv: list[str]) -> int:
             f"denylist {deny_path} is missing or has no terms. Create it, set "
             "ANON_DENYLIST, or pass --no-denylist to run the pattern scans only."
         )
+    return deny_path, terms
+
+
+def read_allowlist(allow_from: str, top: Path) -> tuple[str, bool, str]:
+    """(source name, whether the file is there, its text) of the allowlist, from the
+    revision `allow_from` or else from the working tree under `top`."""
     rel: str = "scripts/anon_allow.txt"
     if allow_from:
         source: str = f"{allow_from}:{rel}"
         found: bool = subprocess.run(
             ["git", "cat-file", "-e", source], capture_output=True
         ).returncode == 0
-        allow_text: str = git("show", source) if found else ""
-    else:
-        source = f"working tree {rel}"
-        found = (top / rel).is_file()
-        allow_text = (top / rel).read_text(encoding="utf-8") if found else ""
+        return source, found, git("show", source) if found else ""
+    found = (top / rel).is_file()
+    text: str = (top / rel).read_text(encoding="utf-8") if found else ""
+    return f"working tree {rel}", found, text
+
+
+def check(opts: Options) -> int:
+    """Scans the range and prints what it used; 1 when something was hit."""
+    rng: list[str] = commit_range(opts.rng)
+    top: Path = Path(git("rev-parse", "--show-toplevel").strip())
+    deny_path, terms = read_denylist(opts.no_deny)
+    source, found, allow_text = read_allowlist(opts.allow_from, top)
     allow, globs = load_allow(allow_text, source, terms)
     git("rev-parse", "-q", "--verify", "origin/main^{commit}")  # author reference
     n: str = git("rev-list", "--count", *rng).strip()
@@ -448,9 +498,9 @@ def main(argv: list[str]) -> int:
         print(f"anon_check: denylist {sc.mask(str(deny_path))} ({len(terms)} terms)")
     else:
         print("anon_check: WARNING no denylist: private terms are NOT checked")
-    for name in names:
+    for name in opts.names:
         sc.scan(name, f"ref name {name}")
-    scan_meta(sc, rng, wanted)
+    scan_meta(sc, rng, opts.wanted)
     scan_names(sc, rng)
     scan_diffs(sc, rng, globs)
     if sc.hits:
@@ -459,6 +509,12 @@ def main(argv: list[str]) -> int:
     tail: str = "" if terms else " (WITHOUT denylist: private terms NOT checked)"
     print(f"anon_check: clean{tail}")
     return 0
+
+
+def main(argv: list[str]) -> int:
+    """Exit 0 clean, 1 hits; a setup error ends with 2 on the way."""
+    opts: Options | None = parse_args(argv)
+    return 0 if opts is None else check(opts)
 
 
 if __name__ == "__main__":

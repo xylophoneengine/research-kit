@@ -1,6 +1,8 @@
-// The overview's data (GET /api/story, GET /api/thread; story.py computes every state) and
+// The overview's data (GET /api/story, GET /api/thread; ledger/trace/ computes every state) and
 // the pure parts of its page: which items of the strip show, and in which words (T-522).
-import { cutTitles, fetchJson } from "@/lib/ledger";
+import { count } from "@/lib/utils";
+import { fetchJson } from "@/lib/api";
+import { cutTitles } from "@/lib/links";
 
 // `about`: the ids that led the title as written (cutTitles)
 export type Ref = { id: string; title: string; about?: string[] };
@@ -8,9 +10,15 @@ export type Ref = { id: string; title: string; about?: string[] };
 // "released 0.3.8"; with ", arrived since" when it is dated before the visit but came to this
 // computer after it), `shown` = part of the default view
 export type Item = Ref & { ts: string; kind: string; what: string; stage: string; shown: boolean };
+// an entry in work or coming next; `ts`: its last change, of a finished one when it was finished
+export type Step = Ref & { status: string; stage: string; ts: string };
+export type Steps = { items: Step[]; total: number }; // in work: the first ones, coming next: all
 export type Strip = {
   since: string; known: boolean; // known false: no earlier visit, `since` is seven days ago
-  on: Partial<Ref & { stage: string; ts: string }>; next: string; // what whoever stopped last wrote down
+  // what whoever stopped last wrote down, empty once a task or a debt has changed after it
+  on: Partial<Ref & { stage: string; ts: string }>; next: string;
+  // `work`: what runs, else what was finished last. Both are missing from an older rk that still serves the page
+  work?: Steps; coming?: Steps;
   items: Item[]; items_total: number; // cut to what matters, oldest first; all before the cut
   counts: Record<string, number>; // by kind, before the cut
   needs: (Ref & { stage: string; why: string })[];
@@ -22,7 +30,7 @@ export type Chapter = {
   checked: string; // "yes", "not checked", "not recorded then" or ""
   unchecked: string; // the reason a stage was closed without a checked result
   again: string[]; // sentences whose record changed since the check: `1. <sentence> (<what changed>)`
-  turns: (Ref & { how: string })[]; turns_picked: boolean;
+  turns: (Ref & { how: string })[];
   dropped: Ref[]; open: number; to_do: number;
   proof: [number, number]; unrecorded: number; // [checked, finished] tasks; finished before rk asked
   finished: Record<string, number>; // finished entries beside the tasks, by type
@@ -71,7 +79,7 @@ export const postVisit = (): Promise<unknown> =>
 
 // ---- the strip ----------------------------------------------------------------------
 
-// in the order they are read, what matters first: the one of `rk story` (story.py, _KINDS)
+// in the order they are read, what matters first: the one of `rk story` (trace/overview.py `KINDS`)
 export const KINDS = ["release", "stage", "decision", "event", "dropped", "done", "other"] as const;
 export type Kind = (typeof KINDS)[number];
 export const KIND_WORD: Record<Kind, string> = {
@@ -119,8 +127,6 @@ export function window_(b: Block): string {
 // the kit lists a stage's releases newest first
 export const releaseSpan = (r: string[]): string =>
   r.length === 0 ? "" : `released ${r.length > 1 ? `${r[r.length - 1]} to ` : ""}${r[0]}`;
-
-export const count = (n: number, word: string): string => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 // "4 tasks, 25 debts and 1 deferred entry", of {type: number}, in this order
 const WORK = ["task", "debt", "deferred"];

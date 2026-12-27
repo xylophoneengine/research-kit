@@ -4,6 +4,9 @@ TASK: [[task]]
 Its desc and linked decisions: `rk show [[task]]`.
 NOT IN SCOPE: [[scope]]
 CHECK: [[check]]
+<!-- rk:role critic -->
+[[questions]]
+<!-- /rk:role -->
 Report (required; overrides any "no report files" rule) -> [[reports]]/[[name]]-r[[round]].md: paths produced, how verified, open points, each claim tagged CONFIRMED / LIKELY / GUESS with its cite, and `Ready to commit: <repo-relative paths>` when files changed.
 <!-- rk:for claude-code -->
 Never name a file an agent writes REPORT*, SUMMARY*, FINDINGS* or ANALYSIS*.md (any case): Claude Code refuses a subagent's Write of those names; the ledger-guard hook denies such a brief.
@@ -35,7 +38,11 @@ The lead moves them. If n > 0, your message to the lead adds `TO-WASTE: <n>`.
 <!-- rk:for opencode vibe -->
 The lead moves them. If n > 0, your final answer adds `TO-WASTE: <n>` after the DONE line.
 <!-- /rk:for -->
-Escalate with the ESCALATE block of AGENTS.md 5.3; no status narration.
+Escalate only when a choice changes the output, the public surface, a claim or a file this brief names; else decide, and put it in your report as a line of its own at column 0, `DECIDED: <what> -- <why>`; the lead logs it. Escalate with this block, nothing around it; no status narration:
+ESCALATE <BLOCKED | NEEDS-SOURCE | AMBIGUOUS | SPEND>: <one line>
+Tried: <what was tried, tagged + cited>
+Needs: <the decision or input wanted, with a recommended default>
+State: <files touched, what is safe to keep, what is half-done>
 <!-- rk:for claude-code none -->
 Coordinate with teammates only when your work touches theirs (via {{MESSAGE}}).
 <!-- /rk:for -->
@@ -73,7 +80,7 @@ What rk run refuses or cannot do goes to the lead as plain lines in a file: do f
 <!-- /rk:sandbox -->
 <!-- rk:sandbox off -->
 The user switched rk's sandbox off in this repo (`pm/config.json`): `rk run` starts nothing. Run each command by itself, the repo's own test and lint commands (AGENTS.md appendix) too: your agent tool's own permission check decides.
-The guard's other rules hold: deletes and ledger files are refused as before. But nothing stops a command that writes elsewhere: let a command write only where this brief lets you work and in the temp folders. Never push, commit or install: such a line goes to the lead, who takes an install to the user. rk itself no longer stops a `git push`, `git commit`, `git rebase` or package install: your agent tool's permission check does, or nothing does where it runs such commands without asking.
+The guard's other rules hold: deletes and ledger files are refused as before. But nothing stops a command that writes elsewhere: let a command write only where this brief lets you work and in the temp folders. Never push, commit or install: such a line goes to the lead, who takes an install to the user. rk itself no longer stops a `git push`, `git rebase` or package install: your agent tool's permission check does, or nothing does where it runs such commands without asking.
 <!-- rk:for claude-code codex none -->
 What is refused goes to the lead as plain lines in a file: send its path, then work on what does not wait for it.
 <!-- /rk:for -->

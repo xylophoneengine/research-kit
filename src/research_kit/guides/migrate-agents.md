@@ -1,7 +1,7 @@
-# Migrate, parts 3 and 4: sort old decisions, and why and result of closed stages
+# Migrate, parts 3, 4 and 6: sort old decisions, why and result of closed stages, the repairs of old debts
 
-Both parts belong to `rk guide migrate`: begin there. It explains way A and B, sets up `<wt>`, `<dir>`
-and the task T-<n>, and says how to save after each part. In both parts agents read the entries and
+These parts belong to `rk guide migrate`: begin there. It explains way A and B, sets up `<wt>`, `<dir>`
+and the task T-<n>, and says how to save after each part. In each part agents read the entries and
 write files into `<dir>`. This session alone writes the ledger, after the user's yes.
 
 **Way A, on this page and in every brief: `--repo <wt>` on each `rk` call, or it writes into the
@@ -38,7 +38,8 @@ xargs rk show < <ids> | grep -vE '^(label|type|owner|stage|created|updated|impor
 **The end of every brief**, in place of `<end>`:
 
 ```
-Change nothing in the ledger. Run one plain `rk` command per call.
+Change nothing in the ledger. From your first call on: one plain command per call, without `cd`, `&&`, `;`,
+`>` or a loop. Read and write files with your file tools. In <dir> open only the files named here.
 [way A] Every rk call except `rk guide` ends in `--repo <wt>`.
 A command that a hook or a permission refuses: report its exact line and leave it. Never try it in
 other words.
@@ -94,7 +95,8 @@ The numbers stay; events leave the searches and the list of decisions in force.
    Put their answers into `events.txt`. More than two of the ten wrong: sort the parts they come from
    again. An order that is not carried out yet becomes a task first.
 6. **Write**, after their yes: `xargs rk set --type event < <dir>/events.txt`. It is one write: if rk
-   refuses some (a sign-off, a spec, one that replaced another, one still `to do`), nothing was written.
+   refuses some (a sign-off, a spec, one that replaced another, one that others rest on, one still
+   `to do`), nothing was written.
    Take those out and run it again.
 
 Done: decisions in force = the number before, less the events.
@@ -102,9 +104,13 @@ Done: decisions in force = the number before, less the events.
 A wrong one goes back at any time, one per call. It then carries these new texts:
 `rk set D-<n> --type decision --owner <who decided> --then "nothing:<why>" --because "<their words>" --desc "<for a human>"`.
 
-## Part 4: why and result of closed stages
+## Part 4: why and result of stages
 
-Closed stages only; an open one gets both at its close. The user may pick some of them. For each stage:
+An open stage gets only its why now: ask the user why it was opened, then
+`rk stage-result S-<n> --afterwards --why "<their words>" --from D-<a>` (no `--from` when no decision
+is recorded; neither can be changed later).
+
+The rest is for closed stages; the user may pick some. For each:
 `rk list --stage S-<n> --all --limit 0 | grep -oE '^[A-Z]+-[0-9]+' > <dir>/ids-S-<n>.txt`, then
 `WHOLE <dir>/ids-S-<n>.txt <dir>/read-S-<n>.txt`.
 
@@ -121,7 +127,8 @@ BRIEF.md in its folder. Then write two files.
   What was left out.
 <dir>/S-<n>-why.txt:
   line 1: why it was opened, in the user's words if a record has them, with its entries;
-  line 2: the decisions it came from (not its sign-off);
+  line 2: the decisions it came from: made before it opened, and they ask for it or for its work (not its
+  sign-off, and none made inside it: that is a turn);
   then up to seven lines `<ID>: <how the stage changed its course there>`.
   What no record says: `not recorded then`.
 
@@ -146,16 +153,71 @@ from it.
    - The end of every brief, as above.
 2. **Correct.** This session corrects the drafts. A sentence that is not `supported` claims less or goes,
    and a failure from the notes file goes in. Another fresh agent then checks the new draft.
-   What fails twice is taken out, and the user is told, with the verdict. Take its line out of the
-   verdicts file too: the file has one line per sentence, in the same order.
+   What fails twice is taken out, also when it had passed before, and the user is told, with the verdict.
+   If only a part of the sentence is wrong, take out that part, and the rest is checked once more. When a
+   whole sentence goes, take its line out of the verdicts file too, because that file has one line per
+   sentence, in the same order.
 3. **The user** reads all texts at once and says yes, or what to change (changed = checked again).
 4. **Write**, per stage. `<writer>` is the agent, or `lead` where this session changed the text;
    `<checker>` is the agent of the last check.
    - `rk stage-result S-<n> --afterwards --why "<line 1>" --from D-<a>,D-<b> --turns <ID>,<ID> --who <writer>`.
      Leave out what was `not recorded then`: these three can never be changed later.
+     `--turns` stores the ids only; the texts beside them serve the check and the user.
    - `rk stage-result S-<n> --afterwards --file <dir>/S-<n>-result.txt --who <writer>`
    - `rk stage-result S-<n> --afterwards --verdicts <dir>/S-<n>-verdicts.txt --who <checker>`
 
 Done: `rk story --stage S-<n>` shows the result as `checked`.
+
+## Part 6: old repaired debts get the task that repaired them
+
+Needs an rk whose `rk set --help` names `--fixes`; other computers only read it. The user's yes to this
+part is enough: a second agent checks the list, not the user.
+
+1. **Read out** every done debt that no task names:
+   `rk trail --older --json | grep -oE '"id": "DB-[0-9]+"' | grep -oE 'DB-[0-9]+' > <dir>/ids-debts.txt`,
+   then `WHOLE <dir>/ids-debts.txt <dir>/read-debts.txt`. More than one agent: cut it as in part 3, step 1,
+   but into `read-debts-<k>.txt`. Each writes `repairs-<k>.tsv` or `again-<k>.tsv`; `cat` joins them.
+2. **Look up.** One agent gets this brief. A fresh one of the strongest tier gets the same, with
+   `again.tsv`, and hears nothing of the first list:
+
+   ```
+   Which task made the change that repaired each of these old debts of <repo>? A wrong task is worse than
+   none: never go by a date or by what fits. Read <dir>/read-debts.txt to its end, whole entries.
+   Read more with `rk show`, `git log`, `git show`. Look in this order until words say it:
+   1. the debt's reason and checked, then its note: "fixed by T-4";
+   2. commits that name it, but not a whole release: `git log --all --oneline -E --grep 'DB-7([^0-9]|$)'`;
+   3. tasks that link to it or name it in their title;
+   4. a commit that it names, if that commit is the repair and no landing or merge;
+   5. only a batch is named: the design in the stage's folder, from debt to requirement to task.
+   What misleads: a task that the debt links to mostly found it. A review, a look-up, a landing, a
+   follow-up, an example or a parent task without a commit is no repair. A reason copied to several debts
+   may name the task of another one. "T5" may be a step of a plan. Code taken away and a test written count
+   as a repair; where the debt asks for a review or a live check, the task that did it repaired it.
+   Write <dir>/repairs.tsv: one line per debt, each once, five fields, a tab (here <tab>) between them:
+     DB-7<tab>T-4,T-9<tab>sure<tab>commit 1a2b3c4<tab>DB-7: columns by name
+   All tasks that made the repair, lowest number first, - for none; sure, likely or none; where it stands
+   (an entry's field, a commit, a file); the words there, 160 characters at most.
+   sure: a record or commit names the task for this repair, not only its title or its batch. likely: one
+   step is your own conclusion. none: say what is missing.
+   <end>
+   ```
+3. **Check**: this prints nothing, and the same with `again.tsv`:
+   `cut -f1 <dir>/ids-debts.txt <dir>/repairs.tsv | sort | uniq -c | grep -v '^ *2 '`.
+   Look up five quotes of each list yourself. One is not there: that list is made again.
+4. **What both call sure**, with the same tasks, is written:
+   `awk -F'\t' '$3 == "sure" && $2 != "-" {print $1 "\t" $2}' <dir>/repairs.tsv <dir>/again.tsv | sort | uniq -d > <dir>/both.tsv`.
+   Read each debt with its tasks, as both agents may have trusted the same wrong words:
+   `tr ',\t' '\n\n' < <dir>/both.tsv | sort -u | xargs rk show --field title | paste - - > <dir>/titles.txt`,
+   `awk -F'\t' 'NR == FNR {name[$1] = $2; next} {print $1, name[$1 ":"]; n = split($2, t, ","); for (i = 1; i <= n; i++) print "  " t[i], name[t[i] ":"]}' <dir>/titles.txt <dir>/both.tsv`.
+   A line leaves `both.tsv` when a task does not fit the debt, is not done (`--field status` shows it), or
+   is a landing, a review or a look-up that the debt did not ask for. Then one line per task:
+   `awk -F'\t' '{n = split($2, t, ","); for (i = 1; i <= n; i++) {s = d[t[i]]; d[t[i]] = s (s ? "," : "") $1}} END {for (x in d) print x, "--fixes", d[x]}' <dir>/both.tsv > <dir>/fixes.txt`,
+   then `xargs -L 1 rk set < <dir>/fixes.txt`. The ledger has one new line for each line of `fixes.txt` now,
+   and none changes more than `fixes` and `links`.
+5. **All others stay as they are.** Tell the user how many debts got a task and how many not, which are
+   likely, differ or left in step 4, and the way back: `rk set T-<n> --fixes-drop DB-<n>`.
+
+Done: `rk trail --older` lists only these. A staged debt is not among them: whoever lands its repair runs
+`rk set T-<n> --fixes DB-<n>` while both are staged.
 
 Then save, and go on in `rk guide migrate`.

@@ -7,7 +7,9 @@
 ```
 pm/
   README.md            the project's index: stages, key numbers, what not to quote  committed
-  ledger.jsonl         tasks, decisions, open questions, stages (append-only)       committed
+  ledger/              tasks, decisions, open questions, stages: one file per week,
+                       lines are only added                                        committed
+  ledger.jsonl         one line that says the ledger is in ledger/                  committed
   STATUS.md            the open list, rebuilt after every write                    ignored
   config.json          settings rk reads, there once one is set                    committed
   viewer-notes.jsonl   your notes from the viewer (append-only)                    ignored
@@ -42,7 +44,8 @@ together:
 
 - **One number, two entries.** If both computers used T-12, the entry added later gets a
   new number, and what points to it moves along. `rk` says so once on each computer:
-  `two entries were T-12: "Draw the logo" (added later) is now T-15`.
+  `two entries were T-12: "Draw the logo" (added later) is now T-15`. It changes no
+  title, description or note, but names the entries whose texts still say T-12.
 - **A commit or branch that may belong to either of the two:** `rk` names both and the
   command that settles it.
 - **A second ledger file** (cloud folder). The service keeps both versions, one of them
@@ -81,16 +84,32 @@ Four things keep the record complete:
 
 - **A decision says what follows from it**: the tasks that carry it out, where it
   goes on later, or "nothing" with a reason. The receipt lists it, so you notice a
-  missing part at once. While one of its tasks is open, `rk show` and the viewer's overview
-  call the decision "to do", and `rk trail` lists it.
+  missing part at once. While one of its tasks is open, `rk show` and the viewer's status
+  page call the decision "to do", and `rk trail` lists it.
 - **A finished task says how we know it worked**: a test, a run, or that you looked
-  at it. Without that `rk show` and the overview say "done, not checked".
-- **A commit names its task**, in a line `Task: T-5` at the end of its message.
-  `rk init` and `rk sync --write` set up a small git script that adds the line, also
-  to commits you make yourself, when the branch or the first line of the message
-  names the task. It never stops a commit. `rk trail` lists the commits that name no
-  task; tell the agent where they belong. If your project already has a script for
-  commit messages, rk leaves it alone and prints the one line to add to it.
+  at it. Without that `rk show` and the status page say "done, not checked".
+- **A commit names its tasks and debts**, in a list at the end of its message:
+
+  ```
+  Ledger:
+    - DB-3 (1f0c9a55be01d2e4)
+    - T-5 (7dc60da36263b0b7)
+  ```
+
+  The brackets hold the lasting ids, which stay the same when a number changes. Where the
+  agent commits, it does so with `rk commit T-5 DB-3 --title "Gaps are drawn"`: rk writes
+  the list, commits what is staged (with `-- plot.py` at the end only that file), names
+  the files, and notes the commit at each entry. An agent's plain `git commit` is
+  refused with that line in its place. Where you commit, `rk commit` prints the message
+  for you.
+
+  For commits you make by hand, in GitHub Desktop for example, `rk init` and
+  `rk sync --write` set up a small git script. Type `Ledger: T-5, DB-3`, or `Ledger: none`
+  for a typo, and it makes the list of it. Where nothing is typed, it takes the task from
+  the branch or the first line of the message. It never stops a commit. If your project
+  already has a script for commit messages, rk leaves it alone and prints the one line to
+  add to it. Older commits with a line `Task: T-5` still count. `rk trail` lists the
+  commits that name no task; tell the agent where they belong.
 - **A stage says why it was opened and what it brought**: your reason at the start, at
   most five checked sentences at the end. Neither is rewritten later; an error gets a
   line beside it.
@@ -114,6 +133,7 @@ rk land T-5 --note "merged"          # staged -> done
 rk close T-4 --note "plots done" --desc "Residual plots for all buoys." --checked "user looked"
 rk drop | shelve | reopen ID ...     # with --note (drop and shelve also --desc)
 rk set T-4 --owner sr2               # edit fields; --ref-drop removes a wrong file reference
+rk set T-4 --link-drop D-5           # take a wrong link back, at both ends
 rk set T-5 --commit-drop a1b2c3d     # take a commit and its files out, e.g. the old one after a rebase
 rk set D-9 --type event              # or back, with the options of a decision; the number stays
 rk supersede D-5 "Use a quadratic drift model" --owner user --desc "The residuals curve." \
@@ -160,9 +180,12 @@ listen on a port. In opencode it may go on after the session. A Mistral Vibe ses
 that cannot start background processes gives you the line for your own terminal. The
 viewer reads the ledger fresh on every request.
 
-- **Overview.** The viewer opens here. On top: what you were on, what happened since
-  your last visit, the next step, what waits for you, and how many questions you put off.
-  Below: the stages on a time line, newest first, planned ones beyond the newest end.
+- **Status.** The viewer opens here. On top: what waits for you and how many
+  questions you put off, what you were on (the tasks and debts in work, else the last
+  finished), what happened since your last visit, and what comes next (what waits to
+  land, then open tasks). An agent's note stands there only until a task or debt changes.
+  Below, or on a wide page to the left of it: the stages on a time line, newest first,
+  planned ones beyond the newest end.
   Each is folded to its title and one line (the first sentence of the result, else of the
   reason); a click on the head opens its chapter, with why it was opened and what it brought.
   The bar above stays in place: "filter stages" (every word must be in the title, id,
@@ -179,8 +202,8 @@ viewer reads the ledger fresh on every request.
   can be dragged into your order. The stages tab shows one block per stage
   with its cards, plus a backlog block. The list starts with what is open; picking the
   type event or decision shows all of them, whatever their status.
-- **Search.** The field on top, and Ctrl/Cmd-K, propose entries while you type: ids
-  (`t55` finds T-55 and T-550), then titles, then what `rk find` finds, by meaning
+- **Search.** The field on top proposes entries while you type (`/` and Ctrl/Cmd-K
+  lead to it): ids (`t55` finds T-55 and T-550), titles, then what `rk find` finds, by meaning
   where that is on ([decisions-and-search.md](decisions-and-search.md)). Down and Enter
   or a click open one and the text stays; Esc closes the list, the x in the field empties
   it. The tab behind it shows the entries that hold the text or that the search found,
@@ -192,15 +215,23 @@ viewer reads the ledger fresh on every request.
   as a chip; the last line of the search list, "Advanced search", opens the panel, or
   fills the field of a hash or a path.
 - **Detail pane.** Click an entry: description, history, links, notes, a
-  **Diff** tab with the git patches of its commits or branch, and a **trace** link that
+  **Diff** tab with the git patches of its commits or branch, and a **trace** button that
   lays a chart over the page: on the left what led to it, on the right what came of it.
   Click a card to read that entry beside the chart; the x, Esc or Back closes it, the
   icon at the bottom right opens it in a tab of its own. The chart's boxes say who
   built a task and who checked it. Each relation has a line and colour of its own,
   named in the legend above. In the details a click on a file's path copies the path;
-  in the Diff tab it folds that file. Under an entry's chart a time line holds the
-  entries of its stage in the order they were logged: click one, or "earlier" and
-  "later", to trace it.
+  in the Diff tab it folds that file. Under the chart a time line holds the
+  entries of a stage in the order they were logged. Chart and time line select together:
+  click a card in one, or "earlier" and "later", and it is framed in both. If the entry is
+  not in the chart but links lead to it from the origin, straight back or straight forward
+  in time, the chart grows by the way there; where they do not, its card is pale and a
+  looking glass on it opens its own trace. The chart of a file or a commit does not grow.
+  The entry that the trace is of is marked "origin"; only the trace button makes another
+  one the origin. Two arrows beside the pane's x go back and forward through the entries
+  you selected; the browser's Back still closes the chart over the page in one step. In a
+  trace the arrows also bring back the origin you came from, and a way the chart had grown
+  comes back when you select its entry again.
 - **Notes.** Add a note on any entry. Agents read them with `rk note list`
   and answer with `rk note add "<text>" --link T-4 --who exp1`. You can edit
   and remove your notes; nothing is ever deleted from the file.

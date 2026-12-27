@@ -21,11 +21,13 @@ License: MIT (see `LICENSE`).
   smaller models for simple work and stronger ones for hard work; critics
   review the result before you see it.
 - **One project record.** Tasks, decisions and open questions go into one
-  ledger file, written only through the `rk` command. Decisions say what triggered
+  ledger, kept as one text file per week and written only through the `rk` command (a
+  project from rk 0.3.9 or older [has to be moved
+  once](guide/install.md#moving-an-older-project)). Decisions say what triggered
   them and what follows, commits name their task, and `rk trail` lists the commits
   without a task and the decisions not carried out yet, so you can go from any of
   them to its reason and its result.
-- **A viewer.** A local web page opens on an overview of the project, shows the
+- **A viewer.** A local web page opens on the project's status, shows the
   ledger as a board, a list, stages and a timeline, and lets you leave notes the
   agents read.
 - **Memory and safety.** Hooks bring your earlier decisions back to the agent
@@ -152,8 +154,8 @@ alone. Say "get a team for <task>" (command `team <task>`), or set the size your
 ```mermaid
 flowchart TD
   U["You: ask for a team"] --> L["Lead: goal, work items,<br/>team size (you confirm)"]
-  L -.-> A["Architect (Fable, optional):<br/>one design file"]
-  L --> W["Workers: juniors (Haiku),<br/>seniors (Sonnet), experts (Opus)"]
+  L -.-> A["Architect (Opus, optional):<br/>one design file"]
+  L --> W["Workers: juniors (Sonnet),<br/>seniors (Opus), experts (Opus)"]
   A -.-> W
   W --> R["Report files +<br/>short message to the lead"]
   R --> C["Critics (Opus)<br/>review the result"]
@@ -172,7 +174,7 @@ teammate is its own session: call one for big or risky jobs.
 
 The models in the diagram are the Claude Code defaults. The `Tier` lines in the
 `AGENTS.md` appendix set the CLI, model and effort per role, for example
-`Tier senior: claude, sonnet, effort high`; `rk init` writes these, and
+`Tier senior: claude, opus, effort medium`; `rk init` writes these, and
 `rk task-brief` prints the tier it uses. Codex, opencode and Mistral Vibe have no
 defaults: add your own lines, which `rk guide setup --for <tool>` shows (`codex`,
 `opencode` or `vibe`), or Codex picks the model and the other two use the session's.
@@ -196,7 +198,7 @@ of truth; the rest is read from it.
 flowchart LR
   U["You"] -->|"decide, ask"| L["Lead + teammates"]
   L -->|"logs work"| R["rk"]
-  R -->|"appends"| LG[("pm/ledger.jsonl")]
+  R -->|"appends"| LG[("pm/ledger/<br/>one file per week")]
   LG -->|"rebuilt on change"| IX[("search index")]
   IX -->|"search; hooks bring back<br/>your key decisions"| L
   LG -->|"read only"| V["Viewer"]
@@ -226,22 +228,22 @@ the ledger live.
 
 ![The list with the pane of a running task: its description, commit, changed file, your note and the agent's answer](assets/entry-detail.png)
 
-- **Catch up on the overview.** The viewer opens on it: what happened since your
-  last visit, the next step, what waits for you, and a time line of the stages with
+- **Catch up on the status page.** The viewer opens on it: what waits for you, what
+  happened since your last visit, the next step, and a time line of the stages with
   why each was opened and what it brought.
 - **See what runs and what waits for you** (questions only you can answer,
   shown as deferred). Board, list, stages and timeline tabs, filters and a search
   that proposes entries while you type.
 - **Open an entry.** Its description, full history, linked entries and, for
   code work, the git diff of its commits.
-- **Follow a decision.** An entry's "trace" link shows why it exists on the left
+- **Follow a decision.** An entry's "trace" button shows why it exists on the left
   and what came of it on the right, with who built and who checked each task.
 - **Leave notes for the agents** on an entry. They see them when they open it or
   list notes, and may add their own.
 - **Suggest work.** The inbox tab takes a suggestion; the lead turns it into a
   ledger entry.
 
-![The overview's time line of stages: one opened with why it was opened and what it brought, the others folded](assets/stages.png)
+![The status page: left the time line of stages, one opened with why it was opened and what it brought; right what waits for you and what happened since your last visit](assets/stages.png)
 
 ![The trace of a decision: the debt and the older decision behind it, and the tasks, checks and later decision that came of it](assets/trace.png)
 
@@ -271,7 +273,7 @@ Words after the name go with it, such as `stop` after `rk-viewer`.
 | `rk-add-kind <kind>` | Adds another project kind. |
 | `rk-upgrade` | Turns light mode into full mode. |
 | `rk-sync` | Updates `AGENTS.md` and the kind files after a kit update. |
-| `rk-migrate` | Brings a ledger from rk 0.2.x up to date: shows what is missing, then fills in the parts you pick. |
+| `rk-migrate` | Brings the ledger of an older rk up to date. From 0.3.9 or older: first the [move](guide/install.md#moving-an-older-project) to one file per week, which has no way back. Then it shows what is missing and fills in the parts you pick. |
 | `rk-close` | Closes a stage (full mode) with the checklist and your sign-off. |
 | `rk-doctor` | Checks the ledger and its file references (read-only). |
 | `rk-viewer`, `rk-viewer stop` | Starts or stops the viewer. |
@@ -295,6 +297,7 @@ the team and the harness:
 | `rk handoff snapshot` | Writes the compaction state file by hand. |
 | `rk task-brief T-3 --to jr1` | Writes one task's brief for a teammate into the team report folder. |
 | `rk run -C wt -- python3 plot.py` | Runs a command that a teammate is refused, under an OS sandbox that limits writes and allows no network (macOS, Linux; [safety](guide/safety.md)). |
+| `rk browser open <address>` | Opens and works on web pages in the Orca app's browser, with your logins and with limits for agents ([safety](guide/safety.md)). |
 
 The agents log and close entries with the rest; every command has `--help`.
 All of them: [guide/ledger-and-viewer.md](guide/ledger-and-viewer.md) and

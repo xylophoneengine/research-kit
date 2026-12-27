@@ -4,7 +4,7 @@ what failed (.github/workflows/tests.yml, T-572, T-579, D-688).
 
 usage: ci_suites.py [<suite file>...]
 
-Without a file: every suite the release gate runs (the same folders and names); on
+Without a file: every suite the release gate runs (the same folder and names); on
 Windows not the gate's own test, since the gate runs on macOS and Linux only.
 The full output goes to stdout, the list to $GITHUB_STEP_SUMMARY (a code block, to
 copy in one go) and to stdout. Exit 1 when a suite failed or none was found.
@@ -25,9 +25,14 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT: Path = Path(__file__).resolve().parents[1]
-FOLDERS: tuple[str, ...] = ("adapters", "plugins", "scripts", "src")  # as the gate
-GATE_TEST: str = "scripts/test-release-check.sh"
-LIMIT_S: int = 1800  # a suite's time limit; two need over 600 s on GitHub's Windows
+sys.path.insert(0, str(ROOT / "src"))
+from research_kit.scripts import windows  # noqa: E402
+
+GATE_TEST: str = "tests/test-release-check.sh"
+LIMIT_S: int = 3000  # a suite that hangs; the longest takes 1200 s on GitHub's Windows
+# when all suites end: GitHub stops the job at 120 minutes (tests.yml), and then there
+# would be no list
+END: float = time.monotonic() + 110 * 60
 LINES: int = 60  # the list's lines per suite
 WIDTH: int = 500  # characters per line of an error: its start and its end
 FENCE: str = "`" * 8  # longer than any fence in a suite's output
@@ -36,14 +41,32 @@ MXC_DLL: str = "processmodel.dll"
 MXC: tuple[str, ...] = (
     "CreateProcessSecurityEnvironment", "QueryProcessSecurityEnvironmentSupport"
 )
+# what Git's bash runs for chain(): "$0" is Python, $1 CHAIN_PY, $2 the folder of rk's
+# code. /proc/<pid>/winpid turns a pid of that shell into Windows' own
+CHAIN_SH: str = (
+    '"$0" -I -c "$1" "$2" "$PPID" "$$"'
+    ' "$(cat "/proc/$PPID/winpid" 2>/dev/null || echo none)"'
+    ' "$(cat "/proc/$$/winpid" 2>/dev/null || echo none)"'
+)
+# no slash in it: Git's bash rewrites an argument that looks like a path
+CHAIN_PY: str = """\
+import os, sys
+sys.path.insert(0, sys.argv[1])
+from research_kit.scripts import windows
+up = windows.parents()
+walk = [os.getpid()]
+while up.get(walk[-1], walk[-1]) not in walk:
+    walk.append(up[walk[-1]])
+print('$PPID {}, $$ {}, winpid of $PPID {}, of $$ {};'.format(*sys.argv[2:]),
+      'Python', os.getpid(), 'has parent', os.getppid(), 'and walks', *walk)
+"""
 
 
 def all_suites() -> list[str]:
     """Every suite the gate would find; on Windows without the gate's own test."""
     found: list[str] = [
-        p.relative_to(ROOT).as_posix() for d in FOLDERS for p in (ROOT / d).rglob("*")
+        p.relative_to(ROOT).as_posix() for p in (ROOT / "tests").rglob("*")
         if re.fullmatch(r"test-.*\.sh|test_.*\.py", p.name) and p.is_file()
-        and "node_modules" not in p.parts
     ]
     return sorted(set(found) - ({GATE_TEST} if sys.platform == "win32" else set()))
 
@@ -77,7 +100,7 @@ def run_suite(suite: str) -> tuple[str, int | None, int, str]:
         )
         rc: int | None
         try:
-            rc = p.wait(LIMIT_S)
+            rc = p.wait(max(0.0, min(LIMIT_S, END - time.monotonic())))
         except subprocess.TimeoutExpired:
             rc = None
             if sys.platform == "win32":  # with the programs it started
@@ -105,7 +128,7 @@ def digest(suite: str, rc: int | None, seconds: int, text: str) -> list[str]:
     inside: bool = False
     ended: bool = suite.endswith(".sh") and rc is not None
     for line in lines:
-        if line.startswith("FAIL "):
+        if line.startswith(("FAIL ", "FAIL:")):
             blocks.append([line])
             inside = True
         elif re.match(
@@ -115,7 +138,7 @@ def digest(suite: str, rc: int | None, seconds: int, text: str) -> list[str]:
             ended = ended or " failed" in line
         elif inside:
             blocks[-1].append(line)
-    names: list[str] = [b[0][5:].split(":")[0][:80] for b in blocks]
+    names: list[str] = [b[0][5:].strip().split(":")[0][:80] for b in blocks]
     end: list[str] = []
     if not blocks or not ended:  # it died on the way: what it said last
         end = ["(it did not run to its end; its last lines)", *lines[-20:]]
@@ -140,8 +163,10 @@ def system() -> str:
     import winreg
     path: str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion"
     try:
+        # pyrefly: ignore[missing-attribute] -- Windows only, see the return above
         with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, path) as key:
             name, version, build, update = (
+                # pyrefly: ignore[missing-attribute] -- Windows only
                 winreg.QueryValueEx(key, v)[0]
                 for v in ("ProductName", "DisplayVersion", "CurrentBuild", "UBR")
             )
@@ -153,6 +178,7 @@ def system() -> str:
 def mxc() -> str:
     """Whether this Windows has MXC's functions; they are looked up, not called."""
     try:  # winmode: LOAD_LIBRARY_SEARCH_SYSTEM32
+        # pyrefly: ignore[missing-attribute] -- WinDLL is Windows only, as this is
         dll: ctypes.WinDLL = ctypes.WinDLL(MXC_DLL, winmode=0x800)
     except OSError as e:
         return f"MXC: no, {MXC_DLL} does not load ({e})"
@@ -162,7 +188,41 @@ def mxc() -> str:
     return f"MXC: yes, {MXC_DLL} has {' and '.join(MXC)} (not called)"
 
 
+def temps() -> str:
+    """The temp folders that Windows names, as rk asks for them (TEMP, TMP, the
+    profile's), and the one Python uses; they differ on some machines (DB-368)."""
+    try:
+        named: str = ", ".join(windows.temp_folders()) or "nothing"
+    except Exception as e:  # whatever it is, the list of the suites must come out
+        named = f"no answer ({type(e).__name__}: {e})"
+    return f"temp folders: Windows names {named}; Python uses {tempfile.gettempdir()}"
+
+
+def chain() -> str:
+    """The pids between this process and a Python that Git's bash starts, plainly and
+    before a pipe: as the shell counts them, as Windows does, and how far
+    windows.parents() leads upward (DB-361)."""
+    found: list[str] = []
+    for how, more in (("plain", ""), ("with | cat", " | cat")):
+        try:  # a file, not a pipe: see run_suite
+            with tempfile.TemporaryFile() as out:
+                subprocess.run(
+                    [bash(), "-c", CHAIN_SH + more, Path(sys.executable).as_posix(),
+                     CHAIN_PY, (ROOT / "src").as_posix()],
+                    stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
+                    timeout=60,
+                )
+                out.seek(0)
+                text: str = out.read().decode("utf-8", errors="replace")
+            said: str = " ".join(text.split())[-WIDTH:] or "nothing printed"
+        except Exception as e:  # whatever it is, the list of the suites must come out
+            said = f"no answer ({type(e).__name__})"
+        found.append(f"{how}: {said}")
+    return f"processes below {os.getpid()}: {'; '.join(found)}"
+
+
 def main(argv: list[str]) -> int:
+    """Runs the suites named, or all; prints the table; 1 when one failed."""
     if argv and argv[0].startswith("-"):
         print(__doc__)
         return 2
@@ -178,7 +238,7 @@ def main(argv: list[str]) -> int:
             body += digest(suite, rc, seconds, text)
     report: str = "\n".join([
         system(), f"Python {platform.python_version()}",
-        *([mxc()] if sys.platform == "win32" else []),
+        *([mxc(), temps(), chain()] if sys.platform == "win32" else []),
         f"{failed} of {len(suites)} suites failed", "", *body,
     ])
     print(f"\n===== the list\n{report}", flush=True)

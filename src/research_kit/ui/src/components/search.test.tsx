@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // The search field's proposals (T-554) in the whole app on the fake server: ids, titles and
-// matches by meaning, by keys and mouse, in the header field and in Ctrl/Cmd-K.
+// matches by meaning, by keys and mouse, in the header field.
 import { act, cleanup, fireEvent, render, type RenderResult } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import App from "@/App";
@@ -188,7 +188,7 @@ describe("a text shaped like an id that names no entry", () => {
     expect(finds()).toEqual([]);
   });
 
-  test("is looked up by title and meaning, in the header and in Ctrl/Cmd-K", async () => {
+  test("is looked up by title and meaning", async () => {
     server.ledger.entries.push(entry("T-900", { title: "sandbox on Windows x64" }), entry("T-901", { title: "titles in utf-8" }));
     const v = await open();
     for (const [q, id] of [["x64", "T-900"], ["utf-8", "T-901"]]) {
@@ -198,17 +198,29 @@ describe("a text shaped like an id that names no entry", () => {
       expect(panel()).not.toContain("no match");
     }
     expect(finds()).toHaveLength(2);
-    await act(async () => {
-      fireEvent.keyDown(window, { key: "k", ctrlKey: true });
-    });
-    await advance();
-    await type(document.querySelector('[role="dialog"] input') as HTMLInputElement, "x64");
-    expect(document.querySelectorAll('[role="dialog"] [data-id="T-900"]')).toHaveLength(1);
   });
 });
 
 describe("the header field", () => {
-  test("an answer that is no JSON (a server without the route) says HTTP 404", async () => {
+  test("a change of the ledger asks again; the hits stay until the new answer is there", async () => {
+    server.found["zebra"] = ["T-31"];
+    const v = await open();
+    await type(field(v), "zebra");
+    await advance(250);
+    expect(listed()).toEqual(["T-31"]);
+    server.found["zebra"] = ["D-9"];
+    let release = (): void => {};
+    server.holdFind["zebra"] = new Promise<void>((r) => (release = r));
+    server.head = { ledger: "2", notes: "1" };
+    await advance(2000); // the next probe sees it
+    expect(finds()).toHaveLength(2);
+    expect(listed()).toEqual(["T-31"]);
+    release();
+    await advance(0);
+    expect(listed()).toEqual(["D-9"]);
+  });
+
+  test("an answer that is no JSON (a server without the route) says the server is older", async () => {
     const real = globalThis.fetch;
     vi.stubGlobal("fetch", (url: string, init?: RequestInit) =>
       String(url).startsWith("/api/find")
@@ -217,7 +229,7 @@ describe("the header field", () => {
     const v = await open();
     await type(field(v), "guard the");
     await advance(250);
-    expect(panel()).toContain("search failed: HTTP 404");
+    expect(panel()).toContain("search failed: this viewer runs an older rk");
     expect(listed()).toEqual(["D-9", "T-550"]);
   });
 
@@ -318,6 +330,8 @@ describe("the header field", () => {
     expect(panel()).toContain("no match");
     await type(field(v), "t-31");
     expect(listed()).toEqual(["T-31", "T-310"]);
+    await type(field(v), "t31, D-31");
+    expect(listed()).toEqual(["D-31", "T-31", "T-310"]);
     cleanup();
     const w = await open("#/list?idonly=1&exact=1");
     await type(field(w), "t-31");
@@ -326,27 +340,188 @@ describe("the header field", () => {
   });
 });
 
-describe("Ctrl/Cmd-K", () => {
-  test("the same list; the first row is marked, Enter opens it", async () => {
-    server.found["lantern"] = ["T-31"];
-    await open();
-    await key(document.body, "k"); // without Ctrl: nothing
-    await act(async () => {
-      fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+// T-808: in a narrow header a button stands for the field, which is on screen while it has the
+// focus. jsdom knows no widths: here the button is always there, as in the narrow header
+describe("the field shrunk to its icon", () => {
+  const icon = (): HTMLElement =>
+    document.querySelector('header button:is([aria-label="open search"], [aria-label^="search: "])') as HTMLElement;
+  const press = (init: KeyboardEventInit): boolean => {
+    let free = true; // true: the browser does its own with the key
+    act(() => {
+      free = fireEvent.keyDown(document.activeElement ?? document.body, init);
     });
-    await advance();
-    const box = document.querySelector<HTMLInputElement>('[role="dialog"] input');
-    expect(box).not.toBeNull();
-    expect(list()).toBeNull();
-    await type(box as HTMLInputElement, "lantern");
-    await advance(250);
-    expect(groups()).toEqual(["titles", "by meaning"]);
-    expect((box as HTMLInputElement).getAttribute("aria-activedescendant")).toBe(options()[0].id);
-    await key(box as Element, "ArrowDown");
-    await key(box as Element, "Enter");
-    await advance(20);
-    expect(location.hash).toBe("#/list?q=lantern&e=T-550");
-    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    return free;
+  };
+  const on = (platform: string): void =>
+    void Object.defineProperty(navigator, "platform", { value: platform, configurable: true });
+  afterEach(() => {
+    Reflect.deleteProperty(navigator, "platform"); // jsdom's own stands on the prototype
+  });
+
+  test("a click on it puts the cursor into the field", async () => {
+    const v = await open();
+    await act(async () => icon().click());
+    expect(document.activeElement).toBe(field(v));
+  });
+
+  test("the find shortcut goes to the field and selects its text; once more it is the browser's", async () => {
+    for (const [platform, own, other] of [
+      ["MacIntel", { key: "f", metaKey: true }, { key: "f", ctrlKey: true }],
+      ["Win32", { key: "f", ctrlKey: true }, { key: "f", metaKey: true }],
+    ] as const) {
+      on(platform);
+      const v = await open("#/list?q=lantern");
+      expect(press(other)).toBe(true);
+      expect(press({ ...own, shiftKey: true })).toBe(true);
+      expect(press({ ...own, altKey: true })).toBe(true);
+      expect(press({ key: "f", metaKey: true, ctrlKey: true })).toBe(true);
+      expect(document.activeElement).toBe(document.body);
+      expect(press({ ...own, key: "F" })).toBe(false); // caps lock
+      const box = field(v);
+      expect(document.activeElement).toBe(box);
+      expect([box.selectionStart, box.selectionEnd]).toEqual([0, "lantern".length]);
+      expect(press({ ...own, repeat: true })).toBe(false); // the key held, not pressed once more
+      expect(press(own)).toBe(true);
+      cleanup();
+    }
+  });
+
+  test("under a dialog or a menu the find shortcut is left to the browser, and so is a key already taken", async () => {
+    on("Win32");
+    const find = { key: "f", ctrlKey: true };
+    await open("#/list?trace=T-31");
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+    expect(press(find)).toBe(true);
+    cleanup();
+    const w = await open();
+    await key(w.getByRole("button", { name: /^sort:/ }), "Enter");
+    expect(document.querySelector('[role="menu"]')).not.toBeNull();
+    expect(press(find)).toBe(true);
+    cleanup();
+    await open();
+    const take = (ev: Event): void => ev.preventDefault();
+    document.body.addEventListener("keydown", take);
+    press(find);
+    document.body.removeEventListener("keydown", take);
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  test("/ goes to the field too, with or without Shift, and is no letter there while it is held", async () => {
+    for (const shiftKey of [false, true]) {
+      const v = await open("#/list?q=lantern");
+      for (const other of [{ ctrlKey: true }, { metaKey: true }, { altKey: true }]) {
+        expect(press({ key: "/", ...other })).toBe(true);
+      }
+      expect(document.activeElement).toBe(document.body);
+      expect(press({ key: "/", shiftKey })).toBe(false);
+      const box = field(v);
+      expect(document.activeElement).toBe(box);
+      expect([box.selectionStart, box.selectionEnd]).toEqual([0, "lantern".length]);
+      expect(press({ key: "/", shiftKey, repeat: true })).toBe(false);
+      expect(press({ key: "/", shiftKey })).toBe(true); // a letter, as in src/a.py
+      box.setSelectionRange(7, 7);
+      press({ key: "/", shiftKey, repeat: true }); // held a little long: what is typed is not marked
+      expect([box.selectionStart, box.selectionEnd]).toEqual([7, 7]);
+      cleanup();
+    }
+  });
+
+  test("/ is a letter in a note's box, and left alone under a dialog or a menu", async () => {
+    const v = await open("#/list?e=T-31");
+    const note = v.getByLabelText("new note on T-31");
+    await act(async () => note.focus());
+    expect(press({ key: "/" })).toBe(true);
+    expect(document.activeElement).toBe(note);
+    await key(v.getByRole("button", { name: /^sort:/ }), "Enter");
+    expect(document.querySelector('[role="menu"]')).not.toBeNull();
+    expect(fireEvent.keyDown(document.body, { key: "/" })).toBe(true);
+    cleanup();
+    await open("#/list?trace=T-31");
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+    expect(fireEvent.keyDown(document.body, { key: "/" })).toBe(true);
+  });
+
+  test("Ctrl/Cmd-K goes to the field from every tab and out of a note's box; the layer stays", async () => {
+    on("Win32");
+    for (const tab of ["overview", "list", "board", "stages", "timeline", "notes", "inbox"]) {
+      const v = await open(`#/${tab}`);
+      expect(press({ key: "k", ctrlKey: true })).toBe(false);
+      expect(document.activeElement).toBe(field(v));
+      expect(press({ key: "k", ctrlKey: true })).toBe(false); // again: not the browser's
+      cleanup();
+    }
+    const v = await open("#/list?e=T-31");
+    const note = v.getByLabelText("new note on T-31") as HTMLTextAreaElement;
+    fireEvent.change(note, { target: { value: "half a thought" } });
+    await act(async () => note.focus());
+    press({ key: "k", ctrlKey: true });
+    expect(document.activeElement).toBe(field(v));
+    expect(note.value).toBe("half a thought");
+    cleanup();
+    await open("#/list?trace=T-31");
+    expect(press({ key: "k", ctrlKey: true })).toBe(true);
+    expect(location.hash).toBe("#/list?trace=T-31");
+  });
+
+  test("the key is named: by the icon, by the field, and by a sign in the empty field", async () => {
+    const v = await open();
+    const sign = (): Element | null => document.querySelector("header kbd");
+    expect([icon().title, field(v).title, sign()?.textContent]).toEqual(["search (/)", "search (/)", "/"]);
+    await type(field(v), "lantern");
+    expect(sign()).toBeNull();
+  });
+
+  test("Tab does not stop at the icon: it goes to the field, which opens", async () => {
+    await open();
+    expect(icon().tabIndex).toBe(-1);
+  });
+
+  test("Esc closes the proposals, then the field, and only then the open entry", async () => {
+    const v = await open("#/list?e=T-31");
+    await act(async () => icon().click());
+    await type(field(v), "t55");
+    expect(list()).not.toBeNull();
+    press({ key: "Escape" });
+    expect([list(), document.activeElement]).toEqual([null, field(v)]);
+    press({ key: "Escape" });
+    expect(document.activeElement).toBe(icon());
+    expect(location.hash).toContain("e=T-31");
+    press({ key: "Escape" });
+    expect(location.hash).toBe("#/list?q=t55");
+  });
+
+  test("beside a wide field, where the icon is hidden, Esc too leaves the field first, then closes the entry", async () => {
+    const v = await open("#/list?e=T-31");
+    icon().focus = (): void => {}; // what a browser does with a hidden button
+    await act(async () => field(v).focus());
+    press({ key: "Escape" });
+    expect(document.activeElement).toBe(document.body);
+    expect(location.hash).toBe("#/list?e=T-31");
+    press({ key: "Escape" });
+    expect(location.hash).toBe("#/list");
+  });
+
+  test("Esc on the x inside the field closes the field, not the entry", async () => {
+    await open("#/list?e=T-31&q=t55");
+    await act(async () => clear()?.focus());
+    press({ key: "Escape" });
+    expect(document.activeElement).toBe(icon());
+    expect(location.hash).toContain("e=T-31");
+  });
+
+  test("a search that is on: the button is pressed and says the text, the x beside it clears it", async () => {
+    await open();
+    const beside = (): HTMLElement | null => icon().parentElement?.querySelector(':scope > [aria-label="clear search"]') ?? null;
+    expect([icon().getAttribute("aria-pressed"), icon().title, beside()]).toEqual([null, "search (/)", null]);
+    cleanup();
+    const v = await open("#/list?q=lantern");
+    expect(icon().getAttribute("aria-pressed")).toBe("true");
+    expect(icon().getAttribute("aria-label")).toBe("search: lantern");
+    expect(icon().title).toBe("search: lantern (/)");
+    await act(async () => beside()?.click());
+    expect(location.hash).toBe("#/list");
+    expect(field(v).value).toBe("");
+    expect(document.activeElement).toBe(icon()); // the field stays closed
   });
 });
 
@@ -502,33 +677,6 @@ describe("a new search", () => {
     expect(field(v).value).toBe("lan");
     await type(field(v), "lant");
     expect(location.hash).toBe("#/list?q=lant&commit=abc");
-  });
-
-  test("a text from Ctrl/Cmd-K replaces the whole search: the exact fields go, also beside a text", async () => {
-    const palette = async (): Promise<HTMLInputElement> => {
-      await act(async () => {
-        fireEvent.keyDown(window, { key: "k", ctrlKey: true });
-      });
-      await advance();
-      return document.querySelector('[role="dialog"] input') as HTMLInputElement;
-    };
-    await open(`#/list?status=open&q=guard&${set}`);
-    let box = await palette();
-    await type(box, "lantern");
-    await key(box, "Enter");
-    await advance(20);
-    expect(location.hash).toBe("#/list?status=open&q=lantern&e=D-9");
-    cleanup();
-    for (const [text, hash] of [["zzzz", "#/list?q=zzzz"], ["b1fa970", "#/list?commit=b1fa970"]]) {
-      await open(`#/list?q=guard&${set}`); // its row "Advanced search"
-      box = await palette();
-      await type(box, text);
-      await act(async () => {
-        fireEvent.click(document.querySelector('[role="dialog"] [data-advanced]') as Element);
-      });
-      expect(location.hash).toBe(hash);
-      cleanup();
-    }
   });
 
   test("on the notes tab the exact fields are left alone", async () => {

@@ -1,102 +1,17 @@
 import { Button } from "@/components/ui/button";
-import {
-  DropdownMenu,
-  DropdownMenuCheckboxItem,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
 import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import {
-  ALL,
-  ITEM_STATUSES,
-  ITEM_TYPES,
-  NONE,
-  NO_FILTERS,
-  STATUSES,
-  byId,
-  facets,
-  filtered,
-  groupToggle,
-  idHint,
-  itemStatus,
-  noteFacets,
-  statusFilter,
-  type Entry,
-  type Ledger,
-  type NotesData,
-  type Route,
-} from "@/lib/ledger";
+import { facets, filtered, idHint, NO_FILTERS, NONE, statusFilter } from "@/lib/list";
+import type { Route } from "@/lib/route";
+import { Multi } from "@/components/shared/Multi";
+import { useContext } from "react";
+import { EntryIndex } from "@/components/shared/IdLink";
+import { STATUSES } from "@/lib/entry";
+import type { Entry, Ledger, NotesData } from "@/lib/types";
+import { groupToggle, ITEM_STATUSES, ITEM_TYPES, itemStatus, noteFacets } from "@/lib/notes";
 
 type Key = "status" | "type" | "stage" | "owner";
-
-export function Multi({
-  label,
-  options,
-  selected,
-  onChange,
-}: {
-  label: string;
-  options: { value: string; text: string }[];
-  selected: string[];
-  onChange: (v: string[]) => void;
-}) {
-  // `all` sets the token ALL: every option checked, also one that appears later;
-  // unchecking one then leaves the explicit list of the others
-  const all = selected.includes(ALL);
-  const has = (v: string): boolean => all || selected.includes(v);
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button variant="outline" size="sm">
-          {label}
-          {selected.length > 0 && (
-            <span className="text-muted-foreground">({all ? "all" : selected.length})</span>
-          )}
-        </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="max-h-80 overflow-y-auto">
-        <div className="sticky top-0 z-10 flex gap-1 bg-popover pb-1">
-          <DropdownMenuItem
-            className="text-muted-foreground"
-            onSelect={(ev) => {
-              ev.preventDefault(); // keep the menu open
-              onChange([ALL]);
-            }}
-          >
-            all
-          </DropdownMenuItem>
-          <DropdownMenuItem
-            className="text-muted-foreground"
-            onSelect={(ev) => {
-              ev.preventDefault();
-              onChange([]);
-            }}
-          >
-            none
-          </DropdownMenuItem>
-        </div>
-        {options.map((o) => (
-          <DropdownMenuCheckboxItem
-            key={o.value}
-            checked={has(o.value)}
-            onSelect={(ev) => ev.preventDefault()} // keep the menu open
-            onCheckedChange={(on) => {
-              const now = all ? options.map((x) => x.value) : selected;
-              onChange(on ? [...now, o.value] : now.filter((s) => s !== o.value));
-            }}
-          >
-            <span className="max-w-[32ch] truncate" title={o.text}>
-              {o.text}
-            </span>
-          </DropdownMenuCheckboxItem>
-        ))}
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
-}
 
 // T-559: the exact fields behind "More filters"; each keystroke narrows the list
 function More({
@@ -171,6 +86,7 @@ function Chip({ name, text, onClick }: { name: string; text: string; onClick: ()
 
 // "Match ids only" holds for the search field on every tab, so each filter row shows it
 const NO_IDS = { idOnly: false, exact: false };
+
 function IdsChip({ route, patch }: { route: Route; patch: (p: Partial<Route>) => void }) {
   const text = route.exact ? "ids only: whole ids" : "ids only";
   return route.idOnly ? <Chip name="ids" text={text} onClick={() => patch(NO_IDS)} /> : null;
@@ -190,12 +106,12 @@ export function Filters({
   onMore?: (open: boolean) => void;
 }) {
   const f = facets(ledger);
-  const ids = byId(ledger);
+  const { entries } = useContext(EntryIndex);
   const plain = (vs: string[]) =>
     vs.map((v) => ({ value: v, text: v === NONE ? "(none)" : v }));
   const stages = f.stage.map((v) => ({
     value: v,
-    text: v === NONE ? "unstaged" : `${v} ${ids.get(v)?.title ?? ""}`.trim(),
+    text: v === NONE ? "unstaged" : `${v} ${entries.get(v)?.title ?? ""}`.trim(),
   }));
   const set = (k: Key) => (v: string[]) => patch({ [k]: v });
   const { from, to } = route;

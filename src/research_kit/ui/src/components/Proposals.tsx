@@ -1,21 +1,20 @@
-// The proposals under a search field (T-554): one listbox for the header field and
-// Ctrl/Cmd-K. The focus stays in the field (ARIA combobox); the keys are read there.
+// The proposals under the search field (T-554): a listbox. The focus stays in the field
+// (ARIA combobox); the keys are read there.
 import { useEffect, useState, type KeyboardEvent, type ReactNode } from "react";
-import { labelOf, shownLabel, shownStatus, type Entry } from "@/lib/ledger";
+import { labelOf, shownLabel, shownStatus } from "@/lib/entry";
+import type { Entry } from "@/lib/types";
 import type { useProposals } from "@/lib/search";
 import { typeClasses } from "@/lib/typeColor";
 
-// The marked row of the list `id`. `floor` -1: no row is marked until Down (the header,
-// where Enter keeps its own meaning); 0: the first one is (the dialog). A new `text`
-// drops the mark. `onKeyDown` answers true when it took the key. `more`: a last row below
-// the entries (T-559, "Advanced search"), never marked by itself.
+// The marked row of the list `id`: none until Down, so that Enter keeps its own meaning.
+// A new `text` drops the mark. `onKeyDown` answers true when it took the key. `more`: a
+// last row below the entries (T-559, "Advanced search"), never marked by itself.
 const MORE = "more"; // no entry id has this form
 
 export function useMarked(
   id: string,
   found: ReturnType<typeof useProposals>,
   text: string,
-  floor: -1 | 0,
   onOpen: (entry: string) => void,
   more?: { label: string; open: () => void },
 ) {
@@ -23,7 +22,7 @@ export function useMarked(
   const rows = more ? [...entries, MORE] : entries;
   const [mark, setMark] = useState({ text, row: "" });
   const at = mark.text === text ? rows.indexOf(mark.row) : -1;
-  const marked: string | undefined = at >= 0 ? rows[at] : floor === 0 ? entries[0] : undefined;
+  const marked: string | undefined = rows[at];
   const active = marked ? `${id}-${marked}` : undefined;
   const set = (row: string): void => setMark({ text, row });
   useEffect(() => {
@@ -34,7 +33,7 @@ export function useMarked(
     const step = ev.key === "ArrowDown" ? 1 : ev.key === "ArrowUp" ? -1 : 0;
     if (step < 0 && !marked) return false; // the caret's own key
     if (step) {
-      const to = Math.min(Math.max(rows.indexOf(marked ?? "") + step, floor), rows.length - 1);
+      const to = Math.min(Math.max(rows.indexOf(marked ?? "") + step, -1), rows.length - 1);
       set(rows[to] ?? "");
     } else if (ev.key === "Enter" && marked) {
       if (marked === MORE) more?.open();

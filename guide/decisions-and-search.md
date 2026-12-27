@@ -23,7 +23,7 @@ an event can be made a decision and the other way round, and it keeps its number
 
 | Moment | What the hooks add |
 |---|---|
-| Session start | the open list, where the session stands (stage, running tasks, what waits for you), pinned decisions first, then the claimed stage's decisions |
+| Session start | the list of your corrections (what you had to say about how agents work here), the open list, where the session stands (stage, running tasks, what waits for you), then the pinned decisions and the claimed stage's |
 | After a compaction | the same, plus the decisions this session logged before the compact |
 | A prompt of yours | up to three decisions in force, only on a strong match: you name the decision (`D-7`) or a file it carries, or your words fit it closely. Otherwise nothing |
 | A question the agent asks you (Claude Code, opencode, Mistral Vibe) | no record. If the agent has not searched the ledger since your last message, its question is held back once: it is told to search and to put the result into the question, "Looked up: D-7" or "Looked up: nothing found" |
@@ -37,8 +37,9 @@ A decision is shown once per session. Only a pinned one comes back: when the age
 first edits a file it belongs to, at most every 30 minutes. Matching is by words.
 `rk brief` and `rk focus` print what a session start would show.
 
-**Pin your standing rules.** The start block leads with pinned decisions; with
-none pinned it shows the newest ones, which is mostly noise. `rk pin --suggest`
+**Pin your standing rules.** Of the decisions in the start block the pinned ones come
+first, after the list of your corrections; with none pinned it shows the newest ones,
+which is mostly noise. `rk pin --suggest`
 lists candidates (read them first), `rk pin D-4 --note "<why>"` pins,
 `rk unpin D-4` clears it.
 
@@ -64,8 +65,8 @@ T-3 running 0.80 Fit the temperature drift model per buoy [S-2]
   next step, what needs you, and how many questions you put off; then a chapter per
   stage: why it was opened, what it brought, what changed its course. `--stage S-2` adds
   the way from its decisions to the proof, `--full` shows everything, `--format html`
-  makes one page to save. The viewer's overview tells the same. `rk set D-12 --milestone
-  1.0` marks a release in it.
+  makes one page to save. The viewer's status page tells the same, with what needs
+  you first. `rk set D-12 --milestone 1.0` marks a release in it.
 - `rk trace D-5`: what led to an entry and what came of it (here: superseded
   by D-7). `rk trace calib/drift.py`: the tasks that changed a file and the
   decisions behind them. `rk trace a1b2c3d`: the same for a commit.

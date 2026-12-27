@@ -1,0 +1,2 @@
+{"ledger": "81a8524ff9ecf734", "form": 2, "week": "2026-W53", "days": "2026-12-28 to 2027-01-03", "read me": "one line per change, the newest last; rk writes this file, nobody edits it"}
+{"ts": "2027-01-03T23:30:00-10:00", "who": "lead", "ev": "set", "id": "T-3", "f": {"note": "as D-1 says, before T-1"}, "kit": "0.3.9", "sid": "two", "on": {"T-3": "ff2280de"}, "ids": {"T-3": "ff2280de2f043585"}}

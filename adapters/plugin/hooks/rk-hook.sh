@@ -197,13 +197,23 @@ plain() { # plain <key>: the input holds one key <key>, its value is a string, a
   for w; do case "$w" in --ou* | --ext*) return 1 ;; esac; done
 }
 
-has_ledger() { # has_ledger <folder>: pm/ledger.jsonl there or in a parent up to the git
+ledger_in() { # ledger_in <folder>: it holds pm/ledger.jsonl, or weekly files that lost it
+  # (as has_ledger in project/place.py)
+  local f
+  [ -f "$1/pm/ledger.jsonl" ] && return 0
+  for f in "$1"/pm/ledger/[0-9][0-9][0-9][0-9]/[0-9][0-9]-W[0-9][0-9]-ledger.jsonl; do
+    [ -f "$f" ] && return 0
+  done
+  return 1
+}
+
+has_ledger() { # has_ledger <folder>: a ledger there or in a parent up to the git
   # top level, or the folder is a linked worktree whose main checkout holds one
   local d="${1//\\//}" up line g
   [ -n "$d" ] || return 1
   case "$d" in /* | [A-Za-z]:*) ;; *) d="$PWD/$d" ;; esac
   while :; do
-    [ -f "$d/pm/ledger.jsonl" ] && return 0
+    ledger_in "$d" && return 0
     if [ -f "$d/.git" ]; then
       line=""
       IFS= read -r line <"$d/.git"
@@ -212,7 +222,7 @@ has_ledger() { # has_ledger <folder>: pm/ledger.jsonl there or in a parent up to
       [ "$g" != "$line" ] || return 1
       case "$g" in /* | [A-Za-z]:*) ;; *) g="$d/$g" ;; esac
       g="${g%/worktrees/*}"
-      [ "${g##*/}" = .git ] && [ -f "${g%/.git}/pm/ledger.jsonl" ]
+      [ "${g##*/}" = .git ] && ledger_in "${g%/.git}"
       return
     fi
     [ -e "$d/.git" ] && return 1

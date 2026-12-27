@@ -4,8 +4,7 @@ If the user's words already name an action (`init`, `add-kind`, `upgrade`, `sync
 `migrate`, `close`, `prepare`, `resume`, `doctor`, `viewer`), skip the menu and run it (step 4).
 
 1. Look at the repo first (nothing else yet): does `AGENTS.md` exist with a
-   `<!-- research-kit:` stamp (or a legacy `<!-- paper-playbook:` stamp)? Read its
-   appendix `Mode:` line and the kinds block.
+   `<!-- research-kit:` stamp? Read its appendix `Mode:` line and the kinds block.
 2. Ask one question, "What do you want to do?" (via {{ASK}}). Put the option that fits
    the repo state first, labelled `(Recommended)`:
    - **Set up / extend repo**: no research-kit `AGENTS.md` -> init; else add a kind,

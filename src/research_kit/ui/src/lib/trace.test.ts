@@ -1,7 +1,7 @@
 // The step from the trace's nodes to the trees that are drawn (T-546), and its address.
 import { expect, test, vi } from "vitest";
 import { tnode, traced } from "@/lib/fakeServer";
-import { formatRoute, parseRoute } from "@/lib/ledger";
+import { formatRoute, parseRoute } from "@/lib/route";
 import { notDrawn, traceHref, trees, type Twig } from "@/lib/trace";
 
 // "T-481(T-478 T-480)": a card and the ones under it
@@ -30,7 +30,7 @@ test("what came of it: built, then, raised, decided, the rest; in each the oldes
       tnode("F-1", "down", "D-1", "LATER"), tnode("D-2", "down", "D-1", "DECIDED AFTER"),
       tnode("DB-2", "down", "D-1", "RAISED"), tnode("T-2", "down", "D-1", "BUILT BY"),
       tnode("T-3", "down", "D-1", "BUILT BY"), tnode("T-4", "down", "D-1", "THEN"),
-      tnode("T-5", "down", "D-1", "CHECKED BY"),
+      tnode("T-5", "down", "D-1", "CHECKED BY?"),
     ],
   }));
   expect(show(t.up)).toBe("T-9 DB-8");
@@ -49,7 +49,7 @@ test("what is left out below an entry is said there, what the cap cut once for t
     ],
   });
   const { up, down } = trees(t);
-  expect(show(up)).toBe("D-1 [28 links: open its trace]");
+  expect(show(up)).toBe("D-1 [28 links: select it, then trace]");
   expect(show(down)).toBe("T-2(T-3) [+ 3 more]");
   expect(notDrawn(t)).toEqual(["T-8", "T-9"]);
 });

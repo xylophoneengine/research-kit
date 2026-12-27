@@ -26,15 +26,21 @@
 #   4. the plugin holds no core file (skills/research-kit/{scripts,template,ui})
 #      and no hook, hooks.json, command, skill, template file, packaged guide
 #      (src/research_kit/guides), README or guide page names one by path (rk.py,
-#      scripts/recall.py): they call rk
+#      scripts/ledger/search/lookup.py): they call rk
 #   5. anon check (scripts/anon_check.sh) over the range, allowlist read
 #      from the tip being checked, not from the working tree. --anon-done
 #      skips it: only the pre-push hook passes it, right after its own anon
 #      check of the same push, and only for a ref the remote already has (the
 #      range holds every commit the push sends, plus the ref names), so one
 #      push scans once; a new remote ref (tag, first main) scans twice
-#   6. every test-*.sh / test_*.py under adapters/, plugins/, scripts/ and src/
-#      (one anywhere else fails the gate: it would never run), run on an
+#  5a. ruff check and pyrefly check (settings: the tip's pyproject.toml), on the
+#      export of 6, in every mode. A tool that is not installed (a GUI client's
+#      PATH) is skipped with a warning, never refused. RK_RUFF and RK_PYREFLY
+#      name other programs than ruff and pyrefly
+#  5b. the order of the code folders (scripts/layers.py, the tip's, on the export
+#      of 6, in every mode): no file uses what stands above it, no circle of files
+#   6. every test-*.sh / test_*.py under tests/ (D-718; one anywhere else
+#      fails the gate: it would never run), run on an
 #      export of the range's tip commit (not the working tree); run a second
 #      time with /bin/bash and /usr/bin/python3 in a bare environment when
 #      those differ from the bash and python3 on PATH. Suites run side by side,
@@ -45,7 +51,7 @@
 #      suites: part 1 runs a stage from open to stage-close under RK_HARNESS=none
 #      in a temp repo, part 2 scans the template and `rk guide <topic> --for none`
 #      for Claude Code names, part 3 is the size check (3) of the AGENTS.md written
-#      for each setup (src/research_kit/scripts/plainshell.py); a tip with
+#      for each setup (scripts/plainshell.py); a tip with
 #      no rk core (the gate's own test repos) skips it with a line
 #   7. claude plugin validate for the marketplace and each plugin (skipped
 #      with a warning when the claude binary is absent)
@@ -59,12 +65,12 @@
 # (/bin/bash, /usr/bin/python3, or RK_SYSTEM_BASH, RK_SYSTEM_PYTHON). No stamp from a FAIL,
 # from a --landing run, from a working tree with changes
 # to tracked files or whose tree is not the tip's, or from a run that skipped
-# the system pass or plugin validate. --reuse (the pre-push hook passes it): when
+# the system pass, ruff, pyrefly or plugin validate. --reuse (the pre-push hook passes it): when
 # the stamp exists, say so in one line and exit 0 without checking. Force the
 # full run: RK_GATE_FULL=1 (e.g. RK_GATE_FULL=1 git push). Not in the key: the
-# versions of the tools on PATH (bash, python3, claude; the PATH of a GUI
-# client differs from the terminal's); a stamp vouches for the tools on PATH of
-# the run that wrote it.
+# versions of the tools on PATH (bash, python3, ruff, pyrefly, claude; the PATH
+# of a GUI client differs from the terminal's); a stamp vouches for the tools on
+# PATH of the run that wrote it.
 # Suite markers (DB-279): a run whose 6a and suite runs all passed, the system
 # pass included, writes <git common dir>/rk-gate/suites-<key>, from a dirty
 # working tree or --landing too (the suites run on the export). The key hashes
@@ -189,7 +195,7 @@ for a in $adapters; do
 done
 echo "release_check: version ok"
 
-# 2. stamp rule (stamp line format: STAMP_RE in src/research_kit/scripts/ledger.py)
+# 2. stamp rule (stamp line format: STAMP_RE in src/research_kit/scripts/ledger/constants.py)
 tpl=src/research_kit/template
 stamp() { # <rev:path> -> stamp line, or nothing
   git show "$1" 2>/dev/null |
@@ -223,9 +229,8 @@ fi
 
 # 4. the plugin holds no copy of the core and names no core file by path (D-276):
 # the hooks and texts call rk. A core module name starts at a word edge, so
-# framework.py is no hit. Test files (test-*.sh, test_*.py), their helpers and
-# fixtures (test-*.py, test-*.jsonl) feed such names to the code under test as data and the scenarios
-# folder is not scanned (D-302).
+# framework.py is no hit. tests/ is not scanned: the suites feed such names to the
+# code under test as data (D-302).
 p=adapters/plugin
 held="$(git ls-tree -r --name-only "$tip" -- $p/skills/research-kit/scripts \
   $p/skills/research-kit/template $p/skills/research-kit/ui)"
@@ -233,11 +238,9 @@ held="$(git ls-tree -r --name-only "$tip" -- $p/skills/research-kit/scripts \
   printf '%s\n' "$held" >&2
   fail "$p holds core files (the core lives in src/research_kit)"
 }
-core='(rk|recall|ledger|rkindex|story|notes|ui|vectors|semantic|session|hook|caps|guide|plainshell|taskbrief|trail)' # the modules of src/research_kit/scripts
+core='(rk|(ledger|hook|agents|kit)([/_][a-z_]+)*|lookup|index|story|trace|notes|server|vectors|semantic|session|start_text|harness|guide|plainshell|brief|commits)' # the modules of src/research_kit/scripts
 hits="$(git grep -n -I -E "(^|[^[:alnum:]_])$core\\.py|skills/research-kit/(scripts|template|ui)" "$tip" -- \
-  $p/hooks $p/skills "$tpl" src/research_kit/guides README.md guide \
-  ':(exclude,glob)**/test-*.sh' ':(exclude,glob)**/test_*.py' \
-  ':(exclude,glob)**/test-*.py' ':(exclude,glob)**/test-*.jsonl' | sed "s/^$tip://" || true)"
+  $p/hooks $p/skills "$tpl" src/research_kit/guides README.md guide | sed "s/^$tip://" || true)"
 [ -z "$hits" ] || {
   printf '%s\n' "$hits" >&2
   fail "a core module or core folder is named by path (hits above): call rk"
@@ -261,7 +264,10 @@ stop() { # end every running suite with all its processes (each has its own grou
 }
 trap '{ stop; } 2>/dev/null; rm -rf "$work"' EXIT
 mkdir "$work/tree"
-git archive "$tip" | tar -x -C "$work/tree"
+# through a file, no pipe: tar stops reading at the archive's end mark, and a git
+# that still writes then dies (exit 141, seen on GitHub's Mac)
+git archive -o "$work/tip.tar" "$tip"
+tar -xf "$work/tip.tar" -C "$work/tree"
 # Second pass with the system tools (macOS: bash 3.2, Python 3.9). Why: a
 # push from a GUI client runs the hook with them, and they found bugs that
 # every run with the tools on PATH had passed. Tests may point these elsewhere
@@ -297,27 +303,57 @@ reused="" # when this tree passed 6a and 6: what the marker says
 # would then write into the pushing repo. From here on, no inherited repo.
 unset $(git rev-parse --local-env-vars)
 cd "$work/tree"
+# 5a. the linters (header)
+lint() { # lint <name> <program> <args...>
+  local name="$1"
+  shift
+  if ! command -v "$1" >/dev/null 2>&1; then
+    echo "release_check: WARNING $name not found, $name check SKIPPED" >&2
+    nostamp="${nostamp:+$nostamp, }$name skipped"
+    return 0
+  fi
+  # another program under that name would find nothing, and the stamp would vouch for it
+  case "$("$1" --version 2>/dev/null)" in
+    "$name "*) ;;
+    *) fail "$name check: $1 --version does not answer as $name" ;;
+  esac
+  "$@" >"$work/log" 2>&1 || {
+    cat "$work/log" >&2
+    fail "$name check (its output above)"
+  }
+  echo "release_check: $name ok"
+}
+lint ruff "${RK_RUFF:-ruff}" check --no-cache
+lint pyrefly "${RK_PYREFLY:-pyrefly}" check
+# 5b. the order of the code folders (header)
+if [ -f scripts/layers.py ]; then
+  python3 -I scripts/layers.py . >"$work/log" 2>&1 || {
+    cat "$work/log" >&2
+    fail "layers check (its output above)"
+  }
+  echo "release_check: layers ok"
+else # the gate's own test repos
+  echo "release_check: no scripts/layers.py at the tip, layers check skipped"
+fi
 # 6a. plain-shell proof (W9, header): each part prints its hits or failed steps
 if [ -n "$reused" ]; then
   echo "release_check: suites skipped: tree ${tree:0:12} passed them $reused; RK_GATE_FULL=1 runs them"
 elif [ -f src/research_kit/scripts/rk.py ]; then
   for part in scenario scan size; do
-    python3 -I src/research_kit/scripts/plainshell.py "$part" 2>&1 |
+    python3 -I scripts/plainshell.py "$part" 2>&1 |
       sed 's/^/release_check: /' || fail "plain-shell $part (above)"
   done
 else
   echo "release_check: no src/research_kit/scripts/rk.py at the tip, plain-shell proof skipped"
 fi
-tests="$(for d in adapters plugins scripts src; do
-  [ -d "$d" ] && find "$d" -type f \( -name 'test-*.sh' -o -name 'test_*.py' \) \
-    -not -path '*/node_modules/*'
-done | sort)"
-# a suite outside those folders would never run: the gate fails instead (0.3.2 B2)
+tests="$([ ! -d tests ] ||
+  find tests -type f \( -name 'test-*.sh' -o -name 'test_*.py' \) | sort)"
+# a suite outside tests/ would never run: the gate fails instead (0.3.2 B2)
 lost="$(find . -type f \( -name 'test-*.sh' -o -name 'test_*.py' \) -not -path '*/node_modules/*' |
   sed 's#^\./##' | sort | comm -23 - <(printf '%s\n' "$tests"))"
 [ -z "$lost" ] || {
   printf '%s\n' "$lost" >&2
-  fail "a test suite lies outside adapters/, plugins/, scripts/ and src/ (above): the gate would not run it"
+  fail "a test suite lies outside tests/ (above): the gate would not run it"
 }
 [ -z "$reused" ] || tests="" # this tree passed them (marker, above): none runs
 [ -z "$rules" ] || {

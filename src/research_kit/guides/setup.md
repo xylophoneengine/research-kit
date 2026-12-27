@@ -135,7 +135,7 @@ From the first answer on, in every session:
   design, a scope or a limit) is logged at once, before the work it governs,
   receipt shown:
   `rk add decision "<title>" --owner user --desc "<what and why>" --then "<what follows>" --because "<the user's words>"`
-  (what follows: core 5.3). Init settings are no decisions (the appendix holds
+  (what follows: `rk guide ledger`). Init settings are no decisions (the appendix holds
   them). Why: a decision kept in chat, in GOALS.md or in a closing note is lost to
   the next session.
 - Anything else the user says about the work, a permission and a yes to any other plan

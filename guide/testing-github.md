@@ -26,10 +26,11 @@ need macOS or Linux.
 |---|---|
 | the first two | the system (on Windows with version and build) and the Python it ran on |
 | `MXC: yes` or `MXC: no` | only on Windows: whether this Windows has the functions of MXC, Microsoft's sandbox, which `rk run` is to use later. For information: it never makes a run fail |
+| `temp folders: ...` | only on Windows: the temp folders that Windows names, where `rk browser` saves files, and the one Python uses. For information too |
 | `2 of 31 suites failed` | the result; the run is red when a suite failed |
 | `ok      <suite> (5 s, 30 skipped)` | passed; `skipped` counts the tests that do not run on this system |
 | `FAILED  <suite> (exit 1, 9 s)` | below it the names of the failed tests, then the end of each error |
-| `FAILED  <suite> (stopped at 1800 s)` | the suite hung; below it the last lines it printed |
+| `FAILED  <suite> (stopped at 3000 s)` | the suite hung; below it the last lines it printed |
 
 The full output of every suite is in the job's log.
 

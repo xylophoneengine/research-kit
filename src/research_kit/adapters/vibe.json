@@ -34,7 +34,7 @@
     },
     "ledger": {
       "event": "pre-tool",
-      "rule": "no hand edit of pm/ledger.jsonl, pm/STATUS.md or the viewer stores, by shell or by the write_file or edit tool: every ledger write goes through rk; no git commit that holds only pm/ledger.jsonl"
+      "rule": "no hand edit of pm/ledger.jsonl, pm/ledger/, pm/STATUS.md or the viewer stores, by shell or by the write_file or edit tool: every ledger write goes through rk; no git commit that holds only the ledger"
     },
     "brief": {
       "event": "pre-tool",

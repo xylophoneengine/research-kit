@@ -1,7 +1,7 @@
 ## Compact Instructions
 
 When summarizing this session for compaction:
-- First line: the newest handoff file under `pm/handoffs/compact/` (if any) with "read it before any other step".
+- First line: the newest handoff file under `pm/handoffs/compact/` (if any) with "read it before any other step"; in a subagent or teammate its own order (brief) instead.
 - Keep verbatim: the user's decisions and rules, file paths, commit hashes, error messages, test and log file paths.
 - Keep per open stage: its folder `pm/stages/NN-<kind>-<topic>/` and the status of its `Done when` check.
 - Mark every claim about running agents, running commands or uncommitted work "unverified after compact".

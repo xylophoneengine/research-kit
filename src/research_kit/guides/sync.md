@@ -24,11 +24,6 @@ Claude Code: `/rk-sync` runs this guide.
    `Git policy:` or `Mode:` = the appendix line is missing or rk does not know its
    value, so the rules of every value are written (`all` in line 2): correct the
    line with the user, then rerun. Until `Git policy:` is corrected, `user commits` holds. `sync <repo_dir> --git user|orchestrator|integrator [--write]` switches the git policy, line and rules. `sync <repo_dir> --pm local|tracked [--write]` switches the repo: `local` writes `pm/config.json` and the exclude block, no `.gitignore` or `.gitattributes`; it is refused (exit 1, nothing written) while `pm/` has files in git, which the user untracks first. A repo that already excludes `/pm/`, `/AGENTS.md`, `/CLAUDE.md` and `/**/_dry/` by hand gets a second copy of them in the block; the hand lines can then go.
-   A repo with the legacy (pre-research-kit) stamp is migrated: `AGENTS.md` is
-   rewritten, `pm/` (folders, skeleton files, among them an empty
-   `pm/ledger.jsonl`), `pm/kinds/paper.md` and the
-   `.gitignore` block are added, old stage and waste paths are recorded in the
-   appendix as `Legacy stages:` / `Legacy waste:`; no existing file is moved.
 2. Sort each DROPPED line:
    - old template text (template changed since) -> drop;
    - repo-specific (names the project id, repo paths, dated user decisions) ->
@@ -43,10 +38,7 @@ Claude Code: `/rk-sync` runs this guide.
 <!-- rk:for claude-code -->
 4. `sync` also refreshes the marked `## Compact Instructions` block in
    `CLAUDE.md` (diff shown in the dry run, written only with `--write`; text
-   outside the markers is never touched, never counts as DROPPED). When it
-   migrates a legacy repo, it also rewrites a `paper/README.md` pointer in
-   `CLAUDE.md` to `pm/README.md` (named in the dry run; nothing else in the
-   file changes).
+   outside the markers is never touched, never counts as DROPPED).
 5. If `~/.claude/CLAUDE.md` already holds the `research-kit:global` block, show
    the `global-rules` dry-run diff; run it with `--write` only with consent.
 6. Tell the user: AGENTS.md loads at session start, so running teammates and

@@ -1,6 +1,8 @@
-// The trace's data (GET /api/trace; story.py `trace`) and the step from its list of nodes to
+// The trace's data (GET /api/trace; trace/way.py `trace`) and the step from its list of nodes to
 // the trees that the chart draws (T-546).
-import { cutTitles, fetchJson, formatRoute, ID_ONLY, parseRoute } from "@/lib/ledger";
+import { fetchJson } from "@/lib/api";
+import { cutTitles, ID_ONLY } from "@/lib/links";
+import { formatRoute, parseRoute } from "@/lib/route";
 
 // a review of a task; `by` the critic, "" for another owner
 export type Check = { id: string; owner: string; status: string; by: string };
@@ -21,7 +23,9 @@ export type TraceNode = Brief & {
 type Cut = { id: string; why: string; side?: "up" | "down" }[];
 export type EntryTrace = {
   root: string; kind: "entry"; nodes: TraceNode[]; cut: Cut;
-  head: Brief & { created: string; desc: string; chain: string[]; superseded_by: string; in_force: string };
+  head: Brief & { created: string; desc: string; chain: string[]; superseded_by: string; in_force: string; came?: string; reason?: string };
+  // the entries that the chart can grow to, the root too (D-712)
+  reach?: string[];
 };
 export type PathTrace = {
   root: string; kind: "path"; nodes: TraceNode[]; cut: Cut; head: { named_by: number; traced: number };
@@ -32,8 +36,10 @@ export type CommitTrace = {
 };
 export type TraceData = EntryTrace | PathTrace | CommitTrace;
 
-export const fetchTrace = (root: string): Promise<TraceData> =>
-  fetchJson<TraceData>("/api/trace?root=" + encodeURIComponent(root)).then(cutTitles);
+// `ways`: entries outside the chart; the server draws the way to each
+export const fetchTrace = (root: string, ways: string[] = []): Promise<TraceData> =>
+  fetchJson<TraceData>("/api/trace?root=" + encodeURIComponent(root)
+    + (ways.length ? "&with=" + ways.join(",") : "")).then(cutTitles);
 
 // the trace of `id` (an entry or a commit). On the trace tab: its new root, the entry in the
 // pane. Anywhere else: the layer over the page (`trace`, `te`); tab, filters and `e` stay.
@@ -45,10 +51,15 @@ export const traceHref = (id: string): string => {
   return formatRoute({ ...r, trace: id, te: r.trace ? (entry ? id : r.te) : null });
 };
 
+// `id` selected in the open trace, whose origin stays; `over`: in the layer over the page
+export const selectHref = (id: string, over: boolean): string =>
+  formatRoute({ ...parseRoute(location.hash), ...(over ? { te: id } : { e: id }) });
+
 // a card, the cards under it (away from the root) and, in words, what is not drawn there
 export type Twig = { n: TraceNode; kids: Twig[]; rest: string };
 
-const DOWN_ORDER = ["BUILT BY", "CHECKED BY", "THEN", "RAISED", "DECIDED AFTER"]; // as `rk trace` prints them
+// as `rk trace` prints them
+const DOWN_ORDER = ["BUILT BY", "RESTS ON IT", "BUILT BY?", "CHECKED BY?", "LINKED", "THEN", "RAISED", "DECIDED AFTER"];
 const rank = (n: TraceNode): number => {
   const i = DOWN_ORDER.indexOf(n.label);
   return n.side === "up" ? -1 : i < 0 ? DOWN_ORDER.length : i;
@@ -60,7 +71,7 @@ export function trees(t: EntryTrace | PathTrace): { up: Twig[]; down: Twig[] } {
   const nodes = [...t.nodes].sort((a, b) => rank(a) - rank(b));
   const rest = (n: TraceNode): string => {
     const hub = t.cut.find((c) => c.id === n.id && c.why.startsWith("hub: "));
-    return hub ? `${hub.why.slice(5)}: open its trace` : n.more > 0 ? `+ ${n.more} more` : "";
+    return hub ? `${hub.why.slice(5)}: select it, then trace` : n.more > 0 ? `+ ${n.more} more` : "";
   };
   const grow = (of: TraceNode[]): Twig[] =>
     of.map((n) => ({ n, kids: grow(nodes.filter((k) => k.parent === n.id)), rest: rest(n) }));

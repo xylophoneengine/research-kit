@@ -1,72 +1,50 @@
 import { Button } from "@/components/ui/button";
-import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
 import { SortMenu } from "@/components/SortMenu";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Board } from "@/components/Board";
-import { EntryIndex } from "@/components/IdLink";
-import { EntryDetail } from "@/components/EntryDetail";
-import { EntryTable } from "@/components/EntryTable";
+import { Board } from "@/components/board/Board";
+import { EntryIndex } from "@/components/shared/IdLink";
+import { arrowTo } from "@/components/CloseDetail";
+import { DetailPane } from "@/components/DetailPane";
+import { ListTab } from "@/components/list/ListTab";
+import { SearchField } from "@/components/SearchField";
+import { TraceLayer } from "@/components/TraceLayer";
 import { Filters, InboxFilters, NoteFilters } from "@/components/Filters";
-import { Overview } from "@/components/Overview";
-import { Palette } from "@/components/Palette";
-import { Proposals, useMarked } from "@/components/Proposals";
-import { Split } from "@/components/Split";
-import { Trace, TraceOverlay } from "@/components/Trace";
+import { Overview } from "@/components/status/Overview";
+import { Split } from "@/components/shared/Split";
+import { Trace } from "@/components/trace/Trace";
 import { Log } from "@/components/timeline/Log";
-import { Storyline } from "@/components/timeline/Storyline";
-import {
-  advanced,
-  byId,
-  enterHit,
-  filtered,
-  itemRows,
-  keptSelection,
-  labelIndex,
-  neighbour,
-  NEW_SEARCH,
-  NO_FILTERS,
-  NONE,
-  noteRows,
-  notesTarget,
-  paneBelow,
-  projectName,
-  searchOrders,
-  searchPlaceholder,
-  shownStatus,
-  stageCodes,
-  TABS,
-  visible,
-  type Route,
-  type Tab,
-} from "@/lib/ledger";
-import { useProposals } from "@/lib/search";
-import { MoonIcon, RefreshCwIcon, SearchIcon, SunIcon, XIcon } from "lucide-react";
+import { Storyline } from "@/components/stages/Storyline";
+import { shownStatus } from "@/lib/entry";
+import { byId, labelIndex, lost, stageCodes } from "@/lib/links";
+import { NONE, visible } from "@/lib/list";
+import { enterHit, itemRows, keptSelection, noteRows, notesTarget } from "@/lib/notes";
+import { paneBelow, projectName, type Route, type Tab, TABS } from "@/lib/route";
+import { useMatched, useProposals } from "@/lib/search";
+import { MoonIcon, RefreshCwIcon, SunIcon } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { applyTheme, initialTheme, storeTheme, type Theme } from "@/theme";
 import { useLedger, useLive, useNotes } from "@/useLedger";
-import { InboxTab, ItemDetail, NoteDetail, NoteGroupsTab, NotesTab } from "@/components/Notes";
+import { InboxTab, NoteGroupsTab, NotesTab } from "@/components/notes/Notes";
 import { useRoute } from "@/useRoute";
+import { useTrail, type Place } from "@/useTrail";
 
-function CloseDetail({ onClick }: { onClick: () => void }) {
-  return (
-    <button
-      type="button"
-      aria-label="close detail"
-      title="close"
-      className="absolute right-2 top-2 z-10 px-1 text-muted-foreground hover:text-foreground"
-      onClick={onClick}
-    >
-      {"\u2715"}
-    </button>
-  );
-}
+// a tab's word where it is not its name: the address and the code keep `overview` (D-727)
+const TAB_WORD: Partial<Record<Tab, string>> = { overview: "status" };
 
 export default function App() {
   const { ledger, error, reload } = useLedger();
   const { notes, error: notesError, reload: reloadNotes, set: setNotes } = useNotes();
   useLive(reload, reloadNotes); // B1: first load, then reload only what changed
-  const { route, open, patch } = useRoute();
+  const { route, open, push, patch } = useRoute();
+  // the arrows' trail of the page (D-713); `select`: a click or Enter that opens an entry, whose
+  // place is kept, also that of the one on screen
+  const page = useTrail(route.e, route.tab === "trace" ? route.root : "");
+  const select = (id: string): void => {
+    page.keep();
+    open(id);
+  };
+  const [more, setMore] = useState(false); // the panel "More filters"
   const [theme, setTheme] = useState<Theme>(initialTheme);
   const flip = (): void => {
     const next: Theme = theme === "dark" ? "light" : "dark";
@@ -84,7 +62,7 @@ export default function App() {
     if (!hit && whole && route.q.trim()) patch({ tab: "list" });
     if (!hit) return;
     if (ownTab) patch({ q: "" }); // T-563: everywhere else the text stays
-    open(hit);
+    select(hit);
   };
 
   // tab title: whose ledger this is and on which port, once the payload is in
@@ -94,7 +72,7 @@ export default function App() {
     document.title = `rk-ui · ${projectName(repo)}`;
   }, [repo]);
 
-  // Esc closes the detail pane, unless a dialog (palette) is open and takes the key itself
+  // Esc closes the detail pane, unless a dialog is open and takes the key itself
   useEffect(() => {
     const onKey = (ev: KeyboardEvent): void => {
       // defaultPrevented: a dialog took it and may be gone already (the trace layer)
@@ -103,18 +81,6 @@ export default function App() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [patch]);
-
-  // The trace layer. Opened from the page it is one history step, marked so: x, Esc and Back
-  // lead back. Loaded with it (reload, a copied address) there may be nothing to go back to.
-  const wasTrace = useRef(route.trace);
-  useEffect(() => {
-    if (route.trace && !wasTrace.current) history.replaceState({ over: true }, "");
-    wasTrace.current = route.trace;
-  }, [route.trace]);
-  const closeTrace = (): void => {
-    if (history.state?.over) history.back();
-    else patch({ trace: "", te: null });
-  };
 
   const index = useMemo(
     () => ({
@@ -126,67 +92,33 @@ export default function App() {
   );
   // the tab -> the sort menu's tab (the log has its own newest / oldest switch, B11)
   const sortTab = route.tab === "list" || route.tab === "board" || route.tab === "stages" ? route.tab : null;
-  const ids = useMemo(() => new Set(ledger?.entries.map((e) => e.id)), [ledger]);
   // T-193: the notes and inbox tabs' rows, and the note or item the pane shows there
   const nRows = useMemo(() => noteRows(notes?.notes ?? [], index.entries, route), [notes, index, route]);
   const iRows = useMemo(() => itemRows(notes?.inbox ?? [], route), [notes, route]);
-  const note = route.tab === "notes" ? notes?.notes.find((n) => n.id === route.e) : undefined;
-  const item = route.tab === "inbox" ? notes?.inbox.find((x) => x.id === route.e) : undefined;
   const ownTab = route.tab === "notes" || route.tab === "inbox";
-  const walk = { selected: route.e, onSelect: open, onStep: (id: string) => patch({ e: id }) };
-  // T-554: proposals under the search field while it has the focus and holds text; Esc and
-  // Enter shut them until the next key typed. Notes and inbox: the field searches those only.
-  const [focused, setFocused] = useState(false);
-  const [shut, setShut] = useState(false);
-  const proposing = !!ledger && !ownTab && focused && !shut && route.q.trim() !== "";
-  // T-563: looked up once, for the proposals and for what the views behind the field show
-  const found = useProposals(ledger?.entries ?? [], route.q, route.idOnly, route.exact, !!ledger && !ownTab);
-  const rows = useMemo(() => (ledger ? visible(ledger, route, found.order) : []), [ledger, route, found.order]);
-  const field = useRef<HTMLInputElement>(null);
-  // a text typed into the empty field is a new search: the exact fields are emptied with it
-  const search = (q: string): Partial<Route> =>
-    ownTab || route.q.trim() || !q.trim() ? { q } : { q, ...NEW_SEARCH };
-  // T-559: the panel "More filters", and the proposals' last row: it goes to the list and
-  // opens the panel; a text with the form of a hash or of a path goes into its field instead,
-  // and the panel stays shut (it would lie over the result; the chip says what is in use)
-  const [more, setMore] = useState(false);
+  // on the page an arrow is a step of the browser, as a click is (in the layer it is none, so
+  // that the browser's Back closes it at once); an entry that left the ledger cannot be shown,
+  // nor its chart
+  const toPage = (p: Place): Partial<Route> | null =>
+    !keptSelection(route.tab, p.e, notes, index.entries) || lost(p.root, index.entries)
+      ? null
+      : { e: p.e, ...(route.tab === "trace" && p.root ? { root: p.root } : {}) };
+  // the tables: Up / Down pass over rows, which share one place in the trail
+  const onStep = (id: string): void => {
+    page.step({ e: id, root: "" });
+    patch({ e: id });
+  };
+  const walk = { selected: route.e, onSelect: select, onStep };
   useEffect(() => {
     if (whole || ownTab) setMore(false); // its row is away: it must not come back open
   }, [whole, ownTab]);
-  // `anew`: from Ctrl/Cmd-K, whose text replaces the whole search, the exact fields too
-  const advancedRow = (text: string, anew = false): { label: string; open: () => void } => {
-    const a = advanced(text);
-    return {
-      label: a.field ? `Advanced search: ${a.field} ${a.text}` : "Advanced search",
-      open: () => {
-        const set = a.field ? { q: "", [a.field]: a.text } : search(text);
-        patch({ tab: "list", trace: "", te: null, ...(anew ? NEW_SEARCH : {}), ...set });
-        setShut(true);
-        setMore(!a.field);
-      },
-    };
-  };
-  const proposals = useMarked(
-    "proposals",
-    found,
-    route.q,
-    -1,
-    (id) => {
-      setShut(true);
-      open(id);
-    },
-    route.q.trim() ? advancedRow(route.q) : undefined,
+  // T-563: looked up once, for the proposals and for what the views behind the field show
+  const found = useProposals(ledger?.entries ?? [], route.q, route.idOnly, route.exact, !!ledger && !ownTab);
+  const matched = useMatched(ledger, route, !whole && !ownTab);
+  const rows = useMemo(
+    () => (ledger ? visible(ledger, route, found.order, matched.found) : []),
+    [ledger, route, found.order, matched.found],
   );
-  const onSearchKey = (ev: React.KeyboardEvent): void => {
-    if (proposing && proposals.onKeyDown(ev)) return;
-    if (ev.key === "Enter") {
-      setShut(true); // what Enter does without a mark is to be seen, not covered
-      onEnter();
-    } else if (proposing && ev.key === "Escape") {
-      ev.preventDefault(); // the detail pane stays
-      setShut(true);
-    } else if (ev.key === "ArrowDown") setShut(false);
-  };
   // grouped by item: a group row (click or Up / Down) opens its entry at the Notes section;
   // only that row: a link followed inside the pane opens as anywhere else (blind10 5)
   const pendingNotes = useRef<string | null>(null);
@@ -201,16 +133,20 @@ export default function App() {
       pendingNotes.current = id;
       go(id);
     };
-  useEffect(() => {
+  // once the entry is loaded: what stands above the notes has its height then
+  const onSettled = (): void => {
     if (!notesTarget(pendingNotes.current, route.e)) return;
     pendingNotes.current = null;
     scrollNotes();
-  }, [route.e]);
+  };
   return (
     <EntryIndex.Provider value={index}>
     <div className="flex h-screen flex-col text-sm">
-      {/* below 1024 px a second line, else seven tabs squeeze the project's name to one letter */}
-      <header className="flex items-center gap-3 border-b px-3 py-2 max-lg:flex-wrap">
+      {/* one line as long as possible (T-808): first the search shrinks to its icon, below 53rem
+          the sort button to its icons too, then the name is cut, and below 44rem the tabs get a
+          second line. 53rem = 34 the tabs' box, 4 the icon and its x, 4.5 the two buttons, 4.5 gaps
+          and edges, 6 a name of 12 letters. The tabs keep their place on every tab (T-803) */}
+      <header className="flex items-center gap-3 border-b px-3 py-2 max-[44rem]:flex-wrap">
         <HoverCard openDelay={150} closeDelay={80}>
           <HoverCardTrigger asChild>
             <span className="min-w-0 max-w-[30%] truncate font-medium" tabIndex={0}>
@@ -224,57 +160,15 @@ export default function App() {
             </HoverCardContent>
           )}
         </HoverCard>
-        <div className="relative w-full min-w-0 max-w-xs">
-          <InputGroup>
-            <InputGroupAddon>
-              <SearchIcon />
-            </InputGroupAddon>
-            <InputGroupInput
-              ref={field}
-              {...(!ownTab && {
-                role: "combobox",
-                "aria-autocomplete": "list" as const,
-                "aria-expanded": proposing,
-                "aria-controls": proposing ? proposals.id : undefined,
-                "aria-activedescendant": proposing ? proposals.active : undefined,
-              })}
-              placeholder={searchPlaceholder(route.idOnly, route.exact)}
-              value={route.q}
-              onChange={(ev) => {
-                setShut(false);
-                patch(search(ev.target.value));
-              }}
-              onFocus={() => setFocused(true)}
-              onBlur={() => setFocused(false)}
-              onKeyDown={onSearchKey}
-            />
-            {route.q && (
-              <InputGroupAddon align="inline-end">
-                <InputGroupButton
-                  size="icon-xs"
-                  aria-label="clear search"
-                  title="clear search"
-                  onMouseDown={(ev) => ev.preventDefault()} // the focus stays in the field
-                  onClick={() => {
-                    patch({ q: "" });
-                    field.current?.focus();
-                  }}
-                >
-                  <XIcon />
-                </InputGroupButton>
-              </InputGroupAddon>
-            )}
-          </InputGroup>
-          {proposing && (
-            <Proposals
-              found={found}
-              list={proposals}
-              // over the page, wider than the field, with the dropdown menus' look
-              className="absolute top-full left-0 z-50 mt-1 max-h-[70vh] w-[36rem] max-w-[calc(100vw-1.5rem)] overflow-y-auto rounded-lg bg-popover p-1 text-popover-foreground shadow-md ring-1 ring-foreground/10"
-            />
-          )}
-        </div>
-        {sortTab && <SortMenu tab={sortTab} route={route} patch={patch} />}
+        <SearchField
+          route={route}
+          patch={patch}
+          found={found}
+          ready={!!ledger}
+          onSelect={select}
+          onEnter={onEnter}
+          onMore={setMore}
+        />
         <Button
           variant="outline"
           size="sm"
@@ -287,20 +181,26 @@ export default function App() {
         >
           <RefreshCwIcon />
         </Button>
-        <Tabs
-          value={route.tab}
-          // crit3 m8: a note or item id does not follow to a tab that cannot show it
-          onValueChange={(v) => patch({ tab: v as Tab, e: keptSelection(v as Tab, route.e, notes, ids) })}
-        >
-          <TabsList>
-            {TABS.map((t) => (
-              <TabsTrigger key={t} value={t}>
-                {t}
-              </TabsTrigger>
-            ))}
-            {route.tab === "trace" && <TabsTrigger value="trace">trace</TabsTrigger>}
-          </TabsList>
-        </Tabs>
+        {/* what comes and goes (the sort button, the tab trace) stands behind the tabs. The width
+            has room for all of it, so that the search and the name do not give way to it */}
+        <div className="flex shrink-0 items-center gap-3 max-[44rem]:order-last max-[44rem]:w-full min-[44rem]:w-[27.5rem] min-[53rem]:w-[34rem]">
+          <Tabs
+            className="min-w-0 max-[30rem]:overflow-x-auto" // narrower than the tabs: they scroll, not the page
+            value={route.tab}
+            // crit3 m8: a note or item id does not follow to a tab that cannot show it
+            onValueChange={(v) => patch({ tab: v as Tab, e: keptSelection(v as Tab, route.e, notes, index.entries) })}
+          >
+            <TabsList>
+              {TABS.map((t) => (
+                <TabsTrigger key={t} value={t}>
+                  {TAB_WORD[t] ?? t}
+                </TabsTrigger>
+              ))}
+              {route.tab === "trace" && <TabsTrigger value="trace">trace</TabsTrigger>}
+            </TabsList>
+          </Tabs>
+          {sortTab && <SortMenu tab={sortTab} route={route} patch={patch} />}
+        </div>
         <Button
           className="ml-auto"
           variant="outline"
@@ -312,51 +212,25 @@ export default function App() {
           {theme === "dark" ? <SunIcon /> : <MoonIcon />}
         </Button>
       </header>
-      {ledger && (
-        <Palette
-          entries={ledger.entries}
-          idOnly={route.idOnly}
-          exact={route.exact}
-          onOpen={(id, text) => {
-            if (!ownTab) {
-              patch({ q: text, ...NEW_SEARCH });
-              setShut(true);
-            }
-            if (route.trace) patch({ te: id });
-            else open(id);
-          }}
-          advancedRow={ownTab ? undefined : (text) => advancedRow(text, true)}
-        />
-      )}
-      {ledger && route.trace && (
-        <TraceOverlay
-          root={route.trace}
-          selected={route.te}
-          ledger={ledger}
-          ids={ids}
-          patch={patch}
-          onClose={closeTrace}
-          pane={
-            route.te ? (
-              <div className="relative">
-                <CloseDetail onClick={() => patch({ te: null })} />
-                <EntryDetail
-                  key={route.te}
-                  ledger={ledger}
-                  id={route.te}
-                  notes={notes}
-                  notesError={notesError}
-                  onNotes={setNotes}
-                  onFile={(file) => patch({ trace: file, te: null })}
-                />
-              </div>
-            ) : null
-          }
-        />
-      )}
+      <TraceLayer
+        ledger={ledger}
+        route={route}
+        patch={patch}
+        notes={notes}
+        notesError={notesError}
+        onNotes={setNotes}
+      />
       {error && (
         <div role="alert" className="bg-destructive/10 px-3 py-2 text-destructive">
           {error}
+        </div>
+      )}
+      {!!ledger?.trouble?.length && (
+        <div role="alert" className="bg-destructive/10 px-3 py-2 text-destructive">
+          {ledger.trouble.map((t) => (
+            <p key={t}>{t}</p>
+          ))}
+          <p>rk doctor lists them all</p>
         </div>
       )}
       {ledger && (
@@ -376,34 +250,25 @@ export default function App() {
             vertical={paneBelow(route.tab)}
             left={
               <>
-                {route.tab === "overview" && <Overview ledger={ledger} ids={ids} />}
+                {matched.error && (
+                  <p role="alert" className="px-3 py-1 text-destructive">
+                    could not search the texts and files: {matched.error}
+                  </p>
+                )}
+                {route.tab === "overview" &&<Overview ledger={ledger} />}
                 {route.tab === "trace" && (
-                  <Trace key={route.root} root={route.root} selected={route.e} ledger={ledger} ids={ids} />
+                  <Trace key={route.root} root={route.root} selected={route.e} ledger={ledger} />
                 )}
                 {route.tab === "list" && (
-                  <>
-                    <div className="px-3 py-1 text-xs text-muted-foreground">
-                      {rows.length} of {ledger.entries.length} entries
-                    </div>
-                    <EntryTable
-                      entries={rows}
-                      searched={searchOrders(route)}
-                      sort={route.sort}
-                      desc={route.desc}
-                      onSort={(sort, desc) => patch({ sort, desc })}
-                      selected={route.e}
-                      onSelect={open}
-                      onStep={(id) => patch({ e: id })}
-                    />
-                    {rows.length === 0 && filtered(route) && (
-                      <div data-none className="flex items-center justify-center gap-2 p-4 text-muted-foreground">
-                        no entry fits these filters
-                        <Button variant="outline" size="sm" onClick={() => patch(NO_FILTERS)}>
-                          clear
-                        </Button>
-                      </div>
-                    )}
-                  </>
+                  <ListTab
+                    ledger={ledger}
+                    route={route}
+                    patch={patch}
+                    rows={rows}
+                    searching={matched.searching}
+                    onSelect={select}
+                    onStep={onStep}
+                  />
                 )}
                 {route.tab === "board" && (
                   <Board
@@ -413,21 +278,18 @@ export default function App() {
                     statusFilter={route.status}
                     forecast={ledger.plan?.forecast}
                     all={ledger.entries}
-                    events={ledger.events}
                     // the whole ledger, before the filters: the planned column stays put while filtering
                     planned={ledger.entries.filter((e) => shownStatus(e) === "planned").length}
                     selected={route.e}
-                    onSelect={open}
+                    onSelect={select}
                   />
                 )}
                 {route.tab === "stages" && (
                   <Storyline
                     all={ledger.entries}
                     entries={rows}
-                    events={ledger.events}
-                    ledgerIds={ids}
                     selected={route.e}
-                    onSelect={open}
+                    onSelect={select}
                     sort={route.sort}
                     desc={route.desc}
                     queue={ledger.plan?.queue}
@@ -435,7 +297,7 @@ export default function App() {
                   />
                 )}
                 {route.tab === "timeline" && (
-                  <Log entries={rows} events={ledger.events} ledgerIds={ids} />
+                  <Log ledger={ledger} entries={rows} />
                 )}
                 {route.tab === "notes" &&
                   (route.group && !notesError ? (
@@ -446,14 +308,16 @@ export default function App() {
                       // `no item`: the plain list of the notes without a ledger link
                       onNone={() => patch({ group: false, link: [NONE], e: null })}
                       selected={route.e}
-                      onSelect={atNotes(open)}
-                      onStep={atNotes((id) => patch({ e: id }))}
+                      // the row on screen: atNotes only scrolls, so the place is kept here
+                      onSelect={(id) => { page.keep(); atNotes(select)(id); }}
+                      onStep={atNotes(onStep)}
                     />
                   ) : (
                     <NotesTab rows={nRows} total={notes?.notes.length ?? 0} error={notesError} shown={shownNotes} {...walk} />
                   ))}
                 {route.tab === "inbox" && (
                   <InboxTab
+                    repo={ledger.repo}
                     rows={iRows}
                     total={notes?.inbox.length ?? 0}
                     error={notesError}
@@ -465,40 +329,20 @@ export default function App() {
             }
             right={
               route.e ? (
-                <div className="relative">
-                  <CloseDetail onClick={() => patch({ e: null })} />
-                  {/* the notes and inbox tabs show their own note or item; a link in it opens the entry here */}
-                  {note ? (
-                    <NoteDetail
-                      key={note.id}
-                      n={note}
-                      entries={index.entries}
-                      ids={ids}
-                      onNotes={setNotes}
-                      // crit3 m10: a removed note leaves the rows: the pane moves on, no "no such note"
-                      // by the table's own order only while the table is up (else the ref is stale, DB-198)
-                      onRemoved={() =>
-                        patch({ e: neighbour(tableUp ? shownNotes.current.map((id) => ({ id })) : nRows, note.id) })
-                      }
-                    />
-                  ) : item ? (
-                    <ItemDetail key={item.id} it={item} ids={ids} onNotes={setNotes} />
-                  ) : ownTab && !ids.has(route.e) ? (
-                    // not loaded yet, or gone (a removed note): say so, not "no such entry"
-                    notes && <p className="p-4 text-sm">no such {route.tab === "notes" ? "note" : "item"}: {route.e}</p>
-                  ) : (
-                    <EntryDetail
-                      key={route.e}
-                      ledger={ledger}
-                      id={route.e}
-                      notes={notes}
-                      notesError={notesError}
-                      onNotes={setNotes}
-                      // the list of every entry that touched the file: all statuses, no other filter
-                      onFile={(file) => patch({ ...NO_FILTERS, tab: "list", file, whole: file, status: [], q: "" })}
-                    />
-                  )}
-                </div>
+                <DetailPane
+                  ledger={ledger}
+                  route={route}
+                  e={route.e}
+                  patch={patch}
+                  back={arrowTo(page, -1, toPage, route, push)}
+                  forward={arrowTo(page, 1, toPage, route, push)}
+                  notes={notes}
+                  notesError={notesError}
+                  onNotes={setNotes}
+                  rows={nRows}
+                  shown={tableUp ? shownNotes : null}
+                  onSettled={onSettled}
+                />
               ) : null
             }
           />

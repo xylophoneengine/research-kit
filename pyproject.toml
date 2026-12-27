@@ -29,31 +29,76 @@ rk = "research_kit.scripts.rk:main"
 
 [tool.setuptools]
 package-dir = { "" = "src" }
-# the modules one by one: a package would ship its test_*.py too (blind9 F6);
-# test_rk.py checks that this list holds every non-test module
-packages = ["research_kit"]
-py-modules = [
-    "research_kit.scripts.caps", "research_kit.scripts.guide",
+# every folder of modules; test_rk.py checks that none is missing
+packages = [
+    "research_kit",
+    "research_kit.scripts",
+    "research_kit.scripts.agents",
     "research_kit.scripts.hook",
-    "research_kit.scripts.ledger", "research_kit.scripts.notes",
-    "research_kit.scripts.plainshell",
-    "research_kit.scripts.recall", "research_kit.scripts.rk",
-    "research_kit.scripts.rkindex", "research_kit.scripts.sandbox",
-    "research_kit.scripts.semantic", "research_kit.scripts.session",
-    "research_kit.scripts.story", "research_kit.scripts.taskbrief",
-    "research_kit.scripts.trail",
-    "research_kit.scripts.ui", "research_kit.scripts.vectors",
+    "research_kit.scripts.hook.guard",
+    "research_kit.scripts.kit",
+    "research_kit.scripts.ledger",
+    "research_kit.scripts.ledger.arguments",
+    "research_kit.scripts.ledger.core",
+    "research_kit.scripts.ledger.core.entry_types",
+    "research_kit.scripts.ledger.git",
+    "research_kit.scripts.ledger.operations",
+    "research_kit.scripts.ledger.operations.entries",
+    "research_kit.scripts.ledger.operations.stages",
+    "research_kit.scripts.ledger.persistence",
+    "research_kit.scripts.ledger.persistence.importing",
+    "research_kit.scripts.ledger.persistence.jsonl",
+    "research_kit.scripts.ledger.persistence.sqlite",
+    "research_kit.scripts.ledger.project",
+    "research_kit.scripts.ledger.reports",
+    "research_kit.scripts.ledger.search",
+    "research_kit.scripts.ledger.trace",
+    "research_kit.scripts.ledger.viewer",
+    "research_kit.scripts.migrations",
+    "research_kit.scripts.migrations.v0_3_9_to_v0_3_10",
 ]
 
 [tool.setuptools.dynamic]
 version = { file = "src/research_kit/VERSION" }
 
 [tool.setuptools.package-data]
-# test_rk.py checks that every data file of the package matches one of these and no
-# test-* / test_* file does; guides/ and adapters/ come with 0.3.2 W5/W6
+# test_rk.py checks that every data file of the package matches one of these
 research_kit = [
     "VERSION", "template/*", "template/**/*", "ui/dist/*", "ui/dist/**/*",
     "guides/*.md", "adapters/*.json",
-    # the shipped scripts by name, so their tests beside them never ship (W5)
     "tools/waste.sh", "tools/preflight.py",
 ]
+
+# the linters of scripts/release_check.sh and the GitHub job "lint"; both read the
+# program code and the scenarios with their runner, the test files are left out
+[tool.ruff]
+line-length = 88
+target-version = "py39"
+extend-exclude = ["test_*.py", "test-*.py"]
+
+# the rules for code (guide/development.md) as far as a tool can check them: C901 and
+# PLR0915 short functions, ANN real types (Any is none), D a docstring for every public
+# name, PLW0603 no name of a module that a function changes,
+# SLF001 no name with an underscore of another file
+[tool.ruff.lint]
+select = [
+    "E", "F", "W", "I", "B", "UP", "ANN", "C901", "PLR0915", "PLW0603",
+    "SLF001",
+    "D100", "D101", "D102", "D103", "D104", "D105", "D106", "D107", "D419",
+]
+mccabe.max-complexity = 10
+
+[tool.ruff.lint.per-file-ignores]
+"__init__.py" = ["F401"]  # the names of the parts, for the type checker
+"tests/scenarios/**/*.py" = ["D100"]  # each says in its first comment what it shows
+
+[tool.pyrefly]
+project-includes = ["src", "scripts", "tests"]
+project-excludes = ["**/test_*.py", "**/test-*.py"]
+search-path = ["src"]
+python-version = "3.9"
+# the same findings on every machine: one platform, no packages of the local Python,
+# and the packages of the extra `semantic` count as untyped
+python-platform = "darwin"
+skip-interpreter-query = true
+replace-imports-with-any = ["numpy", "numpy.*", "onnxruntime", "tokenizers"]

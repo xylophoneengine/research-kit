@@ -1,4 +1,4 @@
-<!-- research-kit-kind experiment: 2026-12-21a -->
+<!-- research-kit-kind experiment: 2026-12-26b -->
 # Kind: experiment
 
 Rules for projects that measure something (rig, instrument, simulator, lab
@@ -26,17 +26,17 @@ or calibration-source change. "Operator-run" means the user runs it.
 |---|-------|--------|-------------|-----------|
 | 1 | spec | lead + user | `spec.md`: goal, scope, reference, pass criteria, unit conventions, decisions table, frozen section ids | user approves it in writing; no open "decide later" without an owner |
 | 2 | build (driver, firmware, rig code, design) | implementer | code or design, device doc with "Hardware-verified" and "Open questions" | tests and simulator contract tests pass |
-| 3 | dry run (simulated rig, same scripts) | implementer | `_dry/` output, run-script tests, frozen lab folder | a critic reviewed the lab folder line by line; the static test passes |
+| 3 | dry run (simulated rig, same scripts) | implementer | `_dry/` output, run-script tests, frozen lab folder | the lab folder was reviewed line by line; the static test passes |
 | 4 | bench smoke (operator-run) | user | expected-values table, bench note with conditions | every checklist item is PASS or has a logged cause |
 | 5 | calibrate (operator-run) | user + analyst | dated calibration file, explanation note, script, raw folder, generated numbers file | residual or linearity criteria from the spec are met |
 | 6 | measure (operator-run, config-driven) | user | run folders with start and end records, queue log | each run meets its per-run pass criteria or is moved aside |
-| 7 | analyse | analyst | write-once analysis folders, `pm/README.md` "Load-bearing numbers" and "Do not quote" updated | a critic confirmed labels against code; a rerun matches by hash |
+| 7 | analyse | analyst | write-once analysis folders, `pm/README.md` "Load-bearing numbers" and "Do not quote" updated | labels are checked against the code; a rerun matches by hash |
 
 ## Rules
 
 ### Before the rig
 
-1. Freeze the lab folder and have a critic review it before it goes to the rig. Why: rig time is the scarce resource.
+1. Freeze the lab folder and offer the user a critic before it goes to the rig. Why: rig time is the scarce resource.
 2. Check run scripts line by line against the last accepted ones, with a static test that they differ only in the scenario. Why: copy-edit drift ruins a lab day.
 3. Dry-run is a first-class switch of the same script; it swaps the rig, shortens durations and writes only to a gitignored `_dry/` folder. Why: dry and real output must never sit side by side.
 4. Dry-run output is never quotable, even when it later matches the real result. Why: only a stamped real run is a result.

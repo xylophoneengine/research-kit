@@ -12,7 +12,12 @@ Files and commits are the store. The summary is only an index that says where to
 
 Compaction can arrive unannounced, so the handoff file is kept current during the session. "Prepare" is a short verification pass, not the moment the file gets written.
 <!-- rk:for claude-code -->
-The line "An automatic compact has started in the background" means the context is replaced within minutes: bring the handoff file up to date before your next step, then go on.
+Claude Code compacts by itself, so nobody has to type `/compact`; never ask the user for it. It has two ways, and the hook's lines after the compact tell them apart:
+
+- In the background, while you go on working: the newest messages, often more than a hundred, stay word for word. Only the start block is printed. Go on with your work; no Resume steps, no rereading of the handoff file.
+- With a pause (after a long break, or a typed `/compact`): only a few messages stay. The line "[surviving-compaction] Context was just compacted" is printed: run the Resume steps. It is also printed when the hook cannot tell which way it was.
+
+A teammate or subagent reads its own order (its brief) again after a compact, never the lead's handoff file, and runs no Resume steps.
 <!-- /rk:for -->
 
 ## The handoff file
@@ -35,7 +40,7 @@ One file per session, named `handoff-<YYYY-MM-DD>-<token>.md`. The token names t
 ## Next step                  (one action, with its precondition)
 ```
 
-In a repo with `pm/ledger.jsonl`, `rk handoff snapshot` writes `pm/handoffs/compact/auto-<UTC stamp>-<token>.md` (`rk list`, `rk recent -n 30`, `git status --short`), and the session start block after a compact names this session's newest one; a new session that claims no stage gets, at start, the newest handoff of each open stage with its take-over command (`rk stage-claim S-n`). The state file is machine-made, never edit it, and it does not replace the hand-kept file; a session with an id names only its own state file, never a token-less one, and in a linked worktree with a local-only `pm/` the handoff and state files are the main checkout's `pm/handoffs/compact/`. Why: a compact nobody announced still leaves the ledger state on disk.
+In a repo with `pm/ledger.jsonl`, `rk handoff snapshot` writes `pm/handoffs/compact/auto-<UTC stamp>-<token>.md` (`rk list`, `rk recent -n 30`, `git status --short`), and the session start block after a compact names this session's newest one; a new session that claims no stage gets, at start, the newest handoff of each open stage with its take-over command (`rk stage-claim S-n`). The state file is machine-made, never edit it, and it does not replace the hand-kept file; a session with an id names only its own state file, never a token-less one, and in a linked worktree the handoff and state files are the main checkout's `pm/handoffs/compact/`, also when the worktree has a `pm/` of its own. Why: a compact nobody announced still leaves the ledger state on disk.
 <!-- rk:for claude-code -->
 Claude Code: the plugin's compact hooks (`hooks/rk-hook.sh`, running `rk hook`) write the state file before every compact and print the post-compact lines; nobody runs the snapshot by hand.
 <!-- /rk:for -->
@@ -70,10 +75,10 @@ No hook runs here: run `rk handoff snapshot` yourself before a compact or a stop
 2. If an agent does not answer in time, record its worktree, `git status --short` file count and the word "uncommitted" under In flight. Never commit, stash or reset in a worktree an agent may still be using.
 3. Re-read the handoff file against the template and fill every slot that is stale.
 4. Tell the user the handoff file path and anything that could not be saved.
-5. With a ledger: list the decisions and the work reported done this session that have no receipt, log them now (`rk add decision ... --desc "<for a human>" --then "<what follows>" --because "<what triggered it>"`, `rk close ... --desc "<for a human>" --checked "<how we know it worked>"`) and show each receipt. Ask the user only where the wording is unclear. Last of all, the main session (never a teammate) notes where it stopped: `rk add event "<what we were on>" --next "<next step>"`, also when you stop without a compact. `rk story` and the viewer open with these two lines. Why: the handoff file stays on this computer; of the two only the ledger can reach the user's other one.
+5. With a ledger: list the decisions and the work reported done this session that have no receipt, log them now (`rk add decision ... --desc "<for a human>" --then "<what follows>" --because "<what triggered it>"`, `rk close ... --desc "<for a human>" --checked "<how we know it worked>"`) and show each receipt. Ask the user only where the wording is unclear. Last of all, the main session (never a teammate) notes where it stopped: `rk add event "<what we were on>" --next "<next step>"`, also when you stop without a compact. `rk story` and the viewer show these two lines until a task or debt changes. Why: the handoff file stays on this computer; of the two only the ledger can reach the user's other one.
 6. End with what the user does next, since only they can start a compact or a new session: the handoff file path to read first.
 <!-- rk:for claude-code -->
-   In Claude Code that is the line `/compact Read <handoff file path> first.`
+   In Claude Code say that no `/compact` is needed. Only a user who wants to compact now all the same gets the line `/compact Read <handoff file path> first.`
 <!-- /rk:for -->
 <!-- rk:for codex -->
    In Codex that is `/compact`. The kit cannot steer Codex's summary, so name the handoff file path in your message to the user; after the compact the start block names the newest handoff again.
@@ -89,6 +94,9 @@ Until the user compacts, an agent's message is normal work. A compact has happen
 
 ## Resume (session starts from a summary, or after a break)
 
+<!-- rk:for claude-code -->
+Not after a compact in the background (no line "[surviving-compaction] Context was just compacted"): there go on with your work.
+<!-- /rk:for -->
 Do these before answering "where did we leave off" and before any next step:
 
 1. With a ledger: start from the open list (the session start block, `rk session-start`, prints it; else `rk list`), compare the summary's "Decisions and done work" section with `rk recent`, and log what is missing with receipts. Then read the handoff file; none here (another computer wrote it): `rk story` begins with what you were on and the next step. Without a ledger: read the handoff file.
@@ -111,7 +119,7 @@ A detail missing from the handoff file is recovered from the session transcript 
 
 ## Work packages (`pm/handoffs/open/`)
 
-Moved here from core AGENTS.md 4.3. A work package `HANDOFF_<topic>.md` in `pm/handoffs/open/` is a self-contained package for a later or side session: goal, inputs (exact paths), spec of the deliverable, Done when, what is out of scope, what feeds it. It is committed (local-only repo: not in git). One `handoff` entry per open package: `rk add handoff "<topic>" --desc "<for a human>" --ref pm/handoffs/open/HANDOFF_<topic>.md`, closed when executed (move the file to `pm/handoffs/done/`, `rk reref`, then `rk close`; at a stage close this is step 4 of the checklist, `rk guide close`). Declined by the user: `rk drop H-<n> --note "<user decision>" --desc "<what was declined, for a human>"` (the file stays parked, never deleted).
+A work package `HANDOFF_<topic>.md` in `pm/handoffs/open/` is a self-contained package for a later or side session: goal, inputs (exact paths), spec of the deliverable, Done when, what is out of scope, what feeds it. It is committed (local-only repo: not in git). One `handoff` entry per open package: `rk add handoff "<topic>" --desc "<for a human>" --ref pm/handoffs/open/HANDOFF_<topic>.md`, closed when executed (move the file to `pm/handoffs/done/`, `rk reref`, then `rk close`; at a stage close this is step 4 of the checklist, `rk guide close`). Declined by the user: `rk drop H-<n> --note "<user decision>" --desc "<what was declined, for a human>"` (the file stays parked, never deleted).
 
 ## Common mistakes
 

@@ -1,0 +1,9 @@
+{"ts": "2026-12-20T23:30:00+01:00", "who": "lead", "ev": "add", "id": "S-1", "f": {"type": "stage", "title": "01-software-sample", "status": "open"}}
+{"ts": "2026-12-21T00:30:00+01:00", "who": "user", "ev": "add", "id": "D-1", "f": {"type": "decision", "title": "caf\u00e9 at noon", "status": "done", "desc": "A text with a letter that is not ASCII."}, "kit": "0.3.9", "sid": "one"}
+{"ts": "2026-12-22T09:00:00+01:00", "who": "lead", "ev": "add", "id": "T-1", "f": {"type": "task", "title": "first", "status": "open", "links": ["D-1"]}, "kit": "0.3.9", "sid": "one", "on": {"D-1": "3725058c"}}
+{"ts": "2026-12-22T10:00:00+01:00", "who": "lead", "ev": "add", "id": "T-2", "f": {"type": "task", "title": "second", "status": "open"}, "kit": "0.3.9", "sid": "one"}
+{"ts": "2026-12-22T11:00:00+01:00", "who": "lead", "ev": "add", "id": "T-2", "f": {"type": "task", "title": "second of another computer", "status": "open"}, "kit": "0.3.9", "sid": "two"}
+{"ts": "2026-12-23T09:00:00+01:00", "who": "rk", "ev": "renumber", "id": "T-2", "f": {"to": "T-3", "lines": ["ff2280de2f043585"]}, "kit": "0.3.9", "sid": "one"}
+{"ts": "2027-01-04T00:30:00+01:00", "who": "lead", "ev": "set", "id": "T-1", "f": {"status": "done"}, "kit": "0.3.9", "sid": "one", "on": {"T-1": "0b771db1"}}
+{"ts": "2027-01-03T23:30:00-10:00", "who": "lead", "ev": "set", "id": "T-3", "f": {"note": "as D-1 says, before T-1"}, "kit": "0.3.9", "sid": "two", "on": {"T-3": "ff2280de"}}
+{"ts":"2026-12-24T09:00:00+01:00","who":"lead","ev":"set","id":"T-1","f":{"note":"by hand: ü"}}
